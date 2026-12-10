@@ -31,11 +31,11 @@ if git log --format='%H%x09%an%x09%s' \
   status=1
 fi
 
-# Identifiers of the maintainers' private notes (RP-<date>-<topic>) name
-# nothing a reader of this repository can open: the commit and the test
-# carry the story, the comment states the rule.
+# Identifiers of the maintainers' private notes (RP-<date>-<topic>, the date
+# compact or with dashes) name nothing a reader of this repository can open:
+# the commit and the test carry the story, the comment states the rule.
 if git ls-files -z -- . ':!scripts/check-hygiene.sh' \
-    | xargs -0 grep -InE 'RP-20[0-9]{6}-[a-z]' -- 2>/dev/null; then
+    | xargs -0 grep -InE 'RP-20[0-9-]{6,10}-[a-z]' -- 2>/dev/null; then
   echo "check-hygiene: the lines above cite private notes no reader can open" >&2
   status=1
 fi

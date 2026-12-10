@@ -738,6 +738,52 @@ func TestUnnamedADRChangesAreFound(t *testing.T) {
 	}
 }
 
+// scripts/check-hygiene.sh refuses the identifier of a private note in its
+// compact form and in the forms whose date keeps its dashes, which passed it
+// unseen before. Each identifier is played alone in a throwaway repository
+// holding a copy of the script, with a clean file as the control. The
+// identifiers are assembled here so that this file does not cite one.
+func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
+	for _, tool := range []string{"git", "sh"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	script, err := os.ReadFile(filepath.Join("scripts", "check-hygiene.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(line string) (string, bool) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "scripts", "check-hygiene.sh"), script, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own repository
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "note.go"), []byte("package note\n\n// "+line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"update-index", "--chmod=+x", "scripts/check-hygiene.sh"}} {
+			if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil { //nolint:gosec // G204: fixed arguments
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		out, err := exec.Command("sh", filepath.Join(dir, "scripts", "check-hygiene.sh")).CombinedOutput() //nolint:gosec // G204: a file of the test's own repository
+		return string(out), err == nil
+	}
+	if out, ok := run("A plain comment."); !ok {
+		t.Fatalf("a clean repository is refused:\n%s", out)
+	}
+	for _, date := range []string{"20261118", "2026-11-18", "2026-1118"} {
+		id := "RP" + "-" + date + "-quic"
+		if out, ok := run("See " + id + "."); ok || !strings.Contains(out, id) {
+			t.Errorf("%s: passed = %v, want refused and named\n%s", id, ok, out)
+		}
+	}
+}
+
 // Commit messages are one line in Conventional Commits form with a scope
 // from the closed list. Checked over the whole history, which is what a
 // reader of `git log --oneline` gets. Merge commits are skipped: a pull
