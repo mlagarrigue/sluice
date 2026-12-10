@@ -64,7 +64,7 @@ func TestAppendListDocMatchesMarshal(t *testing.T) {
 
 // BenchmarkListEncode is the encoder alone, 1 000 rows of the shape of
 // bench_orders, both ways: what the server pays for the list document
-// before the transport. Figures in done.md only.
+// before the transport. It reports figures and asserts none.
 func BenchmarkListEncode(b *testing.B) {
 	rows := syntheticRows(listLimit)
 	b.Run("std", func(b *testing.B) {
@@ -90,7 +90,7 @@ func BenchmarkListEncode(b *testing.B) {
 // reads it (Value, DecodeInt8, DecodeText). No socket: the figure says what
 // the column decoders cost, nothing about the connection. What appending
 // the rows to the batch costs is BenchmarkRowsAppend in database/postgres.
-// Figures in done.md only; no fix of the connector lives here.
+// It reports figures and asserts none; no fix of the connector lives here.
 func BenchmarkListDecode(b *testing.B) {
 	rows := syntheticRows(listLimit)
 	bodies := make([][]byte, len(rows))

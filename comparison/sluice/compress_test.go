@@ -223,7 +223,8 @@ func TestEncodeStreamFlushPerBatch(t *testing.T) {
 // the shape of bench_orders encoded as encode.go writes it: buffered (the
 // whole document, one Write and Close) and stream (the three batches the
 // server writes for it, listBatchRows being above the list, each flushed).
-// The ratio is encoded bytes over the document's. Figures in done.md only.
+// The ratio is encoded bytes over the document's. It reports figures and
+// asserts none.
 func BenchmarkListCompress(b *testing.B) {
 	rows := syntheticRows(listLimit)
 	head := appendListHead(nil, 1, listLimit)

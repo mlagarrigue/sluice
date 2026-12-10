@@ -135,7 +135,7 @@ func benchGet(b *testing.B, client *http.Client, url string, header http.Header,
 }
 
 // reportPercentiles reports p50, p90, p99 and p99.9 of ds in nanoseconds,
-// the distribution docs-fr's measurement plan asks for instead of a mean.
+// the distribution a latency is judged on, rather than a mean.
 // A percentile is the nearest rank: below 1,000 samples, p99.9 is the
 // slowest request.
 func reportPercentiles(b *testing.B, name string, ds []time.Duration) {
