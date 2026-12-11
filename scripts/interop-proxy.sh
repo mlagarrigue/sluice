@@ -41,7 +41,7 @@ pid=
 containers=
 cleanup() {
   [ -n "$pid" ] && kill "$pid" 2>/dev/null
-  for c in $containers; do docker rm -f "$c" >/dev/null 2>&1; done
+  for c in $containers; do docker rm -fv "$c" >/dev/null 2>&1; done
   rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
@@ -88,7 +88,7 @@ proxy() {
   name=sluice-interop-$1
   conf=$work/${3##*/}
   sed -e "s/UPSTREAM_HOST/${addr%:*}/g" -e "s/UPSTREAM_PORT/${addr##*:}/g" -e "s/UPSTREAM/$addr/g" "$3" >"$conf"
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -fv "$name" >/dev/null 2>&1 || true
   docker create -q --name "$name" --network "$network" "$2" >/dev/null
   containers="$containers sluice-interop-$1"
   docker cp -q "$conf" "$name:$4"
