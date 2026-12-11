@@ -390,12 +390,12 @@ jobs:
       - name: Start nats-server with JetStream
         # A pinned minor: a new one arrives as a reviewed bump.
         run: |
-          docker run -d --name sluice-nats -p 4222:4222 nats:2.12 -js
+          docker run -d --name sluice-tst-nats -p 4222:4222 nats:2.12 -js
           for i in $(seq 30); do
             if (exec 3<>/dev/tcp/127.0.0.1/4222) 2>/dev/null; then exit 0; fi
             sleep 1
           done
-          docker logs sluice-nats
+          docker logs sluice-tst-nats
           exit 1
       # A second server, which requires TLS, with a certificate made here,
       # self-signed for 127.0.0.1: it is also the root the client trusts.
@@ -407,13 +407,13 @@ jobs:
             -keyout "$dir/server.key" -out "$dir/server.crt" \
             -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1
           chmod 644 "$dir/server.key"
-          docker run -d --name sluice-nats-tls -p 4223:4222 -v "$dir:/certs:ro" nats:2.12 -js \
+          docker run -d --name sluice-tst-nats-tls -p 4223:4222 -v "$dir:/certs:ro" nats:2.12 -js \
             --tlscert /certs/server.crt --tlskey /certs/server.key
           for i in $(seq 30); do
             if (exec 3<>/dev/tcp/127.0.0.1/4223) 2>/dev/null; then exit 0; fi
             sleep 1
           done
-          docker logs sluice-nats-tls
+          docker logs sluice-tst-nats-tls
           exit 1
       - name: Integration tests
         shell: bash
