@@ -109,7 +109,7 @@ of each commit with its parent's and refuses a break whose commit subject
 carries no `!`.
 
 The PostgreSQL integration tests run whenever `SLUICE_PG` is set and skip
-otherwise. In the devcontainer ([below](#the-development-container)) the `sluice-postgres` server is there and the
+otherwise. In the devcontainer ([below](#the-development-container)) the `postgres` server is there and the
 variables are set: `go test ./database/postgres/` runs them. Outside it,
 `eval "$(internal/bench/scripts/pgdev.sh start)"` starts a throwaway cluster
 with a role that is **not a superuser** — row-level security does not apply
@@ -440,15 +440,36 @@ Three places, depending on what the peer or the benchmark needs:
   one: it reads as authoritative.
 - Formatting: `gofumpt`. Linting: `golangci-lint` (its configuration is in
   the repository). Go **1.26 or newer** is required.
-- **Docker names start with `sluice-`.** An *image* is the package built
-  from a `Dockerfile`; a *container* is an image started. Every image of
-  the project's own and every container its files and scripts start is
-  named `sluice-<role>`: `sluice-dev`, `sluice-postgres`, `sluice-interop`,
-  `sluice-loadgen`, `sluice-chain-web`. The images of the study's
-  contenders, other frameworks than this one, are named after their folder
-  instead (`rust-axum:optimised-opt`). The devcontainer's Compose project is `sluice`, and
-  its network `sluice_default`. A file is named `Dockerfile` in the folder
-  of what it builds, or `<name>.Dockerfile` when the folder holds several
+- **Docker names are `sluice-<env>-<component>`.** An *image* is the
+  package built from a `Dockerfile`; a *container* is an image started.
+  `<env>` says where the object lives: `dev` for the development container
+  and its services (`sluice-dev-devcontainer-1`, `sluice-dev-postgres-1`),
+  `tst` for what the benchmark, the interop scripts and CI start
+  (`sluice-tst-chain-web`, `sluice-tst-interop-nginx`, `sluice-tst-nats`).
+  Names hold lower-case letters, digits and `-`, and 63 characters at most:
+  past that, a name is created but no longer resolves on the network.
+
+  - Compose files set no `container_name:`: the name Compose generates,
+    `<project>-<service>-1`, already follows the rule, and `repo_test.go`
+    checks it. The devcontainer's Compose project is `sluice-dev`, and its
+    network `sluice-dev-default`.
+
+  - An image built locally is named `sluice-<component>:<tag>`, without an
+    environment, and its tag is always written, never `latest`: the variant
+    (`sluice-study:opt`), the toolchain (`sluice-devcontainer:go1.26`) or
+    `local` (`sluice-loadgen:local`). The images of the study's contenders
+    take the prefix too: `sluice-rust-axum:optimised-opt`. The published
+    image is `ghcr.io/mlagarrigue/sluice-interop:<version>`, the version
+    without its `v`.
+
+  - A script that starts a container for one run adds to its name what
+    tells two runs apart (`sluice-tst-conform-<host>-<pid>`). A container
+    that publishes a fixed port keeps a fixed name, and its script refuses
+    to start when that name already exists, instead of removing a
+    neighbouring run's object.
+
+  A file is named `Dockerfile` in the folder of what it builds, or
+  `<name>.Dockerfile` when the folder holds several
   (`scripts/interop-http3.Dockerfile`). Every base image is pinned by
   digest, which `repo_test.go` checks on every tracked `Dockerfile`. The
   study's stages and tags follow the rule of `comparison/README.md`.
