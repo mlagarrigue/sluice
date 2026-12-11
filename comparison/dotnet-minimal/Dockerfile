@@ -36,7 +36,7 @@ RUN dotnet publish --no-restore -c Release -o /app
 RUN dotnet publish -p:RestoreLockedMode=true -c Release -r linux-x64 --self-contained false \
       -p:PublishReadyToRun=true -p:InvariantGlobalization=true -o /app-opt
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:bfd912c83295ce66d4b706ebb8541b9f14259b0e76fbb88b2751f58ce2399d2e AS standard-doc
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7 AS standard-doc
 WORKDIR /app
 COPY --from=build /app .
 COPY --from=msquic /msquic/ /usr/lib/x86_64-linux-gnu/
@@ -46,7 +46,7 @@ EXPOSE 8443
 USER $APP_UID
 ENTRYPOINT ["./Study"]
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:7c625e44e5d588b4d7b2a913e94ca4bd5098ce47442da404829e4c7936a764e1 AS optimised-opt
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:2721816bf06e13da5a162a9e3ee759ae475697f75730e25cca647976034896e0 AS optimised-opt
 WORKDIR /app
 COPY --from=build /app-opt .
 COPY --from=msquic /msquic/ /usr/lib/x86_64-linux-gnu/
