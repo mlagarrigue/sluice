@@ -30,6 +30,8 @@ RUN mvn -q -B dependency:go-offline
 COPY comparison/java-spring/src src
 RUN mvn -q -B -o package -DskipTests && mv target/java-spring-*.jar application.jar
 
+# The stage name and its folder are the reference's own, kept as written
+# there rather than renamed to the study's build-<mode>.
 FROM bellsoft/liberica-openjre-debian:25-cds@sha256:bc35e6ed0cda3f4670900de782b0a7d3ad38bc8c5738f208110a8d57fcb4192a AS builder
 WORKDIR /builder
 COPY --from=jar /build/application.jar application.jar
@@ -88,7 +90,7 @@ ENTRYPOINT ["/opt/jre/bin/java", "-XX:+UseZGC", "-XX:MaxRAMPercentage=75", "-XX:
 # processing runs the main class, which reads the contract: it is given the
 # local certificate. What a condition reads from a property is fixed here,
 # at build time.
-FROM ghcr.io/graalvm/native-image-community:25@sha256:0d936f32bb8acb5bc60c41b33e05f064d7a6aaf36b726538296c54949bd4a3c0 AS native-build
+FROM ghcr.io/graalvm/native-image-community:25@sha256:0d936f32bb8acb5bc60c41b33e05f064d7a6aaf36b726538296c54949bd4a3c0 AS build-native
 COPY --from=jar /usr/share/maven /usr/share/maven
 COPY --from=jar /root/.m2 /root/.m2
 COPY --from=cert /cert /cert
@@ -99,7 +101,7 @@ RUN STUDY_TLS_CERT=/cert/cert.pem STUDY_TLS_KEY=/cert/key.pem \
     /usr/share/maven/bin/mvn -B -ntp -Pnative -DskipTests native:compile
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2 AS native
-COPY --from=native-build /build/target/java-spring /application/java-spring
+COPY --from=build-native /build/target/java-spring /application/java-spring
 COPY --from=cert /cert /cert
 ENV STUDY_LISTEN=0.0.0.0:8443 STUDY_TLS_CERT=/cert/cert.pem STUDY_TLS_KEY=/cert/key.pem
 EXPOSE 8443

@@ -33,20 +33,20 @@ FROM src AS gin-standard-doc
 RUN go build -o /usr/local/bin/contender ./gin-standard
 ENTRYPOINT ["/usr/local/bin/contender"]
 
-FROM src AS build-optimised
+FROM src AS build-opt
 RUN CGO_ENABLED=0 go build -trimpath -o /contender ./optimised
 
-FROM src AS build-gin-optimised
+FROM src AS build-gin-opt
 RUN CGO_ENABLED=0 go build -trimpath -o /contender ./gin-optimised
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS optimised-opt
-COPY --from=build-optimised /contender /contender
+COPY --from=build-opt /contender /contender
 ENV STUDY_LISTEN=0.0.0.0:8443
 EXPOSE 8443/tcp 8443/udp
 ENTRYPOINT ["/contender"]
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS gin-optimised-opt
-COPY --from=build-gin-optimised /contender /contender
+COPY --from=build-gin-opt /contender /contender
 ENV STUDY_LISTEN=0.0.0.0:8443
 EXPOSE 8443/tcp 8443/udp
 ENTRYPOINT ["/contender"]
