@@ -6,7 +6,12 @@
 # release; the version tag stays. The Release workflow calls this one with
 # the tag it just cut (its token's tag push starts nothing); a tag pushed by
 # hand starts it directly. The dispatch form rebuilds a tag whose image was
-# lost or whose base image moved; given a branch, it refuses.
+# lost or whose base image moved: started from main with the tag as input,
+# it runs this file on the tag's code, where a dispatch on the tag itself
+# would run the file the tag carries. Given no tag, it refuses.
+#
+# The image's tag is the version without its `v` (v0.5.1 gives 0.5.1), and
+# its labels are checked on the registry once pushed, platform by platform.
 name: Interop image
 
 on:
@@ -19,6 +24,11 @@ on:
         type: string
         required: true
   workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag to build
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -58,6 +68,14 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ env.TAG }}
+      # Read from the shell, which a `with:` entry is not: the version
+      # without its `v`, and the revision of the tree checked out — the
+      # tag's, where github.sha is main's in a dispatch from main.
+      - name: Version and revision
+        id: version
+        run: |
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The online runner wants linux/amd64; arm64 serves a local run on an
       # Apple or Graviton machine. The base image ships both.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -74,9 +92,25 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/mlagarrigue/sluice-interop:${{ env.TAG }}
+            ghcr.io/mlagarrigue/sluice-interop:${{ steps.version.outputs.version }}
             ghcr.io/mlagarrigue/sluice-interop:latest
           labels: |
             org.opencontainers.image.source=https://github.com/mlagarrigue/sluice
-            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.revision }}
             org.opencontainers.image.description=sluice's endpoint for the QUIC Interop Runner
+      # The index holds one image per platform: `.Image` is then a map by
+      # platform, and a format that reads `.Image.Config` prints null with
+      # exit 0. Each platform's labels are read; none at all fails too.
+      - name: Check the pushed image's labels
+        env:
+          REF: ghcr.io/mlagarrigue/sluice-interop:${{ steps.version.outputs.version }}
+        run: |
+          missing=$(docker buildx imagetools inspect "$REF" --format '{{json .Image}}' |
+            jq -c '[if has("config") then . else .[] end | .config.Labels // {}
+                    | ["org.opencontainers.image.source","org.opencontainers.image.version",
+                       "org.opencontainers.image.revision"] - keys] | add // ["no image"]')
+          if [ "$missing" != "[]" ]; then
+            echo "::error::$REF lacks OCI labels: $missing"
+            exit 1
+          fi
