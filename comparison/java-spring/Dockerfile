@@ -1,10 +1,10 @@
 # The Java contender in containers (study §1.4): two images. Build from the
 # repository root, like the study's other images:
 #
-#   docker build -f comparison/java-spring/Dockerfile --target standard-doc -t java-spring:standard-doc .
-#   docker build -f comparison/java-spring/Dockerfile --target optimised-opt -t java-spring:optimised-opt .
-#   docker build -f comparison/java-spring/Dockerfile --target dataloader-doc -t java-spring:dataloader-doc .
-#   docker build -f comparison/java-spring/Dockerfile --target native -t java-spring:native .
+#   docker build -f comparison/java-spring/Dockerfile --target standard-doc -t sluice-java-spring:standard-doc .
+#   docker build -f comparison/java-spring/Dockerfile --target optimised-opt -t sluice-java-spring:optimised-opt .
+#   docker build -f comparison/java-spring/Dockerfile --target dataloader-doc -t sluice-java-spring:dataloader-doc .
+#   docker build -f comparison/java-spring/Dockerfile --target native -t sluice-java-spring:native .
 #
 # The jar is built once, by Maven, from pom.xml. standard-doc is the Spring
 # Boot reference's "Dockerfiles" page: the jar extracted in layers onto the

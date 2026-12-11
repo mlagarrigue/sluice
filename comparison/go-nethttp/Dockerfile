@@ -3,8 +3,8 @@
 # version and its variant "with", an optimised image for the optimised
 # version. Build from the repository root, like the study's other images:
 #
-#   docker build -f comparison/go-nethttp/Dockerfile --target standard-doc -t go-nethttp:standard-doc .
-#   docker build -f comparison/go-nethttp/Dockerfile --target optimised-opt -t go-nethttp:optimised-opt .
+#   docker build -f comparison/go-nethttp/Dockerfile --target standard-doc -t sluice-go-nethttp:standard-doc .
+#   docker build -f comparison/go-nethttp/Dockerfile --target optimised-opt -t sluice-go-nethttp:optimised-opt .
 #
 # The targets: standard-doc, dataloader-doc, gin-standard-doc (Docker's
 # guide for Go: one stage on the Go image, the program built and run inside

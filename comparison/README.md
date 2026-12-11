@@ -50,7 +50,7 @@ with one connection for the gateway and a `postgres.Pool` of `STUDY_DB_POOL`
 for lists and writes; gzip at level 1 under `STUDY_COMPRESSION=gzip`.
 It reads the contract's variables alone (`STUDY_*`, `PG*`) and answers
 as R does, error documents included: `comparison/chain/conform.sh
-sluice-reference <h1|h2|h3> gzip` is conformant on all three, the image
+sluice-reference:local <h1|h2|h3> gzip` is conformant on all three, the image
 built with `--target reference` from the server's Dockerfile. One
 difference does not show in an answer: `web.ServeTLS` sets its read,
 write and idle timeouts (30 s, 1 min, 2 min), where the server sets the
@@ -114,9 +114,9 @@ certificate at startup; the campaign passes a fixed one.
 ```
 docker build -f comparison/sluice/Dockerfile --target opt -t sluice-study:opt .   # from the repository root
 docker build -f comparison/sluice/Dockerfile --target doc -t sluice-study:doc .
-docker build -f comparison/loadgen/Dockerfile -t sluice-loadgen .
-docker run -d --name sluice-study --network <net> -e PGHOST=… -e PGUSER=… -e PGPASSWORD -e PGDATABASE=… sluice-study:opt
-docker run --rm --network <net> sluice-loadgen -no-verify -conformance https://<reference>:8443 -url https://sluice-study:8443
+docker build -f comparison/loadgen/Dockerfile -t sluice-loadgen:local .
+docker run -d --name sluice-tst-study --network <net> -e PGHOST=… -e PGUSER=… -e PGPASSWORD -e PGDATABASE=… sluice-study:opt
+docker run --rm --network <net> sluice-loadgen:local -no-verify -conformance https://<reference>:8443 -url https://sluice-tst-study:8443
 ```
 
 **How the images are named.** A `Dockerfile` with several *stages* (each
@@ -128,14 +128,16 @@ framework's documentation writes, `opt`, the optimised image
 A stage that compiles is named `build`, or `build-` followed by what it
 compiles for (`build-opt`, `build-gin-opt`, `build-native`); the other
 stages are named after what they make (`cert`, `jar`, `jre`). A
-contender's image is tagged with its stage's name:
-`docker build --target optimised-opt -t rust-axum:optimised-opt`. Two
+contender's image is tagged with its stage's name, after the project's
+prefix: `docker build --target optimised-opt -t
+sluice-rust-axum:optimised-opt`. Two
 exceptions, on purpose: the study's server has one variant, so its stages
 are `doc` and `opt` and its image `sluice-study`; the `builder` stage of
 `java-spring/` keeps the name the Spring Boot reference page gives it,
 which `standard-doc` reproduces. The local chain's containers and networks
-are `sluice-chain-<role>` (`CHAIN` changes the prefix), and the image
-`image.sh` measures is `sluice-measured:<stage>`.
+are `sluice-tst-chain-<role>` (`CHAIN` changes the prefix), the image
+`image.sh` measures is `sluice-measured:<stage>`, and the tools' images are
+tagged `local` (`sluice-loadgen:local`).
 
 Two versions of the server's image (§1.4, §2.4): `doc` is what Docker's
 guide for Go writes, one stage on the Go image (1.6 GB); `opt` is the
@@ -454,7 +456,7 @@ the protocol names.
 ### The cross-check against two independent clients
 
 ```
-docker build -f comparison/crosscheck/Dockerfile -t sluice-crosscheck .
+docker build -f comparison/crosscheck/Dockerfile -t sluice-crosscheck:local .
 comparison/chain/crosscheck.sh
 PAIRS="h3:h2load" RATE=2000 comparison/chain/crosscheck.sh
 ```
@@ -605,7 +607,7 @@ and agrees on everything else it was asked.
 A contender's image is checked the same way from a container by
 `comparison/chain/conform.sh <image> <h1|h2|h3> [gzip]`: the image runs on
 the Docker network of the repository's database (`NETWORK`,
-`sluice_default`), R and the generator are built from this tree and run
+`sluice-dev-default`), R and the generator are built from this tree and run
 beside it, and the generator's report is the one line it prints.
 
 ### The writing cost of each contender
@@ -772,7 +774,7 @@ ECDSA P-256 one at startup, as the study's server does (the local chain
 relies on it).
 
 ```
-docker build -f comparison/go-nethttp/Dockerfile --target optimised-opt -t go-nethttp:optimised-opt .
+docker build -f comparison/go-nethttp/Dockerfile --target optimised-opt -t sluice-go-nethttp:optimised-opt .
 comparison/chain/image.sh comparison/go-nethttp/Dockerfile optimised-opt
 ```
 
@@ -861,8 +863,8 @@ gzip, and `dataloader-doc` over h1 (the documentation's image running the
 variant), and `dataloader-optimised-opt` over h1, conformant.
 
 ```
-docker build -f comparison/node-express/Dockerfile --target optimised-opt -t node-express:optimised-opt .
-comparison/chain/conform.sh node-express:optimised-opt h1 gzip
+docker build -f comparison/node-express/Dockerfile --target optimised-opt -t sluice-node-express:optimised-opt .
+comparison/chain/conform.sh sluice-node-express:optimised-opt h1 gzip
 ```
 
 ### Fastify (`fastify-standard/`, `fastify-optimised/`, CMP-26)
@@ -953,8 +955,8 @@ dependencies (§1.1). Image `dataloader-doc`; conformant over h1 and h2;
 under 64 concurrent requests, 192 keys in 82 batches (up to 16 keys).
 
 ```
-docker build -f comparison/rust-axum/Dockerfile --target optimised-opt -t rust-axum:optimised-opt .
-comparison/chain/conform.sh rust-axum:optimised-opt h2 gzip
+docker build -f comparison/rust-axum/Dockerfile --target optimised-opt -t sluice-rust-axum:optimised-opt .
+comparison/chain/conform.sh sluice-rust-axum:optimised-opt h2 gzip
 ```
 
 ## `python-fastapi/` — the Python contender
@@ -1145,8 +1147,8 @@ machines, not this tree's. Conformant over h1 and h2 with gzip, like the
 others.
 
 ```
-docker build -f comparison/java-spring/Dockerfile --target optimised-opt -t java-spring:optimised-opt .
-comparison/chain/conform.sh java-spring:optimised-opt h2 gzip
+docker build -f comparison/java-spring/Dockerfile --target optimised-opt -t sluice-java-spring:optimised-opt .
+comparison/chain/conform.sh sluice-java-spring:optimised-opt h2 gzip
 ```
 
 ## `dotnet-minimal/` — the .NET contender
@@ -1251,8 +1253,8 @@ so that the campaign measures it rather than this page deciding it.
 Conformant over h1, h2 (gzip) and h3.
 
 ```
-docker build -f comparison/dotnet-minimal/Dockerfile --target optimised-opt -t dotnet-minimal:optimised-opt .
-comparison/chain/conform.sh dotnet-minimal:optimised-opt h3 gzip
+docker build -f comparison/dotnet-minimal/Dockerfile --target optimised-opt -t sluice-dotnet-minimal:optimised-opt .
+comparison/chain/conform.sh sluice-dotnet-minimal:optimised-opt h3 gzip
 ```
 
 ## `loadgen/` — the load generator

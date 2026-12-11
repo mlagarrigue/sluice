@@ -1,8 +1,8 @@
 # The Rust contender in containers (study §1.4): two images, as for the code
 # (§2.4). Build from the repository root, like the study's other images:
 #
-#   docker build -f comparison/rust-axum/Dockerfile --target standard-doc -t rust-axum:standard-doc .
-#   docker build -f comparison/rust-axum/Dockerfile --target optimised-opt -t rust-axum:optimised-opt .
+#   docker build -f comparison/rust-axum/Dockerfile --target standard-doc -t sluice-rust-axum:standard-doc .
+#   docker build -f comparison/rust-axum/Dockerfile --target optimised-opt -t sluice-rust-axum:optimised-opt .
 #
 # dataloader-doc is the documentation's image running the variant "with" a
 # DataLoader (CMP-28).

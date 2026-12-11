@@ -3,7 +3,7 @@
 # only context, so no file of the repository enters the build, and runs it
 # with no network on a copy of the files it counts:
 #
-#   docker build -t sluice-scc comparison/chain/scc
+#   docker build -t sluice-scc:local comparison/chain/scc
 #
 # The module is fetched through the Go proxy and checked against the
 # checksum database; the binary is static, on a distroless image, run as a

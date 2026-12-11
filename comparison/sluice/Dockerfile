@@ -36,7 +36,7 @@ ENTRYPOINT ["/sluice-study"]
 # writing cost of §1.1), built and shipped as opt is, so that
 # comparison/chain/conform.sh checks it against R:
 #
-#   docker build -f comparison/sluice/Dockerfile --target reference -t sluice-reference .
+#   docker build -f comparison/sluice/Dockerfile --target reference -t sluice-reference:local .
 FROM doc AS build-reference
 RUN cd comparison/sluice && CGO_ENABLED=0 go build -trimpath -o /sluice-reference ./reference
 

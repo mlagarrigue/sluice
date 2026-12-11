@@ -6,7 +6,7 @@
 # both use, so that a bug symmetric between them cannot hide. Build from
 # the repository root, like the other images:
 #
-#   docker build -f comparison/crosscheck/Dockerfile -t sluice-crosscheck .
+#   docker build -f comparison/crosscheck/Dockerfile -t sluice-crosscheck:local .
 #
 # Alpine's own h2load shows the --h3 options but is built without ngtcp2,
 # and its ngtcp2 has only the GnuTLS backend, where h2load speaks OpenSSL:

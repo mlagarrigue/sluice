@@ -1,10 +1,10 @@
 # The .NET contender in containers (study §1.4): its images. Build from the
 # repository root, like the study's other images:
 #
-#   docker build -f comparison/dotnet-minimal/Dockerfile --target standard-doc -t dotnet-minimal:standard-doc .
-#   docker build -f comparison/dotnet-minimal/Dockerfile --target optimised-opt -t dotnet-minimal:optimised-opt .
-#   docker build -f comparison/dotnet-minimal/Dockerfile --target dataloader-doc -t dotnet-minimal:dataloader-doc .
-#   docker build -f comparison/dotnet-minimal/Dockerfile --target multiplexing-opt -t dotnet-minimal:multiplexing-opt .
+#   docker build -f comparison/dotnet-minimal/Dockerfile --target standard-doc -t sluice-dotnet-minimal:standard-doc .
+#   docker build -f comparison/dotnet-minimal/Dockerfile --target optimised-opt -t sluice-dotnet-minimal:optimised-opt .
+#   docker build -f comparison/dotnet-minimal/Dockerfile --target dataloader-doc -t sluice-dotnet-minimal:dataloader-doc .
+#   docker build -f comparison/dotnet-minimal/Dockerfile --target multiplexing-opt -t sluice-dotnet-minimal:multiplexing-opt .
 #
 # standard-doc is the ASP.NET Core documentation's Dockerfile: the SDK image
 # restores and publishes, the ASP.NET Core runtime image runs the app as its

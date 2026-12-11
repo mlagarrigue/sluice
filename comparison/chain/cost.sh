@@ -18,21 +18,22 @@
 # for every version -- `npm ls --omit=dev --all`, the image's pip packages,
 # the jars of the Spring Boot jar, `dotnet list package --include-transitive`
 # -- that set. The tools run in the stacks' own pinned images, on this tree
-# through the devcontainer's volumes (DEVCONTAINER, sluice-dev). The
-# concepts are written by hand, in concepts.tsv.
+# through the devcontainer's volumes (DEVCONTAINER,
+# sluice-dev-devcontainer-1). The concepts are written by hand, in
+# concepts.tsv.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 root=$PWD
-DEVCONTAINER=${DEVCONTAINER:-sluice-dev}
+DEVCONTAINER=${DEVCONTAINER:-sluice-dev-devcontainer-1}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-docker build -q -t sluice-scc comparison/chain/scc >/dev/null || exit 2
+docker build -q -t sluice-scc:local comparison/chain/scc >/dev/null || exit 2
 
 # code counts the code lines of the files and directories given.
 code() {
 	local d c
 	d=$(mktemp -d "$tmp/code.XXXX") && chmod 755 "$d" && cp -r "$@" "$d"/ || exit 2
-	c=$(docker create --network none sluice-scc --format json /w) || exit 2
+	c=$(docker create --network none sluice-scc:local --format json /w) || exit 2
 	docker cp -q "$d" "$c:/w" && docker start "$c" >/dev/null && docker wait "$c" >/dev/null
 	docker logs "$c" 2>/dev/null | jq '[.[].Code] | add // 0'
 	docker rm "$c" >/dev/null
@@ -126,7 +127,7 @@ row rust-axum dataloader "$(added $r/src/main.rs $r/src/bin/dataloader.rs)" "$rc
 # alike, and pip's --not-required counts what extras pull in, uvicorn's
 # among them, as chosen).
 p=comparison/python-fastapi
-py_image=python-fastapi:optimised-opt
+py_image=sluice-python-fastapi:optimised-opt
 docker build -q -f $p/Dockerfile --target optimised-opt -t $py_image . >/dev/null || exit 2
 all_py=$(indocker $py_image /venv/bin/pip list --format=freeze --exclude pip | wc -l)
 [ "$all_py" -gt 0 ] || exit 2
@@ -140,8 +141,8 @@ row python-fastapi dataloader-optimised "$(added $p/optimised/main.py $p/dataloa
 # Java: the jars inside the Spring Boot jar, one set for every image; the
 # direct ones are the pom's dependencies outside the test scope.
 j=comparison/java-spring
-docker build -q -f $j/Dockerfile --target jar -t java-spring:jar . >/dev/null || exit 2
-all_java=$(indocker java-spring:jar jar tf /build/application.jar | grep -c '^BOOT-INF/lib/.*\.jar$')
+docker build -q -f $j/Dockerfile --target jar -t sluice-java-spring:jar . >/dev/null || exit 2
+all_java=$(indocker sluice-java-spring:jar jar tf /build/application.jar | grep -c '^BOOT-INF/lib/.*\.jar$')
 [ "$all_java" -gt 0 ] || exit 2
 dir_java=$(awk '/<dependency>/ { d = 1; t = 0 } d && /<scope>test</ { t = 1 } /<\/dependency>/ { if (d && !t) n++; d = 0 } END { print n }' $j/pom.xml)
 s=$j/src/main/java
