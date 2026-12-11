@@ -12,7 +12,7 @@
 #
 # The build context is the committed tree (git archive HEAD), in a
 # directory of its own: what a CI would build, the working tree untouched.
-# The image is tagged study-measured:<target>; TOUCH names the file, under
+# The image is tagged sluice-measured:<target>; TOUCH names the file, under
 # the Dockerfile's directory, where a line of code is added for the
 # incremental build (main.go). The compressed size is the gzip of `docker
 # save` — no registry here, the one a registry stores is of that order.
@@ -25,7 +25,7 @@ if [ $# -ne 2 ]; then
   exit 1
 fi
 dockerfile=$1 target=$2
-tag=study-measured:$target
+tag=sluice-measured:$target
 touch_file=$(dirname "$dockerfile")/${TOUCH:-main.go}
 export SCENARIO=${SCENARIO:-unit} RATE=${RATE:-1000}
 

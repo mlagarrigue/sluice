@@ -24,7 +24,7 @@ image=$1 proto=$2 comp=${3:-off}
 NETWORK=${NETWORK:-sluice_default}
 PGHOST=${PGHOST:-postgres}
 CHECKS=${CHECKS:-300}
-name=conform-$$
+name=sluice-conform-$$
 
 tmp=$(mktemp -d)
 trap 'docker rm -fv "$name" >/dev/null 2>&1; [ -n "${rpid:-}" ] && kill "$rpid" 2>/dev/null; rm -rf "$tmp"' EXIT

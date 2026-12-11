@@ -19,7 +19,7 @@ import (
 const seededContainer = `[{
   "Name": "/web",
   "AppArmorProfile": "unconfined",
-  "Config": {"User": "", "Image": "study-measured:opt",
+  "Config": {"User": "", "Image": "sluice-measured:opt",
     "Env": ["PATH=/usr/bin", "GODEBUG=tlsrsakex=1,x509sha1=1"]},
   "HostConfig": {
     "Privileged": true, "CapAdd": ["ALL"], "CapDrop": null,
@@ -37,7 +37,7 @@ const seededContainer = `[{
 const setContainer = `[{
   "Name": "/web",
   "AppArmorProfile": "docker-default",
-  "Config": {"User": "65532:65532", "Image": "study-measured:opt", "Env": ["PATH=/usr/bin"]},
+  "Config": {"User": "65532:65532", "Image": "sluice-measured:opt", "Env": ["PATH=/usr/bin"]},
   "HostConfig": {
     "Privileged": false, "CapAdd": ["NET_BIND_SERVICE"], "CapDrop": ["ALL"],
     "SecurityOpt": ["no-new-privileges"],

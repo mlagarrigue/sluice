@@ -115,8 +115,8 @@ certificate at startup; the campaign passes a fixed one.
 docker build -f comparison/sluice/Dockerfile --target opt -t sluice-study:opt .   # from the repository root
 docker build -f comparison/sluice/Dockerfile --target doc -t sluice-study:doc .
 docker build -f comparison/loadgen/Dockerfile -t sluice-loadgen .
-docker run -d --name study --network <net> -e PGHOST=… -e PGUSER=… -e PGPASSWORD -e PGDATABASE=… sluice-study:opt
-docker run --rm --network <net> sluice-loadgen -no-verify -conformance https://<reference>:8443 -url https://study:8443
+docker run -d --name sluice-study --network <net> -e PGHOST=… -e PGUSER=… -e PGPASSWORD -e PGDATABASE=… sluice-study:opt
+docker run --rm --network <net> sluice-loadgen -no-verify -conformance https://<reference>:8443 -url https://sluice-study:8443
 ```
 
 Two versions of the server's image (§1.4, §2.4): `doc` is what Docker's
@@ -364,7 +364,7 @@ SCENARIO=unit RATE=1000 TOUCH=main.go comparison/chain/image.sh comparison/sluic
 The containerisation of one image (§1.4), one JSON line. The build
 context is the committed tree (`git archive HEAD`) in a directory of its
 own, so the working tree is never touched and the build is the one a CI
-would run; the image is tagged `study-measured:<target>`. It reports:
+would run; the image is tagged `sluice-measured:<target>`. It reports:
 
 - **size**: the image's bytes as Docker counts them, the gzip of `docker
   save` (no registry here; the size a registry stores is of that order),

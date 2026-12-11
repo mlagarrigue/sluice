@@ -13,7 +13,7 @@ import (
 // TestTheProtocolLineIsTheVersion, on a real transcript).
 func sClient(sessions ...string) string {
 	var b strings.Builder
-	b.WriteString("CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN = studychain-web\n---\n")
+	b.WriteString("CONNECTED(00000003)\n---\nCertificate chain\n 0 s:CN = sluice-chain-web\n---\n")
 	for _, s := range sessions {
 		b.WriteString(s + "\nServer public key is 256 bit\nThis TLS version forbids renegotiation.\n")
 		if f := strings.Split(s, ", "); len(f) == 3 && f[1] != "(NONE)" {

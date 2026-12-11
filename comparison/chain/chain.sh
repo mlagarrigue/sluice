@@ -36,7 +36,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-CHAIN=${CHAIN:-studychain}
+CHAIN=${CHAIN:-sluice-chain}
 WEB_IMAGE=${WEB_IMAGE:-sluice-study:opt}
 WEB_ARGS=${WEB_ARGS:-}
 TESTER_IMAGE=${TESTER_IMAGE:-sluice-loadgen}
