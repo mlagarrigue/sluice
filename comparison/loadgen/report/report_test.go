@@ -39,7 +39,7 @@ func synthetic(t *testing.T) string {
 	write("matrix.json", `{
 	  "name": "trial-unit", "trial": false, "rows": 100000,
 	  "contenders": {"sluice-std": {"image": "sluice-study:doc", "args": []},
-	                 "nethttp": {"image": "go-nethttp:doc", "args": []}},
+	                 "nethttp": {"image": "go-nethttp:standard-doc", "args": []}},
 	  "families": [{"scenario": "unit", "proto": "h2",
 	                "contenders": ["sluice-std", "nethttp"], "points": [1000, 2000]}]
 	}`)
@@ -304,7 +304,7 @@ func TestReportFillsTheWritingCost(t *testing.T) {
 	matrix := `{
 	  "name": "trial-unit", "trial": false, "rows": 100000,
 	  "contenders": {"sluice-std": {"image": "sluice-reference", "args": [], "cost": "sluice/reference"},
-	                 "nethttp": {"image": "go-nethttp:doc", "args": []}},
+	                 "nethttp": {"image": "go-nethttp:standard-doc", "args": []}},
 	  "families": [{"scenario": "unit", "proto": "h2",
 	                "contenders": ["sluice-std", "nethttp"], "points": [1000, 2000]}]
 	}`

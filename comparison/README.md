@@ -754,7 +754,7 @@ ECDSA P-256 one at startup, as the study's server does (the local chain
 relies on it).
 
 ```
-docker build -f comparison/go-nethttp/Dockerfile --target optimised-opt -t go-nethttp:optimised .
+docker build -f comparison/go-nethttp/Dockerfile --target optimised-opt -t go-nethttp:optimised-opt .
 comparison/chain/image.sh comparison/go-nethttp/Dockerfile optimised-opt
 ```
 

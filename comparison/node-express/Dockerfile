@@ -1,8 +1,8 @@
 # The Node contender in containers (study §1.4): two images, as for the
 # code (§2.4). Build from the repository root, like the study's other images:
 #
-#   docker build -f comparison/node-express/Dockerfile --target standard-doc -t node-express:standard .
-#   docker build -f comparison/node-express/Dockerfile --target optimised-opt -t node-express:optimised .
+#   docker build -f comparison/node-express/Dockerfile --target standard-doc -t node-express:standard-doc .
+#   docker build -f comparison/node-express/Dockerfile --target optimised-opt -t node-express:optimised-opt .
 #
 # dataloader-doc is the standard version's image running its variant "with" a
 # DataLoader (CMP-25); dataloader-optimised-opt is the optimised image running

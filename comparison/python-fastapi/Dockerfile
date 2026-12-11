@@ -1,8 +1,8 @@
 # The Python contender in containers (study §1.4): two images, as for the
 # code (§2.4). Build from the repository root, like the study's other images:
 #
-#   docker build -f comparison/python-fastapi/Dockerfile --target standard-doc -t python-fastapi:standard .
-#   docker build -f comparison/python-fastapi/Dockerfile --target optimised-opt -t python-fastapi:optimised .
+#   docker build -f comparison/python-fastapi/Dockerfile --target standard-doc -t python-fastapi:standard-doc .
+#   docker build -f comparison/python-fastapi/Dockerfile --target optimised-opt -t python-fastapi:optimised-opt .
 #   docker build -f comparison/python-fastapi/Dockerfile --target dataloader-optimised-opt -t python-fastapi:dataloader-optimised-opt .
 #
 # standard-doc is FastAPI's "FastAPI in Containers": the official Python
