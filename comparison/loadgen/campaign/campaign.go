@@ -225,10 +225,14 @@ func (c *campaign) family(ctx context.Context, f family) (familySummary, []round
 }
 
 // on runs body on a chain built for the family under one client round
-// trip, and takes the chain down after, whatever body returned.
+// trip, and takes the chain down after, whatever body returned. A chain
+// another campaign holds is left alone: taking it down would remove that
+// campaign's containers.
 func (c *campaign) on(ctx context.Context, f family, rtt string, body func() error) error {
 	if err := c.ch.up(ctx, f, rtt); err != nil {
-		_ = c.ch.down(context.WithoutCancel(ctx))
+		if !errors.Is(err, errChainInUse) {
+			_ = c.ch.down(context.WithoutCancel(ctx))
+		}
 		return fmt.Errorf("chain up: %w", err)
 	}
 	err := body()

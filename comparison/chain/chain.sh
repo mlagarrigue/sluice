@@ -12,6 +12,13 @@
 #   comparison/chain/chain.sh tool …  # TOOL_IMAGE with these arguments, in the tester's place
 #   comparison/chain/chain.sh down    # every container and network removed
 #
+# A campaign starts with up, the only verb that checks no other campaign
+# holds the chain: it refuses, exit 3, when any of the chain's containers
+# or networks exists, running or not, and removes nothing. A caller arms
+# its down only once up has succeeded, and never on that exit: the down
+# would remove the neighbour's campaign. After an interrupted campaign,
+# down clears the chain, then up starts.
+#
 # run.sh plays the four in a row, for one stage; the orchestrator
 # (comparison/loadgen/campaign) calls them itself, one web per repetition
 # and as many stages as the repetition has, the same environment for every
@@ -20,7 +27,7 @@
 # The images are the ones comparison/README.md builds ("In a container"):
 # WEB_IMAGE (sluice-study:opt by default) and its WEB_ARGS, whitespace-split
 # (a variant of the study's server by its flags), and TESTER_IMAGE
-# (sluice-loadgen). The database is PostgreSQL tuned so that nothing fires
+# (sluice-loadgen:local). The database is PostgreSQL tuned so that nothing fires
 # during a stage (§2.2): the table loaded and frozen, checkpoints by time
 # only, the write table emptied before each stage, shared_buffers sized to
 # hold the read table and its index, loaded into it; a stage reports the
@@ -36,10 +43,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-CHAIN=${CHAIN:-sluice-chain}
+CHAIN=${CHAIN:-sluice-tst-chain}
 WEB_IMAGE=${WEB_IMAGE:-sluice-study:opt}
 WEB_ARGS=${WEB_ARGS:-}
-TESTER_IMAGE=${TESTER_IMAGE:-sluice-loadgen}
+TESTER_IMAGE=${TESTER_IMAGE:-sluice-loadgen:local}
 DB_IMAGE=${DB_IMAGE:-postgres:17.11@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe}
 PROTO=${PROTO:-h1}
 SCENARIO=${SCENARIO:-unit}
@@ -61,7 +68,7 @@ WEB_MEMORY=${WEB_MEMORY:-2g}
 # a campaign; a setting made wrong on purpose to see the audit put a
 # symptom on it (net.core.somaxconn=8, audit/README.md).
 WEB_SYSCTLS=${WEB_SYSCTLS:-}
-DBPASS=study # a throwaway database on a private network
+DBPASS=sluice # a throwaway database on a private network
 
 # The network of §3.4, never on web: the whole client round trip on the
 # tester's egress, the whole web↔db one on the database's; LINK caps the
@@ -78,12 +85,25 @@ TC_IMAGE=sluice-chain-tools:local # tc, ss, nstat
 db=$CHAIN-db web=$CHAIN-web tester=$CHAIN-tester tnet=$CHAIN-tnet sampler=$CHAIN-sampler
 watch=$CHAIN-watch burn=$CHAIN-burn
 back=$CHAIN-back front=$CHAIN-front
+# A container name past 63 characters is created but does not resolve:
+# sampler is the longest the others join by name (tc, probe and metrics
+# share another container's network and are never looked up).
+if [ ${#sampler} -gt 63 ]; then
+  echo "chain: CHAIN=$CHAIN makes $sampler, past 63 characters" >&2
+  exit 2
+fi
+# Every object of the chain, and nothing else: up's refusal and down read
+# the same two filters, anchored, so that a chain started under another
+# CHAIN (sluice-tst-chain-b) is neither seen nor removed, and the
+# containers named with $RANDOM that an interruption leaves behind are.
+own="^$CHAIN-(db|web|tester|tnet|sampler|watch|burn|ready|tc-[0-9]+|probe-[0-9]+|metrics-[0-9]+)\$"
+nets="^$CHAIN-(back|front)\$"
 
 down() {
   # -v: the postgres image declares a VOLUME, so each run's database leaves
   # an anonymous volume behind unless its removal takes it.
-  docker rm -fv "$db" "$web" "$tester" "$sampler" "$tnet" "$watch" "$burn" "$CHAIN-ready" >/dev/null 2>&1 || true
-  docker network rm "$back" "$front" >/dev/null 2>&1 || true
+  docker ps -aq --filter "name=$own" | xargs -r docker rm -fv >/dev/null 2>&1 || true
+  docker network ls -q --filter "name=$nets" | xargs -r docker network rm >/dev/null 2>&1 || true
 }
 
 # tc runs from a small image of its own, in the network namespace of the
@@ -99,7 +119,7 @@ tc_in() {
   return "$code"
 }
 on() { [ -n "$1" ] && [ "$1" != 0ms ] && [ "$1" != 0 ]; }
-psql() { docker exec -i "$db" psql -q -U study -d study -v ON_ERROR_STOP=1 "$@"; }
+psql() { docker exec -i "$db" psql -q -U sluice -d sluice -v ON_ERROR_STOP=1 "$@"; }
 
 # The collector (§1.2, §4). web is read from inside its own namespaces —
 # its process is PID 1 there — by the tools image, so the measured image
@@ -189,16 +209,21 @@ WEB_CPUS=$(pick "$ndb" "$nweb")
 TESTER_CPUS=$(pick $(( ndb + nweb )) "$ntester")
 
 up() {
-  down
-  trap down ERR
-  if ! docker image inspect "$TC_IMAGE" >/dev/null 2>&1; then
-    printf 'FROM %s\nRUN apk add --no-cache iproute2\n' "$ALPINE" | docker build -q -t "$TC_IMAGE" - >/dev/null
+  # The refusal comes before the trap: armed first, the trap would answer
+  # the refusal with a down, and remove the neighbour's campaign.
+  if [ -n "$(docker ps -aq --filter "name=$own")$(docker network ls -q --filter "name=$nets")" ]; then
+    echo "chain: $CHAIN is in use, by a running campaign or an interrupted one; chain.sh down clears it" >&2
+    exit 3
   fi
+  trap down ERR
+  # Built every time: the cache makes it nearly free, and a change to the
+  # Dockerfile below reaches the image.
+  printf 'FROM %s\nRUN apk add --no-cache iproute2\n' "$ALPINE" | docker build -q -t "$TC_IMAGE" - >/dev/null
   docker network create "$back" >/dev/null
   docker network create "$front" >/dev/null
 
   docker run -d --name "$db" --network "$back" --cpuset-cpus "$DB_CPUS" \
-    -e POSTGRES_USER=study -e POSTGRES_PASSWORD="$DBPASS" -e POSTGRES_DB=study \
+    -e POSTGRES_USER=sluice -e POSTGRES_PASSWORD="$DBPASS" -e POSTGRES_DB=sluice \
     "$DB_IMAGE" \
     -c max_connections="$MAX_CONNECTIONS" -c shared_buffers="$SHARED_BUFFERS" \
     -c checkpoint_timeout=1h -c max_wal_size=8GB >/dev/null
@@ -207,7 +232,7 @@ up() {
   # socket can be answered by that one, and the psql after it meets
   # "the database system is shutting down".
   for _ in $(seq 60); do
-    docker exec "$db" pg_isready -q -h 127.0.0.1 -U study -d study 2>/dev/null && break
+    docker exec "$db" pg_isready -q -h 127.0.0.1 -U sluice -d sluice 2>/dev/null && break
     sleep 1
   done
   # The table is loaded once, frozen and never written: autovacuum has
@@ -280,7 +305,7 @@ launch() {
   # shellcheck disable=SC2086 # WEB_ARGS is a list of flags, split on purpose
   docker create --name "$web" --network "$back" --cpuset-cpus "$WEB_CPUS" \
     --memory "$WEB_MEMORY" --ulimit nofile="$NOFILE:$NOFILE" ${sysctls[@]+"${sysctls[@]}"} \
-    -e PGHOST="$db" -e PGUSER=study -e PGPASSWORD="$DBPASS" -e PGDATABASE=study \
+    -e PGHOST="$db" -e PGUSER=sluice -e PGPASSWORD="$DBPASS" -e PGDATABASE=sluice \
     -e STUDY_DB_POOL="$DB_POOL" -e STUDY_PROTOCOL="$PROTO" \
     "$WEB_IMAGE" $WEB_ARGS >/dev/null
   docker network connect "$front" "$web"
@@ -513,7 +538,7 @@ SQL
       netem: {qdiscs: $qdiscs, max_backlog_pkts: $backlog, ok: $netemok}}' > "$OUT/chain.json"
   local db_extra
   db_extra=$(psql -At <<'SQL'
-SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = 'study') || ' ' ||
+SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = 'sluice') || ' ' ||
        (SELECT max(age(datfrozenxid)) FROM pg_database);
 SQL
 )

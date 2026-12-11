@@ -398,6 +398,33 @@ func (failingUp) up(context.Context, family, string) error {
 	return errors.New("the chain did not come up")
 }
 
+// busyUp is a chain another campaign holds: chain.sh up refused.
+type busyUp struct{ *fake }
+
+func (busyUp) up(context.Context, family, string) error { return errChainInUse }
+
+// A refused up leaves the chain alone: a down there would remove the
+// containers of the campaign that holds it. Any other failed up is
+// cleaned, its half-built chain being this campaign's own.
+func TestARefusedUpTakesNothingDown(t *testing.T) {
+	m := testMatrix(t, false, 21, 21, 1)
+	caps := map[string]float64{"A": 1000, "B": 1200}
+	busy := busyUp{newFake(caps, nil)}
+	if _, err := playMatrix(t, m, busy); !errors.Is(err, errChainInUse) {
+		t.Fatalf("%v, want the refusal to stop the campaign", err)
+	}
+	if busy.downs != 0 {
+		t.Errorf("a refused up was followed by %d down(s), want none", busy.downs)
+	}
+	failing := failingUp{newFake(caps, nil)}
+	if _, err := playMatrix(t, m, failing); err == nil {
+		t.Fatal("a campaign whose chain did not come up finished")
+	}
+	if failing.downs != 1 {
+		t.Errorf("a failed up was followed by %d down(s), want 1", failing.downs)
+	}
+}
+
 // A campaign that stops on an error writes its summary all the same — the
 // partial family included — and main writes it without condition, so the
 // summary says it is not publishable: Publishable was set from the matrix

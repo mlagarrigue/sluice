@@ -106,9 +106,18 @@ func (s *script) run(ctx context.Context, verb string, extra map[string]string) 
 	return cmd.Run()
 }
 
+// errChainInUse is chain.sh up's refusal (exit 3): another campaign holds
+// the chain, and its containers are that campaign's, not this one's.
+var errChainInUse = errors.New("another campaign holds the chain")
+
 func (s *script) up(ctx context.Context, f family, rtt string) error {
 	s.env["SCENARIO"], s.env["PROTO"], s.env["RTT"] = f.Scenario, f.Proto, rtt
-	return s.run(ctx, "up", nil)
+	err := s.run(ctx, "up", nil)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 3 {
+		return errChainInUse
+	}
+	return err
 }
 
 func (s *script) web(ctx context.Context, c contender) error {

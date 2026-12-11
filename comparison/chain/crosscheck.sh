@@ -9,7 +9,7 @@
 #   comparison/chain/crosscheck.sh                  # h1, h2 by oha; h2, h3 by h2load
 #   PAIRS="h3:h2load" RATE=2000 comparison/chain/crosscheck.sh
 #
-# The tools come from comparison/crosscheck/Dockerfile (sluice-crosscheck).
+# The tools come from comparison/crosscheck/Dockerfile (sluice-crosscheck:local).
 # They read the same kind of keys — distinct ids drawn from the table, one
 # per request — but check no body, and they time differently:
 #
@@ -30,8 +30,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 export SCENARIO=unit RATE=${RATE:-1000} DURATION=${DURATION:-20s} WARMUP=${WARMUP:-5s}
-export TOOL_IMAGE=${TOOL_IMAGE:-sluice-crosscheck} ROWS=${ROWS:-100000} RTT=0ms
-host=${CHAIN:-sluice-chain}-web
+export TOOL_IMAGE=${TOOL_IMAGE:-sluice-crosscheck:local} ROWS=${ROWS:-100000} RTT=0ms
+host=${CHAIN:-sluice-tst-chain}-web
 conns=$(awk -v r="$RATE" 'BEGIN {c = 2 * r * 0.025; print (c == int(c)) ? c : int(c) + 1}') # X = 25 ms for unit
 if (( RATE % conns != 0 )); then
   echo "crosscheck: RATE $RATE is not a multiple of the $conns connections h2load spreads it over" >&2
@@ -58,8 +58,9 @@ n=$(( RATE * (d + w) ))
 urls="seq 1 $ROWS | shuf -n $n | sed 's|^|https://$host:8443/orders/|' > /tmp/urls"
 
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+comparison/chain/chain.sh up # down armed after it, as in run.sh
 trap 'rm -rf "$tmp"; comparison/chain/chain.sh down' EXIT
-comparison/chain/chain.sh up
 
 for pair in ${PAIRS:-h1:oha h2:oha h2:h2load h3:h2load}; do
   proto=${pair%%:*} name=${pair#*:}

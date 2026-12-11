@@ -30,7 +30,7 @@ touch_file=$(dirname "$dockerfile")/${TOUCH:-main.go}
 export SCENARIO=${SCENARIO:-unit} RATE=${RATE:-1000}
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"; comparison/chain/chain.sh down' EXIT
+trap 'rm -rf "$tmp"' EXIT
 git archive HEAD | tar -x -C "$tmp"
 if [ ! -f "$tmp/$touch_file" ]; then
   echo "image: $touch_file is not in the committed tree" >&2
@@ -52,7 +52,8 @@ size=$(docker image inspect "$tag" --format '{{.Size}}')
 layers=$(docker image inspect "$tag" --format '{{len .RootFS.Layers}}')
 gz=$(docker save "$tag" | gzip -c | wc -c)
 
-comparison/chain/chain.sh up
+comparison/chain/chain.sh up # down armed after it, as in run.sh
+trap 'rm -rf "$tmp"; comparison/chain/chain.sh down' EXIT
 start=$(WEB_IMAGE=$tag comparison/chain/chain.sh boot)
 jq -c --arg dockerfile "$dockerfile" --arg target "$target" --arg rev "$(git rev-parse --short HEAD)" \
   --argjson cold "$cold" --argjson incr "$incremental" --argjson size "$size" \

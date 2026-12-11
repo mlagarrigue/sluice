@@ -14,8 +14,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export OUT=${OUT:-$(mktemp -d)}
-trap 'comparison/chain/chain.sh down' EXIT
+# down is armed once up has succeeded: up refused (exit 3) means another
+# campaign holds the chain, and a down would remove it; up failing
+# otherwise has removed what it made.
 comparison/chain/chain.sh up
+trap 'comparison/chain/chain.sh down' EXIT
 comparison/chain/chain.sh web
 code=0
 comparison/chain/chain.sh stage || code=$?
