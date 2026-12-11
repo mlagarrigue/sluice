@@ -440,6 +440,18 @@ Three places, depending on what the peer or the benchmark needs:
   one: it reads as authoritative.
 - Formatting: `gofumpt`. Linting: `golangci-lint` (its configuration is in
   the repository). Go **1.26 or newer** is required.
+- **Docker names start with `sluice-`.** An *image* is the package built
+  from a `Dockerfile`; a *container* is an image started. Every image of
+  the project's own and every container its files and scripts start is
+  named `sluice-<role>`: `sluice-dev`, `sluice-postgres`, `sluice-interop`,
+  `sluice-loadgen`, `sluice-chain-web`. The images of the study's
+  contenders, other frameworks than this one, are named after their folder
+  instead (`rust-axum:optimised-opt`). The devcontainer's Compose project is `sluice`, and
+  its network `sluice_default`. A file is named `Dockerfile` in the folder
+  of what it builds, or `<name>.Dockerfile` when the folder holds several
+  (`scripts/interop-http3.Dockerfile`). Every base image is pinned by
+  digest, which `repo_test.go` checks on every tracked `Dockerfile`. The
+  study's stages and tags follow the rule of `comparison/README.md`.
 - Windows: use WSL; the scripts are `sh`.
 
 ## Releases and versions

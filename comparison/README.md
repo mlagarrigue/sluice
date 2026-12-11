@@ -119,6 +119,24 @@ docker run -d --name sluice-study --network <net> -e PGHOST=… -e PGUSER=… -e
 docker run --rm --network <net> sluice-loadgen -no-verify -conformance https://<reference>:8443 -url https://sluice-study:8443
 ```
 
+**How the images are named.** A `Dockerfile` with several *stages* (each
+`FROM … AS <name>` opens one) builds several images, and `--target` picks
+one. A stage that gives a measured image is named `<variant>-<mode>`,
+where the mode says where the image comes from: `doc`, the image the
+framework's documentation writes, `opt`, the optimised image
+(`standard-doc`, `optimised-opt`, `dataloader-doc`, `gin-optimised-opt`).
+A stage that compiles is named `build`, or `build-` followed by what it
+compiles for (`build-opt`, `build-gin-opt`, `build-native`); the other
+stages are named after what they make (`cert`, `jar`, `jre`). A
+contender's image is tagged with its stage's name:
+`docker build --target optimised-opt -t rust-axum:optimised-opt`. Two
+exceptions, on purpose: the study's server has one variant, so its stages
+are `doc` and `opt` and its image `sluice-study`; the `builder` stage of
+`java-spring/` keeps the name the Spring Boot reference page gives it,
+which `standard-doc` reproduces. The local chain's containers and networks
+are `sluice-chain-<role>` (`CHAIN` changes the prefix), and the image
+`image.sh` measures is `sluice-measured:<stage>`.
+
 Two versions of the server's image (§1.4, §2.4): `doc` is what Docker's
 guide for Go writes, one stage on the Go image (1.6 GB); `opt` is the
 static binary alone on a distroless image, run as a user with no rights
