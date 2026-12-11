@@ -1216,6 +1216,36 @@ func TestDockerImagesArePinned(t *testing.T) {
 	}
 }
 
+// TestComposeSetsNoContainerName: the name Compose generates,
+// <project>-<service>-1, already follows the repository's Docker names
+// (sluice-<env>-<component>), where a container_name is one more name to
+// keep in step, and one a second copy of the project collides with. The
+// files are every tracked Compose file; finding none fails, or a renamed
+// file would pass with nothing read.
+func TestComposeSetsNoContainerName(t *testing.T) {
+	out, err := exec.Command("git", "ls-files", "-z", "--",
+		":(glob)**/compose*.yml", ":(glob)**/compose*.yaml",
+		":(glob)**/docker-compose*.yml", ":(glob)**/docker-compose*.yaml").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(files) == 0 || files[0] == "" {
+		t.Fatal("git ls-files found no Compose file")
+	}
+	key := regexp.MustCompile(`(?m)^\s*container_name\s*:`)
+	for _, f := range files {
+		b, err := os.ReadFile(f) //nolint:gosec // G304: a repository path, not input
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, loc := range key.FindAllIndex(b, -1) {
+			t.Errorf("%s:%d: container_name; the name Compose generates is the one to use",
+				f, 1+bytes.Count(b[:loc[0]], []byte("\n")))
+		}
+	}
+}
+
 // TestInteropRunnerIsPinned: the QUIC interop runner is cloned at a commit,
 // as h2spec is built from one, so that a result read today can be read
 // again tomorrow; and the limits guide names the same revision as the one

@@ -1,7 +1,7 @@
 {
   "name": "sluice",
   "dockerComposeFile": "compose.yml",
-  "service": "dev",
+  "service": "devcontainer",
   "workspaceFolder": "/workspaces/sluice",
   "remoteUser": "dev",
 

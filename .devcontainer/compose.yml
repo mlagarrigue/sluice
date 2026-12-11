@@ -1,16 +1,15 @@
 # A fixed project name, rather than one derived from the folder the
 # repository was cloned into.
-name: sluice
+name: sluice-dev
 
 services:
-  dev:
+  devcontainer:
     # The image copies nothing from the repository: this folder is the whole
     # build context, and the workspace arrives by the mount below.
     build:
       context: .
       dockerfile: Dockerfile
-    image: sluice-dev:go1.26
-    container_name: sluice-dev
+    image: sluice-devcontainer:go1.26
     volumes:
       - ..:/workspaces/sluice:cached
     command: sleep infinity
@@ -37,7 +36,6 @@ services:
   # The same server CI runs, initialised by the same file.
   postgres:
     image: postgres:17.11@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
-    container_name: sluice-postgres
     # A test server: its data lives in memory and goes with the container,
     # and durability is off. The integration database weighs 39 MB after a
     # full run; the tmpfs counts against mem_limit.
@@ -60,7 +58,6 @@ services:
   # written to disk: the data goes with the container.
   valkey:
     image: valkey/valkey:8.1@sha256:5032c4dd7abe08d6fd9382054608183e2bf1f7e3895ef619b8784698454325f7
-    container_name: sluice-valkey
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
@@ -75,5 +72,11 @@ services:
   # is not here (CONTRIBUTING.md, "Integration tests").
   nats:
     image: nats:2.12@sha256:0764f1952d72e92e35ad8b152da0f9652a49cb1186b6445fdd45131d81ad6d7e
-    container_name: sluice-nats
     command: ["-js"]
+
+# Named, because a script reaches the services through it
+# (comparison/chain/conform.sh): the generated name, sluice-dev_default,
+# would follow the project's.
+networks:
+  default:
+    name: sluice-dev-default
