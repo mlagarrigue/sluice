@@ -1,7 +1,7 @@
 # sluice's endpoint for the QUIC Interop Runner. Build from the repository
 # root, so that the interop module's replace directive finds the framework:
 #
-#   docker build -f interop/Dockerfile -t sluice-interop .
+#   docker build -f interop/Dockerfile -t sluice-interop:local .
 #
 # The runtime image is the simulator's endpoint base, which provides
 # /setup.sh and /wait-for-it.sh; the binary is static, so nothing else is

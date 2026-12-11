@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 H3SPEC_URL=https://github.com/kazu-yamamoto/h3spec/releases/download/v0.1.15/h3spec-linux-x86_64
 H3SPEC_SHA256=c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830
 EXCLUSIONS=net/httpstream/testdata/h3spec-exclusions.txt
-IMAGE=sluice-interop-http3
+IMAGE=sluice-interop-http3:local
 
 work=$(mktemp -d)
 pid=

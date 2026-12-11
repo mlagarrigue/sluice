@@ -36,6 +36,15 @@ HAPROXY_IMAGE=haproxy@sha256:abc6a6dd00d67b796f593eb11473f61fe7ba5e29c4020fa5fb7
 ENVOY_IMAGE=envoyproxy/envoy@sha256:713bb146f1a7c97ebc70e13d259f77ff36f2c5d00f3145677816af5af9bd1530 # 1.40.1
 IDLE=1s # the server's idle timeout; the idle case waits past it
 
+# The proxies' names are fixed, as their ports are: a second run beside a
+# first would talk to the first one's proxies. It refuses to start instead,
+# and removes nothing, before any cleanup is armed.
+if [ -n "$(docker ps -aq --filter name=^sluice-tst-interop-)" ]; then
+  echo "interop-proxy: sluice-tst-interop-* containers exist (another run, or one interrupted);" >&2
+  echo "  docker ps -a --filter name=^sluice-tst-interop- lists them" >&2
+  exit 3
+fi
+
 work=$(mktemp -d)
 pid=
 containers=
@@ -85,12 +94,11 @@ echo "server on $addr"
 # the server's address written in, copied into a container created from the
 # image, which then starts with the image's own command.
 proxy() {
-  name=sluice-interop-$1
+  name=sluice-tst-interop-$1
   conf=$work/${3##*/}
   sed -e "s/UPSTREAM_HOST/${addr%:*}/g" -e "s/UPSTREAM_PORT/${addr##*:}/g" -e "s/UPSTREAM/$addr/g" "$3" >"$conf"
-  docker rm -fv "$name" >/dev/null 2>&1 || true
   docker create -q --name "$name" --network "$network" "$2" >/dev/null
-  containers="$containers sluice-interop-$1"
+  containers="$containers $name"
   docker cp -q "$conf" "$name:$4"
   docker start "$name" >/dev/null
 }
