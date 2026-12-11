@@ -27,7 +27,7 @@ CHECKS=${CHECKS:-300}
 name=conform-$$
 
 tmp=$(mktemp -d)
-trap 'docker rm -f "$name" >/dev/null 2>&1; [ -n "${rpid:-}" ] && kill "$rpid" 2>/dev/null; rm -rf "$tmp"' EXIT
+trap 'docker rm -fv "$name" >/dev/null 2>&1; [ -n "${rpid:-}" ] && kill "$rpid" 2>/dev/null; rm -rf "$tmp"' EXIT
 GOWORK=off go build -C comparison/sluice -o "$tmp/r" . || exit 2
 GOWORK=off go build -C comparison/loadgen -o "$tmp/loadgen" . || exit 2
 

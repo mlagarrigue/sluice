@@ -80,7 +80,9 @@ watch=$CHAIN-watch burn=$CHAIN-burn
 back=$CHAIN-back front=$CHAIN-front
 
 down() {
-  docker rm -f "$db" "$web" "$tester" "$sampler" "$tnet" "$watch" "$burn" "$CHAIN-ready" >/dev/null 2>&1 || true
+  # -v: the postgres image declares a VOLUME, so each run's database leaves
+  # an anonymous volume behind unless its removal takes it.
+  docker rm -fv "$db" "$web" "$tester" "$sampler" "$tnet" "$watch" "$burn" "$CHAIN-ready" >/dev/null 2>&1 || true
   docker network rm "$back" "$front" >/dev/null 2>&1 || true
 }
 
