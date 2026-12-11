@@ -1183,10 +1183,19 @@ func TestCILintsTheModulesCheckLints(t *testing.T) {
 // workflows pin every action by commit; Dependabot moves the digests. The
 // study's images are pinned so that a campaign rebuilds the image it
 // measured. A FROM that names a stage of the same file (FROM src AS …)
-// is no image and is skipped.
+// is no image and is skipped. The files are every tracked Dockerfile, named
+// Dockerfile or <name>.Dockerfile: a written list missed two of them.
 func TestDockerImagesArePinned(t *testing.T) {
+	out, err := exec.Command("git", "ls-files", "-z", "--", ":(glob)**/Dockerfile", ":(glob)**/*.Dockerfile").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(files) == 0 || files[0] == "" {
+		t.Fatal("git ls-files found no Dockerfile")
+	}
 	from := regexp.MustCompile(`(?m)^FROM\s+(\S+)(?:\s+AS\s+(\S+))?`)
-	for _, f := range []string{"interop/Dockerfile", ".devcontainer/Dockerfile", "comparison/sluice/Dockerfile", "comparison/loadgen/Dockerfile", "comparison/go-nethttp/Dockerfile", "comparison/node-express/Dockerfile", "comparison/rust-axum/Dockerfile", "comparison/python-fastapi/Dockerfile", "comparison/java-spring/Dockerfile", "comparison/dotnet-minimal/Dockerfile", "comparison/chain/scc/Dockerfile"} {
+	for _, f := range files {
 		b, err := os.ReadFile(f) //nolint:gosec // G304: a repository path, not input
 		if err != nil {
 			t.Fatal(err)
