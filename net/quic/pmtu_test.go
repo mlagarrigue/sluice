@@ -3,6 +3,7 @@ package quic_test
 import (
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice/net/quic"
@@ -17,18 +18,23 @@ import (
 // before 4 MiB are through; a probe sent only when nothing is in flight
 // waits for the end of the transfer instead.
 func TestPMTUProbeNotStarvedBySaturatingTransfer(t *testing.T) {
+	synctest.Test(t, testPMTUProbeNotStarvedBySaturatingTransfer)
+}
+
+// testPMTUProbeNotStarvedBySaturatingTransfer runs under synctest: the
+// round trips are the link's alone, with no timer or scheduler delay added
+// to the count.
+func testPMTUProbeNotStarvedBySaturatingTransfer(t *testing.T) {
 	const (
 		rtt   = 20 * time.Millisecond
 		total = 4 << 20
-		// Measured at 2.2 to 2.3 round trips on Linux on 2026-10-18 —
-		// the confirmation, then the probe's own round trip behind the
-		// queue — and at 6.1 on a loaded macOS CI runner (2026-10-28),
-		// whose timers and scheduling stretch every step; the bound of 5
-		// that doubled the Linux figure failed there by chance. What the
-		// test guards against is a probe starved by the flight, which is
-		// acknowledged at the end of the transfer, 40 to 60 round trips in
-		// (0.8 s here, 1.2 s on that runner): 10 stays four times short.
-		pmtuStarveBound = 10
+		// Measured at 3.2 round trips (65 ms) on the virtual clock, every
+		// run the same: the confirmation, then the probe's own round trip
+		// behind the queue, polled at 1 ms. What the test guards against
+		// is a probe starved by the flight, which is acknowledged at the
+		// end of the transfer, about 40 round trips in (0.8 s): 5 stays
+		// eight times short.
+		pmtuStarveBound = 5
 	)
 	var reached atomic.Int64
 	link := &netemLink{prof: netemProfile{owd: rtt / 2, rate: 50_000_000 / 8, queue: 5 * time.Millisecond}}
