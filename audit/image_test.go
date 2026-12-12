@@ -184,3 +184,132 @@ func TestARegistryErrorIsNotAnAbsence(t *testing.T) {
 		}
 	}
 }
+
+// registryFunc serves demo/app from answer, which is given the path under
+// the repository and the query, and returns the status and the body; the
+// image's manifest is at /manifests/v1. It returns the reference and the
+// manifest's digest.
+func registryFunc(t *testing.T, answer func(w http.ResponseWriter, r *http.Request, path string)) (ref, digest string) {
+	t.Helper()
+	const manifest = `{"schemaVersion":2,"layers":[]}`
+	sum := sha256.Sum256([]byte(manifest))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/v2/demo/app")
+		if p == "/manifests/v1" {
+			_, _ = w.Write([]byte(manifest))
+			return
+		}
+		answer(w, r, p)
+	}))
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://") + "/demo/app:v1", "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// TestTheReferrersFallBackToTheirTag: a registry without the Referrers API
+// says so with 404, 400 or 406, and the referrers tag is then read, asked
+// for in every manifest type. A tag that is missing, or that holds anything
+// but an image index, carries no referrer; cosign's own tag is still found.
+func TestTheReferrersFallBackToTheirTag(t *testing.T) {
+	const notation = `{"schemaVersion":2,"manifests":[{"digest":"sha256:ee","artifactType":"application/vnd.cncf.notary.signature"}]}`
+	for _, c := range []struct {
+		name           string
+		referrers, tag int
+		tagBody        string
+		cosign         bool
+	}{
+		{"API 404, tag 400, cosign tag", 404, 400, "", true},
+		{"API 404, tag 406, cosign tag", 404, 406, "", true},
+		{"API 404, tag a single manifest, cosign tag", 404, 200, `{"schemaVersion":2,"config":{},"layers":[]}`, true},
+		{"API 400, tag an index", 400, 200, notation, false},
+		{"API 406, tag an index", 406, 200, notation, false},
+	} {
+		ref, _ := registryFunc(t, func(w http.ResponseWriter, r *http.Request, p string) {
+			switch {
+			case strings.HasPrefix(p, "/referrers/"):
+				w.WriteHeader(c.referrers)
+			case strings.HasSuffix(p, ".sig") && c.cosign:
+				_, _ = w.Write([]byte("{}"))
+			case strings.HasSuffix(p, ".sig"), strings.HasSuffix(p, ".att"):
+				http.NotFound(w, r)
+			case !slices.Equal(r.Header.Values("Accept"), manifestTypes):
+				w.WriteHeader(http.StatusBadRequest) // the tag holds a type not asked for
+			default:
+				w.WriteHeader(c.tag)
+				_, _ = w.Write([]byte(c.tagBody))
+			}
+		})
+		target, err := Open(Spec{Image: ref})
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := target.Image.Signatures; len(got) != 1 || strings.HasPrefix(got[0], "cosign tag") != c.cosign {
+			t.Errorf("%s: signatures %q, want one", c.name, got)
+		}
+	}
+}
+
+// TestACosignTagNotServedIsNotAnAbsence: every manifest type is accepted
+// for cosign's tags, so a 400 or a 406 is no "not found": the tag may hold
+// a signature in a form the registry did not hand over.
+func TestACosignTagNotServedIsNotAnAbsence(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotAcceptable} {
+		ref, _ := registryFunc(t, func(w http.ResponseWriter, r *http.Request, p string) {
+			if strings.HasSuffix(p, ".sig") {
+				w.WriteHeader(status)
+				return
+			}
+			http.NotFound(w, r)
+		})
+		if _, err := Open(Spec{Image: ref}); err == nil || !strings.Contains(err.Error(), strconv.Itoa(status)) {
+			t.Errorf("a cosign tag answered %d: err = %v, want one naming it", status, err)
+		}
+	}
+}
+
+// TestEveryPageOfReferrersIsRead: a registry hands a long list of referrers
+// in pages, each naming the next in a Link header. A signature on the second
+// page is found; a page that cannot be read, that is on another host, or
+// that always names one more, is an error and never "no signature".
+func TestEveryPageOfReferrersIsRead(t *testing.T) {
+	const empty = `{"schemaVersion":2,"manifests":[]}`
+	const signed = `{"schemaVersion":2,"manifests":[{"digest":"sha256:ee","artifactType":"application/vnd.cncf.notary.signature"}]}`
+	for _, c := range []struct {
+		name, link, second, want string
+		status                   int
+	}{
+		{"a relative link", `<?page=2>; rel="next"`, signed, "", 200},
+		{"among other links", `<https://docs.example/a,b>; rel="help", </v2/demo/app/referrers/x?page=2>; title="a, b"; rel="last next"`, signed, "", 200},
+		{"an unquoted relation", `<?page=2>;REL=Next`, signed, "", 200},
+		{"a page refused", `<?page=2>; rel="next"`, "", "answered 403", 403},
+		{"a page not found", `<?page=2>; rel="next"`, "", "answered 404", 404},
+		{"another host", `<https://elsewhere.example/v2/x>; rel="next"`, "", "another host", 200},
+		{"no last page", `<?page=1>; rel="next"`, "", "pages", 200},
+		{"a link cut short", `<?page=2; rel="next"`, "", "Link", 200},
+		{"a link to nothing", `<>; rel="next"`, "", "Link", 200},
+	} {
+		ref, _ := registryFunc(t, func(w http.ResponseWriter, r *http.Request, p string) {
+			switch {
+			case !strings.HasPrefix(p, "/referrers/"):
+				http.NotFound(w, r)
+			case r.URL.Query().Get("page") == "2":
+				w.WriteHeader(c.status)
+				_, _ = w.Write([]byte(c.second))
+			default:
+				w.Header().Set("Link", c.link)
+				_, _ = w.Write([]byte(empty))
+			}
+		})
+		target, err := Open(Spec{Image: ref})
+		switch {
+		case c.want != "":
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s: err = %v, want one saying %q", c.name, err, c.want)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case len(target.Image.Signatures) != 1:
+			t.Errorf("%s: signatures %q, want the second page's", c.name, target.Image.Signatures)
+		}
+	}
+}

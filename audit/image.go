@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -202,11 +203,152 @@ var manifestTypes = []string{
 
 // index is what the audit reads of an image index or manifest.
 type index struct {
-	Manifests []struct {
-		Digest       string            `json:"digest"`
-		ArtifactType string            `json:"artifactType"`
-		Annotations  map[string]string `json:"annotations"`
-	} `json:"manifests"`
+	Manifests []descriptor `json:"manifests"`
+}
+
+// descriptor is what an index says of one of its manifests.
+type descriptor struct {
+	Digest       string            `json:"digest"`
+	ArtifactType string            `json:"artifactType"`
+	Annotations  map[string]string `json:"annotations"`
+}
+
+// maxReferrerPages bounds how many pages of referrers are followed: an
+// image has a handful of them, and a registry is not trusted to stop.
+const maxReferrerPages = 32
+
+// referrers returns what refers to the image of that digest and where it
+// was found: every page of the Referrers API or, on a registry without it,
+// the index under the referrers tag. An error, a refusal or a rate limit is
+// returned as an error: it says nothing of what refers to the image.
+func (r *registry) referrers(repo, digest, tag string) (refs []descriptor, how string, err error) {
+	path := "/v2/" + repo + "/referrers/" + digest
+	for page := range maxReferrerPages {
+		status, h, body, err := r.get(http.MethodGet, path, manifestTypes[0])
+		if err != nil {
+			return nil, "", err
+		}
+		if page == 0 && noSuchIndex(status) {
+			refs, err = r.taggedReferrers(repo, tag)
+			return refs, "referrers tag " + tag, err
+		}
+		if status != http.StatusOK {
+			return nil, "", fmt.Errorf("the registry answered %d for the referrers", status)
+		}
+		var idx index
+		if err := json.Unmarshal(body, &idx); err != nil {
+			return nil, "", fmt.Errorf("the referrers: %w", err)
+		}
+		refs = append(refs, idx.Manifests...)
+		next, err := nextLink(h)
+		if err != nil {
+			return nil, "", fmt.Errorf("the referrers: %w", err)
+		}
+		if next == "" {
+			return refs, "referrer", nil
+		}
+		if path, err = r.resolve(path, next); err != nil {
+			return nil, "", fmt.Errorf("the referrers: %w", err)
+		}
+	}
+	return nil, "", fmt.Errorf("the referrers: more than %d pages", maxReferrerPages)
+}
+
+// taggedReferrers reads the referrers tag schema. The tag is asked for in
+// every manifest type: some registries answer 400, not 404, for a tag that
+// holds a type the request does not accept. A manifest that is no image
+// index lists nothing, so it carries no referrer.
+func (r *registry) taggedReferrers(repo, tag string) ([]descriptor, error) {
+	status, _, body, err := r.get(http.MethodGet, "/v2/"+repo+"/manifests/"+tag, manifestTypes...)
+	switch {
+	case err != nil:
+		return nil, err
+	case noSuchIndex(status):
+		return nil, nil
+	case status != http.StatusOK:
+		return nil, fmt.Errorf("the registry answered %d for the referrers tag", status)
+	}
+	var idx index
+	if err := json.Unmarshal(body, &idx); err != nil {
+		return nil, fmt.Errorf("the referrers tag: %w", err)
+	}
+	return idx.Manifests, nil
+}
+
+// noSuchIndex says whether a status is a registry's way of saying it has no
+// index to give: 404, or the 400 and 406 of one that does not know the path
+// or the type asked for. Any other failure leaves the question open.
+func noSuchIndex(status int) bool {
+	return status == http.StatusNotFound || status == http.StatusBadRequest || status == http.StatusNotAcceptable
+}
+
+// resolve turns a link a registry gave for path into the path and query to
+// ask next. A link to another host is refused: the pull token is for this
+// one.
+func (r *registry) resolve(path, link string) (string, error) {
+	at, err := url.Parse(r.base + path)
+	if err != nil {
+		return "", err
+	}
+	next, err := at.Parse(link)
+	if err != nil {
+		return "", fmt.Errorf("the next page: %w", err)
+	}
+	if next.Scheme != at.Scheme || next.Host != at.Host {
+		return "", fmt.Errorf("the next page is on another host, %s://%s", next.Scheme, next.Host)
+	}
+	return next.RequestURI(), nil
+}
+
+// nextLink returns the target of the link whose relation is "next" in an
+// answer's Link headers (RFC 8288 §3), empty when there is none. A header
+// it cannot read is an error: the next page may be in it.
+func nextLink(h http.Header) (string, error) {
+	for _, s := range h.Values("Link") {
+		for s = strings.Trim(s, " \t,"); s != ""; s = strings.TrimLeft(s, " \t,") {
+			end := strings.IndexByte(s, '>')
+			if s[0] != '<' || end < 2 {
+				return "", fmt.Errorf("a Link header not read: %q", s)
+			}
+			target := s[1:end]
+			s = s[end+1:]
+			for s = strings.TrimLeft(s, " \t"); strings.HasPrefix(s, ";"); s = strings.TrimLeft(s, " \t") {
+				var name, value string
+				name, value, s = linkParam(s[1:])
+				if strings.EqualFold(name, "rel") &&
+					slices.ContainsFunc(strings.Fields(value), func(rel string) bool { return strings.EqualFold(rel, "next") }) {
+					return target, nil
+				}
+			}
+			if s != "" && s[0] != ',' {
+				return "", fmt.Errorf("a Link header not read: %q", s)
+			}
+		}
+	}
+	return "", nil
+}
+
+// linkParam cuts one link parameter, name=value or name="value", from the
+// front of s and returns what follows it. A quoted value keeps its commas
+// and semicolons.
+func linkParam(s string) (name, value, rest string) {
+	end := strings.IndexAny(s, "=;,")
+	if end < 0 {
+		return strings.TrimSpace(s), "", ""
+	}
+	name = strings.TrimSpace(s[:end])
+	if s[end] != '=' {
+		return name, "", s[end:]
+	}
+	s = strings.TrimLeft(s[end+1:], " \t")
+	if quoted, ok := strings.CutPrefix(s, `"`); ok {
+		value, rest, _ = strings.Cut(quoted, `"`)
+		return name, value, rest
+	}
+	if end = strings.IndexAny(s, ";,"); end < 0 {
+		end = len(s)
+	}
+	return name, strings.TrimSpace(s[:end]), s[end:]
 }
 
 // openImage reads an image's signatures and provenance from its registry.
@@ -233,47 +375,32 @@ func openImage(ref string) (*ImageChain, error) {
 	}
 	c := &ImageChain{Ref: ref, Digest: digest}
 	var top index
-	if json.Unmarshal(body, &top) == nil {
-		for _, m := range top.Manifests {
-			if m.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
-				c.Provenance = append(c.Provenance, "BuildKit attestation manifest "+m.Digest)
-			}
+	if err := json.Unmarshal(body, &top); err != nil {
+		return nil, fmt.Errorf("%s: the manifest: %w", ref, err)
+	}
+	for _, m := range top.Manifests {
+		if m.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
+			c.Provenance = append(c.Provenance, "BuildKit attestation manifest "+m.Digest)
 		}
 	}
 
-	// The Referrers API, or its tag schema on a registry without it.
 	tagged := "sha256-" + strings.TrimPrefix(digest, "sha256:")
-	status, _, body, err = reg.get(http.MethodGet, "/v2/"+r.repo+"/referrers/"+digest, "application/vnd.oci.image.index.v1+json")
-	how := "referrer"
-	if err == nil && status == http.StatusNotFound {
-		status, _, body, err = reg.get(http.MethodGet, "/v2/"+r.repo+"/manifests/"+tagged, "application/vnd.oci.image.index.v1+json")
-		how = "referrers tag " + tagged
-	}
+	refs, how, err := reg.referrers(r.repo, digest, tagged)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ref, err)
 	}
-	if status != http.StatusOK && status != http.StatusNotFound {
-		// Only a 404 says nothing refers to the image: an error, a refusal or
-		// a rate limit says nothing at all.
-		return nil, fmt.Errorf("%s: the registry answered %d for the referrers", ref, status)
-	}
-	if status == http.StatusOK {
-		var refs index
-		if err := json.Unmarshal(body, &refs); err != nil {
-			return nil, fmt.Errorf("%s: the referrers: %w", ref, err)
-		}
-		for _, m := range refs.Manifests {
-			kind, found := classifyReferrer(m.ArtifactType, m.Annotations)
-			switch kind {
-			case "signature":
-				c.Signatures = append(c.Signatures, how+" "+found)
-			case "provenance":
-				c.Provenance = append(c.Provenance, how+" "+found)
-			}
+	for _, m := range refs {
+		kind, found := classifyReferrer(m.ArtifactType, m.Annotations)
+		switch kind {
+		case "signature":
+			c.Signatures = append(c.Signatures, how+" "+found)
+		case "provenance":
+			c.Provenance = append(c.Provenance, how+" "+found)
 		}
 	}
 
-	// cosign's tags, which every cosign release still writes by default.
+	// cosign's tags, which every cosign release still writes by default. Every
+	// manifest type is asked for, so only a 404 says a tag is not there.
 	for _, t := range []struct {
 		suffix string
 		list   *[]string
