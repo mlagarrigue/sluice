@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice/internal/varint"
@@ -1460,9 +1462,90 @@ func TestRebindToADeadPathEndsTheConnection(t *testing.T) {
 	if err := c.Err(); err == nil {
 		t.Fatal("the connection ended without an error naming the dead path")
 	}
-	if n := len(fresh.recorded()); n != 1+pathProbeMaxRetransmits+1 {
-		// The first challenge, its retransmissions, and the CONNECTION_CLOSE.
-		t.Errorf("%d datagrams on the new socket, want %d", n, 1+pathProbeMaxRetransmits+1)
+	// The first challenge and its retransmissions, and no CONNECTION_CLOSE
+	// on the path that carried none of them.
+	if n := len(fresh.recorded()); n != 1+pathProbeMaxRetransmits {
+		t.Errorf("%d datagrams on the new socket, want %d", n, 1+pathProbeMaxRetransmits)
+	}
+}
+
+// parkedPC is a recordingPC whose ReadFrom blocks, as a socket nothing
+// arrives on does, until its read deadline.
+type parkedPC struct {
+	recordingPC
+	deadline atomic.Pointer[time.Time]
+	moved    chan struct{} // the deadline changed under a blocked ReadFrom
+}
+
+func newParkedPC(name string) *parkedPC {
+	return &parkedPC{recordingPC: recordingPC{addr: fakeFuzzAddr(name)}, moved: make(chan struct{}, 1)}
+}
+
+func (p *parkedPC) ReadFrom([]byte) (int, net.Addr, error) {
+	for {
+		var expired <-chan time.Time
+		if d := p.deadline.Load(); d != nil {
+			expired = time.After(time.Until(*d))
+		}
+		select {
+		case <-expired:
+			return 0, nil, os.ErrDeadlineExceeded
+		case <-p.moved:
+		}
+	}
+}
+
+func (p *parkedPC) SetReadDeadline(t time.Time) error {
+	p.deadline.Store(&t)
+	select {
+	case p.moved <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// A Rebind whose path never validates ends the connection in silence: RFC
+// 9000 §8.2.4 keeps NO_VIABLE_PATH for a path that exists without carrying
+// the MTU QUIC needs, and NO_ERROR would report a clean close. This end's
+// own close is whole all the same: Err names the path, Done and Wait
+// return — a closing period asked for has no close to repeat — and both
+// loops end, which the bubble waits for.
+func TestRebindToADeadPathSaysNothingToThePeer(t *testing.T) {
+	for _, hold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HoldClosing %v", hold), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := DefaultConfig()
+				cfg.HoldClosing = hold
+				old, fresh := newParkedPC("mute:old"), newParkedPC("mute:new")
+				c := newConn(old, fakeFuzzAddr("mute:peer"), []byte("peercid0"), []byte("selfcid0"), true, cfg)
+				defer func() { _ = c.Close() }()
+				installAppSealer(t, c)
+				c.mu.Lock()
+				c.handshakeConfirmed = true
+				c.peerCIDs = append(c.peerCIDs, peerCID{seq: 1, cid: []byte("peercid1")})
+				c.closing.loop = true // as the handshake leaves it to the loop it starts
+				c.mu.Unlock()
+				go c.readLoop()
+				if err := c.Rebind(fresh); err != nil {
+					t.Fatal(err)
+				}
+
+				<-c.Done()
+				if err := c.Err(); err == nil || !strings.Contains(err.Error(), "the path Rebind moved to never validated") {
+					t.Errorf("Err = %v, want the path Rebind moved to named", err)
+				}
+				if err := c.Wait(t.Context()); err != nil {
+					t.Errorf("Wait = %v", err)
+				}
+				for _, w := range fresh.recorded() {
+					for _, f := range openShort(t, w.data, len("peercid1")) {
+						if f.Type == frameConnectionClose {
+							t.Errorf("a CONNECTION_CLOSE with code %#x left on the path that failed, want silence", f.value)
+						}
+					}
+				}
+			})
+		})
 	}
 }
 

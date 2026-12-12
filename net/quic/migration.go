@@ -1246,8 +1246,9 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 // PATH_RESPONSE validates it, data written meanwhile already travels the new
 // path, and a path the peer never answers on ends the connection with an
 // error — there is no old path to fall back to, since the caller is about
-// to close that socket. Use [Conn.Done] and [Conn.Err] to observe either
-// outcome. Congestion and round-trip state restart from their initial
+// to close that socket — and without telling the peer, whose idle timeout
+// ends its side. Use [Conn.Done] and [Conn.Err] to observe either outcome.
+// Congestion and round-trip state restart from their initial
 // values (§9.4), and sending moves to a connection identifier never used on
 // any other path (§9.5): without one, Rebind is refused with
 // [ErrNoFreshConnectionID] and nothing changes — the caller waits for the
@@ -1964,14 +1965,15 @@ func (c *Conn) takeFreshPeerCIDLocked() (cid []byte, seq uint64, ok bool) {
 }
 
 // endSilentlyLocked ends the connection as §9.3.2 has a failed migration
-// end: the state is discarded and nothing is said. §8.2.4's NO_VIABLE_PATH
-// (a MAY) is not sent: it would leave on the path that just failed to carry
-// anything. Callers hold mu.
+// end, a server's or a client's Rebind: the state is discarded and nothing
+// is said. A close would leave on the path that just failed, and §8.2.4
+// keeps NO_VIABLE_PATH (a MAY) for a path that "exists but does not support
+// the required MTU", which silence does not prove. Callers hold mu.
 func (c *Conn) endSilentlyLocked(err error) {
 	if c.closeErr == nil {
 		c.closeErr = err
 	}
-	c.closeSent = true // silently: §9.3.2 discards the state, it says nothing
+	c.closeSent = true // suppress the CONNECTION_CLOSE a Close would send
 	c.closeAsyncLocked()
 }
 
@@ -2163,11 +2165,7 @@ func (c *Conn) pathProbeDeadlineLocked(now time.Time) time.Time {
 			// now: nothing to fall back to, so the connection ends, with
 			// the reason rather than a later idle timeout.
 			c.pathProbe.fatal = false
-			if c.closeErr == nil {
-				c.closeErr = fmt.Errorf("quic: the path Rebind moved to never validated (%d PATH_CHALLENGEs unanswered)", pathProbeMaxRetransmits+1)
-			}
-			c.sendCloseLocked(transportNoError, false)
-			c.closeAsyncLocked()
+			c.endSilentlyLocked(fmt.Errorf("quic: the path Rebind moved to never validated (%d PATH_CHALLENGEs unanswered)", pathProbeMaxRetransmits+1))
 		}
 		return time.Time{}
 	}
