@@ -152,7 +152,7 @@ and the batch and the wait:
 
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|
-| `BatchMessages` | 256 | ≥ 0 | messages one pull asks for: the most a batch holds |
+| `BatchMessages` | 256 | ≥ 0 | messages one pull asks for: the most a batch holds; a batch also stops at 64 MiB, or at one message of `MaxPayloadBytes` if that is more |
 | `Expires` | one second | ≥ 0 | how long the server holds a pull open, and so how long a stop takes to be noticed |
 
 ## You can now

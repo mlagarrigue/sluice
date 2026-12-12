@@ -210,10 +210,15 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
 - **A batch is bounded** by `BatchEntries` (Redis, a consumer group) and
   `BatchMessages` (NATS); `Block` and `Expires` (one second by default) say
   how long a read waits, and so how long the stream takes to see its
-  context end. On NATS the batch is bounded **in messages**, not bytes: its
-  memory goes up to `BatchMessages` times `MaxPayloadBytes`, 2 GiB with the
-  defaults (256 messages of 8 MiB). A stream of large messages is tuned
-  with `BatchMessages`.
+  context end. On NATS the batch is bounded in messages **and** in bytes:
+  each request tells the server how many bytes it may send, 64 MiB, or one
+  message of `MaxPayloadBytes` with its subjects if that is more. A batch
+  stops at whichever bound comes first, and a single message the connection
+  would accept always fits; a larger one ends the stream with
+  `nats.ErrTooLarge`. One exception: a consumer whose own configuration caps
+  the bytes of a request (`max_bytes`) under the size of such a message is
+  read without a bound in bytes, as the server allows, and its batch then
+  holds up to `BatchMessages` times `MaxPayloadBytes`.
 - **The rest of the wait** is bounded by the caller's context, as with
   PostgreSQL.
 
