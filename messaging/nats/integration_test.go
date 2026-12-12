@@ -242,3 +242,102 @@ func TestPublishAckedErrorsInTheirPlace(t *testing.T) {
 		t.Fatalf("the connection after: %v", err)
 	}
 }
+
+// consumerOn creates a memory stream of the test's own and an explicit-ack
+// durable consumer on it, with extra settings merged into the consumer's.
+func consumerOn(t *testing.T, c *nats.Conn, extra map[string]any) (string, nats.ConsumerConfig) {
+	t.Helper()
+	name := stream(t, c, map[string]any{"storage": "memory"})
+	cfg := map[string]any{"durable_name": "work", "ack_policy": "explicit"}
+	for k, v := range extra {
+		cfg[k] = v
+	}
+	api(t, c, "$JS.API.CONSUMER.CREATE."+name+".work", map[string]any{"stream_name": name, "config": cfg})
+	return name, nats.ConsumerConfig{Stream: name, Consumer: "work", BatchMessages: 1000, Expires: 200 * time.Millisecond}
+}
+
+// readEvery reads the consumer until n messages arrived, and returns each
+// message's number, written in its first bytes, with the batches' sizes.
+func readEvery(t *testing.T, c *nats.Conn, cfg nats.ConsumerConfig, n int) (numbers []int, batches []int) {
+	t.Helper()
+	k, err := c.Consume(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	src := k.Messages(ctx)
+	for b := range src.Stream() {
+		batches = append(batches, len(b.Items))
+		for _, m := range b.Items {
+			num, _, _ := strings.Cut(string(m.Data[:16]), " ")
+			i, err := strconv.Atoi(num)
+			if err != nil {
+				t.Fatalf("message %q", m.Data[:16])
+			}
+			numbers = append(numbers, i)
+			k.Ack(m.Reply)
+		}
+		if len(numbers) >= n {
+			cancel()
+		}
+	}
+	if err := src.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return numbers, batches
+}
+
+func publishNumbered(t *testing.T, c *nats.Conn, name string, n, size int) {
+	t.Helper()
+	for lo := 0; lo < n; lo += 8 {
+		var msgs []nats.Outbound
+		for i := lo; i < min(lo+8, n); i++ {
+			data := make([]byte, size)
+			copy(data, fmt.Sprintf("%-15d ", i))
+			msgs = append(msgs, nats.Outbound{Subject: name + ".orders", Data: data})
+		}
+		if _, err := c.PublishAcked(t.Context(), msgs); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A consumer that caps the bytes of a request (max_bytes) far under what a
+// pull asks for refuses the first pull; the stream goes on without a bound,
+// as it did before pulls carried one, and reads everything.
+func TestConsumerCappingTheBytesOfARequestIsStillReadInFull(t *testing.T) {
+	c := dial(t)
+	name, cfg := consumerOn(t, c, map[string]any{"max_bytes": 1000})
+	publishNumbered(t, c, name, 20, 100)
+	numbers, _ := readEvery(t, c, cfg, 20)
+	for i, n := range numbers {
+		if n != i {
+			t.Fatalf("message %d is number %d: %v", i, n, numbers)
+		}
+	}
+	if len(numbers) != 20 {
+		t.Fatalf("%d messages read, want 20", len(numbers))
+	}
+}
+
+// Messages that together pass the bytes one pull may carry are read in
+// several batches, none lost and none twice, the server cutting each pull
+// where the next message would not fit.
+func TestStreamBeyondOnePullsBytesIsReadInSeveralBatches(t *testing.T) {
+	const count, size = 68, 1_000_000 // 68 MB, past the 64 MiB of a pull
+	c := dial(t)
+	name, cfg := consumerOn(t, c, nil)
+	publishNumbered(t, c, name, count, size)
+	numbers, batches := readEvery(t, c, cfg, count)
+	seen := map[int]bool{}
+	for _, n := range numbers {
+		if seen[n] || n < 0 || n >= count {
+			t.Fatalf("message %d lost or twice in %v", n, numbers)
+		}
+		seen[n] = true
+	}
+	if len(numbers) != count || len(batches) < 2 {
+		t.Fatalf("%d messages in batches %v, want %d in at least two", len(numbers), batches, count)
+	}
+}

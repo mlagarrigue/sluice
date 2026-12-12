@@ -128,11 +128,17 @@ func (k *Consumer) Ack(replies ...string) {
 // ends, the connection left usable, and [sluice.Source.Err] reports nil.
 // Any other end is an error Err reports: a [*StatusError] for a consumer the
 // server cannot serve (409: deleted, push-based; 503: no JetStream, or no
-// such consumer), or the connection's, which leaves it broken. A caller that
+// such consumer); an error that is both [ErrTooLarge] and a [*StatusError] for
+// a message past what a pull may carry (the connection kept, but every pull
+// would draw it again: raise [Config.MaxPayloadBytes] or remove the message
+// on the server); or the connection's, which leaves it broken. A caller that
 // stops early ends the stream the same way.
 func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 	var srcErr error
 	stream := func(yield func(sluice.Batch[Msg]) bool) {
+		// What this stream learns of the consumer's limits is its own: a
+		// later call starts from the full bound again.
+		st := &pullState{maxBytes: k.pullMaxBytes()}
 		sid, inbox, err := k.subscribe(ctx)
 		if err != nil {
 			srcErr = err
@@ -144,7 +150,7 @@ func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 			}
 		}()
 		for ctx.Err() == nil {
-			batch, err := k.pull(ctx, sid, inbox)
+			batch, err := k.pull(ctx, sid, inbox, st)
 			if err != nil {
 				srcErr = err
 				return
@@ -205,15 +211,57 @@ func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context
 	return then(c, rctx)
 }
 
+// pullMinMaxBytes is the least a pull's max_bytes is: 64 MiB, so that a
+// batch of small messages is bound by its count, as it was before the bytes
+// were.
+const pullMinMaxBytes = 64 << 20
+
+// pullMaxBytes is what a pull asks the server to send at most: the larger of
+// pullMinMaxBytes and one message this connection accepts plus the
+// subject and the reply subject the server counts with it, which maxControlLine
+// bounds here. A single message the connection would take therefore always
+// fits.
+func (k *Consumer) pullMaxBytes() int {
+	return max(pullMinMaxBytes, k.c.r.maxPayload+maxControlLine)
+}
+
+// pullState is what one call of Messages knows of the bytes a pull may ask
+// for: maxBytes, zero for none, and whether the consumer already refused it
+// once.
+type pullState struct {
+	maxBytes int
+	refused  bool
+}
+
+// refusedMaxBytes handles "Exceeded MaxRequestMaxBytes of N": a consumer
+// that caps a request's bytes under what was asked, which worked before pulls
+// carried a bound and has to go on working. Once per stream the pulls ask for
+// N, when N holds a message this connection accepts, and for no bound
+// otherwise or when N is not a number; a second refusal is not handled.
+func (k *Consumer) refusedMaxBytes(st *pullState, desc string) bool {
+	if st.refused || st.maxBytes == 0 {
+		return false
+	}
+	st.refused = true
+	n, err := strconv.Atoi(desc[strings.LastIndexByte(desc, ' ')+1:])
+	if err == nil && n >= k.c.r.maxPayload+maxControlLine {
+		st.maxBytes = n
+	} else {
+		st.maxBytes = 0
+	}
+	return true
+}
+
 // pull sends the acknowledgements owed and a pull request, then reads its
-// answer: the messages, up to BatchMessages, until the server says the pull
-// is over.
-func (k *Consumer) pull(ctx context.Context, sid, inbox string) (batch []Msg, err error) {
+// answer: the messages, up to BatchMessages and up to the bytes the request
+// bounds, until the server says the pull is over.
+func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (batch []Msg, err error) {
 	err = k.exchange(ctx, func(c *Conn, rctx context.Context) error {
 		req, err := json.Marshal(struct {
-			Batch   int   `json:"batch"`
-			Expires int64 `json:"expires"`
-		}{k.cfg.BatchMessages, k.cfg.Expires.Nanoseconds()})
+			Batch    int   `json:"batch"`
+			Expires  int64 `json:"expires"`
+			MaxBytes int   `json:"max_bytes,omitempty"`
+		}{k.cfg.BatchMessages, k.cfg.Expires.Nanoseconds(), st.maxBytes})
 		if err != nil {
 			return err
 		}
@@ -221,6 +269,11 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string) (batch []Msg, er
 		if _, err := c.nc.Write(c.wb); err != nil {
 			return c.fail(rctx, err)
 		}
+		// The bytes the server still lets this pull carry, counted as it does
+		// (ADR-37): subject, reply subject, headers and payload. A pull that
+		// reaches zero is over without a word: the server delivers the
+		// message and drops the request.
+		left := st.maxBytes
 		for len(batch) < k.cfg.BatchMessages {
 			o, err := c.next()
 			if err != nil {
@@ -236,12 +289,26 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string) (batch []Msg, er
 				case 404, 408: // no messages, or the pull expired: it is over
 					return nil
 				case 409:
-					// A consumer gone or push based ends the stream, and so does
-					// a pull the server refuses on its own terms — "Exceeded
-					// MaxRequestBatch of N", MaxRequestExpires, MaxWaiting,
-					// "Message Size Exceeds MaxBytes" — which every next pull
-					// would draw again at once, delivering nothing.
-					if d := strings.ToLower(desc); strings.Contains(d, "consumer deleted") || strings.Contains(d, "push based") || strings.Contains(d, "exceed") {
+					d := strings.ToLower(desc)
+					switch {
+					case strings.Contains(d, "message size exceeds maxbytes"):
+						// The next message does not fit what is left of the
+						// request: the pull is over. With messages in the batch
+						// they go, and the next pull asks again; with none, it
+						// is a message past what this client takes, which
+						// every next pull would draw again.
+						if len(batch) > 0 {
+							return nil
+						}
+						return fmt.Errorf("%w: %w", ErrTooLarge, &StatusError{Code: code, Description: desc})
+					case strings.Contains(d, "exceeded maxrequestmaxbytes") && k.refusedMaxBytes(st, desc):
+						return nil // the next pull asks within what the consumer allows
+					case strings.Contains(d, "consumer deleted"), strings.Contains(d, "push based"), strings.Contains(d, "exceed"):
+						// A consumer gone or push based ends the stream, and so
+						// does a pull the server refuses on its own terms —
+						// "Exceeded MaxRequestBatch of N", MaxRequestExpires,
+						// MaxWaiting — which every next pull would draw again at
+						// once, delivering nothing.
 						return &StatusError{Code: code, Description: desc}
 					}
 					return nil // the pull ended for a reason of its own; the next one asks again
@@ -249,6 +316,11 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string) (batch []Msg, er
 				return &StatusError{Code: code, Description: desc}
 			}
 			batch = append(batch, Msg{Subject: o.subject, Reply: o.reply, Header: o.header, Data: o.data})
+			if st.maxBytes > 0 {
+				if left -= len(o.subject) + len(o.reply) + len(o.header) + len(o.data); left <= 0 {
+					return nil
+				}
+			}
 		}
 		return nil
 	})

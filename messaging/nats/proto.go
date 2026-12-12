@@ -17,8 +17,11 @@ var (
 	ErrConnBroken = errors.New("nats: connection is out of sync and cannot be reused")
 	// ErrTooLarge reports a received message past
 	// [Config.MaxPayloadBytes], or a control line past 64 KiB, which break
-	// the connection; and a message to send past the server's max_payload,
-	// refused before anything is sent, the connection kept.
+	// the connection; a message to send past the server's max_payload,
+	// refused before anything is sent, the connection kept; and a message
+	// the server will not send in a pull because it is past the bytes the
+	// pull may carry, which ends [Consumer.Messages] with an error that is
+	// also a [*StatusError], the connection kept.
 	ErrTooLarge = errors.New("nats: message exceeds the bound")
 	// ErrProtocol reports bytes that are not a NATS server operation. It
 	// breaks the connection.

@@ -144,11 +144,17 @@ func TestACallToASilentServerEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// A pull batch is bounded in messages only, and the documentation gives its
-// memory with the defaults: BatchMessages times MaxPayloadBytes, 2 GiB. A
-// default that moves moves the figure, and this says so.
-func TestTheDefaultBatchHoldsAtMostTwoGiB(t *testing.T) {
-	if got := DefaultBatchMessages * DefaultMaxPayloadBytes; got != 2<<30 {
-		t.Errorf("DefaultBatchMessages × DefaultMaxPayloadBytes = %d, the documentation says 2 GiB", got)
+// A pull batch is bounded in bytes as well as in messages, and the
+// documentation gives its memory with the defaults: 64 MiB, which holds one
+// message of the default MaxPayloadBytes with the subjects the server counts
+// beside it. A default that moves moves the figure, and this says so.
+func TestTheDefaultPullHoldsAtMost64MiB(t *testing.T) {
+	c := &Conn{r: reader{maxPayload: DefaultMaxPayloadBytes}}
+	k := &Consumer{c: c}
+	if got := k.pullMaxBytes(); got != 64<<20 {
+		t.Errorf("a pull at the default MaxPayloadBytes asks for %d bytes, the documentation says 64 MiB", got)
+	}
+	if DefaultMaxPayloadBytes+maxControlLine > pullMinMaxBytes {
+		t.Errorf("one default-sized message and its subjects (%d bytes) no longer fit the %d a pull asks for", DefaultMaxPayloadBytes+maxControlLine, pullMinMaxBytes)
 	}
 }
