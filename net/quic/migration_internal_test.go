@@ -3,6 +3,7 @@ package quic
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -1543,6 +1544,105 @@ func TestRebindToADeadPathSaysNothingToThePeer(t *testing.T) {
 							t.Errorf("a CONNECTION_CLOSE with code %#x left on the path that failed, want silence", f.value)
 						}
 					}
+				}
+			})
+		})
+	}
+}
+
+// deafPC is a recordingPC whose ReadFrom waits for a datagram and for
+// nothing else: the read a deadline does not wake, or the one that took its
+// datagram before the deadline moved.
+type deafPC struct {
+	recordingPC
+	from   net.Addr
+	arrive chan []byte // closed: the socket is
+	reads  atomic.Int64
+}
+
+func (p *deafPC) ReadFrom(b []byte) (int, net.Addr, error) {
+	p.reads.Add(1)
+	d, ok := <-p.arrive
+	if !ok {
+		return 0, nil, net.ErrClosed
+	}
+	return copy(b, d), p.from, nil
+}
+
+// Rebind does not wait for the read loop to leave the old socket: a read
+// under way there may still take a datagram, which the connection receives,
+// and the loop's next read is on the new socket. Waiting would deadlock a
+// Rebind called from an OnStreamFrames callback, which runs on that loop.
+func TestRebindLeavesTheOldSocketAfterTheReadUnderWay(t *testing.T) {
+	for _, inCallback := range []bool{false, true} {
+		t.Run(fmt.Sprintf("from the callback %v", inCallback), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				peer := fakeFuzzAddr("under-way:peer")
+				old := &deafPC{recordingPC: recordingPC{addr: "under-way:old"}, from: peer, arrive: make(chan []byte)}
+				fresh := &deafPC{recordingPC: recordingPC{addr: "under-way:new"}, from: peer, arrive: make(chan []byte)}
+				c := newConn(old, peer, []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+				c.tls = tls.QUICClient(&tls.QUICConfig{TLSConfig: ClientTLSForTest()})
+				defer func() {
+					_ = c.Close()
+					close(fresh.arrive)
+				}()
+				installAppSealer(t, c)
+				sec, err := initialSecrets([]byte("under way"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opener, err := newPacketOpener(sec.Server)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fromServer, err := newPacketSealer(sec.Server)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.mu.Lock()
+				c.handshakeConfirmed = true
+				c.spaces[spaceApplication].opener = opener
+				c.peerCIDs = append(c.peerCIDs, peerCID{seq: 1, cid: []byte("peercid1")})
+				c.closing.loop = true // as the handshake leaves it to the loop it starts
+				c.mu.Unlock()
+				var got []byte
+				c.OnStreamFrames(CreditOnDelivery, func(fs []Frame) error {
+					for _, f := range fs {
+						got = append(got, f.Data...)
+					}
+					if inCallback {
+						return c.Rebind(fresh)
+					}
+					return nil
+				})
+				go c.readLoop()
+				synctest.Wait()
+				if n := old.reads.Load(); n != 1 {
+					t.Fatalf("setup: %d reads of the old socket, want the loop blocked in its first", n)
+				}
+
+				if !inCallback {
+					if err := c.Rebind(fresh); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				header := append([]byte{0x43}, "selfcid0"...)
+				stream := append([]byte{0x0a, 3, 4}, "late"...) // the server's first unidirectional stream
+				pkt, err := fromServer.Seal(nil, append(header, 0, 0, 0, 1), stream, 1, len(header), 4)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old.arrive <- pkt
+				synctest.Wait()
+				if string(got) != "late" {
+					t.Errorf("the datagram the read under way took delivered %q, want %q", got, "late")
+				}
+				if o, n := old.reads.Load(), fresh.reads.Load(); o != 1 || n != 1 {
+					t.Errorf("%d reads of the old socket and %d of the new, want 1 and 1", o, n)
+				}
+				if err := c.Err(); err != nil {
+					t.Errorf("Err = %v", err)
 				}
 			})
 		})

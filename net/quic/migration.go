@@ -1256,11 +1256,17 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 // validated, the identifier the old path sent under is retired (§5.1.2),
 // which is what makes the server issue a replacement for the next Rebind.
 //
-// The old socket stays the caller's: Rebind stops reading it before it
-// returns, and the caller closes it afterwards. Passing the socket already
-// in use is allowed and means "the address behind this socket changed":
-// the path is re-validated under a fresh identifier without replacing
-// anything.
+// The old socket stays the caller's, to close once Rebind has returned.
+// Rebind wakes the connection's read loop out of it and does not wait for
+// it to leave, so that it can be called from a [Conn.OnStreamFrames]
+// callback, which runs on that loop. The read under way then, or just about
+// to start, may still take a datagram, which the connection receives like
+// any other; the loop reads the old socket no more after it, and an error
+// from closing it under that read is not the connection's.
+//
+// Passing the socket already in use is allowed and means "the address
+// behind this socket changed": the path is re-validated under a fresh
+// identifier without replacing anything.
 //
 // Refused before the handshake is confirmed — §9 forbids migrating
 // earlier — on a server, which never migrates, on a closed connection, and
@@ -1362,9 +1368,9 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	}
 	c.kickTimer()
 	// Jolt the read loop out of the old socket: it re-reads c.pc on its
-	// next iteration. Done under mu so the loop cannot re-arm a later
-	// deadline on the old socket in between — it checks rebound() after
-	// arming and before reading, both under this same lock.
+	// next iteration. A loop that arms a later deadline on the old socket
+	// after this one still leaves it: it checks rebound() between arming and
+	// reading.
 	_ = old.SetReadDeadline(time.Now())
 	return nil
 }
