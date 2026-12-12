@@ -1,7 +1,7 @@
 # ADR 0002 — The dependency graph is a decision, never a default
 
 - **Created:** 2026-10-07
-- **Revised:** 2026-11-19 (six nested modules; what Dependabot moves in each), 2026-11-03 (what runs on every push named without a count; subheadings); 4 earlier, from 2026-10-10, in its `git log`
+- **Revised:** 2026-12-12 (the `x/` modules move in `benchmarks/` too; contenders ignored by name), 2026-11-19 (six nested modules; what Dependabot moves in each); 5 earlier, from 2026-10-10, in its `git log`
 - **Theme:** ci
 
 ## Problem
@@ -93,16 +93,17 @@ vulnerability only when the code reaches it) runs in each of them daily and
 on every push, as it does for the root. Dependabot opens a security update
 in any of them.
 
-Its version updates move only what must stay equal from
-one module to the next — `golang.org/x/crypto`, `x/sys` and `x/text`, the
-library's own, and `quic-go`, which `interop/` confronts and the study's
-three modules take from it — in the root, `interop/` and the three
-`comparison/` modules, one pull request per dependency raising them
-together (`TestSharedDependenciesAgreeAcrossModules` fails a bump that
-moves one `go.mod` and not the others). The contenders — `pgx`, `gin` and
-the rest, in `benchmarks/` and `comparison/` — get no version update: a
-bump would move what the study measures, and the compared versions change
-only by decision.
+Its version updates move only what must stay equal from one module to the
+next: `golang.org/x/crypto`, `x/sys` and `x/text`, the library's own, in
+the root and every nested module, and `quic-go`, which `interop/` confronts
+and the study's three modules take from it. One pull request per dependency
+raises them together (`TestSharedDependenciesAgreeAcrossModules` fails a
+bump that moves one `go.mod` and not the others). The contenders — `pgx`,
+`gin` and the rest, in `benchmarks/` and `comparison/` — get no version
+update: a bump would move what the study measures, and the compared versions
+change only by decision. They are ignored by name, for version updates
+alone: a list of allowed dependencies would filter their security updates
+too.
 
 ## Rationale
 

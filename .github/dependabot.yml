@@ -1,41 +1,68 @@
 version: 2
 updates:
-  # The modules that replace the root with this tree, and the root itself.
-  # TestSharedDependenciesAgreeAcrossModules (nodeps_test.go) fails a bump
-  # that moves one go.mod and not the others, so one entry covers the five
-  # directories (two entries of one ecosystem may not share a directory) and
-  # groups each dependency by name across them: one pull request raises
-  # them together.
+  # Every Go module of the tree, in one entry: two entries of one ecosystem
+  # may not share a directory, and TestSharedDependenciesAgreeAcrossModules
+  # (nodeps_test.go) fails a bump that moves one go.mod and not the others.
+  # Each shared dependency is grouped by name across the directories, so one
+  # pull request raises it everywhere.
   #
   # The production dependencies, golang.org/x/crypto, the x/sys it brings
   # and golang.org/x/text: direct at the root, indirect in the nested
-  # modules, hence dependency-type all — allowed by name alone, Dependabot
-  # moved the root's go.mod only, and each such pull request failed test,
-  # postgres, lint and interop-quic until it was replaced by a commit by
-  # hand. A bump that raises the go directive past the oldest version CI
-  # builds is caught by TestGoModVersionMatchesTheOldestCIBuild, not merged
-  # blindly.
+  # modules, hence dependency-type all. Every directory that replaces the
+  # root has to be listed: with benchmarks/ left out, a bump of x/crypto
+  # reached five go.mod of six and failed ten jobs. A bump that raises the
+  # go directive past the oldest version CI builds is caught by
+  # TestGoModVersionMatchesTheOldestCIBuild, not merged blindly.
   #
   # quic-go, interop/'s one requirement, which the study's three modules take
-  # from it. Its pull request still fails
+  # from it (in benchmarks/ it is a competitor's indirect requirement, which
+  # dependency-type direct leaves alone). Its pull request still fails
   # TestNestedReadmesPinWhatTheirGoModRequires (docs_index_test.go): the
   # version table of interop/README.md is prose Dependabot does not touch.
   # That pull request is the signal; the bump lands as a commit on main that
   # raises the four go.mod and the table, and the pull request is closed.
   # A bump that breaks the handshake fails the interop-quic job, which is
   # the point of running it.
+  #
+  # The contenders of benchmarks/ and comparison/ stay at the versions the
+  # study compares: a version bump would move what is measured. They are
+  # ignored by name and by update-types, which bear on version updates
+  # alone; leaving them out of allow would filter their security updates
+  # too. A contender added to a go.mod is added to this list, or its first
+  # weekly bump says so.
   - package-ecosystem: gomod
-    directories: ["/", "/interop", "/comparison/sluice", "/comparison/loadgen", "/comparison/go-nethttp"]
+    directories: ["/", "/interop", "/benchmarks", "/comparison/sluice", "/comparison/loadgen", "/comparison/go-nethttp"]
     schedule:
       interval: weekly
     allow:
+      - dependency-type: "direct"
       - dependency-name: "golang.org/x/crypto"
         dependency-type: "all"
       - dependency-name: "golang.org/x/sys"
         dependency-type: "all"
       - dependency-name: "golang.org/x/text"
         dependency-type: "all"
-      - dependency-name: "github.com/quic-go/quic-go"
+    ignore:
+      - dependency-name: "github.com/andybalholm/brotli"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/gin-gonic/gin"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/go-chi/chi/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/goccy/go-json"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/gofiber/fiber/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/jackc/pgx/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/klauspost/compress"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/labstack/echo/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/lib/pq"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "github.com/vikstrous/dataloadgen"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     groups:
       x-crypto:
         patterns: ["golang.org/x/crypto"]
@@ -51,19 +78,7 @@ updates:
         group-by: dependency-name
     commit-message:
       prefix: "build"
-  # benchmarks/ pins the competitors at the versions the study compares
-  # (pgx, which the comparison modules follow): a version bump would move
-  # what is measured, so version updates are off (a limit of zero). Security
-  # updates, enabled on the repository, still open a pull request when an
-  # advisory names a module it requires.
-  - package-ecosystem: gomod
-    directories: ["/benchmarks"]
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 0
-    commit-message:
-      prefix: "build"
-  # The Node and Rust contenders' packages, frozen for the same reason:
+  # The Node and Rust contenders' packages, frozen at the compared versions:
   # security updates only.
   - package-ecosystem: npm
     directories: ["/comparison/node-express"]
