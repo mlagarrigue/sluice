@@ -32,12 +32,12 @@ RUN mvn -q -B -o package -DskipTests && mv target/java-spring-*.jar application.
 
 # The stage name and its folder are the reference's own, kept as written
 # there rather than renamed to the study's build-<mode>.
-FROM bellsoft/liberica-openjre-debian:25-cds@sha256:bc35e6ed0cda3f4670900de782b0a7d3ad38bc8c5738f208110a8d57fcb4192a AS builder
+FROM bellsoft/liberica-openjre-debian:25-cds@sha256:7f804889b01744fb5b517e098f915de021df0fe4f4ad82beeacc1ccd891f1eaf AS builder
 WORKDIR /builder
 COPY --from=jar /build/application.jar application.jar
 RUN java -Djarmode=tools -jar application.jar extract --layers --destination extracted
 
-FROM bellsoft/liberica-openjre-debian:25-cds@sha256:bc35e6ed0cda3f4670900de782b0a7d3ad38bc8c5738f208110a8d57fcb4192a AS standard-doc
+FROM bellsoft/liberica-openjre-debian:25-cds@sha256:7f804889b01744fb5b517e098f915de021df0fe4f4ad82beeacc1ccd891f1eaf AS standard-doc
 WORKDIR /application
 COPY --from=builder /builder/extracted/dependencies/ ./
 COPY --from=builder /builder/extracted/spring-boot-loader/ ./
@@ -73,7 +73,7 @@ WORKDIR /application
 RUN STUDY_TLS_CERT=/cert/cert.pem STUDY_TLS_KEY=/cert/key.pem \
     /opt/jre/bin/java -XX:+UseZGC -XX:AOTCacheOutput=/application/application.aot -Dspring.context.exit=onRefresh -jar application.jar
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2 AS optimised-opt
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS optimised-opt
 COPY --from=jre /opt/jre /opt/jre
 COPY --from=jre /application /application
 COPY --from=cert /cert /cert
@@ -100,7 +100,7 @@ COPY comparison/java-spring/src src
 RUN STUDY_TLS_CERT=/cert/cert.pem STUDY_TLS_KEY=/cert/key.pem \
     /usr/share/maven/bin/mvn -B -ntp -Pnative -DskipTests native:compile
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2 AS native
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS native
 COPY --from=build-native /build/target/java-spring /application/java-spring
 COPY --from=cert /cert /cert
 ENV STUDY_LISTEN=0.0.0.0:8443 STUDY_TLS_CERT=/cert/cert.pem STUDY_TLS_KEY=/cert/key.pem

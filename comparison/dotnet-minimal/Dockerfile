@@ -20,14 +20,14 @@ RUN apk add --no-cache openssl && mkdir /cert && \
       -subj /CN=study-contender -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
       -keyout /cert/key.pem -out /cert/cert.pem && chmod 644 /cert/key.pem /cert/cert.pem
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS msquic
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS msquic
 RUN . /etc/os-release && \
     wget -q "https://packages.microsoft.com/config/$ID/$VERSION_ID/packages-microsoft-prod.deb" -O /tmp/p.deb && \
     dpkg -i /tmp/p.deb && apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends libmsquic=2.6.4 libnuma1 && \
     mkdir /msquic && cp -a /usr/lib/x86_64-linux-gnu/libmsquic.so.2* /usr/lib/x86_64-linux-gnu/libnuma.so.1* /msquic/
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS build
 WORKDIR /source
 COPY comparison/dotnet-minimal/Study.csproj comparison/dotnet-minimal/packages.lock.json ./
 RUN dotnet restore --locked-mode
@@ -36,7 +36,7 @@ RUN dotnet publish --no-restore -c Release -o /app
 RUN dotnet publish -p:RestoreLockedMode=true -c Release -r linux-x64 --self-contained false \
       -p:PublishReadyToRun=true -p:InvariantGlobalization=true -o /app-opt
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:bfd912c83295ce66d4b706ebb8541b9f14259b0e76fbb88b2751f58ce2399d2e AS standard-doc
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:e4f02c02f087efd118ac2d279306df7ef2c686945dd9e42e53a5666564830cd7 AS standard-doc
 WORKDIR /app
 COPY --from=build /app .
 COPY --from=msquic /msquic/ /usr/lib/x86_64-linux-gnu/
@@ -46,7 +46,7 @@ EXPOSE 8443
 USER $APP_UID
 ENTRYPOINT ["./Study"]
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:7c625e44e5d588b4d7b2a913e94ca4bd5098ce47442da404829e4c7936a764e1 AS optimised-opt
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:2721816bf06e13da5a162a9e3ee759ae475697f75730e25cca647976034896e0 AS optimised-opt
 WORKDIR /app
 COPY --from=build /app-opt .
 COPY --from=msquic /msquic/ /usr/lib/x86_64-linux-gnu/
