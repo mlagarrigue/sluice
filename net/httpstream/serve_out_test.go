@@ -151,30 +151,55 @@ func TestRetainOutPoolsTheLargeBufferNotTheSmallOne(t *testing.T) {
 	})
 }
 
-// TestSizeOutAllocatesTheBatchOnce asks for the buffer of a batch whose
-// answers outgrow outRetainMax: it fits the whole batch from the start, so
-// the append that fills it never doubles, and it is a pooled buffer when the
-// pool has one that fits. A batch under the bound keeps the connection's own
-// buffer.
-func TestSizeOutAllocatesTheBatchOnce(t *testing.T) {
+// drainOutPool empties outPool, so that what sizeOut returns comes from the
+// test and not from whichever test left a buffer there.
+func drainOutPool() {
+	for outPool.Get() != nil {
+	}
+}
+
+// TestSizeOutFitsTheBatch asks for the buffer of a batch whose answers
+// outgrow outRetainMax. Whatever the pool holds, the buffer is empty and fits
+// the whole batch, so the append that fills it never doubles: from an empty
+// pool it is one allocation of about the batch's size; from a pool holding a
+// buffer too small, that buffer is passed over; from a pool holding a larger
+// one, that one is used. A batch under the bound keeps the connection's own
+// buffer. (The pool may drop a Put, under -race: every case holds either way.)
+func TestSizeOutFitsTheBatch(t *testing.T) {
 	small := make([]byte, 0, 4<<10)
 	res := make([]Response, 8)
+	need := 0
 	for i := range res {
 		res[i] = Response{Status: 200, Body: make([]byte, 16<<10)}
+		need += len(res[i].Body)
 	}
 	if got := sizeOut(small, res[:2]); backing(got) != backing(small) {
 		t.Fatal("a batch under outRetainMax did not keep the connection's buffer")
 	}
-	need := 0
-	for _, r := range res {
-		need += len(r.Body)
-	}
-	got := sizeOut(small, res)
-	if cap(got) < need || len(got) != 0 {
-		t.Fatalf("sizeOut gave len %d cap %d for a batch of %d body bytes", len(got), cap(got), need)
-	}
-	if cap(got) > 2*need {
-		t.Fatalf("sizeOut gave cap %d for a batch of %d body bytes: more than the batch needs", cap(got), need)
+	for _, tc := range []struct {
+		name    string
+		pooled  int // capacity of the buffer left in the pool, 0 for none
+		exactly bool
+	}{
+		{"empty pool", 0, true},
+		{"pool holds a buffer too small", outRetainMax + 1, true},
+		{"pool holds a larger buffer", 4 * need, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drainOutPool()
+			t.Cleanup(drainOutPool)
+			if tc.pooled > 0 {
+				left := make([]byte, 0, tc.pooled)
+				outPool.Put(&left)
+			}
+			got := sizeOut(small, res)
+			if len(got) != 0 || cap(got) < need {
+				t.Fatalf("sizeOut gave len %d cap %d for a batch of %d body bytes", len(got), cap(got), need)
+			}
+			if tc.exactly && cap(got) > 2*need {
+				t.Fatalf("sizeOut gave cap %d for a batch of %d body bytes: more than one allocation of the batch", cap(got), need)
+			}
+		})
 	}
 }
 
