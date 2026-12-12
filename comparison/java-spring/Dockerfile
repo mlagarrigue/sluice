@@ -17,13 +17,13 @@
 # the settings the README lists. The images carry a certificate for a local
 # run, made when they are built; a campaign names its own. The bases are
 # pinned by digest.
-FROM alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS cert
+FROM alpine:3@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS cert
 RUN apk add --no-cache openssl && mkdir /cert && \
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
       -subj /CN=study-contender -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
       -keyout /cert/key.pem -out /cert/cert.pem && chmod 644 /cert/key.pem /cert/cert.pem
 
-FROM maven:3-eclipse-temurin-25@sha256:a4734fd7909a9c2beddcacfa1229bd308a349f000bea1ec8db3287c8a16ca2a3 AS jar
+FROM maven:3-eclipse-temurin-25@sha256:b4410cb65ff3657c711920266bb61a6aa66604e844a60de1524410bf90c30a3e AS jar
 WORKDIR /build
 COPY comparison/java-spring/pom.xml pom.xml
 RUN mvn -q -B dependency:go-offline
