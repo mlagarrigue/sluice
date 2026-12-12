@@ -186,3 +186,91 @@ func TestSBOMListsWhatTheBinaryLinks(t *testing.T) {
 		t.Error("a target with no binary produced a bill of materials")
 	}
 }
+
+// dockerFindingsOf runs the Dockerfile rules on a file and returns what they
+// said.
+func dockerFindingsOf(t *testing.T, body string) []Finding {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := Open(Spec{Dockerfile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := Run(dockerSelection, nil, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return findings
+}
+
+// TestAFromWithAFlagIsAStage: FROM --platform=… names its image after the
+// flag, and the stage is read like any other.
+func TestAFromWithAFlagIsAStage(t *testing.T) {
+	ss := stages("FROM --platform=$BUILDPLATFORM golang AS build\nRUN go build\nFROM scratch\n")
+	if len(ss) != 2 || ss[0].image != "golang" || ss[0].as != "build" {
+		t.Fatalf("stages = %+v, want golang AS build, then scratch", ss)
+	}
+	fired := firedOn(t, "Dockerfile", "FROM --platform=$BUILDPLATFORM golang AS build\nRUN go build\nFROM scratch\nUSER 65532\n", ".dockerignore")
+	if !slices.Contains(fired, "docker/pinned-base") {
+		t.Errorf("an unpinned base behind a --platform flag went unseen: %v", fired)
+	}
+}
+
+// TestASecretIsNamedNeverQuoted: every pair of an ENV is examined, the
+// older "ENV name value" form included, and the report holds the name of the
+// variable, never what it was set to.
+func TestASecretIsNamedNeverQuoted(t *testing.T) {
+	for _, c := range []struct{ name, line, want string }{
+		{"a second pair", "ENV FOO=bar DB_PASSWORD=hunter2", "ENV DB_PASSWORD carries a value"},
+		{"the older form", "ENV API_TOKEN hunter2", "ENV API_TOKEN carries a value"},
+		{"a quoted value", `ENV FOO="a b" API_TOKEN="x y z"`, "ENV API_TOKEN carries a value"},
+		{"an ARG with two names", "ARG A=1 DB_PASSWORD=hunter2", "ARG DB_PASSWORD carries a value"},
+	} {
+		got := dockerFindingsOf(t, "FROM scratch@sha256:5555555555555555555555555555555555555555555555555555555555555555\nUSER 65532\n"+c.line+"\n")
+		var secrets []Finding
+		for _, f := range got {
+			if f.Rule == "docker/no-secret" {
+				secrets = append(secrets, f)
+			}
+		}
+		if len(secrets) != 1 || secrets[0].Current != c.want {
+			t.Errorf("%s: %+v, want %q alone", c.name, secrets, c.want)
+		}
+		for _, f := range got {
+			if strings.Contains(f.Current+f.Proposed+f.Why, "hunter2") || strings.Contains(f.Current, "x y z") {
+				t.Errorf("%s: the report holds the value: %+v", c.name, f)
+			}
+		}
+	}
+	for _, line := range []string{"ENV FOO=bar BAZ=qux", "ENV API_TOKEN=", "ARG API_TOKEN"} {
+		for _, f := range dockerFindingsOf(t, "FROM scratch@sha256:5555555555555555555555555555555555555555555555555555555555555555\nUSER 65532\n"+line+"\n") {
+			if f.Rule == "docker/no-secret" {
+				t.Errorf("%q: reported %+v", line, f)
+			}
+		}
+	}
+}
+
+// TestRootIsRootInEveryForm: a user and a group, and a numeric zero, are
+// uid 0 as much as "root" is.
+func TestRootIsRootInEveryForm(t *testing.T) {
+	for _, user := range []string{"root", "0", "root:root", "0:0", "root:0", "00"} {
+		var rules []string
+		for _, f := range dockerFindingsOf(t, "FROM scratch@sha256:5555555555555555555555555555555555555555555555555555555555555555\nUSER "+user+"\n") {
+			rules = append(rules, f.Rule)
+		}
+		if !slices.Contains(rules, "docker/user") {
+			t.Errorf("USER %s was not read as root: %v", user, rules)
+		}
+	}
+	for _, user := range []string{"65532", "nonroot:nonroot", "1000:0"} {
+		for _, f := range dockerFindingsOf(t, "FROM scratch@sha256:5555555555555555555555555555555555555555555555555555555555555555\nUSER "+user+"\n") {
+			if f.Rule == "docker/user" {
+				t.Errorf("USER %s was read as root: %+v", user, f)
+			}
+		}
+	}
+}

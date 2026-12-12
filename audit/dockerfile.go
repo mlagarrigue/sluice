@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -20,7 +21,7 @@ type dockerStage struct {
 }
 
 var (
-	fromLine   = regexp.MustCompile(`(?i)^\s*FROM\s+(\S+)(?:\s+AS\s+(\S+))?\s*$`)
+	fromLine   = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$`)
 	userLine   = regexp.MustCompile(`(?i)^\s*USER\s+(\S+)`)
 	secretName = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)`)
 	envOrArg   = regexp.MustCompile(`(?i)^\s*(ENV|ARG)\s+(.*)$`)
@@ -33,8 +34,11 @@ func stages(text string) []dockerStage {
 	var current strings.Builder
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimRight(line, " \t\r")
+		if current.Len() > 0 {
+			trimmed = strings.TrimLeft(trimmed, " \t") // what follows a continuation starts flush
+		}
 		if strings.HasSuffix(trimmed, "\\") {
-			current.WriteString(strings.TrimSuffix(trimmed, "\\") + " ")
+			current.WriteString(strings.TrimSuffix(trimmed, "\\"))
 			continue
 		}
 		current.WriteString(trimmed)
@@ -57,6 +61,67 @@ func stages(text string) []dockerStage {
 		out[len(out)-1].lines = append(out[len(out)-1].lines, line)
 	}
 	return out
+}
+
+// isUIDZero says whether a USER names uid 0 by number, however it is padded.
+func isUIDZero(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n == 0
+}
+
+// A variable is one name an ENV or an ARG sets. Its value is read only to
+// know whether there is one: it is never kept, so no report can quote it.
+type variable struct {
+	name     string
+	hasValue bool
+}
+
+// variables reads the arguments of an ENV or an ARG: "name=value" pairs,
+// values quoted or not, and for an ENV the older "name value…" form, where
+// the first word is the name and the rest, spaces included, its value.
+func variables(args string, old bool) []variable {
+	args = strings.TrimSpace(args)
+	if first, _, _ := strings.Cut(args, " "); old && !strings.Contains(first, "=") {
+		name, value, _ := strings.Cut(args, " ")
+		return []variable{{name, strings.TrimSpace(value) != ""}}
+	}
+	var out []variable
+	for args != "" {
+		name, rest, hasEq := strings.Cut(args, "=")
+		if sp := strings.IndexAny(name, " \t"); sp >= 0 { // a name without a value, then the next
+			out = append(out, variable{name: name[:sp]})
+			args = strings.TrimLeft(args[sp:], " \t")
+			continue
+		}
+		if !hasEq {
+			out = append(out, variable{name: name})
+			break
+		}
+		rest, args = splitWord(rest)
+		out = append(out, variable{name, strings.Trim(rest, `"'`) != ""})
+	}
+	return out
+}
+
+// splitWord cuts the first word of s, a quoted stretch counting as part of
+// it, and returns it with what follows.
+func splitWord(s string) (word, rest string) {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\\' && i+1 < len(s):
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ' ' || c == '\t':
+			return s[:i], strings.TrimLeft(s[i:], " \t")
+		}
+	}
+	return s, ""
 }
 
 // final is the stage the image is: the last one, which is what docker
@@ -179,8 +244,8 @@ func init() {
 					user = m[1]
 				}
 			}
-			switch user {
-			case "":
+			switch name, _, _ := strings.Cut(user, ":"); {
+			case user == "":
 				return []Finding{{
 					Current:  "no USER in the runtime stage, so root",
 					Proposed: "USER nobody, or a numeric uid the filesystem allows",
@@ -188,7 +253,7 @@ func init() {
 						"volume or a shared namespace then has the host's root, and nothing the " +
 						"program does needs it",
 				}}
-			case "root", "0":
+			case name == "root" || isUIDZero(name):
 				return []Finding{{
 					Current:  "USER " + user,
 					Proposed: "a non-root user",
@@ -215,20 +280,18 @@ func init() {
 					if m == nil {
 						continue
 					}
-					name, value, hasValue := strings.Cut(strings.TrimSpace(m[2]), "=")
-					if !secretName.MatchString(name) || (!hasValue && strings.EqualFold(m[1], "ARG")) {
-						continue
+					for _, v := range variables(m[2], strings.EqualFold(m[1], "ENV")) {
+						if !secretName.MatchString(v.name) || !v.hasValue {
+							continue
+						}
+						out = append(out, Finding{
+							Current:  strings.ToUpper(m[1]) + " " + v.name + " carries a value",
+							Proposed: "pass it at run time, or with a build secret mount (--mount=type=secret)",
+							Why: "an ENV or an ARG with a value is a layer of the image, and a layer is " +
+								"readable by anyone who can pull it, forever — deleting it in a later " +
+								"layer removes nothing",
+						})
 					}
-					if hasValue && strings.TrimSpace(value) == "" {
-						continue
-					}
-					out = append(out, Finding{
-						Current:  strings.ToUpper(m[1]) + " " + name + " carries a value",
-						Proposed: "pass it at run time, or with a build secret mount (--mount=type=secret)",
-						Why: "an ENV or an ARG with a value is a layer of the image, and a layer is " +
-							"readable by anyone who can pull it, forever — deleting it in a later " +
-							"layer removes nothing",
-					})
 				}
 			}
 			return out
