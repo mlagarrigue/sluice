@@ -444,7 +444,7 @@
       "amplificationlimit": "succeeded",
       "handshakeloss": "random: held by the anti-amplification limit, the server waits for the client (RFC 9002 §6.2.2.1), and quinn's client stays silent for 25 s or never resends a lost Finished; every attempt of the four passes from 2026-10-30 to 2026-11-10 failed, and the second attempt of 2026-11-12 passed",
       "transferloss": "succeeded",
-      "handshakecorruption": "peer: quinn's client mostly never resends a Finished the simulator corrupted: it sends two 1-RTT packets the server cannot read yet, then stays silent until the server's ListenerConfig.HandshakeTimeout (10 s) closes the connection. Read in both captures of the pass of 2026-12-06; one success in the eight passes on record up to then",
+      "handshakecorruption": "peer: quinn's client mostly never resends a Finished the simulator corrupted: it sends two 1-RTT packets the server cannot read yet, then stays silent until the server's ListenerConfig.HandshakeTimeout (10 s) closes the connection. The server had a part in it: with 492 bytes of its RFC 9000 §8.1 budget unspent it withheld every probe, each a full datagram, and no pass on record ran since probes are cut to what the budget holds. Read in both captures of the pass of 2026-12-06; one success in the eight passes on record up to then",
       "transfercorruption": "succeeded",
       "ipv6": "succeeded",
       "v2": "unsupported: QUIC version 2 is not implemented",
