@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/mlagarrigue/sluice/diagnostics"
@@ -179,9 +180,14 @@ func MalformedArgs(err error) map[string]any {
 		return args
 	}
 	// DisallowUnknownFields reports a plain error; the quoted name is the
-	// client's own field, safe to hand back.
-	if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
-		return map[string]any{"field": strings.Trim(name, `"`)}
+	// client's own field, safe to hand back. The name is quoted with %q, so it
+	// is unquoted the same way; text that does not unquote is not a name the
+	// client sent and travels as no detail.
+	if quoted, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		if name, uerr := strconv.Unquote(quoted); uerr == nil {
+			return map[string]any{"field": name}
+		}
+		return nil
 	}
 	return nil
 }
