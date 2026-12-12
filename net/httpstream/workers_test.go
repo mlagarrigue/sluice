@@ -57,3 +57,26 @@ func TestWarmGoroutinesReuseThenLeave(t *testing.T) {
 		<-ran
 	})
 }
+
+// More calls at once than warmMaxIdle leave exactly warmMaxIdle goroutines
+// idle: the ones that finish while the list is full exit instead.
+func TestWarmGoroutinesKeepAtMostWarmMaxIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var p warmGoroutines
+		release := make(chan struct{})
+		for range 2 * warmMaxIdle {
+			p.Go(func() { <-release })
+		}
+		synctest.Wait() // all running: none can be idle yet
+		close(release)
+		synctest.Wait()
+		p.mu.Lock()
+		n := len(p.idle)
+		p.mu.Unlock()
+		if n != warmMaxIdle {
+			t.Errorf("%d goroutines idle after %d simultaneous calls, want %d", n, 2*warmMaxIdle, warmMaxIdle)
+		}
+		p.stop()
+		synctest.Wait()
+	})
+}

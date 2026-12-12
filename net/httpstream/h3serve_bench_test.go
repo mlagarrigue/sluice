@@ -18,7 +18,7 @@ import (
 // assembler is taken under, the assembly — is read against: their share of
 // a request, not their cost alone.
 func BenchmarkServeH3(b *testing.B) {
-	for _, depth := range []int{1, 8} {
+	for _, depth := range []int{1, 8, 32, 100} {
 		b.Run(fmt.Sprintf("depth=%d", depth), func(b *testing.B) {
 			serverPC, clientPC := dgram.Pair()
 			b.Cleanup(func() { _ = serverPC.Close(); _ = clientPC.Close() })
