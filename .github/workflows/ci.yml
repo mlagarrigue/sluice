@@ -98,14 +98,16 @@ jobs:
       - name: Performance budget
         run: go test -run 'TestStageBudget|TestRenderAllocationCeiling' ./internal/bench/
 
-      # The HTTP/2 memory bounds compare live heaps, which the race detector
-      # and coverage counters both move: the tests skip under either, and
-      # every other pass of the suite runs under one of them. They hold here,
-      # and each must say so by name: a skip would leave the step green.
+      # The memory bounds compare live heaps and goroutine counts (HTTP/2
+      # against HTTP/1.1, an idle HTTP/2 connection's streamer, the goroutines
+      # an HTTP/3 burst leaves idle), which the race detector and coverage
+      # counters both move: the tests skip under either, and every other pass
+      # of the suite runs under one of them. They hold here, and each must say
+      # so by name: a skip would leave the step green.
       - name: Memory bounds
         run: |
-          go test -count=1 -v -run '^(TestH2ConnectionHeapNearH1|TestH2IdleConnectionKeepsOneStreamer)$' ./net/httpstream/ | tee h2memory.log
-          for name in TestH2ConnectionHeapNearH1 TestH2IdleConnectionKeepsOneStreamer; do
+          go test -count=1 -v -run '^(TestH2ConnectionHeapNearH1|TestH2IdleConnectionKeepsOneStreamer|TestH3BurstLeavesBoundedIdleGoroutines)$' ./net/httpstream/ | tee h2memory.log
+          for name in TestH2ConnectionHeapNearH1 TestH2IdleConnectionKeepsOneStreamer TestH3BurstLeavesBoundedIdleGoroutines; do
             if ! grep -- "--- PASS: $name " h2memory.log; then
               echo "::error::$name did not pass" >&2
               exit 1
