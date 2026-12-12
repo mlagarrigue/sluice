@@ -93,7 +93,10 @@ It runs in one transaction. A record that cannot be read, or a field that
 is not a number, aborts the copy (`Copier.Abort`), and the batches already
 sent are rolled back with it: the table holds the whole file or nothing of
 it. A file too large for one transaction is cut by `CopyConfig.RowsPerTx`
-instead, and a failed load then resumes after the last committed batch.
+instead. A failed load then leaves the rows of the transactions already
+committed in the table, and nothing resumes on its own: starting again
+after them is the caller's
+([PostgreSQL: What is not there](postgres.md#what-is-not-there)).
 
 ## Settings
 
