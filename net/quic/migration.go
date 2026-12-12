@@ -953,7 +953,9 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	if via != nil {
 		newPC = via
 	}
-	unvalidated := c.amplActive || c.pathProbe.pending
+	// A probe from the preferred socket (pathProbe.via, §9.6.2) is about that
+	// socket and says nothing of the path in use.
+	unvalidated := c.amplActive || (c.pathProbe.pending && c.pathProbe.via == nil)
 	if unvalidated && c.lastValidatedPeer != nil &&
 		sameAddr(to, c.lastValidatedPeer) && newPC == c.lastValidatedPC {
 		// The peer is back on the path this end last validated while the

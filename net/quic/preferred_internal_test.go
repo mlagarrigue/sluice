@@ -1055,6 +1055,87 @@ func TestAbandonedPreferredProbeDoesNotStrandAnUnvalidatedMigration(t *testing.T
 	}
 }
 
+// probeFromPreferred has the client challenge the server on its preferred
+// socket from the address it already uses, which starts the server's own
+// probe from that socket (RFC 9000 §9.6.2), and returns the socket. The
+// client has issued three identifiers: one for the probe, the others for
+// the migrations that follow.
+func probeFromPreferred(t *testing.T, c *Conn, name string, now time.Time) *recordingPC {
+	t.Helper()
+	pref := &recordingPC{addr: fakeFuzzAddr(name + ":preferred")}
+	tok := make([]byte, 16)
+	for seq, cid := range []string{"cli-cid1", "cli-cid2", "cli-cid3"} {
+		if err := c.frames(spaceApplication, ncidFrame(uint64(seq+1), 0, []byte(cid), tok), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.mu.Lock()
+	c.rxFrom, c.rxVia, c.rxDatagramLen, c.rxHighest = c.peer, pref, 1200, true
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 1, 2, 3, 4, 5, 6, 7, 8), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rxVia = nil // what follows arrives on the socket in use
+	if !c.pathProbe.pending || c.pathProbe.via != net.PacketConn(pref) || c.amplActive {
+		t.Fatalf("setup: probe pending %v, from the preferred socket %v, path in use unvalidated %v; want the probe on a validated path",
+			c.pathProbe.pending, c.pathProbe.via == net.PacketConn(pref), c.amplActive)
+	}
+	return pref
+}
+
+// RFC 9000 §9.3.2: an endpoint "MUST revert to using the last validated peer
+// address when validation of a new peer address fails". A server's probe
+// from its preferred socket (§9.6.2) is about that socket, not about the
+// path in use: a client that moves while it is unanswered leaves a validated
+// path, and the server returns there when the new address never answers,
+// whether or not the old one echoes its own challenge (§9.3.3).
+func TestAPendingPreferredProbeLeavesThePathInUseValidated(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		probing  bool
+		aAnswers bool
+	}{
+		{"no preferred probe", false, false},
+		{"preferred probe pending", true, false},
+		{"preferred probe pending, the old address answers", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMigratableServer(t, "pref-pending")
+			a, b := fakeFuzzAddr("pref-pending:peerA"), fakeFuzzAddr("pref-pending:peerB")
+			now := time.Now()
+			if tc.probing {
+				probeFromPreferred(t, c, "pref-pending", now)
+			}
+			rxFromNewAddress(c, b, 1200, true)
+			c.maybeMigrate([]Frame{{Type: framePing}}, now)
+			c.mu.Lock()
+			moved, old := sameAddr(c.peer, b), c.pathProbe.oldData
+			c.mu.Unlock()
+			if !moved {
+				t.Fatal("setup: the server did not follow its client to B")
+			}
+			if tc.aAnswers {
+				c.handlePathResponse(Frame{Type: framePathResponse, Data: old[:]}, now)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for range pathProbeMaxRetransmits + 2 {
+				now = now.Add(time.Hour)
+				c.pathProbeDeadlineLocked(now)
+			}
+			if c.closeErr != nil {
+				t.Fatalf("B never answered and the connection ended: %v; want it back on the validated %v", c.closeErr, a)
+			}
+			if !sameAddr(c.peer, a) || string(c.dcid) != "peercid0" || c.amplActive {
+				t.Errorf("after B never answered: on %v under %q, under the amplification limit %v; want %v under peercid0, unlimited",
+					c.peer, c.dcid, c.amplActive, a)
+			}
+		})
+	}
+}
+
 // The server's side of the next test: its probe from the preferred socket
 // (§9.6.2) holds an identifier of its own, and a Retire Prior To that
 // takes it with no fresh one left in the pool must stop the probe (§5.1.2)
