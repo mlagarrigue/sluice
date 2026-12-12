@@ -497,18 +497,39 @@ func closeCut(c net.Conn) {
 
 // outRetainMax is the largest output buffer an HTTP/1.1 connection keeps
 // between two batches. A batch writes its buffered responses through one
-// buffer, so up to Advanced.MaxRequestsPerBatch pipelined answers of a large resource
-// grow it to their sum; kept, that sum would stay with the connection until
-// it closed. Under the bound, the buffer stays and the next batch reuses it;
-// over it, the next batch that needs as much grows a buffer again: answers
-// that large pay their allocation per batch rather than once per connection,
-// and the common batch, whose answers fit, is untouched.
+// buffer, so up to Advanced.MaxRequestsPerBatch pipelined answers of a large
+// resource grow it to their sum; kept, that sum would stay with the
+// connection until it closed. Under the bound, the buffer stays and the next
+// batch reuses it; over it, retainOut hands the buffer to outPool and the
+// connection goes back to a small one. The next batch that needs as much
+// borrows one from the pool, sized to the batch, instead of growing a buffer
+// by doubling: the common batch, whose answers fit, is untouched, and a
+// connection holds nothing above the bound between batches.
 const outRetainMax = 64 << 10
 
+// outPoolMax is the largest buffer outPool keeps. A pool is emptied by the
+// collector, so what it holds is a cache, not a cost the connection owns; the
+// cap keeps one freak batch from parking an arbitrarily large buffer there
+// until the next collection.
+const outPoolMax = 4 << 20
+
+// outPool holds the large output buffers retainOut gave back, as *[]byte so
+// that Put does not box a slice header.
+var outPool sync.Pool
+
 // retainOut is what serveConn keeps of out once a batch is written: out
-// itself, or a fresh 4 KiB buffer when out grew past outRetainMax.
+// itself, or a fresh 4 KiB buffer when out grew past outRetainMax, in which
+// case out goes to outPool unless it is above outPoolMax. Nothing reads out
+// after the batch is written, so the pool may hand it to any connection.
 func retainOut(out []byte) []byte {
 	if cap(out) > outRetainMax {
+		if cap(out) <= outPoolMax {
+			// A copy of the header: &out would point at the variable
+			// reassigned just below, and the pool would hold the 4 KiB
+			// buffer instead.
+			big := out[:0]
+			outPool.Put(&big)
+		}
 		out = make([]byte, 0, 4<<10)
 	}
 	if f := outRetainHook.Load(); f != nil {
@@ -517,9 +538,44 @@ func retainOut(out []byte) []byte {
 	return out
 }
 
+// sizeOut returns the buffer a batch of res is written through: out when it
+// holds the batch or the batch is small, otherwise one from outPool that does,
+// otherwise a new one sized to the batch in a single allocation. The size is
+// the bodies plus 512 bytes of header each, an estimate: a short one only
+// costs an append's growth. A batch under outRetainMax pays nothing here
+// but the sum.
+func sizeOut(out []byte, res []Response) []byte {
+	need := 0
+	for i := range res {
+		need += len(res[i].Body) + 512
+	}
+	if need <= outRetainMax || need <= cap(out) {
+		return out
+	}
+	var sized []byte
+	if p, _ := outPool.Get().(*[]byte); p != nil {
+		if cap(*p) >= need {
+			sized = *p
+		} else {
+			outPool.Put(p)
+		}
+	}
+	if sized == nil {
+		sized = make([]byte, 0, need)
+	}
+	if f := outSizeHook.Load(); f != nil {
+		(*f)(sized)
+	}
+	return sized
+}
+
 // outRetainHook sees the capacity retainOut keeps, in a test; nil outside
 // one.
 var outRetainHook atomic.Pointer[func(int)]
+
+// outSizeHook sees the buffer sizeOut hands out for a large batch, in a test;
+// nil outside one.
+var outSizeHook atomic.Pointer[func([]byte)]
 
 // serveConn runs one connection to its end, answering whatever it can and
 // closing when it cannot.
@@ -530,10 +586,9 @@ var outRetainHook atomic.Pointer[func(int)]
 func serveConn(ctx context.Context, c *prefixConn, st *connState, cfg Config, handle Handler) {
 	src := newRequestReader(c, st, cfg)
 	// Reused for every batch on this connection, growing toward whatever the
-	// largest one needed — the ordinary trade of a reused buffer against a
-	// per-batch allocation, paid once per connection rather than once per
-	// batch — up to outRetainMax: retainOut gives back a larger one once its
-	// batch is written.
+	// largest one needed, up to outRetainMax. A batch that needs more
+	// borrows a buffer from outPool (sizeOut) and retainOut gives it back
+	// once the batch is written, so the connection never keeps one.
 	out := make([]byte, 0, 4<<10)
 
 	// Read once the first batch is in, by which time a TLS handshake is done.
@@ -586,6 +641,9 @@ func serveConn(ctx context.Context, c *prefixConn, st *connState, cfg Config, ha
 			// client finds the close at its next request instead.
 			b.Items[len(b.Items)-1].KeepAlive = false
 		}
+		// The buffer the buffered responses of this batch go through, sized
+		// to them, on either path below.
+		out = sizeOut(out, res)
 		// A streamed response is written as it is produced rather than
 		// gathered first, which is the whole point of it: the batch's
 		// buffered responses go out together, and a streaming one takes the
