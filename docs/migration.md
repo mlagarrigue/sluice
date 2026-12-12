@@ -126,6 +126,14 @@ behavior that keep the signatures — a value now refused — come last.
   `Keys: map[string]web.PublicKey{"2026-11": {Key: pub, Algorithm: "RS256"}}`; an RSA key that
   verified both RS256 and PS256 is bound to the one its issuer signs with (RFC 8725 §3.1). Code
   written against v0.5.1 has nothing to change.
+- **A compressed body is refused under a code of its own and answered 415** (`330b818`): for a body
+  whose `Content-Encoding` is not `identity` (`gzip`, for instance), the diagnostic `DecodeJSON`
+  (`web` and `web/stream`) returns carries `web.CodeUnsupportedContentEncoding`
+  (`Transport.Request.UnsupportedContentEncoding`) instead of `web.CodeMalformedBody`. `web/stream`
+  answers 415 instead of 400, with `Accept-Encoding: identity`; with `web`,
+  `web.TransportStatus(d)` gives the 415 and the handler adds the header. A client or a test that
+  expected 400, or the old code, expects 415 and the new one. Such a body was not decoded before
+  either.
 
 ### QUIC: `net/quic`
 
