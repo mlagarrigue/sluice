@@ -33,6 +33,7 @@ figure that differs, to the character, from the median of its row.
 - [A net/http handler on the native transport](#a-nethttp-handler-on-the-native-transport)
 - [HTTP/3 without a socket](#http3-without-a-socket)
 - [HTTP/1.1, watching for a client that leaves](#http11-watching-for-a-client-that-leaves)
+- [HTTP/1.1, a batch larger than the buffer kept](#http11-a-batch-larger-than-the-buffer-kept)
 - [QUIC, on an emulated path](#quic-on-an-emulated-path)
 - [A QUIC socket in a burst](#a-quic-socket-in-a-burst)
 - [Stream deadlines that mature one by one](#stream-deadlines-that-mature-one-by-one)
@@ -994,7 +995,8 @@ database round trip; the stages remain the throughput path.
 
 `BenchmarkServeH3` runs `ServeH3Conn`'s whole path over an in-memory
 datagram pair: a QUIC client opens one request stream, or eight at once,
-and reads every response to its end (`net/httpstream`). Client and server
+and reads every response to its end (`net/httpstream`); 32 and 100 at once
+are in the last table of this section. Client and server
 share the machine's cores, so a figure here is the two ends together.
 Medians of the 19 paired rounds below, `-benchtime 300ms`, unpinned,
 2026-10-28, go1.26.9.
@@ -1018,6 +1020,30 @@ cancellation, copying its slices — about 4.5%. That is the most that
 grouping several datagrams into one delivery could save at eight requests
 in flight.
 
+What a burst leaves behind. An HTTP/3 connection keeps the goroutines that
+served its requests for one second, so that the next request finds a stack
+already grown: without them `BenchmarkServeH3` is 17 to 47% slower,
+depending on the depth and on whether it is pinned to one core. It keeps 32
+at most. The bound was 256, and `TestH3BurstLeavesBoundedIdleGoroutines`
+reads what that held after a hundred responses in progress at once on a
+connection: 101 goroutines for that second, against 32, and 59 KB of heap
+of their own, against 20 (medians of nine runs). Just after the burst the
+stacks have fallen by only a quarter, from 0.81 to 0.60 MB: the runtime
+takes back those of the goroutines that ended at its next collection. Past
+the second the connection keeps none, under either bound.
+
+The bound of 32 against the bound of 256, in time (`ab.sh`, twenty-one
+rounds, the first dropped, 2026-12-12, go1.26.10):
+
+| requests at once | one core | unpinned |
+|---|---|---|
+| 1 | noise | noise |
+| 8 | noise | noise |
+| 32 | +3.1% | −3.6% |
+| 100 | noise | noise |
+
+A bound of 16 cost 12% on one core and 5% unpinned at 32 requests at once.
+
 ## HTTP/1.1, watching for a client that leaves
 
 A handler that asks `ctx.Done` on HTTP/1.1 starts a read of the connection
@@ -1040,6 +1066,31 @@ One unpaired run of the per-batch watch beside it:
 `BenchmarkServeH1RoundTrip/serial/watched` 100,501 ns per op and
 `parallel/watched` 4,059 ns per op. A kept reader makes every request pay,
 one at a time, what the watch costs only the handlers that ask.
+
+## HTTP/1.1, a batch larger than the buffer kept
+
+An HTTP/1.1 connection writes the buffered answers of a batch — the requests
+the client sent without waiting for the answers — through one buffer, and
+keeps 64 KiB of it at most between two batches: a larger one, kept, would
+stay with the connection until it closed. A batch whose answers come to more
+than 64 KiB borrows a buffer of its size from a pool the whole process
+shares, which the garbage collector empties, and gives it back once written.
+`BenchmarkServeH1LargeBatch` plays one batch per round trip over loopback, on
+both sides of the bound. Before: the buffer left to the collector, and grown
+again by doubling for each batch. The time after over the time before;
+`ab.sh`, twenty-one rounds, the first dropped, 2026-12-12, go1.26.10.
+
+| batch | one core | unpinned | verdict |
+|---|---|---|---|
+| 8 answers of 4 KiB (under the bound) | 0.97 | 1.01 | noise |
+| 8 answers of 16 KiB | 0.46 | 0.19 | faster, 20 rounds of 20 |
+| 64 answers of 4 KiB | 0.38 | 0.17 | faster, 20 rounds of 20 |
+| 8 answers of 128 KiB | 0.26 | 0.13 | faster, 20 rounds of 20 |
+
+Against a buffer the connection keeps for life, the pool is within noise on
+one core; unpinned it costs 10 to 11% on the batches of 128 and 256 KiB and
+is within noise on the one of 1 MiB, which is the price of retaining nothing.
+A buffer over 4 MiB does not go to the pool.
 
 ## QUIC, on an emulated path
 

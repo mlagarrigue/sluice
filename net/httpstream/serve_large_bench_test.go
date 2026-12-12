@@ -17,8 +17,8 @@ import (
 // answers of a batch, written together, stay under outRetainMax (32 KiB in
 // all) and when they outgrow it, where the buffer goes back to outPool after
 // the batch and the next batch borrows one sized to it. The 128 KiB case is
-// the one a buffer grown by doubling and dropped each time would make
-// 2 to 4 times slower.
+// the one a buffer grown by doubling and dropped each time slows the most
+// (docs/benchmarks.md, "HTTP/1.1, a batch larger than the buffer kept").
 func BenchmarkServeH1LargeBatch(b *testing.B) {
 	for _, bc := range []struct{ answers, size int }{{8, 4 << 10}, {8, 16 << 10}, {64, 4 << 10}, {8, 128 << 10}} {
 		b.Run(fmt.Sprintf("answers=%d/body=%dKiB", bc.answers, bc.size>>10), func(b *testing.B) {
