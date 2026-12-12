@@ -215,3 +215,44 @@ func TestAJumpNotFollowedIsSaidNotSilenced(t *testing.T) {
 		}
 	}
 }
+
+// TestAnAcceptanceNotReadIsSaidNotSilenced: a service name for a port, a
+// connection state, a negated port and a comment each give a finding that
+// is right, or a line saying the rule was not read; never a port that reads
+// as closed or as open for no reason.
+func TestAnAcceptanceNotReadIsSaidNotSilenced(t *testing.T) {
+	nft := func(policy, rule string) string {
+		return "table inet filter {\n chain input {\n  type filter hook input priority filter; policy " + policy + ";\n  " + rule + "\n }\n}\n"
+	}
+	ipt := func(policy, rule string) string {
+		return "*filter\n:INPUT " + policy + " [0:0]\n" + rule + "\nCOMMIT\n"
+	}
+	for _, c := range []struct {
+		name, ruleset string
+		want          string // "reachable", "not known" or "" for no finding
+	}{
+		{"nft, a service name under a drop policy", nft("drop", "tcp dport ssh accept"), "not known"},
+		{"nft, a service name that drops under an accept policy", nft("accept", "tcp dport ssh drop"), "reachable"},
+		{"nft, ct state new accepts a new connection", nft("drop", "ct state new tcp dport 5432 accept"), "reachable"},
+		{"nft, ct state established is no new connection", nft("drop", "ct state { established, related } tcp dport 5432 accept"), ""},
+		{"nft, a negated port", nft("drop", "tcp dport != 22 accept"), "reachable"},
+		{"nft, a negated port naming 5432", nft("drop", "tcp dport != 5432 accept"), ""},
+		{"nft, a condition not interpreted", nft("drop", "meta mark 0x1 tcp dport 5432 accept"), "not known"},
+		{"iptables, --state NEW", ipt("DROP", "-A INPUT -p tcp -m state --state NEW -m tcp --dport 5432 -j ACCEPT"), "reachable"},
+		{"iptables, --ctstate ESTABLISHED", ipt("DROP", "-A INPUT -p tcp -m conntrack --ctstate ESTABLISHED -m tcp --dport 5432 -j ACCEPT"), ""},
+		{"iptables, a comment is no condition", ipt("DROP", `-A INPUT -p tcp -m tcp --dport 5432 -m comment --comment "pg server" -j ACCEPT`), "reachable"},
+		{"iptables, a service name under a drop policy", ipt("DROP", "-A INPUT -p tcp -m tcp --dport ssh -j ACCEPT"), "not known"},
+		{"iptables, ! --dport 5432 drops the others", ipt("ACCEPT", "-A INPUT -p tcp -m tcp ! --dport 5432 -j DROP"), "reachable"},
+		{"iptables, ! --dport 22 accepts 5432", ipt("DROP", "-A INPUT -p tcp -m tcp ! --dport 22 -j ACCEPT"), "reachable"},
+		{"iptables, ! --dport 5432 accepts the others", ipt("DROP", "-A INPUT -p tcp -m tcp ! --dport 5432 -j ACCEPT"), ""},
+	} {
+		got := firewallFindings(t, c.ruleset, "")
+		switch {
+		case c.want == "" && len(got) != 0:
+			t.Errorf("%s: reported %+v", c.name, got)
+		case c.want == "":
+		case len(got) != 1 || !strings.Contains(got[0].Current, c.want):
+			t.Errorf("%s: %+v, want a finding saying %q", c.name, got, c.want)
+		}
+	}
+}

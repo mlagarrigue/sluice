@@ -17,8 +17,10 @@ import (
 // something this reader does not interpret (a connection state, a mark, an
 // address type) is taken as not deciding; a jump it cannot follow — a
 // target it does not find, a loop, a condition it does not read in front
-// of a chain that would accept — makes the answer "undetermined", never a
-// silence that would read as a closed port.
+// of a chain or of an acceptance — makes the answer "undetermined", never a
+// silence that would read as a closed port. A connection state is read: a
+// rule on established or related connections never admits a new one, and
+// a rule on new ones does; a comment is no condition.
 
 // Firewall is a saved ruleset.
 type Firewall struct {
@@ -43,6 +45,8 @@ type fwRule struct {
 	Line    int
 	Text    string
 	Ports   [][2]int // the destination ports matched; empty when none is named
+	NotPort bool     // the rule matches every port but Ports
+	NotNew  bool     // its connection state excludes a new connection
 	Proto   string   // "tcp", "udp", or "" when none is named
 	Limited bool     // a source address, or the loopback interface, restricts it
 	Other   bool     // it matches on something this reader does not interpret
@@ -54,13 +58,13 @@ type fwRule struct {
 // applies says whether the rule's conditions hold for a new TCP connection
 // from anywhere to port, the unread ones aside.
 func (r *fwRule) applies(port int) bool {
-	if r.Limited || (r.Proto != "" && r.Proto != "tcp") {
+	if r.Limited || r.NotNew || (r.Proto != "" && r.Proto != "tcp") {
 		return false
 	}
 	if len(r.Ports) == 0 {
 		return true
 	}
-	return slices.ContainsFunc(r.Ports, func(p [2]int) bool { return p[0] <= port && port <= p[1] })
+	return slices.ContainsFunc(r.Ports, func(p [2]int) bool { return p[0] <= port && port <= p[1] }) != r.NotPort
 }
 
 func parseFirewall(text string) (*Firewall, error) {
@@ -146,8 +150,15 @@ func iptablesRule(f []string) fwRule {
 			continue
 		case "-p", "--protocol":
 			r.Proto, i = arg, i+1
+			r.Other = r.Other || negate // ! -p tcp: every other protocol
 		case "--dport", "--destination-port", "--dports", "--destination-ports":
-			r.Ports, i = portList(arg, ",", ":"), i+1
+			r.setPorts(arg, ",", ":", negate)
+			i++
+		case "--state", "--ctstate":
+			r.NotNew = r.NotNew || listsNew(arg) == negate
+			i++
+		case "--comment":
+			i += skipQuoted(f[i+1:])
 		case "-s", "--source":
 			r.Limited = r.Limited || !negate
 			i++
@@ -228,6 +239,62 @@ func parseNft(text string) *Firewall {
 	return fw
 }
 
+// nftConntrack reads what follows "ct": a state says whether the rule can
+// match a new connection; a status is the business of the DNAT scan, which
+// reads Docker's and firewalld's rules for what they publish; any other key
+// is a condition not read. It returns how many words it took.
+func (r *fwRule) nftConntrack(f []string) int {
+	if len(f) < 2 || (f[0] != "state" && f[0] != "status") {
+		r.Other = true
+		return 0
+	}
+	j, negate := 1, false
+	if f[j] == "!=" || f[j] == "==" {
+		j, negate = j+1, f[j] == "!="
+	}
+	value, used := nftValue(f[j:])
+	if f[0] == "status" {
+		r.NotNew = true
+	} else {
+		r.NotNew = r.NotNew || listsNew(value) == negate
+	}
+	return j + used
+}
+
+// listsNew says whether a list of connection states ("new,related") holds NEW.
+func listsNew(states string) bool {
+	return slices.ContainsFunc(strings.Split(states, ","), func(s string) bool {
+		return strings.EqualFold(strings.TrimSpace(s), "new")
+	})
+}
+
+// skipQuoted says how many words of f the value of --comment spans, a quoted
+// value printed with spaces being several: the words up to the one that
+// closes the quote.
+func skipQuoted(f []string) int {
+	if len(f) == 0 {
+		return 0
+	}
+	if !strings.HasPrefix(f[0], `"`) || (len(f[0]) > 1 && strings.HasSuffix(f[0], `"`)) {
+		return 1
+	}
+	for i := 1; i < len(f); i++ {
+		if strings.HasSuffix(f[i], `"`) {
+			return i + 1
+		}
+	}
+	return len(f)
+}
+
+// setPorts reads the destination ports of a rule. A port that is a name
+// (nft prints ssh, postgresql unless run with -n) is not resolved here: the
+// rule then holds a condition not read.
+func (r *fwRule) setPorts(s, sep, span string, negate bool) {
+	ports, unread := portList(s, sep, span)
+	r.Ports, r.NotPort = ports, negate
+	r.Other = r.Other || unread || (negate && len(ports) == 0)
+}
+
 // nftConditions are the words of a rule this reader interprets, or that
 // change nothing for the question; a rule holding any other is taken as
 // matching on something unread.
@@ -253,8 +320,25 @@ func nftRule(f []string) fwRule {
 				if w != "th" {
 					r.Proto = w
 				}
-				set, used := nftValue(f[i+2:])
-				r.Ports, i = portList(set, ",", "-"), i+1+used
+				j, negate := i+2, false
+				if f[j] == "!=" || f[j] == "==" {
+					j, negate = j+1, f[j] == "!="
+				}
+				set, used := nftValue(f[j:])
+				r.setPorts(set, ",", "-", negate)
+				i = j + used - 1
+			}
+		case "ct":
+			i += r.nftConntrack(f[i+1:])
+		case "protocol", "nexthdr":
+			r.Proto = next
+			if next == "{" {
+				r.Proto = "set"
+			}
+			i++
+		case "icmp", "icmpv6":
+			if next == "type" && (i == 0 || f[i-1] != "with") {
+				r.Proto = "icmp"
 			}
 		case "saddr":
 			r.Limited = r.Limited || next != "!="
@@ -322,25 +406,26 @@ func nftValue(f []string) (value string, used int) {
 	return strings.Join(parts, ""), len(f)
 }
 
-// portList reads "22,5432,6000:6010" (or with "-" for a range); what is
-// not a number is skipped, a service name included.
-func portList(s, sep, span string) [][2]int {
-	var out [][2]int
+// portList reads "22,5432,6000:6010" (or with "-" for a range), and says
+// whether an entry was not a number, a service name for one.
+func portList(s, sep, span string) (out [][2]int, unread bool) {
 	for _, p := range strings.Split(s, sep) {
 		lo, hi, isRange := strings.Cut(strings.TrimSpace(p), span)
 		a, err := strconv.Atoi(lo)
 		if err != nil {
+			unread = true
 			continue
 		}
 		b := a
 		if isRange {
 			if b, err = strconv.Atoi(hi); err != nil {
+				unread = true
 				continue
 			}
 		}
 		out = append(out, [2]int{a, b})
 	}
-	return out
+	return out, unread
 }
 
 // hostPort reads the port of "172.17.0.2:5432", zero when there is none.
@@ -411,6 +496,9 @@ func (fw *Firewall) chain(key string, port, depth int) walk {
 			}
 		default:
 			if r.Other {
+				if r.Verdict == "accept" {
+					unknown = append(unknown, "accepted behind a condition not read, "+where)
+				}
 				continue
 			}
 			return walk{decided: true, accept: r.Verdict == "accept", why: "accepted from anywhere, " + where, unknown: unknown}
