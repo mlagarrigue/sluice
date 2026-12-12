@@ -116,6 +116,19 @@ func TestIdleClosuresArePutOnTheTimeout(t *testing.T) {
 		t.Errorf("Tomcat's connection-timeout: %+v", idle)
 	}
 
+	// A timeout given by an expression is not read: the closures are not put
+	// on the defaults of the servers the stack is not, nor on a request limit.
+	expr := seedFile(t, "server.js", "server.keepAliveTimeout = process.env.KA;\n")
+	got = stackFindings(t, Spec{LoadLine: load, StackConfig: expr})
+	if idle := got["app/idle-timeout"]; len(idle) != 1 || idle[0].Verdict != VerdictUndetermined ||
+		!mentions(idle, "server.keepAliveTimeout set to an expression, in "+expr) ||
+		mentions(idle, "uvicorn") || mentions(idle, "Apache httpd") || mentions(idle, "Tomcat") {
+		t.Errorf("a Node timeout set to an expression: %+v", idle)
+	}
+	if len(got["app/requests-per-connection"]) != 0 {
+		t.Errorf("closures put on a request limit under an idle timeout not read: %+v", got["app/requests-per-connection"])
+	}
+
 	for name, spec := range map[string]Spec{
 		"Node's timeout past the gap": {LoadLine: load, StackConfig: seedFile(t, "server.js", "server.keepAliveTimeout = 10000;\n")},
 		"Kestrel's 130 s":             {LoadLine: load, StackConfig: seedFile(t, "appsettings.json", `{"AllowedHosts": "*"}`)},

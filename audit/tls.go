@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/x509"
@@ -50,6 +51,29 @@ func parseChain(path string, b []byte) (*TLSChain, error) {
 	return c, nil
 }
 
+// served are the certificates a client's path goes through: the leaf, and
+// every intermediate after it. A self-signed certificate past the leaf is
+// a root sent along, which the client replaces with the one in its own
+// store, so it is not judged.
+func (c *TLSChain) served() []*x509.Certificate {
+	out := c.Certs[:1:1]
+	for _, cert := range c.Certs[1:] {
+		if bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil {
+			continue
+		}
+		out = append(out, cert)
+	}
+	return out
+}
+
+// describe names a served certificate: the leaf, or an intermediate.
+func describe(i int, cert *x509.Certificate) string {
+	if i == 0 {
+		return fmt.Sprintf("the certificate %q", cert.Subject.CommonName)
+	}
+	return fmt.Sprintf("the intermediate certificate %q", cert.Subject.CommonName)
+}
+
 // expiryMargin is how long before its end a certificate is reported: a
 // renewal that fails gets a month to be noticed and done by hand.
 const expiryMargin = 30 * 24 * time.Hour
@@ -74,53 +98,59 @@ func init() {
 
 	register("cert-expiry", "https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.5",
 		func(c *TLSChain, now time.Time) []Finding {
-			leaf := c.Certs[0]
-			switch {
-			case now.Before(leaf.NotBefore):
-				return []Finding{{
-					Current:  fmt.Sprintf("the certificate %q of %s is valid from %s only", leaf.Subject.CommonName, c.Path, leaf.NotBefore.UTC().Format(time.DateOnly)),
-					Proposed: "a certificate valid now: the host's clock, or the one it was issued with",
-					Why:      "a client refuses a certificate before its validity starts, as it refuses one after it ends",
-				}}
-			case !now.Before(leaf.NotAfter):
-				return []Finding{{
-					Current:  fmt.Sprintf("the certificate %q of %s expired on %s", leaf.Subject.CommonName, c.Path, leaf.NotAfter.UTC().Format(time.DateOnly)),
-					Proposed: "a new certificate, and its renewal automated",
-					Why:      "every client that checks it refuses the handshake: the service is down for them",
-				}}
-			case leaf.NotAfter.Sub(now) < expiryMargin:
-				days := int(leaf.NotAfter.Sub(now).Hours() / 24)
-				return []Finding{{
-					Current:  fmt.Sprintf("the certificate %q of %s expires on %s, in %d day(s)", leaf.Subject.CommonName, c.Path, leaf.NotAfter.UTC().Format(time.DateOnly), days),
-					Proposed: "renewed now, and its renewal automated with a margin of a month or more",
-					Why:      "past that date every client that checks it refuses the handshake; a month is the time a failed renewal needs to be noticed and done by hand",
-				}}
+			var out []Finding
+			for i, cert := range c.served() {
+				what := describe(i, cert)
+				switch {
+				case now.Before(cert.NotBefore):
+					out = append(out, Finding{
+						Current:  fmt.Sprintf("%s of %s is valid from %s only", what, c.Path, cert.NotBefore.UTC().Format(time.DateOnly)),
+						Proposed: "a certificate valid now: the host's clock, or the one it was issued with",
+						Why:      "a client refuses a certificate before its validity starts, as it refuses one after it ends",
+					})
+				case !now.Before(cert.NotAfter):
+					out = append(out, Finding{
+						Current:  fmt.Sprintf("%s of %s expired on %s", what, c.Path, cert.NotAfter.UTC().Format(time.DateOnly)),
+						Proposed: "a new certificate, and its renewal automated",
+						Why:      "every client that checks it refuses the handshake: the service is down for them",
+					})
+				case cert.NotAfter.Sub(now) < expiryMargin:
+					days := int(cert.NotAfter.Sub(now).Hours() / 24)
+					out = append(out, Finding{
+						Current:  fmt.Sprintf("%s of %s expires on %s, in %d day(s)", what, c.Path, cert.NotAfter.UTC().Format(time.DateOnly), days),
+						Proposed: "renewed now, and its renewal automated with a margin of a month or more",
+						Why:      "past that date every client that checks it refuses the handshake; a month is the time a failed renewal needs to be noticed and done by hand",
+					})
+				}
 			}
-			return nil
+			return out
 		})
 
 	register("cert-key", "https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final",
 		func(c *TLSChain, _ time.Time) []Finding {
-			leaf := c.Certs[0]
-			var weak string
-			switch k := leaf.PublicKey.(type) {
-			case *rsa.PublicKey:
-				if n := k.N.BitLen(); n < 2048 {
-					weak = fmt.Sprintf("RSA %d", n)
+			var out []Finding
+			for i, cert := range c.served() {
+				var weak string
+				switch k := cert.PublicKey.(type) {
+				case *rsa.PublicKey:
+					if n := k.N.BitLen(); n < 2048 {
+						weak = fmt.Sprintf("RSA %d", n)
+					}
+				case *ecdsa.PublicKey:
+					if n := k.Curve.Params().BitSize; n < 256 {
+						weak = "ECDSA " + k.Curve.Params().Name
+					}
 				}
-			case *ecdsa.PublicKey:
-				if n := k.Curve.Params().BitSize; n < 256 {
-					weak = "ECDSA " + k.Curve.Params().Name
+				if weak == "" {
+					continue
 				}
+				out = append(out, Finding{
+					Current:  fmt.Sprintf("%s of %s has a %s key", describe(i, cert), c.Path, weak),
+					Proposed: "ECDSA P-256, or RSA 2048 at least",
+					Why:      "below 112 bits of security a key is no longer approved (NIST SP 800-57), and clients and CAs refuse it",
+				})
 			}
-			if weak == "" {
-				return nil
-			}
-			return []Finding{{
-				Current:  fmt.Sprintf("the certificate %q of %s has a %s key", leaf.Subject.CommonName, c.Path, weak),
-				Proposed: "ECDSA P-256, or RSA 2048 at least",
-				Why:      "below 112 bits of security a key is no longer approved (NIST SP 800-57), and clients and CAs refuse it",
-			}}
+			return out
 		})
 
 	register("cert-chain", "https://www.rfc-editor.org/rfc/rfc9846#section-4.5.1",

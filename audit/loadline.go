@@ -130,8 +130,8 @@ func init() {
 			if l == nil || l.Closed <= 0 {
 				return nil
 			}
-			if _, idle := idleClosures(t); len(idle) > 0 {
-				return nil // app/idle-timeout: the closures are an idle timeout's
+			if _, idle, unread := idleClosures(t); len(idle) > 0 || len(unread) > 0 {
+				return nil // app/idle-timeout: the closures are an idle timeout's, read or not
 			}
 			kept := l.Sent - l.Fresh()
 			// Each connection of the budget carries kept / conns requests and

@@ -225,7 +225,16 @@ func init() {
 		Doc: "https://go.dev/doc/security/vuln/",
 		Check: func(t *Target, _ Answers) []Finding {
 			if t.ModuleDir == "" {
-				return nil
+				if t.BinaryPath == "" {
+					return nil
+				}
+				return []Finding{{
+					Current:  "the advisories were not read: the run names a binary and no module, and they are read from a module",
+					Proposed: "name the module the binary was built from (-module)",
+					Verdict:  VerdictUndetermined,
+					Why: "a run that asked for CVEs and could not read them must say so: a report " +
+						"silent about vulnerabilities reads as a report that found none",
+				}}
 			}
 			found, err := vulnerabilities(t.ModuleDir, t.VulnDB)
 			if err != nil {

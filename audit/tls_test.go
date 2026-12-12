@@ -24,6 +24,12 @@ var now = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 // key.
 func issue(t *testing.T, cn string, days int, key crypto.Signer, parent *x509.Certificate, parentKey crypto.Signer) (*x509.Certificate, string) {
 	t.Helper()
+	return issueAs(t, cn, days, parent == nil, key, parent, parentKey)
+}
+
+// issueAs is issue with the CA bit chosen: an intermediate is one.
+func issueAs(t *testing.T, cn string, days int, isCA bool, key crypto.Signer, parent *x509.Certificate, parentKey crypto.Signer) (*x509.Certificate, string) {
+	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(time.Now().UnixNano()),
 		Subject:               pkix.Name{CommonName: cn},
@@ -31,7 +37,7 @@ func issue(t *testing.T, cn string, days int, key crypto.Signer, parent *x509.Ce
 		NotAfter:              now.Add(time.Duration(days) * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
-		IsCA:                  parent == nil,
+		IsCA:                  isCA,
 	}
 	if parent == nil {
 		parent, parentKey = tmpl, key
@@ -149,5 +155,40 @@ func TestTheServedChain(t *testing.T) {
 		"tls/legacy-version", "tls/version-in-comparison", "tls/weak-cipher", "tls/resumption-off", "tls/resumption-in-comparison",
 	}) {
 		t.Errorf("tls rules registered %v", names)
+	}
+}
+
+// TestAnIntermediateIsJudgedLikeTheLeaf: a client builds its path through
+// every certificate served, so an intermediate that is expired, about to
+// expire or weakly keyed breaks the service as the leaf would; the root a
+// server may send along is the client's own to trust, and is not judged.
+func TestAnIntermediateIsJudgedLikeTheLeaf(t *testing.T) {
+	rootKey, midKey, leafKey := p256(t), p256(t), p256(t)
+	weakKey, err := rsa.GenerateKey(rand.Reader, 1024) //nolint:gosec // G403: the weak key is the seed
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, rootPEM := issue(t, "study root", -2, rootKey, nil, nil)
+	for _, tc := range []struct {
+		name, rule, want string
+		days             int
+		key              crypto.Signer
+	}{
+		{"expired", "tls/cert-expiry", `the intermediate certificate "study CA" of`, -2, midKey},
+		{"about to expire", "tls/cert-expiry", "in 10 day(s)", 10, midKey},
+		{"weak key", "tls/cert-key", `the intermediate certificate "study CA" of`, 90, weakKey},
+	} {
+		mid, midPEM := issueAs(t, "study CA", tc.days, true, tc.key, root, rootKey)
+		_, leafPEM := issue(t, "study", 90, leafKey, mid, tc.key)
+		got := tlsFindings(t, leafPEM+midPEM)[tc.rule]
+		if len(got) != 1 || !strings.Contains(got[0].Current, tc.want) {
+			t.Errorf("%s: %v, want one finding saying %q", tc.name, got, tc.want)
+		}
+	}
+	// The expired self-signed root sent along with a sound chain is not judged.
+	mid, midPEM := issueAs(t, "study CA", 90, true, midKey, root, rootKey)
+	_, leafPEM := issue(t, "study", 90, leafKey, mid, midKey)
+	if got := tlsFindings(t, leafPEM+midPEM+rootPEM); len(got) != 0 {
+		t.Errorf("a sound chain and its expired root: %v", got)
 	}
 }

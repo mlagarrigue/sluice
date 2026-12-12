@@ -202,3 +202,31 @@ func TestGoSumIsRequiredWhenSomethingIsRequired(t *testing.T) {
 		t.Error("a require block was not read as a directive")
 	}
 }
+
+// TestABinaryAloneSaysItsAdvisoriesWereNotRead: the advisories are read from
+// a module; a run that asked for them with a binary and no module has read
+// none, and says so instead of reporting nothing.
+func TestABinaryAloneSaysItsAdvisoriesWereNotRead(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := Open(Spec{Binary: self})
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings, err := Run(Selection{Components: {"go"}, Goals: {"security"}, Sources: {"tools"}, CVEs: {"yes"}}, nil, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Finding
+	for _, f := range findings {
+		if f.Rule == "deps/cve" {
+			got = append(got, f)
+		}
+	}
+	if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "not read") ||
+		!strings.Contains(got[0].Proposed, "-module") {
+		t.Fatalf("a binary with no module: %+v", got)
+	}
+}

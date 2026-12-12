@@ -57,11 +57,16 @@ var idleDefaults = []idleSetting{
 }
 
 // idleSettings are the idle timeouts of the stacks read, with a value and
-// a limit: a timeout set to an expression, or to none, explains nothing.
-func (st *Stack) idleSettings() []idleSetting {
-	var out []idleSetting
+// a limit: a timeout set to none explains nothing. A timeout set to an
+// expression is not evaluated: it is returned apart, as unread, because the
+// server it belongs to is the stack's, and the defaults of the others
+// would say nothing of it.
+func (st *Stack) idleSettings() (out []idleSetting, unread []string) {
 	add := func(server, path string, o timeout, fix string) {
-		if o.known && o.d > 0 {
+		switch {
+		case !o.known:
+			unread = append(unread, server+": "+o.String()+", in "+path)
+		case o.d > 0:
 			out = append(out, idleSetting{server: server, setting: o.String() + ", " + o.where(path), d: o.d, fix: fix})
 		}
 	}
@@ -77,7 +82,7 @@ func (st *Stack) idleSettings() []idleSetting {
 	if k := st.Kestrel; k != nil {
 		add("Kestrel", k.Path, k.keepAlive, "Kestrel:Limits:KeepAliveTimeout")
 	}
-	return out
+	return out, unread
 }
 
 // idleClosures is the idle gap of the load's connections, and the idle
@@ -86,22 +91,23 @@ func (st *Stack) idleSettings() []idleSetting {
 // conns / rate seconds, the workers taking the jobs in turn), and the gap
 // is past the timeout. The stack read says which timeout; without one,
 // every default the gap passes is named, the proxy or the server read
-// choosing when one of them fits.
-func idleClosures(t *Target) (time.Duration, []idleSetting) {
+// choosing when one of them fits. A stack whose timeout is an expression
+// names no default: the closures are put on that timeout, unread.
+func idleClosures(t *Target) (gap time.Duration, under []idleSetting, unread []string) {
 	l := t.Load
 	if l == nil || l.Rate <= 0 || l.Conns <= 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	kept := l.Sent - l.Fresh()
 	if kept <= 0 || l.Closed*2 < kept {
-		return 0, nil
+		return 0, nil, nil
 	}
-	gap := time.Duration(int64(l.Conns) * int64(time.Second) / int64(l.Rate))
-	cands := stackOf(t).idleSettings()
-	if len(cands) == 0 {
+	gap = time.Duration(int64(l.Conns) * int64(time.Second) / int64(l.Rate))
+	cands, unread := stackOf(t).idleSettings()
+	if len(cands) == 0 && len(unread) == 0 {
 		cands = idleDefaults
 	}
-	var under, shown []idleSetting
+	var shown []idleSetting
 	for _, c := range cands {
 		if c.d <= gap {
 			under = append(under, c)
@@ -113,7 +119,7 @@ func idleClosures(t *Target) (time.Duration, []idleSetting) {
 	if len(shown) > 0 {
 		under = shown
 	}
-	return gap, under
+	return gap, under, unread
 }
 
 // readGuards are the stack's timeouts on a request still arriving, or on
@@ -159,11 +165,22 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"performance"}, Sources: {"logs"}},
 		Doc:   "https://www.rfc-editor.org/rfc/rfc9112#section-9.5",
 		Check: func(t *Target, _ Answers) []Finding {
-			gap, under := idleClosures(t)
+			gap, under, unread := idleClosures(t)
+			l := t.Load
+			if len(under) == 0 && len(unread) > 0 {
+				return []Finding{{
+					Current: fmt.Sprintf("the server ended %d of the connections kept for %d requests (%s): each of the %d "+
+						"connections waits %s between two requests at %d a second, and the idle timeout that may end them "+
+						"is not read (%s)", l.Closed, l.Sent-l.Fresh(), l.Path, l.Conns, gap, l.Rate, strings.Join(unread, "; ")),
+					Proposed: "give the timeout as a number, or compare it with the gap by hand",
+					Verdict:  VerdictUndetermined,
+					Why: "an idle timeout under the gap ends every connection between two requests, and the " +
+						"closures are then no limit of requests per connection; the audit does not evaluate an expression",
+				}}
+			}
 			if len(under) == 0 {
 				return nil
 			}
-			l := t.Load
 			var names, fixes []string
 			least := under[0].d
 			for _, s := range under {
