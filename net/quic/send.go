@@ -1307,12 +1307,70 @@ func (c *Conn) flushAcksLocked(now time.Time) {
 		if sp.discarded || sp.sealer == nil || !sp.ack.owes(now) {
 			continue
 		}
-		payload := sp.ack.appendAck(nil, now)
-		if len(payload) == 0 {
-			continue
-		}
-		_ = c.writePacketLocked(sp, space, payload, nil, sendOpts{ackOnly: true}, now)
+		c.sendAckAloneLocked(sp, space, now)
 	}
+}
+
+// ackAlonePingEvery is how many packet numbers an ACK sent alone may take
+// beyond the last packet that asks for an acknowledgement before the next one
+// carries a PING. An ACK-only packet takes a number and joins no record
+// (sealLocked), so a peer that asks for acknowledgements and gives none
+// leaves nothing to bound how far the number runs ahead of the largest one
+// acknowledged, and RFC 9000 §17.1 has the number's four-byte encoding
+// decode only while that gap stays under 2^31. §13.2.4 names the remedy: "send
+// a PING frame ... occasionally". Every such PING joins the record, so a
+// peer that answers none fills it (maxTrackedPackets) and is closed
+// (recordFullLocked) before the gap reaches 2^30, whatever the cipher: the
+// assertion below is that arithmetic.
+const ackAlonePingEvery = 1 << 15
+
+const _ = uint(1<<30 - maxTrackedPackets*ackAlonePingEvery)
+
+// sendAckAloneLocked sends the ACK sp owes in a packet of its own, with a
+// PING joined once ackAlonePingEvery numbers went by with no packet asking for
+// an acknowledgement (application space only: the handshake spaces' packets
+// all ask). The count is read off the record and the largest acknowledged,
+// not kept: the last recorded packet is the latest that asks, and a
+// peer's acknowledgement empties the record and moves largestAcked past it.
+// Everything above largestAcked leaves the record only by being
+// acknowledged (detectLost stops at it; takeAll discards a space), so the
+// distance cannot be hidden by a loss. Callers hold mu.
+//
+// The ACK that rides ahead of a packet of data (sendPacketLocked) needs none
+// of this: that packet asks for an acknowledgement itself.
+func (c *Conn) sendAckAloneLocked(sp *space, space int, now time.Time) {
+	ack := sp.ack.appendAck(nil, now)
+	if len(ack) == 0 {
+		return
+	}
+	if space == spaceApplication && c.ackAloneNeedsPingLocked(sp) {
+		// An ACK owed, not ack-only: the packet is recorded, carries the ACK
+		// (the key update's answer, §6.2) and has nothing to retransmit, and
+		// the amplification limit has the ACK owed again (withholdLocked).
+		ping := append(ack[:len(ack):len(ack)], framePing)
+		err := c.writePacketLocked(sp, space, ping, nil, sendOpts{carriesAck: true, ackDue: true}, now)
+		if !errors.Is(err, errRecordFull) {
+			return
+		}
+		// The record is at its bound: the packet that would join it stays
+		// unsent and the peer is closed at its next packet. The ACK still
+		// goes, so that a peer that does answer is not left blind.
+	}
+	_ = c.writePacketLocked(sp, space, ack, nil, sendOpts{ackOnly: true}, now)
+}
+
+// ackAloneNeedsPingLocked reports whether ackAlonePingEvery numbers or more
+// were taken since the last packet that asks for an acknowledgement and is
+// still recorded, or since the largest one acknowledged. Callers hold mu.
+func (c *Conn) ackAloneNeedsPingLocked(sp *space) bool {
+	base := uint64(0)
+	if sp.sent.hasLargestAcked {
+		base = sp.sent.largestAcked
+	}
+	if n := len(sp.sent.packets); n > 0 {
+		base = max(base, sp.sent.packets[n-1].pn)
+	}
+	return sp.nextPN-base >= ackAlonePingEvery
 }
 
 // queueLostLocked puts the payloads of packets a detection pass declared

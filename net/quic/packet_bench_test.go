@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mlagarrigue/sluice/internal/varint"
 )
@@ -245,5 +246,37 @@ func BenchmarkCreditGrantHerd(b *testing.B) {
 			_ = c.Close() // unparks the herd
 			wg.Wait()
 		})
+	}
+}
+
+// BenchmarkFlushAckOnly measures what answering one received packet costs when
+// the answer is an ACK alone: a packet that asks for an acknowledgement is
+// recorded, and flushAcksLocked sends the ACK. The peer is made to acknowledge
+// what this end records every few thousand packets, so the sent record stays
+// bounded and the loop never measures a closing connection.
+func BenchmarkFlushAckOnly(b *testing.B) {
+	c, _ := newBenchConn(b)
+	defer c.Close()
+	now := time.Now()
+	var next uint64
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		c.mu.Lock()
+		sp := &c.spaces[spaceApplication]
+		for range 2 {
+			sp.ack.record(next, now)
+			sp.ack.onAckEliciting(spaceApplication, now, false)
+			next++
+		}
+		c.flushAcksLocked(now)
+		if i&0x3fff == 0x3fff {
+			// What a peer's acknowledgement does: empty the record, and keep
+			// the seal counter clear of the AEAD limit on long runs.
+			sp.sent.takeAll()
+			sp.sent.largestAcked, sp.sent.hasLargestAcked = sp.nextPN-1, true
+			sp.sealer.sealed = 0
+		}
+		c.mu.Unlock()
 	}
 }

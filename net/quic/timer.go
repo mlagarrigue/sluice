@@ -166,10 +166,7 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 
 		// A delayed acknowledgement that matured.
 		if sp.sealer != nil && sp.ack.owes(now) {
-			payload := sp.ack.appendAck(nil, now)
-			if len(payload) > 0 {
-				_ = c.writePacketLocked(sp, space, payload, nil, sendOpts{ackOnly: true}, now)
-			}
+			c.sendAckAloneLocked(sp, space, now)
 		}
 		earlier(sp.ack.due)
 
