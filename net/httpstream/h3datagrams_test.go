@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice"
@@ -27,9 +28,20 @@ func (p *countingPacketConn) WriteTo(b []byte, to net.Addr) (int, error) {
 // FIN together, with the ACK of the request. Written then closed in two
 // calls, the FIN went in a datagram of its own — one more per request.
 func TestH3SmallResponseIsOneDatagram(t *testing.T) {
+	synctest.Test(t, testH3SmallResponseIsOneDatagram)
+}
+
+// testH3SmallResponseIsOneDatagram runs under synctest: the probe timeout
+// is then the only thing that can add a datagram, and it fires on virtual
+// time, never ahead of the client's delayed ACK because the host is slow.
+func testH3SmallResponseIsOneDatagram(t *testing.T) {
 	rawServer, clientPC := dgram.Pair()
 	serverPC := &countingPacketConn{PacketConn: rawServer}
 	t.Cleanup(func() { _ = serverPC.Close(); _ = clientPC.Close() })
+	// Runs before the sockets close: the server's connection stays routable
+	// for its closing period (RFC 9000 §10.2) before its listener forgets
+	// it, and the bubble's clock stops when the test returns.
+	t.Cleanup(func() { time.Sleep(10 * time.Second) })
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 
@@ -84,8 +96,8 @@ func TestH3SmallResponseIsOneDatagram(t *testing.T) {
 	// Counted once the FIN is read, so every datagram of the response has
 	// been written, and not later: the client acknowledges the response
 	// max_ack_delay (25 ms) after it, the server's PTO fires barely past
-	// that, and a client timer a millisecond late — common under -race —
-	// draws two probes (RFC 9002 §6.2.4) that are not this test's subject.
+	// that, and a client timer a millisecond late draws two probes
+	// (RFC 9002 §6.2.4) that are not this test's subject.
 	// The request's ACK is still counted: it either rode the response or
 	// went before it.
 	if n := serverPC.writes.Load() - before; n != 1 {

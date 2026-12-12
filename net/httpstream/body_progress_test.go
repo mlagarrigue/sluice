@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice"
@@ -113,59 +115,80 @@ func TestAnH2StreamedBodyMustMove(t *testing.T) {
 		{"moving", 4 << 10, 8, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := h2StreamCfg()
-			cfg.ReadTimeout = 200 * time.Millisecond
-			type result struct {
-				n   int
-				err error
-			}
-			done := make(chan result, 1)
-			addr, _ := serveH2(t, cfg, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
-				body, err := b.Items[0].ReadAll(nil, 1<<20)
-				done <- result{len(body), err}
-				return sluice.Batch[Response]{Items: []Response{{Status: 200}}}
-			})
-			c := dialH2(t, addr)
-			if err := c.conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			c.frame(h2Frame{Type: frameHeaders, Flags: flagEndHeaders, StreamID: 1, Payload: headBlock("POST", "/")})
-			c.flush()
-			stop := make(chan struct{})
-			var sending sync.WaitGroup
-			defer func() { close(stop); sending.Wait() }()
-			sending.Go(func() {
-				for i := range tc.count {
-					last := i == tc.count-1
-					var flags byte
-					if last {
-						flags = flagEndStream
-					}
-					f, err := appendH2Frame(nil, h2Frame{Type: frameData, Flags: flags, StreamID: 1, Payload: bytes.Repeat([]byte("a"), tc.chunk)})
-					if err != nil {
-						return
-					}
-					if _, err := c.conn.Write(f); err != nil {
-						return
-					}
-					select {
-					case <-stop:
-						return
-					case <-time.After(100 * time.Millisecond):
-					}
-				}
-			})
-			select {
-			case r := <-done:
-				switch {
-				case tc.cut && !errors.Is(r.err, os.ErrDeadlineExceeded):
-					t.Errorf("a dripped body read %d bytes and ended with %v, want os.ErrDeadlineExceeded", r.n, r.err)
-				case !tc.cut && (r.err != nil || r.n != tc.chunk*tc.count):
-					t.Errorf("a moving body read %d bytes and ended with %v, want %d and nil", r.n, r.err, tc.chunk*tc.count)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the handler is still waiting on the body")
-			}
+			synctest.Test(t, func(t *testing.T) { testAnH2StreamedBodyMustMove(t, tc.chunk, tc.count, tc.cut) })
 		})
+	}
+}
+
+// testAnH2StreamedBodyMustMove runs under synctest, over net.Pipe: the
+// timeouts are the protocol's alone. On a shared macOS runner the real
+// clock let the sender's 100 ms pauses overrun the 200 ms ReadTimeout, and a
+// body that moved was cut.
+func testAnH2StreamedBodyMustMove(t *testing.T, chunk, count int, cut bool) {
+	t.Helper()
+	cfg := h2StreamCfg()
+	cfg.ReadTimeout = 200 * time.Millisecond
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	client, server := net.Pipe()
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = ServeH2Conn(ctx, server, cfg, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+			body, err := b.Items[0].ReadAll(nil, 1<<20)
+			done <- result{len(body), err}
+			return sluice.Batch[Response]{Items: []Response{{Status: 200}}}
+		})
+	}()
+	stop := make(chan struct{})
+	var sending sync.WaitGroup
+	defer func() {
+		close(stop)
+		cancel()
+		_ = client.Close()
+		_ = server.Close()
+		sending.Wait()
+		<-served
+	}()
+	// A pipe has no buffer: what the server writes back waits for a reader.
+	sending.Go(func() { _, _ = io.Copy(io.Discard, client) })
+	c := h2clientOn(t, client)
+	c.frame(h2Frame{Type: frameHeaders, Flags: flagEndHeaders, StreamID: 1, Payload: headBlock("POST", "/")})
+	c.flush()
+	sending.Go(func() {
+		for i := range count {
+			last := i == count-1
+			var flags byte
+			if last {
+				flags = flagEndStream
+			}
+			f, err := appendH2Frame(nil, h2Frame{Type: frameData, Flags: flags, StreamID: 1, Payload: bytes.Repeat([]byte("a"), chunk)})
+			if err != nil {
+				return
+			}
+			if _, err := c.conn.Write(f); err != nil {
+				return
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	})
+	select {
+	case r := <-done:
+		switch {
+		case cut && !errors.Is(r.err, os.ErrDeadlineExceeded):
+			t.Errorf("a dripped body read %d bytes and ended with %v, want os.ErrDeadlineExceeded", r.n, r.err)
+		case !cut && (r.err != nil || r.n != chunk*count):
+			t.Errorf("a moving body read %d bytes and ended with %v, want %d and nil", r.n, r.err, chunk*count)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handler is still waiting on the body")
 	}
 }
