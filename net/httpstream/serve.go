@@ -538,27 +538,46 @@ func retainOut(out []byte) []byte {
 	return out
 }
 
-// sizeOut returns the buffer a batch of res is written through: out when it
-// holds the batch or the batch is small, otherwise one from outPool that does,
-// otherwise a new one sized to the batch in a single allocation. The size is
-// the bodies plus 512 bytes of header each, an estimate: a short one only
-// costs an append's growth. A batch under outRetainMax pays nothing here
-// but the sum.
-func sizeOut(out []byte, res []Response) []byte {
+// sizeOut returns the buffer the buffered responses of a batch are written
+// through: out when it holds them or they are few, otherwise one from outPool
+// that does, otherwise a new one sized to them in a single allocation. Only
+// what is written counts: a body beside a HEAD request or a 204 or 304
+// status is never put on the wire (the rules of appendResponse, with a status
+// of zero a 200 and a response past the requests a GET's), and a streamed
+// response ends the count, since what follows it is written once its producer
+// has run and a buffer taken now would be held for as long as it runs. The
+// size is those bodies plus 512 bytes of header each, an estimate: a short
+// one only costs an append's growth. A small batch pays nothing here but the
+// sum.
+func sizeOut(out []byte, requests []Request, res []Response) []byte {
 	need := 0
-	for i := range res {
-		need += len(res[i].Body) + 512
+	for i, r := range res {
+		if r.streamed() {
+			break
+		}
+		var method []byte
+		if i < len(requests) {
+			method = requests[i].Method
+		}
+		status := r.Status
+		if status == 0 {
+			status = 200
+		}
+		if _, noBody := noLengthAndBody(status, method); !noBody {
+			need += len(r.Body)
+		}
+		need += 512
 	}
 	if need <= outRetainMax || need <= cap(out) {
 		return out
 	}
 	var sized []byte
-	if p, _ := outPool.Get().(*[]byte); p != nil {
-		if cap(*p) >= need {
-			sized = *p
-		} else {
-			outPool.Put(p)
-		}
+	// A buffer too small is not put back: Put returns it to the processor's
+	// private slot, which the next Get reads first, and it would hide the
+	// large buffers behind it until the next collection. It is left to the
+	// collector.
+	if p, _ := outPool.Get().(*[]byte); p != nil && cap(*p) >= need {
+		sized = *p
 	}
 	if sized == nil {
 		sized = make([]byte, 0, need)
@@ -643,7 +662,7 @@ func serveConn(ctx context.Context, c *prefixConn, st *connState, cfg Config, ha
 		}
 		// The buffer the buffered responses of this batch go through, sized
 		// to them, on either path below.
-		out = sizeOut(out, res)
+		out = sizeOut(out, b.Items, res)
 		// A streamed response is written as it is produced rather than
 		// gathered first, which is the whole point of it: the batch's
 		// buffered responses go out together, and a streaming one takes the

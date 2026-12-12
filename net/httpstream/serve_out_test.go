@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,8 +154,13 @@ func TestRetainOutPoolsTheLargeBufferNotTheSmallOne(t *testing.T) {
 }
 
 // drainOutPool empties outPool, so that what sizeOut returns comes from the
-// test and not from whichever test left a buffer there.
+// test and not from whichever test left a buffer there. A Get reaches only
+// the calling processor's private slot and the shared lists; the slots of the
+// other processors are cleared by two collections, the second of which drops
+// what the first moved to the victim cache.
 func drainOutPool() {
+	runtime.GC()
+	runtime.GC()
 	for outPool.Get() != nil {
 	}
 }
@@ -173,7 +180,7 @@ func TestSizeOutFitsTheBatch(t *testing.T) {
 		res[i] = Response{Status: 200, Body: make([]byte, 16<<10)}
 		need += len(res[i].Body)
 	}
-	if got := sizeOut(small, res[:2]); backing(got) != backing(small) {
+	if got := sizeOut(small, nil, res[:2]); backing(got) != backing(small) {
 		t.Fatal("a batch under outRetainMax did not keep the connection's buffer")
 	}
 	for _, tc := range []struct {
@@ -192,7 +199,24 @@ func TestSizeOutFitsTheBatch(t *testing.T) {
 				left := make([]byte, 0, tc.pooled)
 				outPool.Put(&left)
 			}
-			got := sizeOut(small, res)
+			got := sizeOut(small, nil, res)
+			if tc.pooled > need {
+				// Used, not just fitting: the pool may drop a Put under
+				// -race, so the buffer is offered again until it is taken.
+				used := false
+				for range 64 {
+					drainOutPool()
+					left := make([]byte, 0, tc.pooled)
+					outPool.Put(&left)
+					if got = sizeOut(small, nil, res); backing(got) == backing(left) {
+						used = true
+						break
+					}
+				}
+				if !used {
+					t.Fatal("sizeOut never took the larger buffer the pool held")
+				}
+			}
 			if len(got) != 0 || cap(got) < need {
 				t.Fatalf("sizeOut gave len %d cap %d for a batch of %d body bytes", len(got), cap(got), need)
 			}
@@ -209,6 +233,20 @@ func TestSizeOutFitsTheBatch(t *testing.T) {
 // one returned. Before outPool, retainOut dropped it and every batch grew its
 // own. The pool may miss (see pooled), hence a dozen batches rather than two.
 func TestLargeBatchesShareOneBuffer(t *testing.T) {
+	t.Run("empty pool", func(t *testing.T) { largeBatchesShareOneBuffer(t, 0) })
+	// A buffer too small for the batches, left by an earlier connection, is
+	// passed over and does not hide the large ones behind it.
+	t.Run("pool holds a buffer too small", func(t *testing.T) { largeBatchesShareOneBuffer(t, outRetainMax+1) })
+}
+
+func largeBatchesShareOneBuffer(t *testing.T, seed int) {
+	t.Helper()
+	drainOutPool()
+	t.Cleanup(drainOutPool)
+	if seed > 0 {
+		left := make([]byte, 0, seed)
+		outPool.Put(&left)
+	}
 	big := bytes.Repeat([]byte("x"), 2*outRetainMax)
 	var mu sync.Mutex
 	seen := map[*byte]int{}
@@ -265,5 +303,85 @@ func TestLargeBatchesShareOneBuffer(t *testing.T) {
 	}
 	if len(seen) == total {
 		t.Fatalf("each of the %d large batches was written through a buffer of its own: none came back from outPool", total)
+	}
+}
+
+// TestSizeOutCountsOnlyWhatIsWritten sizes batches whose bodies are never
+// put on the wire: HEAD, 204 and 304 answers state a length at most. A body
+// of any size beside them must not size the buffer, and a 64-deep pipeline of
+// HEADs on a 16 MiB resource must not allocate 1 GiB. A response with no
+// status is a 200, and a response past the batch's requests is a GET's.
+func TestSizeOutCountsOnlyWhatIsWritten(t *testing.T) {
+	big := make([]byte, 2*outRetainMax)
+	small := make([]byte, 0, 4<<10)
+	get, head := Request{Method: []byte("GET")}, Request{Method: []byte("HEAD")}
+	for _, tc := range []struct {
+		name     string
+		requests []Request
+		res      []Response
+		sized    bool
+	}{
+		{"HEAD", []Request{head, head}, []Response{{Status: 200, Body: big}, {Status: 200, Body: big}}, false},
+		{"HEAD without a status", []Request{head}, []Response{{Body: big}}, false},
+		{"304", []Request{get, get}, []Response{{Status: 304, Body: big}, {Status: 304, Body: big}}, false},
+		{"204", []Request{get}, []Response{{Status: 204, Body: big}}, false},
+		{"GET", []Request{get}, []Response{{Status: 200, Body: big}}, true},
+		{"GET without a status", []Request{get}, []Response{{Body: big}}, true},
+		{"response past the requests", nil, []Response{{Status: 200, Body: big}}, true},
+		{"one GET among HEADs", []Request{head, get, head}, []Response{{Body: big}, {Body: big}, {Body: big}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sizeOut(small, tc.requests, tc.res)
+			if kept := backing(got) == backing(small); kept == tc.sized {
+				t.Fatalf("buffer kept: %v, want %v (cap %d)", kept, !tc.sized, cap(got))
+			}
+		})
+	}
+}
+
+// TestStreamedBatchSizesOnlyWhatPrecedesTheStream puts large answers behind a
+// streamed one: the buffer they would fill is not taken before the stream,
+// where it would be held for as long as the producer runs. Only the buffered
+// answers ahead of the first stream are sized for.
+func TestStreamedBatchSizesOnlyWhatPrecedesTheStream(t *testing.T) {
+	big := bytes.Repeat([]byte("x"), 2*outRetainMax)
+	var sized, sizedWhenPulled atomic.Int32
+	hook := func([]byte) { sized.Add(1) }
+	outSizeHook.Store(&hook)
+	t.Cleanup(func() { outSizeHook.Store(nil) })
+
+	server, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = server.Close() }()
+		serveConn(t.Context(), &prefixConn{Conn: server}, nil, Config{}.mustResolve(), func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+			return sluice.Batch[Response]{Items: []Response{
+				{Status: 200, Stream: func(yield func(sluice.Batch[[]byte]) bool) {
+					sizedWhenPulled.Store(sized.Load())
+					yield(sluice.Batch[[]byte]{Items: [][]byte{[]byte("streamed")}})
+				}},
+				{Status: 200, Body: big},
+				{Status: 200, Body: big},
+			}}
+		})
+	}()
+	go func() {
+		_, _ = io.WriteString(client, strings.Repeat("GET / HTTP/1.1\r\nHost: h\r\n\r\n", 2)+"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+	}()
+	n, err := io.Copy(io.Discard, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if n < int64(2*len(big)) {
+		t.Fatalf("read %d bytes, want at least %d: the large answers did not go out", n, 2*len(big))
+	}
+	if got := sizedWhenPulled.Load(); got != 0 {
+		t.Errorf("%d buffers were sized before the stream's producer was pulled, which would hold them for its whole run", got)
 	}
 }
