@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,21 @@ type Container struct {
 		Source      string `json:"Source"`
 		Destination string `json:"Destination"`
 	} `json:"Mounts"`
+}
+
+// socketUnder returns where the daemon's socket appears once the host
+// directory source is mounted at destination, empty when source does not
+// hold it. The daemon listens in /run, which /var/run links to. /var is
+// left out: the link in it is absolute or climbs out of it, so it resolves
+// to the container's own /run and the mount hands over no socket.
+func socketUnder(source, destination string) string {
+	switch path.Clean(source) {
+	case "/run", "/var/run":
+		return path.Join(destination, "docker.sock")
+	case "/":
+		return path.Join(destination, "run/docker.sock")
+	}
+	return ""
 }
 
 // parseContainer reads what docker inspect printed: an array, which must
@@ -354,11 +370,17 @@ func init() {
 		func(c *Container, _ Answers) []Finding {
 			var out []Finding
 			for _, m := range c.Mounts {
-				if !strings.HasSuffix(m.Source, "/docker.sock") && !strings.HasSuffix(m.Destination, "/docker.sock") {
+				var current string
+				if strings.HasSuffix(m.Source, "/docker.sock") || strings.HasSuffix(m.Destination, "/docker.sock") {
+					current = "the Docker socket is mounted at " + m.Destination
+				} else if at := socketUnder(m.Source, m.Destination); m.Type == "bind" && at != "" {
+					current = "the host directory " + m.Source + " is mounted at " + m.Destination +
+						", which puts the Docker socket at " + at
+				} else {
 					continue
 				}
 				out = append(out, Finding{
-					Current:  "the Docker socket is mounted at " + m.Destination,
+					Current:  current,
 					Proposed: "no socket in the container; a proxy that allows only the calls needed, if something must reach the daemon",
 					Why: "the socket is the daemon's API: whoever reaches it starts a privileged " +
 						"container with the host's root mounted, so the container's own " +

@@ -224,3 +224,52 @@ func TestTheSystemTableReadsWhatTheComparisonPublishes(t *testing.T) {
 		t.Error("a target nobody pointed at has a system table")
 	}
 }
+
+// TestADirectoryHoldingTheSocketIsTheSocketMounted: -v /var/run:/var/run
+// hands the daemon's API to the container as surely as the socket does,
+// and the report must say where it shows up. A neighbouring directory, a
+// named volume, or /var, whose run is a link that resolves inside the
+// container, holds no socket.
+func TestADirectoryHoldingTheSocketIsTheSocketMounted(t *testing.T) {
+	cases := []struct {
+		name, typ, src, dst string
+		want                string // where the socket appears; empty: silent
+	}{
+		{"var run", "bind", "/var/run", "/var/run", "/var/run/docker.sock"},
+		{"run", "bind", "/run", "/host-run", "/host-run/docker.sock"},
+		{"root", "bind", "/", "/host", "/host/run/docker.sock"},
+		{"trailing slash", "bind", "/var/run/", "/x/", "/x/docker.sock"},
+		{"var", "bind", "/var", "/h", ""},
+		{"below", "bind", "/var/run/app", "/var/run/app", ""},
+		{"same prefix", "bind", "/running", "/running", ""},
+		{"container side only", "bind", "/srv/app", "/var/run", ""},
+		{"named volume", "volume", "/var/lib/docker/volumes/run/_data", "/run", ""},
+		{"not a bind", "volume", "/run", "/run", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := Open(Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(setContainer, `"Mounts": []`,
+				`"Mounts": [{"Type": "`+tc.typ+`", "Source": "`+tc.src+`", "Destination": "`+tc.dst+`"}]`, 1))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings, err := Run(Selection{Components: {"docker"}, Goals: {"security"}}, nil, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got, want []string
+			for _, f := range findings {
+				if f.Rule == "container/docker-socket" {
+					got = append(got, f.Current)
+				}
+			}
+			if tc.want != "" {
+				want = []string{"the host directory " + tc.src + " is mounted at " + tc.dst +
+					", which puts the Docker socket at " + tc.want}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s %s:%s said %q, want %q", tc.typ, tc.src, tc.dst, got, want)
+			}
+		})
+	}
+}
