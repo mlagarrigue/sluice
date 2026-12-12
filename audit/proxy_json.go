@@ -122,7 +122,7 @@ func (p *Proxy) jsonKeepaliveGaps() []string {
 				{"common_http_protocol_options", "max_requests_per_connection"},
 				{"typed_extension_protocol_options", "envoy.extensions.upstreams.http.v3.HttpProtocolOptions", "common_http_protocol_options", "max_requests_per_connection"},
 			} {
-				if n, ok := jnum(jget(cm, at...)); ok && n < fewRequestsPerConnection {
+				if n, ok := jnum(jget(cm, at...)); ok && n > 0 && n < fewRequestsPerConnection { // 0 is no maximum, in Envoy as when left out
 					bad = append(bad, fmt.Sprintf("cluster %s: %s %.0f", jname(cm), strings.Join(at, "."), n))
 				}
 			}

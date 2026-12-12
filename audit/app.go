@@ -146,9 +146,40 @@ func parseApp(text string) (*App, error) {
 		default:
 			return nil, fmt.Errorf("-%s has no value", name)
 		}
+		var err error
+		if value, err = flagValue(name, value, isBool); err != nil {
+			return nil, err
+		}
 		a.Flags[name] = value
 	}
 	return a, nil
+}
+
+// appIntFlags are the flags the server reads with flag.Int.
+var appIntFlags = []string{"gateway-size", "max-requests-per-batch", "max-requests-per-conn", "db-conns", "list-max"}
+
+// flagValue reads a flag's value as Go's flag package does, so that a
+// value the server would refuse is refused here and one it takes is read:
+// a bool is anything strconv.ParseBool takes (-tls=0, -tls-resume=1),
+// normalised to "true" or "false"; an int is a Go integer.
+func flagValue(name, value string, isBool bool) (string, error) {
+	switch {
+	case isBool:
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return "", fmt.Errorf("-%s=%q is not a boolean: the server would not start", name, value)
+		}
+		return strconv.FormatBool(b), nil
+	case slices.Contains(appIntFlags, name):
+		if _, err := strconv.ParseInt(value, 0, 64); err != nil {
+			return "", fmt.Errorf("-%s=%q is not an integer: the server would not start", name, value)
+		}
+	case name == "gateway-within":
+		if _, err := time.ParseDuration(value); err != nil {
+			return "", fmt.Errorf("-%s=%q is not a duration: the server would not start", name, value)
+		}
+	}
+	return value, nil
 }
 
 // httpstream says whether the transport is one of the httpstream ones,

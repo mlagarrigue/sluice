@@ -93,3 +93,22 @@ func TestJSONThatIsNeitherIsRefused(t *testing.T) {
 		t.Error("an unknown JSON was read as a proxy")
 	}
 }
+
+// TestAnEnvoyClusterWithNoLimitIsNotLimited: max_requests_per_connection 0
+// is no maximum in Envoy (envoy/upstream/upstream.h: "0 indicates no
+// maximum"), the same as leaving it out.
+func TestAnEnvoyClusterWithNoLimitIsNotLimited(t *testing.T) {
+	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
+	for _, at := range []string{
+		`"max_requests_per_connection": 0`,
+		`"common_http_protocol_options": {"max_requests_per_connection": 0}`,
+	} {
+		config := strings.Replace(envoyTuned(), `"name": "app"}`, `"name": "app", `+at+`}`, 1)
+		if !strings.Contains(config, at) {
+			t.Fatal("the cluster was not set")
+		}
+		if got := proxyFindings(t, config, "", sel); len(got) != 0 {
+			t.Errorf("%s: reported %+v", at, got)
+		}
+	}
+}

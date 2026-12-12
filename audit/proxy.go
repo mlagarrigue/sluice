@@ -3,6 +3,7 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,9 @@ type Proxy struct {
 	HAProxy []haSection
 	// JSON is Caddy's or Envoy's configuration, decoded.
 	JSON map[string]any
+	// Unread are the files an nginx configuration includes, which the audit
+	// does not open: "include path (line n)".
+	Unread []string
 }
 
 // ngxBlock is one nginx directive: its name, its arguments, the line it
@@ -64,6 +68,12 @@ func parseProxy(text, version string) (*Proxy, error) {
 			return nil, err
 		}
 		p.Kind, p.Nginx = "nginx", root
+		for _, d := range root.all("include") {
+			// mime.types maps extensions to content types: no rule reads it.
+			if len(d.Args) > 0 && path.Base(d.Args[0]) != "mime.types" {
+				p.Unread = append(p.Unread, fmt.Sprintf("include %s (line %d)", d.Args[0], d.Line))
+			}
+		}
 	default:
 		return nil, errors.New("neither an nginx, an HAProxy, a Caddy (JSON) nor an Envoy (JSON) configuration")
 	}
@@ -86,8 +96,16 @@ func proxyVersion(s string) string {
 	return ""
 }
 
+// haproxyText says whether the text holds a section of HAProxy's: a keyword
+// in column 0 on a line that nginx's syntax would not end with ';' or '{'
+// (nginx's "listen 80;" starts like HAProxy's "listen web").
 func haproxyText(text string) bool {
 	for line := range strings.SplitSeq(text, "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		code = strings.TrimSpace(code)
+		if strings.HasSuffix(code, ";") || strings.HasSuffix(code, "{") {
+			continue
+		}
 		if f := strings.Fields(line); len(f) > 0 && line[0] != ' ' && line[0] != '\t' {
 			switch f[0] {
 			case "global", "defaults", "frontend", "backend", "listen":
@@ -297,7 +315,18 @@ func init() {
 				if t.Proxy.JSON != nil {
 					return t.Proxy.jsonCheck(name)
 				}
-				return check(t.Proxy)
+				out := check(t.Proxy)
+				if len(out) > 0 || len(t.Proxy.Unread) == 0 || name == "timeouts" {
+					return out // timeouts reads HAProxy alone
+				}
+				return []Finding{{
+					Current: name + ": nothing found in " + t.Proxy.Path + ", which includes files the audit did not read: " +
+						strings.Join(t.Proxy.Unread, ", "),
+					Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",
+					Verdict:  VerdictUndetermined,
+					Why: "a directive in an included file may be the one this rule looks for: a report " +
+						"silent about it reads as a configuration that has none",
+				}}
 			},
 		})
 	}

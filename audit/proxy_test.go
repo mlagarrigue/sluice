@@ -208,3 +208,38 @@ func TestAConfigurationMustBeOneOfTheTwo(t *testing.T) {
 		t.Errorf("HAProxy's version line: %q", v)
 	}
 }
+
+// TestAnNginxFileIsNotTakenForHAProxy: nginx's "listen 80;" starts a line
+// like HAProxy's section keyword does, and ends in a semicolon, which no
+// HAProxy line does.
+func TestAnNginxFileIsNotTakenForHAProxy(t *testing.T) {
+	flat := "worker_processes 1;\nevents { }\nhttp {\nserver {\nlisten 80;\nlocation / { proxy_pass http://127.0.0.1:8080; }\n}\n}\n"
+	target, err := Open(Spec{ProxyConfig: seedFile(t, "proxy.conf", flat)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Proxy.Kind != "nginx" {
+		t.Errorf("read as %s", target.Proxy.Kind)
+	}
+}
+
+// TestAnIncludeNotReadIsSaid: an nginx file that includes others holds
+// directives the audit has not seen, so a rule that finds nothing in it
+// says what it did not read instead of reporting a clean file.
+func TestAnIncludeNotReadIsSaid(t *testing.T) {
+	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
+	config := strings.Replace(nginxTuned, "http {\n", "http {\n    include /etc/nginx/mime.types;\n    include /etc/nginx/conf.d/*.conf;\n", 1)
+	got := proxyFindings(t, config, "nginx version: nginx/1.26.2", sel)
+	if len(got) == 0 {
+		t.Fatal("an include was neither read nor said")
+	}
+	for _, f := range got {
+		if f.Verdict != VerdictUndetermined || !strings.Contains(f.Current, "include /etc/nginx/conf.d/*.conf (line 3)") ||
+			strings.Contains(f.Current, "mime.types") {
+			t.Errorf("%s: %+v", f.Rule, f)
+		}
+	}
+	if names := ruleNames(got); slices.Contains(names, "proxy/timeouts") {
+		t.Errorf("an HAProxy-only rule spoke of an nginx file: %v", names)
+	}
+}

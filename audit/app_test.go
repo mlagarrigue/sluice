@@ -133,3 +133,29 @@ func TestTheSystemTablePublishesTheServersFlags(t *testing.T) {
 		t.Errorf("the password is in the system table: %v", names)
 	}
 }
+
+// TestAFlagIsReadAsGoReadsIt: the server's bool flags take what
+// strconv.ParseBool takes, and a value its flag package refuses is refused
+// here, not skipped.
+func TestAFlagIsReadAsGoReadsIt(t *testing.T) {
+	for _, c := range []struct {
+		name, start string
+		ans         Answers
+		sel         Selection
+		rule        string
+	}{
+		{"-tls=0", appR + "-tls=0\n", Answers{"exposure": "internet"}, Selection{Components: {"app"}}, "app/tls-off"},
+		{"-tls-resume=1", appR + "-tls-resume=1\n", nil, Selection{Components: {"app"}, Profile: {"comparative"}}, "app/tls-resume"},
+		{"-tls-resume=T", appR + "-tls-resume=T\n", nil, Selection{Components: {"app"}, Profile: {"comparative"}}, "app/tls-resume"},
+	} {
+		got := appFindings(t, c.start, "", c.sel, c.ans)
+		if len(got) != 1 || got[0].Rule != c.rule {
+			t.Errorf("%s: %+v, want %s alone", c.name, got, c.rule)
+		}
+	}
+	for _, flag := range []string{"-max-requests-per-conn=abc", "-tls=maybe", "-db-conns 1.5", "-gateway-within=soon"} {
+		if _, err := Open(Spec{AppArgs: seedFile(t, "start.txt", appR+flag+"\n")}); err == nil {
+			t.Errorf("%s was read", flag)
+		}
+	}
+}
