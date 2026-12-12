@@ -1136,6 +1136,80 @@ func TestAPendingPreferredProbeLeavesThePathInUseValidated(t *testing.T) {
 	}
 }
 
+// A server's probe from its preferred socket (RFC 9000 §9.6.2) is a path to
+// the address the client had when it left. A client that moves to another
+// address, validated beforehand, ends it, answered or not: a resend would
+// carry to the new address an identifier the old one has seen (§9.5), and
+// an answer from the old address does not let the server send to the new
+// one from that socket ("until the server has validated the new path").
+// The identifier is retired, and the client's next challenge on the
+// preferred socket starts a probe toward the new address.
+func TestAMoveToAValidatedAddressEndsThePreferredProbeOfTheAddressLeft(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("answered %v", answered), func(t *testing.T) {
+			c, main := newMigratableServer(t, "pref-left")
+			addrC := fakeFuzzAddr("pref-left:peerC")
+			now := time.Now()
+			pref := probeFromPreferred(t, c, "pref-left", now)
+			c.mu.Lock()
+			data, probeCID := c.pathProbe.data, c.pathProbe.targetCID
+			seq, pooled := seqOf(c, probeCID)
+			c.mu.Unlock()
+			if !pooled {
+				t.Fatalf("setup: the probe's identifier %q is not in the pool", probeCID)
+			}
+			if answered {
+				if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			validateBeforeMove(t, c, addrC, now)
+			rxFromNewAddress(c, addrC, 1200, true)
+			c.maybeMigrate([]Frame{{Type: framePing}}, now)
+
+			c.mu.Lock()
+			peer, limited := c.peer, c.amplActive
+			c.mu.Unlock()
+			if !sameAddr(peer, addrC) || limited {
+				t.Fatalf("after the move to C: on %v, under the amplification limit %v; want C, unlimited", peer, limited)
+			}
+			c.mu.Lock()
+			if !retired(c, seq) {
+				t.Errorf("identifier %d of the probe ended by the move: not retired (pool %v, retires %v)", seq, c.peerCIDs, c.controlRetires)
+			}
+			for range pathProbeMaxRetransmits + 2 {
+				now = now.Add(time.Hour)
+				c.pathProbeDeadlineLocked(now)
+			}
+			c.rxVia = pref
+			c.mu.Unlock()
+			if n := len(writesTo(pref.recorded(), addrC)); n != 0 {
+				t.Errorf("%d datagrams of the old address's probe left the preferred socket for C, want none", n)
+			}
+
+			// Non-probing from C on the preferred socket, whose path to C
+			// nothing has validated.
+			c.maybeMigrate([]Frame{{Type: framePing}}, now)
+			c.mu.Lock()
+			stayed := c.pc == net.PacketConn(main)
+			c.mu.Unlock()
+			if !stayed {
+				t.Fatal("the server moved to its preferred socket on an answer that came from the address left")
+			}
+
+			if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1), now); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if !c.pathProbe.pending || c.pathProbe.via != net.PacketConn(pref) || bytes.Equal(c.pathProbe.targetCID, probeCID) {
+				t.Errorf("after C's challenge on the preferred socket: pending %v under %q; want a new probe from it under a fresh identifier",
+					c.pathProbe.pending, c.pathProbe.targetCID)
+			}
+		})
+	}
+}
+
 // The server's side of the next test: its probe from the preferred socket
 // (§9.6.2) holds an identifier of its own, and a Retire Prior To that
 // takes it with no fresh one left in the pool must stop the probe (§5.1.2)

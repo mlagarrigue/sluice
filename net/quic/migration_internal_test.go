@@ -1666,6 +1666,80 @@ func TestReturnToTheValidatedPathEndsAnUnprovenMigration(t *testing.T) {
 	}
 }
 
+// validateBeforeMove has the client probe the server from addr, on the
+// socket in use, and echo the challenge the answer carries (RFC 9000
+// §9.6.3): the address is validated at full size before the client moves
+// there.
+func validateBeforeMove(t *testing.T, c *Conn, addr net.Addr, now time.Time) {
+	t.Helper()
+	rxFromNewAddress(c, addr, 1200, true)
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 1, 2, 3, 4, 5, 6, 7, 8), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	var data [8]byte
+	if len(c.answered) == 1 {
+		data = c.answered[0].challenge
+	}
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.answered) != 1 || !c.answered[0].validated || !c.answered[0].full {
+		t.Fatalf("setup: addresses answered %+v; want %v alone, validated at full size", c.answered, addr)
+	}
+}
+
+// RFC 9000 §9.3: "After changing the address to which it sends non-probing
+// packets, an endpoint can abandon any path validation for other
+// addresses." A client that moved to B, unproven, then to C, validated
+// beforehand, leaves no probe of B behind: its resends would challenge C,
+// and their silence would take the server off a path that works.
+func TestAMoveToAValidatedAddressEndsTheProbeOfTheMoveBefore(t *testing.T) {
+	c, pc := newMigratableServer(t, "prevalidated")
+	tok := make([]byte, 16)
+	now := time.Now()
+	for seq, cid := range []string{"cli-cid1", "cli-cid2"} {
+		if err := c.frames(spaceApplication, ncidFrame(uint64(seq+1), 0, []byte(cid), tok), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addrB, addrC := fakeFuzzAddr("prevalidated:peerB"), fakeFuzzAddr("prevalidated:peerC")
+	rxFromNewAddress(c, addrB, 1200, true)
+	c.maybeMigrate([]Frame{{Type: framePing}}, now)
+	c.mu.Lock()
+	onB, pending := sameAddr(c.peer, addrB), c.pathProbe.pending
+	c.mu.Unlock()
+	if !onB || !pending {
+		t.Fatalf("setup: on B %v, probe pending %v; want both", onB, pending)
+	}
+	validateBeforeMove(t, c, addrC, now)
+
+	rxFromNewAddress(c, addrC, 1200, true)
+	c.maybeMigrate([]Frame{{Type: framePing}}, now)
+	before := len(writesTo(pc.recorded(), addrC))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !sameAddr(c.peer, addrC) || c.amplActive {
+		t.Fatalf("after the move to C: on %v, under the amplification limit %v; want C, unlimited", c.peer, c.amplActive)
+	}
+	if c.pathProbe.pending {
+		t.Error("the move to the validated C left the probe of B pending")
+	}
+	for range pathProbeMaxRetransmits + 2 {
+		now = now.Add(time.Hour)
+		c.pathProbeDeadlineLocked(now)
+	}
+	if !sameAddr(c.peer, addrC) || c.closeErr != nil {
+		t.Errorf("after the probe timer ran out: on %v, ended with %v; want still on C", c.peer, c.closeErr)
+	}
+	if n := len(writesTo(pc.recorded(), addrC)) - before; n != 0 {
+		t.Errorf("%d challenges left for C, validated before the move; want none", n)
+	}
+}
+
 // §5.1.2: NEW_CONNECTION_ID with Retire Prior To equal to its own sequence,
 // sent over and over, makes this end queue one RETIRE_CONNECTION_ID per
 // frame. While nothing drains the control queue — here no 1-RTT sealer, on

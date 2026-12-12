@@ -1025,7 +1025,15 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	c.forgetAnsweredLocked(c.answered...)
 	c.answered = c.answered[:0]
 	if prevalidated {
+		// Nothing is left to prove on this path, and the probe pending is
+		// another address's: §9.3 lets an endpoint "abandon any path
+		// validation for other addresses" once it has moved. One from the
+		// preferred socket goes too, answered or not: it ran to the address
+		// left, its resends would take its identifier to a second one (§9.5),
+		// and §9.6.2 wants the path from that socket to this address
+		// validated, which the client's next challenge there starts.
 		c.amplActive = false
+		c.dropProbeLocked()
 		c.retireLeftCIDLocked(previous, true)
 		c.kickTimer()
 		return
@@ -2082,6 +2090,16 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 	c.mu.Unlock()
 }
 
+// dropProbeLocked forgets the path probe without judging the path in use.
+// The identifier set aside for a probe from the preferred socket is retired
+// with it. Callers hold mu.
+func (c *Conn) dropProbeLocked() {
+	c.pathProbe.pending = false
+	c.retireProbeCIDLocked(c.pathProbe.targetCID)
+	c.pathProbe.via, c.pathProbe.targetCID = nil, nil
+	c.pathProbe.viaValidated, c.pathProbe.viaNonProbing = false, false
+}
+
 // abandonViaProbeLocked gives up a server's probe from its preferred
 // socket: nothing moves, and the connection stays on the socket in use.
 // Unless the path in use is a migration still unproven: the probe replaced
@@ -2091,10 +2109,7 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 // there, the server stayed on the new address under the amplification
 // limit with no probe left to lift it. Callers hold mu.
 func (c *Conn) abandonViaProbeLocked(now time.Time) {
-	c.pathProbe.pending = false
-	c.retireProbeCIDLocked(c.pathProbe.targetCID)
-	c.pathProbe.via, c.pathProbe.targetCID = nil, nil
-	c.pathProbe.viaValidated, c.pathProbe.viaNonProbing = false, false
+	c.dropProbeLocked()
 	if c.amplActive {
 		c.revertToValidatedLocked(now)
 	}
