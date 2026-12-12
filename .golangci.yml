@@ -2,6 +2,9 @@ version: "2"
 
 run:
   timeout: 5m
+  # Two runs on one machine, two worktrees checked at once, wait for each
+  # other; without it the second one fails on the linter's lock.
+  allow-serial-runners: true
 
 linters:
   # standard = errcheck, govet, ineffassign, staticcheck, unused.
