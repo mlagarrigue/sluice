@@ -82,7 +82,7 @@ table of its latest complete pass is on the
 a failed case, or a direction that wrote no results, is run once more.
 
 A Sunday pass is what the [exit condition](exit-conditions.md) counts, and
-none has finished green yet (three, from 2026-10-25 to 2026-11-08), while
+none has finished green yet (seven, from 2026-10-25 to 2026-12-06), while
 passes started by hand have; every pass, scheduled or by hand, is listed on
 the workflow's page.
 
