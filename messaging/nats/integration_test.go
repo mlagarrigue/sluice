@@ -270,6 +270,9 @@ func readEvery(t *testing.T, c *nats.Conn, cfg nats.ConsumerConfig, n int) (numb
 	for b := range src.Stream() {
 		batches = append(batches, len(b.Items))
 		for _, m := range b.Items {
+			if want := cfg.Stream + ".orders"; m.Subject != want {
+				t.Fatalf("a message arrived on %q, want the stream's subject %q", m.Subject, want)
+			}
 			num, _, _ := strings.Cut(string(m.Data[:16]), " ")
 			i, err := strconv.Atoi(num)
 			if err != nil {
@@ -339,5 +342,57 @@ func TestStreamBeyondOnePullsBytesIsReadInSeveralBatches(t *testing.T) {
 	}
 	if len(numbers) != count || len(batches) < 2 {
 		t.Fatalf("%d messages in batches %v, want %d in at least two", len(numbers), batches, count)
+	}
+}
+
+func numWaiting(t *testing.T, c *nats.Conn, cfg nats.ConsumerConfig) float64 {
+	t.Helper()
+	return api(t, c, "$JS.API.CONSUMER.INFO."+cfg.Stream+"."+cfg.Consumer, nil)["num_waiting"].(float64)
+}
+
+// One message per pull, thousands of pulls: each pull the batch fills leaves
+// nothing open at the server, and the server's own end-of-pull status for it
+// ("409 Batch Completed") is not taken for the next pull's answer. Read as it
+// once was, those statuses handed over empty batches and opened a pull for each,
+// until the server refused with "Exceeded MaxWaiting" and the stream ended.
+func TestThousandsOfFullPullsAreReadInFullAndLeaveNoneOpen(t *testing.T) {
+	const count = 3000
+	c := dial(t)
+	name, cfg := consumerOn(t, c, nil)
+	cfg.BatchMessages, cfg.Expires = 1, 10*time.Second
+	publishNumbered(t, c, name, count, 16)
+	numbers, _ := readEvery(t, c, cfg, count)
+	for i, n := range numbers {
+		if n != i {
+			t.Fatalf("message %d is number %d", i, n)
+		}
+	}
+	if len(numbers) != count {
+		t.Fatalf("%d messages read, want %d", len(numbers), count)
+	}
+	if w := numWaiting(t, c, cfg); w != 0 {
+		t.Fatalf("%v pulls still open at the server after the stream stopped", w)
+	}
+}
+
+// With max_deliver 1 a message handed to no one is lost for good: a stream
+// stopped in the middle and another begun on the same consumer see every
+// message exactly once.
+func TestAStoppedStreamLeavesNoMessageToNoOne(t *testing.T) {
+	const count, stopAt = 300, 100
+	c := dial(t)
+	name, cfg := consumerOn(t, c, map[string]any{"max_deliver": 1})
+	cfg.BatchMessages, cfg.Expires = 1, 10*time.Second
+	publishNumbered(t, c, name, count, 16)
+	first, _ := readEvery(t, c, cfg, stopAt)
+	second, _ := readEvery(t, c, cfg, count-len(first))
+	seen := map[int]int{}
+	for _, n := range append(first, second...) {
+		seen[n]++
+	}
+	for i := range count {
+		if seen[i] != 1 {
+			t.Fatalf("message %d seen %d times across the two streams (%d and %d messages)", i, seen[i], len(first), len(second))
+		}
 	}
 }

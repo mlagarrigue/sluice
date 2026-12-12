@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,10 +45,15 @@ type ConsumerConfig struct {
 	// BatchMessages is how many messages one pull asks for, and so the most
 	// a batch holds. Zero means [DefaultBatchMessages]; a negative value is
 	// refused, and a server whose consumer caps the batch lower answers
-	// with a 409 that ends the stream. It is the batch's only bound: its
-	// memory goes up to BatchMessages times the connection's
-	// MaxPayloadBytes, 2 GiB with both defaults, so a stream of large
-	// messages asks for fewer.
+	// with a 409 that ends the stream. The batch is bound in bytes too: each
+	// pull asks the server for at most 64 MiB, or one message of the
+	// connection's MaxPayloadBytes and its subjects if that is more, and a
+	// batch the next message would push past it is handed over as it stands,
+	// the next pull taking up from there. So a batch holds about that, 64 MiB
+	// with the default MaxPayloadBytes, however many messages are asked for.
+	// A consumer that itself caps the bytes of a request lower is served
+	// with its cap, or with no byte bound when its cap is under one message
+	// the connection accepts, and then the batch is bound in messages only.
 	BatchMessages int
 	// Expires is how long the server holds a pull open waiting for
 	// messages, which is also how long the stream takes to notice that its
@@ -163,7 +169,10 @@ func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 	return sluice.NewSource(stream, func() error { return srcErr })
 }
 
-// subscribe opens the inbox the pulls are answered on.
+// subscribe opens the inbox the pulls are answered on: every pull has a
+// reply subject of its own under it (see pull), so that a status the server
+// sends for a pull already handed over, after the last message, cannot be read
+// as the answer to the next one.
 func (k *Consumer) subscribe(ctx context.Context) (sid, inbox string, err error) {
 	c := k.c
 	if berr := c.begin(ctx); berr != nil {
@@ -178,7 +187,7 @@ func (k *Consumer) subscribe(ctx context.Context) (sid, inbox string, err error)
 	c.sid++
 	sid = strconv.Itoa(c.sid)
 	inbox = c.inbox + ".p" + sid
-	if _, werr := c.nc.Write([]byte("SUB " + inbox + " " + sid + "\r\n")); werr != nil {
+	if _, werr := c.nc.Write([]byte("SUB " + inbox + ".* " + sid + "\r\n")); werr != nil {
 		return "", "", c.fail(ctx, werr)
 	}
 	return sid, inbox, nil
@@ -216,13 +225,22 @@ func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context
 // were.
 const pullMinMaxBytes = 64 << 20
 
+// largestMessage is the most the server counts for one message this
+// connection accepts: MaxPayloadBytes, plus the subject and the reply subject,
+// which maxControlLine bounds here. Saturated at the largest int, where the
+// sum would wrap.
+func (k *Consumer) largestMessage() int {
+	if k.c.r.maxPayload > math.MaxInt-maxControlLine {
+		return math.MaxInt
+	}
+	return k.c.r.maxPayload + maxControlLine
+}
+
 // pullMaxBytes is what a pull asks the server to send at most: the larger of
-// pullMinMaxBytes and one message this connection accepts plus the
-// subject and the reply subject the server counts with it, which maxControlLine
-// bounds here. A single message the connection would take therefore always
-// fits.
+// pullMinMaxBytes and one message this connection accepts, so that a single
+// message the connection would take always fits.
 func (k *Consumer) pullMaxBytes() int {
-	return max(pullMinMaxBytes, k.c.r.maxPayload+maxControlLine)
+	return max(pullMinMaxBytes, k.largestMessage())
 }
 
 // pullState is what one call of Messages knows of the bytes a pull may ask
@@ -231,6 +249,7 @@ func (k *Consumer) pullMaxBytes() int {
 type pullState struct {
 	maxBytes int
 	refused  bool
+	pulls    int // pulls sent so far, the number of the reply subject of the current one
 }
 
 // refusedMaxBytes handles "Exceeded MaxRequestMaxBytes of N": a consumer
@@ -244,7 +263,7 @@ func (k *Consumer) refusedMaxBytes(st *pullState, desc string) bool {
 	}
 	st.refused = true
 	n, err := strconv.Atoi(desc[strings.LastIndexByte(desc, ' ')+1:])
-	if err == nil && n >= k.c.r.maxPayload+maxControlLine {
+	if err == nil && n >= k.largestMessage() {
 		st.maxBytes = n
 	} else {
 		st.maxBytes = 0
@@ -265,7 +284,12 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (
 		if err != nil {
 			return err
 		}
-		c.wb = appendPub(c.wb, "$JS.API.CONSUMER.MSG.NEXT."+k.cfg.Stream+"."+k.cfg.Consumer, inbox, req)
+		// This pull's own reply subject. The messages come on the stream's
+		// subject, and the statuses on this one: a status for another pull is
+		// ignored below.
+		st.pulls++
+		reply := inbox + "." + strconv.Itoa(st.pulls)
+		c.wb = appendPub(c.wb, "$JS.API.CONSUMER.MSG.NEXT."+k.cfg.Stream+"."+k.cfg.Consumer, reply, req)
 		if _, err := c.nc.Write(c.wb); err != nil {
 			return c.fail(rctx, err)
 		}
@@ -283,6 +307,13 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (
 				continue
 			}
 			if code, desc, ok := o.statusOnly(); ok {
+				if o.subject != reply {
+					// An end the server announced for an earlier pull, whose
+					// batch the count had filled (409 Batch Completed, with
+					// bytes left) or a message did not fit (409 Message Size
+					// Exceeds MaxBytes): that pull was handed over already.
+					continue
+				}
 				switch code {
 				case 100: // an idle heartbeat
 					continue

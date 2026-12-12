@@ -45,7 +45,7 @@ func statusJetStream(t *testing.T, statusLine string, pulls *atomic.Int64) DialF
 			case "PING":
 				_, _ = conn.Write([]byte("PONG\r\n"))
 			case "SUB":
-				sids[f[1]] = f[2]
+				sids[strings.TrimSuffix(f[1], ".*")] = f[2]
 			case "PUB":
 				n, _ := strconv.Atoi(f[len(f)-1])
 				if _, err := br.Discard(n + 2); err != nil {
@@ -54,7 +54,7 @@ func statusJetStream(t *testing.T, statusLine string, pulls *atomic.Int64) DialF
 				if strings.HasPrefix(f[1], "$JS.API.CONSUMER.MSG.NEXT.") && len(f) == 4 {
 					pulls.Add(1)
 					hdr := "NATS/1.0 " + statusLine + "\r\n\r\n"
-					msg := fmt.Sprintf("HMSG %s %s %d %d\r\n%s\r\n", f[2], sids[f[2]], len(hdr), len(hdr), hdr)
+					msg := fmt.Sprintf("HMSG %s %s %d %d\r\n%s\r\n", f[2], sids[f[2][:strings.LastIndexByte(f[2], '.')]], len(hdr), len(hdr), hdr)
 					if _, err := conn.Write([]byte(msg)); err != nil {
 						return
 					}

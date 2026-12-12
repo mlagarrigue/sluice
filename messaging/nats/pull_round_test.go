@@ -39,7 +39,7 @@ func pullServer(t *testing.T, onPull func(w net.Conn, n int, sid, inbox string))
 				case "PING":
 					_, _ = server.Write([]byte("PONG\r\n"))
 				case "SUB":
-					sids[f[1]] = f[2]
+					sids[strings.TrimSuffix(f[1], ".*")] = f[2] // a pull's reply subject is under it
 				case "PUB":
 					n, _ := strconv.Atoi(f[len(f)-1])
 					if _, err := br.Discard(n + 2); err != nil {
@@ -47,7 +47,7 @@ func pullServer(t *testing.T, onPull func(w net.Conn, n int, sid, inbox string))
 					}
 					if strings.HasPrefix(f[1], "$JS.API.CONSUMER.MSG.NEXT.") && len(f) == 4 {
 						pulls++
-						onPull(server, pulls, sids[f[2]], f[2])
+						onPull(server, pulls, sids[f[2][:strings.LastIndexByte(f[2], '.')]], f[2])
 					}
 				}
 			}
