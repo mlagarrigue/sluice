@@ -43,14 +43,14 @@ const (
 	// finishes its call exits as a go statement's would.
 	//
 	// With the 256 this replaces, a burst of 100 requests on a connection
-	// left 60 to 100 goroutines idle for warmIdle: 360 to 850 KiB of stacks
-	// per connection, 2 to 4 times the heap of the rest of the connection,
-	// client included. Paired runs (ab.sh) against 256: a bound of 0 was 17
-	// to 47% slower; 16 was 11.8% slower pinned to one core and 4.6% slower
-	// unpinned at 32 requests abreast; 32 and 64 were within noise at 32, 64
-	// and 100 requests abreast, pinned and unpinned (21 rounds); 1 and 8 were
-	// within noise at 16, 32 and 64. 32 keeps the idle stacks to a third of
-	// that burst's with a margin over the 16 that is measurably slower.
+	// left 60 to 100 goroutines idle for warmIdle, depending on how far the
+	// responses overlapped: 360 to 850 KiB of stacks per connection, 2 to 4
+	// times the heap of the rest of the connection, client included. Paired
+	// runs (ab.sh, 21 rounds, pinned to one core and not) of this bound
+	// against 256: a bound of 32 was within noise at 1, 8 and 100 requests
+	// abreast, and at 32 abreast +3.1% pinned and -3.6% unpinned; a bound of
+	// 16 was +11.8% pinned and +4.6% unpinned at 32 abreast; a bound of 0 was
+	// 17 to 47% slower, by depth and pinning.
 	warmMaxIdle = 32
 	// warmIdle is how long a goroutine waits for a next call before it
 	// exits.
