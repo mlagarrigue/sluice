@@ -15,10 +15,10 @@ func nextNumber(c *Conn) uint64 {
 // sending ACK-only packets, which take a packet number and enter no record:
 // nothing bounds how far the number runs ahead of the largest acknowledged
 // one, and RFC 9000 §17.1 needs that gap under 2^31 for the four bytes the
-// number is written in to decode. §13.2.4 has the sender "send a PING
-// frame ... occasionally" to get an acknowledgement; the tests drive the
-// two sites that send an ACK alone, flushAcksLocked and the delayed-ACK
-// timer.
+// number is written in to decode. §13.2.4 has such a receiver "send a PING or
+// other small ack-eliciting frame occasionally" to get an acknowledgement;
+// the tests drive the two sites that send an ACK alone, flushAcksLocked and
+// the delayed-ACK timer.
 
 // ackOnlyPaths are the two places an ACK leaves alone.
 var ackOnlyPaths = []struct {
@@ -38,13 +38,17 @@ var ackOnlyPaths = []struct {
 // after every pair, until this end's next packet number reaches upTo. Numbers
 // are the count, not the rounds: the sender leaves one unused now and then
 // (RFC 9000 §21.4). next is the peer's next packet number.
-func ackOnlyRounds(c *Conn, upTo uint64, next *uint64, send func(*Conn, time.Time)) {
+func ackOnlyRounds(t *testing.T, c *Conn, upTo uint64, next *uint64, send func(*Conn, time.Time)) {
+	t.Helper()
 	now := time.Now()
-	for {
-		c.mu.Lock()
-		done := c.spaces[spaceApplication].nextPN >= upTo
-		c.mu.Unlock()
-		if done {
+	// Every answer takes a number, so the rounds cannot outnumber the
+	// numbers to go: a send that stopped taking them fails here rather than
+	// loops.
+	for rounds := max(upTo, nextNumber(c)) - nextNumber(c) + 16; ; rounds-- {
+		if rounds == 0 {
+			t.Fatalf("no packet number reached %d: the sends stopped taking numbers at %d", upTo, nextNumber(c))
+		}
+		if nextNumber(c) >= upTo {
 			return
 		}
 		c.mu.Lock()
@@ -77,7 +81,7 @@ func TestAckOnlyPacketsCarryAPingOncePerSlice(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			c := unackedResetServer(t)
 			var next uint64
-			ackOnlyRounds(c, 3*slice+100, &next, path.send)
+			ackOnlyRounds(t, c, 3*slice+100, &next, path.send)
 			pns := recordedNumbers(c)
 			if len(pns) < 3 {
 				t.Fatalf("%d packets asked for an acknowledgement after %d packet numbers of ACK-only packets to a peer that never answers; want at least 3 (one per %d)", len(pns), 3*slice+100, slice)
@@ -98,9 +102,9 @@ func TestOrdinaryAckOnlyPacketsStayUnsolicited(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			c := unackedResetServer(t)
 			var next uint64
-			ackOnlyRounds(c, 1000, &next, path.send)
+			ackOnlyRounds(t, c, 1000, &next, path.send)
 			if pns := recordedNumbers(c); len(pns) != 0 {
-				t.Fatalf("%d of 1000 ACK-only packets asked for an acknowledgement; RFC 9000 §13.2.1 forbids answering an ACK with one", len(pns))
+				t.Fatalf("%d of 1000 ACK-only packets asked for an acknowledgement; RFC 9000 §13.2.1: \"an endpoint MUST NOT send an ack-eliciting frame in all packets that would otherwise be non-ack-eliciting\"", len(pns))
 			}
 		})
 	}
@@ -112,7 +116,7 @@ func TestAnAnsweredPingRestartsTheCount(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			c := unackedResetServer(t)
 			var next uint64
-			ackOnlyRounds(c, slice+16, &next, path.send)
+			ackOnlyRounds(t, c, slice+16, &next, path.send)
 			if n := len(recordedNumbers(c)); n != 1 {
 				t.Fatalf("%d packets asked for an acknowledgement after one slice; want 1", n)
 			}
@@ -121,11 +125,11 @@ func TestAnAnsweredPingRestartsTheCount(t *testing.T) {
 				t.Fatalf("%d packets still recorded after the peer answered", n)
 			}
 			answered := nextNumber(c)
-			ackOnlyRounds(c, answered+slice-200, &next, path.send)
+			ackOnlyRounds(t, c, answered+slice-200, &next, path.send)
 			if n := len(recordedNumbers(c)); n != 0 {
 				t.Fatalf("%d packets asked for an acknowledgement less than a slice after the last answer", n)
 			}
-			ackOnlyRounds(c, answered+slice+200, &next, path.send)
+			ackOnlyRounds(t, c, answered+slice+200, &next, path.send)
 			if n := len(recordedNumbers(c)); n != 1 {
 				t.Fatalf("%d packets asked for an acknowledgement a slice after the last answer; want 1", n)
 			}
@@ -145,7 +149,7 @@ func TestAPeerThatNeverAnswersFillsTheRecordAndIsClosed(t *testing.T) {
 			c.spaces[spaceApplication].sent.limit = limit
 			c.mu.Unlock()
 			var next uint64
-			ackOnlyRounds(c, (limit+2)*slice, &next, path.send)
+			ackOnlyRounds(t, c, (limit+2)*slice, &next, path.send)
 			if n := len(recordedNumbers(c)); n != limit {
 				t.Fatalf("%d packets recorded, want the record's bound %d", n, limit)
 			}
@@ -157,6 +161,51 @@ func TestAPeerThatNeverAnswersFillsTheRecordAndIsClosed(t *testing.T) {
 			}
 			if err := c.frames(spaceApplication, []byte{framePing}, time.Now()); err == nil {
 				t.Fatal("the peer's next packet did not close the connection although it answered none of the pings")
+			}
+		})
+	}
+}
+
+// The packet that joins a PING to an ACK still pays the ACK's debt: held back
+// by the amplification limit it owes the ACK again and takes no number, and
+// sent it completes the answer to a key update (RFC 9001 §6.2) and enters
+// the record.
+func TestThePingJoinedToAnAckPaysTheAcksDebt(t *testing.T) {
+	const slice = 1 << 15
+	for _, path := range ackOnlyPaths {
+		t.Run(path.name, func(t *testing.T) {
+			c := unackedResetServer(t)
+			now := time.Now()
+			c.mu.Lock()
+			sp := &c.spaces[spaceApplication]
+			sp.nextPN = slice
+			sp.largest = 10
+			c.ku.responseDue, c.ku.responsePN = true, 5
+			c.amplActive, c.amplRecv, c.amplSent = true, 0, 0
+			for pn := range uint64(2) {
+				sp.ack.record(pn, now)
+				sp.ack.onAckEliciting(spaceApplication, now, false)
+			}
+			c.mu.Unlock()
+
+			path.send(c, now)
+			c.mu.Lock()
+			owes, taken, due := sp.ack.owes(now), sp.nextPN, c.ku.responseDue
+			c.mu.Unlock()
+			if !owes || taken != slice || !due || len(recordedNumbers(c)) != 0 {
+				t.Fatalf("withheld by the amplification limit: ACK owed %v, next number %d (want %d), key update answer still due %v, %d recorded; want owed, none taken, due, none recorded",
+					owes, taken, slice, due, len(recordedNumbers(c)))
+			}
+
+			c.mu.Lock()
+			c.amplActive = false
+			c.mu.Unlock()
+			path.send(c, now)
+			c.mu.Lock()
+			due = c.ku.responseDue
+			c.mu.Unlock()
+			if due || len(recordedNumbers(c)) != 1 {
+				t.Fatalf("sent: key update answer still due %v, %d recorded; want it complete and one packet recorded", due, len(recordedNumbers(c)))
 			}
 		})
 	}

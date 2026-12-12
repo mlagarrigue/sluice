@@ -31,8 +31,10 @@ type sendOpts struct {
 	// stream data (here), the retransmission queue and the control queue
 	// (canSend in retransmitLocked and takeQueuedLocked), which is every
 	// send that can be large or repeated. A RESET_STREAM, a STOP_SENDING,
-	// the keepalive PING and the PING of a graceful close go out ungated
-	// (the sites say "see sendOpts.waitCwnd"): each is a few dozen bytes,
+	// the keepalive PING, the PING of a graceful close and the PING joined
+	// to an ACK sent alone (sendAckAloneLocked, one per ackAlonePingEvery
+	// packet numbers) go out ungated (the sites say "see
+	// sendOpts.waitCwnd"): each is a few dozen bytes,
 	// one per application action or timer, and holding it behind the window
 	// would hold what it frees — a reset waits on the data it cancels, a
 	// keepalive misses the idle clock it serves. Flow-control grants are the
@@ -1317,21 +1319,28 @@ func (c *Conn) flushAcksLocked(now time.Time) {
 // (sealLocked), so a peer that asks for acknowledgements and gives none
 // leaves nothing to bound how far the number runs ahead of the largest one
 // acknowledged, and RFC 9000 §17.1 has the number's four-byte encoding
-// decode only while that gap stays under 2^31. §13.2.4 names the remedy: "send
-// a PING frame ... occasionally". Every such PING joins the record, so a
-// peer that answers none fills it (maxTrackedPackets) and is closed
-// (recordFullLocked) before the gap reaches 2^30, whatever the cipher: the
-// assertion below is that arithmetic.
+// decode only while that gap stays under 2^31. §13.2.4 names the remedy: "a
+// receiver could send a PING or other small ack-eliciting frame occasionally".
+// Every such PING joins the record, so a peer that answers none fills it
+// (maxTrackedPackets) and is closed (recordFullLocked): the PING that finds
+// the record full is the (maxTrackedPackets+1)-th, at about that many slices
+// of numbers, and the peer's next packet closes. Skipped numbers (§21.4) are
+// inside the count, taken from the same counter. The assertion below keeps
+// one more slice than that under 2^31, whatever the cipher: the gap at
+// closing is about 2^30, half the limit.
 const ackAlonePingEvery = 1 << 15
 
-const _ = uint(1<<30 - maxTrackedPackets*ackAlonePingEvery)
+const _ = uint(1<<31 - (maxTrackedPackets+2)*ackAlonePingEvery)
 
 // sendAckAloneLocked sends the ACK sp owes in a packet of its own, with a
 // PING joined once ackAlonePingEvery numbers went by with no packet asking for
-// an acknowledgement (application space only: the handshake spaces' packets
-// all ask). The count is read off the record and the largest acknowledged,
-// not kept: the last recorded packet is the latest that asks, and a
-// peer's acknowledgement empties the record and moves largestAcked past it.
+// an acknowledgement. The application space only: the handshake spaces
+// exist for one handshake, which ends at confirmation (confirmLocked discards
+// them) or at its deadline (hsDeadline: DefaultHandshakeTimeout, a Listener's
+// HandshakeTimeout, or the dialer's context when that is later), far short of
+// the numbers a slice takes. The count is read off the record and the
+// largest acknowledged, not kept: the last recorded packet is the latest that
+// asks, and a peer's acknowledgement empties the record and moves largestAcked past it.
 // Everything above largestAcked leaves the record only by being
 // acknowledged (detectLost stops at it; takeAll discards a space), so the
 // distance cannot be hidden by a loss. Callers hold mu.
@@ -1347,6 +1356,7 @@ func (c *Conn) sendAckAloneLocked(sp *space, space int, now time.Time) {
 		// An ACK owed, not ack-only: the packet is recorded, carries the ACK
 		// (the key update's answer, §6.2) and has nothing to retransmit, and
 		// the amplification limit has the ACK owed again (withholdLocked).
+		// Ungated by the congestion window: see sendOpts.waitCwnd.
 		ping := append(ack[:len(ack):len(ack)], framePing)
 		err := c.writePacketLocked(sp, space, ping, nil, sendOpts{carriesAck: true, ackDue: true}, now)
 		if !errors.Is(err, errRecordFull) {
