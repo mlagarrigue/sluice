@@ -20,6 +20,8 @@ import (
 type Report struct {
 	Findings []Finding `json:"findings"`
 	System   []Setting `json:"system,omitempty"`
+	// NotRead are the rules selected whose input the run was not given.
+	NotRead []NotReadRule `json:"not_read,omitempty"`
 }
 
 // Diff is what changed between two reports.

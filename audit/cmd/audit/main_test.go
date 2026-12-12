@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,5 +100,34 @@ func TestProposeWritesAndNeverReplaces(t *testing.T) {
 	}
 	if _, err := runTo(t, "-pg-settings", settings, "-propose", dir); err == nil {
 		t.Error("a proposed file was replaced")
+	}
+}
+
+// TestARuleWithNoInputIsListedAtTheEndOfTheReport: with a root and no
+// process, the nofile rule has nothing to read; the text report ends on the
+// rules in that case and the JSON report carries them in not_read, so that
+// their silence is not read as a clean bill.
+func TestARuleWithNoInputIsListedAtTheEndOfTheReport(t *testing.T) {
+	root := t.TempDir()
+	text, err := runTo(t, "-root", root, "-components", "linux", "-sources", "config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := text[strings.LastIndex(text, "not read, for want of their input"):]
+	if !strings.Contains(text, "not read, for want of their input") || !strings.Contains(last, "linux/nofile: ") {
+		t.Errorf("the text report does not list it:\n%s", text)
+	}
+	js, err := runTo(t, "-root", root, "-components", "linux", "-sources", "config", "-output", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		NotRead []struct{ Rule, Needs string } `json:"not_read"`
+	}
+	if err := json.Unmarshal([]byte(js), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.NotRead, func(n struct{ Rule, Needs string }) bool { return n.Rule == "linux/nofile" }) {
+		t.Errorf("not_read = %+v", report.NotRead)
 	}
 }

@@ -140,11 +140,15 @@ module the flaw is in: CVE-2024-7347 needs `mp4`.
 connection from anywhere reach the server's port: the first rule that
 decides, chain by chain, the jumps into chains of your own followed —
 ufw and firewalld keep every acceptance there, under a drop policy — then
-the chain's policy. A rule matching on a connection state or a mark is
-taken as not deciding. A jump the audit cannot follow — a chain the
-ruleset does not define, a loop, a condition it does not read in front of a
-chain that would accept — makes the answer *undetermined*, never a silence
-that would read as a closed port. A server whose `listen_addresses` is the
+the chain's policy. A connection state is read — a rule on established or
+related connections never admits a new one, a rule on new ones does — and
+so is a negated port; a comment is no condition. A port given by name
+(`tcp dport ssh`, nft without `-n`), a mark or any other condition the
+audit does not read is not taken as deciding: an acceptance behind one, or
+a jump the audit cannot follow — a chain the ruleset does not define, a
+loop, a condition it does not read in front of a chain that would accept —
+makes the answer *undetermined*, never a silence that would read as a
+closed port. A server whose `listen_addresses` is the
 loopback alone is not asked about.
 
 Every reason says where the value shows up under load, because that is
@@ -152,7 +156,20 @@ what makes it actionable: a listen queue too short is `ListenOverflows` in
 `nstat`, not an abstraction. And a knob the kernel does not have is not a
 knob set to zero — a host that tracks no connection has no
 `nf_conntrack_max`, and the rule stays silent rather than filling the
-report with settings nobody set.
+report with settings nobody set. A file that exists and cannot be read — a
+permission, a directory in its place — is not a knob the kernel lacks: its
+rule says it could not read it, with the path and the error, as an
+*undetermined* finding, and the system table says `unreadable` where it
+says `absent` for a file that is not there (a path whose parent is no
+directory counts as not there).
+
+**A rule that was given nothing to read is listed, not silent.** At the end
+of the text report, and in the `not_read` field of the JSON one, come the
+rules the selection covers whose input the run did not give — `linux/nofile`
+without `-root` and `-pid`, `host/steal` without the two `/proc/stat`
+copies, `host/smt` without `-root` — each with what it needed. They raise
+no finding, and their silence is no clean bill. The exit code does not
+change.
 
 The host is read under `-root`, which is `/` on the machine itself and a
 seeded directory in the tests. That is deliberate: the settings worth

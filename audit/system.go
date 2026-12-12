@@ -44,8 +44,11 @@ func System(t *Target) []Setting {
 	var out []Setting
 	if t.Root != "" {
 		for _, s := range hostSettings {
-			v, ok := t.hostFile(s.path)
-			if !ok {
+			v, ok, err := t.hostRead(s.path)
+			switch {
+			case err != nil:
+				v = "unreadable"
+			case !ok:
 				v = "absent"
 			}
 			out = append(out, Setting{s.name, strings.Join(strings.Fields(v), " ")})

@@ -137,12 +137,23 @@ func hostSystem(t *Target) []Setting {
 			Setting{"host cores", strconv.Itoa(cores)}, Setting{"host sockets", strconv.Itoa(sockets)})
 	}
 	if c := t.CPUTime; c != nil {
-		out = append(out, Setting{"host steal", fmt.Sprintf("%.1f%%", c.stealShare())})
+		share := "unread (no CPU time between the two readings)"
+		if s, ok := c.stealShare(); ok {
+			share = fmt.Sprintf("%.1f%%", s)
+		}
+		out = append(out, Setting{"host steal", share})
 	}
 	return out
 }
 
-func (c *CPUTime) stealShare() float64 { return 100 * float64(c.Steal) / float64(c.Total) }
+// stealShare is the share of the CPU time stolen, in percent; false when
+// the two readings span no time, which has no share.
+func (c *CPUTime) stealShare() (float64, bool) {
+	if c.Total <= 0 {
+		return 0, false
+	}
+	return 100 * float64(c.Steal) / float64(c.Total), true
+}
 
 // init registers the host rules, in this order: the time the hypervisor
 // took during a load, then the cores shared by two hardware threads.
@@ -151,13 +162,31 @@ func init() {
 		Name:  "host/steal",
 		Needs: Selection{Components: {"host"}, Goals: {"performance"}, Sources: {"logs"}},
 		Doc:   "https://man7.org/linux/man-pages/man5/proc_stat.5.html",
+		Input: func(t *Target) string {
+			if t.CPUTime == nil {
+				return "two copies of /proc/stat, -stat-before and -stat-after"
+			}
+			return ""
+		},
 		Check: func(t *Target, _ Answers) []Finding {
 			c := t.CPUTime
-			if c == nil || c.stealShare() < stealBound {
+			if c == nil {
+				return nil
+			}
+			share, ok := c.stealShare()
+			if !ok {
+				return []Finding{{
+					Current:  fmt.Sprintf("no CPU time passed between %s and %s: the share stolen is not known", c.BeforePath, c.AfterPath),
+					Proposed: "two copies of /proc/stat taken before and after the load, with the load between them",
+					Verdict:  VerdictUndetermined,
+					Why:      "a share of nothing is no number: a report silent about steal reads as a machine that lost none",
+				}}
+			}
+			if share < stealBound {
 				return nil
 			}
 			return []Finding{{
-				Current:  fmt.Sprintf("%.1f%% of the CPU time stolen by the hypervisor between %s and %s", c.stealShare(), c.BeforePath, c.AfterPath),
+				Current:  fmt.Sprintf("%.1f%% of the CPU time stolen by the hypervisor between %s and %s", share, c.BeforePath, c.AfterPath),
 				Proposed: fmt.Sprintf("under %.0f%%: a size with dedicated vCPUs, or the step run again at another time", stealBound),
 				Why: "steal is time the program was ready to run and the hypervisor gave to another " +
 					"machine: latencies grow and throughput drops for a cause outside the machine, " +
@@ -170,6 +199,12 @@ func init() {
 		Name:  "host/smt",
 		Needs: Selection{Components: {"host"}, Goals: {"performance"}, Sources: {"config"}, Profile: {"comparative"}},
 		Doc:   "https://docs.kernel.org/admin-guide/hw-vuln/core-scheduling.html",
+		Input: func(t *Target) string {
+			if t.Root == "" {
+				return "the host's files, -root"
+			}
+			return ""
+		},
 		Check: func(t *Target, _ Answers) []Finding {
 			if smt, ok := t.hostFile("sys/devices/system/cpu/smt/active"); !ok || smt != "1" {
 				return nil

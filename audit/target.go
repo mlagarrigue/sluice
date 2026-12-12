@@ -4,11 +4,14 @@ import (
 	"debug/buildinfo"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -57,6 +60,11 @@ type Target struct {
 	// or the file its record was read from.
 	Container     *Container
 	ContainerName string
+
+	// unreadable holds the host files the rule now running met and could not
+	// read, for a cause other than their absence: Run turns each into a
+	// finding of that rule and clears it before the next.
+	unreadable []string
 
 	// KernelLog is the kernel's log as text — what dmesg printed, or a
 	// kern.log — empty when none was given. It is read from a file the
@@ -457,15 +465,34 @@ func Open(s Spec) (*Target, error) {
 // it was there. A file absent is not a setting at zero: a kernel without
 // a module has no knob for it, and a rule must stay silent rather than
 // report a bound nobody set.
+//
+// A file that fails to read for any other cause — a permission, a directory
+// in its place — is not absent: it is noted for the rule that asked, which
+// says so (see [Run]).
 func (t *Target) hostFile(rel string) (string, bool) {
+	text, ok, err := t.hostRead(rel)
+	if err != nil && !slices.Contains(t.unreadable, err.Error()) {
+		t.unreadable = append(t.unreadable, err.Error())
+	}
+	return text, ok
+}
+
+// hostRead is hostFile with the failure returned: the text and true when
+// the file was read; false and a nil error when it is not there — or when
+// a component of its path is no directory, which is as good as not there —
+// and false and the error when it could not be read.
+func (t *Target) hostRead(rel string) (text string, ok bool, err error) {
 	if t.Root == "" {
-		return "", false
+		return "", false, nil
 	}
 	b, err := os.ReadFile(filepath.Join(t.Root, rel)) //nolint:gosec // G304: under the root the caller named
-	if err != nil {
-		return "", false
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
 	}
-	return strings.TrimSpace(string(b)), true
+	return strings.TrimSpace(string(b)), true, nil
 }
 
 // hostInt reads a single number of the host.

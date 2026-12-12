@@ -196,7 +196,7 @@ func run(args []string, out *os.File) error {
 	if findings == nil {
 		findings = []audit.Finding{} // "findings": [] says nothing was found; null would say nothing was asked
 	}
-	current := audit.Report{Findings: findings, System: system}
+	current := audit.Report{Findings: findings, System: system, NotRead: audit.NotRead(sel, target)}
 	var diff *audit.Diff
 	if *compare != "" {
 		b, err := os.ReadFile(*compare) //nolint:gosec // G304: the path is the caller's
@@ -261,7 +261,6 @@ func printReport(out *os.File, asJSON bool, current audit.Report, diff *audit.Di
 	}
 	if len(findings) == 0 {
 		_, _ = fmt.Fprintf(out, "nothing to propose under this selection\n")
-		return nil
 	}
 	for i := range findings {
 		f := &findings[i]
@@ -279,6 +278,12 @@ func printReport(out *os.File, asJSON bool, current audit.Report, diff *audit.Di
 			_, _ = fmt.Fprintf(out, "  refs:     %s\n", strings.Join(refs, "; "))
 		}
 		_, _ = fmt.Fprintln(out)
+	}
+	if len(current.NotRead) > 0 {
+		_, _ = fmt.Fprintf(out, "not read, for want of their input — silence from these is no clean bill\n")
+		for _, n := range current.NotRead {
+			_, _ = fmt.Fprintf(out, "  %s: %s\n", n.Rule, n.Needs)
+		}
 	}
 	return nil
 }

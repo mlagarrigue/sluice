@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -130,4 +132,114 @@ func keys(m map[string]string) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// unreadableRoot is a healthy host whose somaxconn is a directory: reading
+// it fails for a cause other than its absence, in root's hands as in
+// anyone's.
+func unreadableRoot(t *testing.T) string {
+	t.Helper()
+	files := healthyRoot()
+	delete(files, "proc/sys/net/core/somaxconn")
+	root := seedRoot(t, files)
+	if err := os.MkdirAll(filepath.Join(root, "proc", "sys", "net", "core", "somaxconn"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// TestAnUnreadableHostFileIsNotAnAbsence: a file that fails to read for any
+// cause but its absence makes its rule say it could not read it, and the
+// system table say "unreadable"; a path whose parent is no directory is an
+// absence, as a file that is not there is.
+func TestAnUnreadableHostFileIsNotAnAbsence(t *testing.T) {
+	root := unreadableRoot(t)
+	target := hostTarget(t, Spec{Root: root, PID: 42})
+	findings, err := Run(Selection{Components: {"linux"}, Sources: {"config"}}, nil, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Finding
+	for _, f := range findings {
+		if strings.Contains(f.Current, "somaxconn") {
+			got = append(got, f)
+		}
+	}
+	if len(got) != 1 || got[0].Rule != "linux/somaxconn" || got[0].Verdict != VerdictUndetermined ||
+		!strings.Contains(got[0].Current, filepath.Join(root, "proc", "sys", "net", "core", "somaxconn")) {
+		t.Errorf("an unreadable somaxconn: %+v", got)
+	}
+	if v := systemOf(t, Spec{Root: root})["net.core.somaxconn"]; v != "unreadable" {
+		t.Errorf("system table: net.core.somaxconn = %q, want unreadable", v)
+	}
+
+	files := healthyRoot()
+	delete(files, "proc/sys/net/core/somaxconn")
+	files["proc/sys/net/core"] = "not a directory\n"
+	delete(files, "proc/sys/net/core/rmem_max")
+	delete(files, "proc/sys/net/core/wmem_max")
+	delete(files, "proc/sys/net/core/netdev_max_backlog")
+	notDir := seedRoot(t, files)
+	if v := systemOf(t, Spec{Root: notDir})["net.core.somaxconn"]; v != "absent" {
+		t.Errorf("a parent that is a file: net.core.somaxconn = %q, want absent", v)
+	}
+	findings, err = Run(Selection{Components: {"linux"}, Sources: {"config"}}, nil, hostTarget(t, Spec{Root: notDir, PID: 42}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Verdict == VerdictUndetermined {
+			t.Errorf("an absence was read as unreadable: %+v", f)
+		}
+	}
+}
+
+// TestARuleWhoseInputWasNotGivenIsListed: the rules selected that read
+// something the run was not given are listed apart, with what they needed,
+// and raise no finding.
+func TestARuleWhoseInputWasNotGivenIsListed(t *testing.T) {
+	sel := Selection{Components: {"host", "linux"}}
+	got := map[string]string{}
+	for _, n := range NotRead(sel, hostTarget(t, Spec{})) {
+		got[n.Rule] = n.Needs
+	}
+	for rule, want := range map[string]string{
+		"host/steal":   "-stat-before and -stat-after",
+		"host/smt":     "-root",
+		"linux/nofile": "-root and -pid",
+	} {
+		if !strings.Contains(got[rule], want) {
+			t.Errorf("%s: %q, want it to name %q (all: %v)", rule, got[rule], want, got)
+		}
+	}
+	given := hostTarget(t, Spec{
+		Root: seedRoot(t, healthyRoot()), PID: 42,
+		StatBefore: seedFile(t, "b", stat("1000", "5000", "100")), StatAfter: seedFile(t, "a", stat("1300", "5695", "105")),
+	})
+	for _, n := range NotRead(sel, given) {
+		if n.Rule == "host/steal" || n.Rule == "linux/nofile" {
+			t.Errorf("%s was listed with its input given: %+v", n.Rule, n)
+		}
+	}
+	if got := NotRead(Selection{Components: {"gobuild"}}, hostTarget(t, Spec{})); slices.ContainsFunc(got, func(n NotReadRule) bool { return n.Rule == "host/steal" }) {
+		t.Errorf("a rule outside the selection was listed: %+v", got)
+	}
+}
+
+// TestAStealShareOfNoTimeIsNotANumber: two readings that span no CPU time
+// give no share, not NaN.
+func TestAStealShareOfNoTimeIsNotANumber(t *testing.T) {
+	target := &Target{CPUTime: &CPUTime{BeforePath: "b", AfterPath: "a"}}
+	findings, err := Run(Selection{Components: {"host"}, Sources: {"logs"}}, nil, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Verdict != VerdictUndetermined || strings.Contains(findings[0].Current, "NaN") {
+		t.Errorf("no CPU time: %+v", findings)
+	}
+	for _, s := range System(target) {
+		if s.Name == "host steal" && strings.Contains(s.Value, "NaN") {
+			t.Errorf("the system table says %q", s.Value)
+		}
+	}
 }

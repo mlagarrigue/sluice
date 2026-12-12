@@ -215,6 +215,12 @@ type Rule struct {
 	Doc   string // the official documentation; a rule without it is refused
 	Check func(*Target, Answers) []Finding
 
+	// Input, when set, names what the rule reads that the target was not
+	// given — "-root and -pid" — and is empty when it was: the rule then
+	// has nothing to say, which [NotRead] lists rather than let it read as
+	// nothing found.
+	Input func(*Target) string
+
 	// Refs is the benchmark items the rule answers for, set by Register
 	// from references.go.
 	Refs []Reference
@@ -290,7 +296,20 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 		if !sel.Covers(r.Needs) {
 			continue
 		}
+		t.unreadable = nil
 		found := r.Check(t, answers)
+		for _, err := range t.unreadable {
+			// A file that could not be read is not a file that is absent: the
+			// rule that asked for it did not conclude.
+			found = append(found, Finding{
+				Current:  "a file the rule reads could not be read: " + err,
+				Proposed: "make it readable by the user running the audit, or run the audit as one who can read it",
+				Verdict:  VerdictUndetermined,
+				Why: "a setting that could not be read is not a setting that is absent: a report silent " +
+					"about it reads as a host that has none",
+			})
+		}
+		t.unreadable = nil
 		for i := range found {
 			f := &found[i]
 			f.Rule = r.Name
@@ -310,4 +329,27 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 		}
 	}
 	return out, nil
+}
+
+// A NotReadRule is a rule the selection covers and the target gave nothing
+// to read: it found nothing because it saw nothing.
+type NotReadRule struct {
+	Rule  string `json:"rule"`
+	Needs string `json:"needs"`
+}
+
+// NotRead lists the rules a selection covers whose input the target was
+// not given, in registration order. A run that says only what it found
+// would let each read as a clean bill.
+func NotRead(sel Selection, t *Target) []NotReadRule {
+	var out []NotReadRule
+	for _, r := range rules {
+		if r.Input == nil || !sel.Covers(r.Needs) {
+			continue
+		}
+		if needs := r.Input(t); needs != "" {
+			out = append(out, NotReadRule{Rule: r.Name, Needs: needs})
+		}
+	}
+	return out
 }
