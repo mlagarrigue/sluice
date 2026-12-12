@@ -568,15 +568,43 @@ func (c *Conn) gatherLocked(on bool) {
 	}
 }
 
-// pendingOnPathLocked is the sealed size of the packet gathered and not yet
-// sealed, when it goes to the path in use: not yet in amplSent, which
-// sealLocked raises, yet leaving in the same datagram as what is checked
-// against the §8.1 budget next. Callers hold mu.
-func (c *Conn) pendingOnPathLocked() int {
-	if p := c.dgramPend; p != nil && p.onPath {
-		return sealedLen(len(p.prefix), len(p.payload), 0)
+// minInitialDatagram is the size a datagram carrying a client's Initial
+// packet, or a server's ack-eliciting one, is padded to (RFC 9000 §14.1).
+const minInitialDatagram = 1200
+
+// owedOnPathLocked is what the gathered datagram will still add to amplSent
+// when it leaves as it is: the packet not yet sealed, which sealLocked
+// counts, and the padding §14.1 asks for when it carries an Initial. Zero
+// when nothing is gathered for the path in use. Callers hold mu.
+func (c *Conn) owedOnPathLocked() int {
+	if p := c.dgramPend; p == nil || !p.onPath {
+		return 0
 	}
-	return 0
+	n := c.gatheredLenLocked()
+	if c.dgramPad {
+		n = max(n, minInitialDatagram)
+	}
+	return n - len(c.dgram)
+}
+
+// amplCostLocked is what amplSent grows by, the gathered datagram included,
+// once a packet of size bytes leaves on the path in use. pad says that its
+// datagram is owed §14.1's padding, which size does not count while
+// gathering. A packet that fits joins the gathered datagram, and the
+// padding covers both; any other closes that datagram, which leaves with
+// its own padding, and opens the next. Callers hold mu.
+func (c *Conn) amplCostLocked(size int, pad, gathering bool) int {
+	if n := c.gatheredLenLocked(); gathering && n > 0 && n+size <= c.maxDatagram {
+		n += size
+		if pad || c.dgramPad {
+			n = max(n, minInitialDatagram)
+		}
+		return n - len(c.dgram)
+	}
+	if pad {
+		size = max(size, minInitialDatagram)
+	}
+	return c.owedOnPathLocked() + size
 }
 
 // gatheredLenLocked is the size the gathered datagram would have if sealed
@@ -851,15 +879,12 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 			payload = append(payload[:len(payload):len(payload)], make([]byte, pad)...)
 		}
 	}
-	// The datagram's size on the wire, for the amplification check: known
-	// exactly before sealing. While gathering, the padding a closing Initial
-	// will add is still to come — counted as the room it fills.
+	// The packet's size on the wire, known exactly before sealing. While
+	// gathering, the padding its datagram may be owed is still to come:
+	// amplCostLocked counts it.
 	size := len(header) + pnLen + len(payload) + 16
 	if space != spaceApplication || early {
 		size = sealedLen(len(header), len(payload), 0)
-		if gathering && needPad {
-			size = max(size, 1200-c.gatheredLenLocked())
-		}
 	}
 	// RFC 9000 §8.1: this end has not validated the peer's address, so it
 	// may not send more than three times what that address has sent it —
@@ -868,7 +893,7 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	// path's; an off-path PATH_RESPONSE answers a challenge inside an
 	// authenticated packet, which only the peer can produce — not an
 	// amplification primitive.
-	if c.amplActive && onPath && c.amplSent+int64(c.pendingOnPathLocked()+size) > 3*c.amplRecv {
+	if c.amplActive && onPath && c.amplSent+int64(c.amplCostLocked(size, needPad, gathering)) > 3*c.amplRecv {
 		withholdLocked(sp, retransPart, opts)
 		return nil
 	}

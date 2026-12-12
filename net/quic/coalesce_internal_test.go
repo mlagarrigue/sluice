@@ -296,3 +296,58 @@ func TestZeroRTTWritesCoalesceWhileAnotherWriterIsCounted(t *testing.T) {
 		t.Errorf("%d writes left in %d datagrams: one each, nothing coalesced", 2*streams, len(sent))
 	}
 }
+
+// RFC 9000 §8.1: "servers MUST NOT send more than three times as many bytes
+// as the number of bytes they have received". A gathered Initial waits
+// unpadded for what may join it; a packet too large to join closes its
+// datagram, which §14.1 then pads to 1200 bytes. Counted at its unpadded
+// size, the Initial left up to a thousand bytes out of the check.
+func TestTheAmplificationLimitCountsTheGatheredPadding(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		first, second   int
+		firstSp, nextSp int
+	}{
+		{"a handshake packet behind an initial", 100, 1100, spaceInitial, spaceHandshake},
+		{"two initials", 900, 400, spaceInitial, spaceInitial},
+		{"one datagram for both", 100, 100, spaceInitial, spaceHandshake},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for left := int64(1200); left <= 2450; left += 10 {
+				pc := &recordingPC{addr: fakeFuzzAddr("padding:self")}
+				c := assembleConn(pc, fakeFuzzAddr("padding:peer"), []byte("dcid0000"), []byte("scid0000"), false, DefaultConfig())
+				if err := c.installInitial([]byte("dcid0000")); err != nil {
+					t.Fatal(err)
+				}
+				c.mu.Lock()
+				c.spaces[spaceHandshake].sealer = c.spaces[spaceInitial].sealer // stand-in handshake keys
+				c.amplActive, c.amplRecv, c.amplSent = true, 1200, 3600-left
+				c.gatherLocked(true)
+				for i, p := range []struct{ space, n int }{{tc.firstSp, tc.first}, {tc.nextSp, tc.second}} {
+					if err := c.sendPacketLocked(p.space, cryptoPayload(uint64(i)*2000, p.n, 'x'), sendOpts{}); err != nil { //nolint:gosec // G115: 0 or 1
+						t.Fatal(err)
+					}
+				}
+				c.gatherLocked(false)
+				withheld := len(c.spaces[tc.nextSp].retrans)
+				spent := 3*c.amplRecv - c.amplSent
+				wrote := len(pc.recorded()) // before Close's own packet
+				c.mu.Unlock()
+				_ = c.Close()
+				writes, total := pc.recorded()[:wrote], 0
+				for _, w := range writes {
+					total += len(w.data)
+				}
+				if int64(total) > left {
+					t.Fatalf("budget %d: %d bytes left in %d datagrams", left, total, len(writes))
+				}
+				if spent != left-int64(total) {
+					t.Fatalf("budget %d: %d bytes of it remain on the books after %d left", left, spent, total)
+				}
+				if joined := tc.first+tc.second < 1000; (joined || left >= 2400) && withheld != 0 {
+					t.Fatalf("budget %d: a packet that fits was withheld", left)
+				}
+			}
+		})
+	}
+}
