@@ -66,7 +66,7 @@ func TestStackTimeoutsAreRead(t *testing.T) {
 	st := openStackOf(t, "appsettings.json", `{"Logging": {"LogLevel": {"Default": "Information"}}, "AllowedHosts": "*"}`)
 	check("kestrel KeepAliveTimeout default", st.Kestrel.keepAlive, 130*time.Second, false, true)
 	check("kestrel RequestHeadersTimeout default", st.Kestrel.headers, 30*time.Second, false, true)
-	if st.Npgsql != nil {
+	if len(st.Npgsql) != 0 {
 		t.Errorf("no connection string, read as %+v", st.Npgsql)
 	}
 

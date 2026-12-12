@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -144,5 +145,42 @@ func TestAuthParamsKeepQuotedCommas(t *testing.T) {
 	got := authParams(`realm="https://auth.example/token",service="registry",scope="repository:a/b:pull,push"`)
 	if got["realm"] != "https://auth.example/token" || got["service"] != "registry" || got["scope"] != "repository:a/b:pull,push" {
 		t.Errorf("%v", got)
+	}
+}
+
+// TestARegistryErrorIsNotAnAbsence: only 404 says a signature or an
+// attestation is not there. A server error, a refusal or a rate limit on
+// the referrers, on the referrers tag or on a cosign tag leaves it unknown,
+// and opening the image fails rather than report "no signature".
+func TestARegistryErrorIsNotAnAbsence(t *testing.T) {
+	manifest := `{"schemaVersion":2}`
+	for _, c := range []struct {
+		name   string
+		status int
+		path   func(digest string) string
+	}{
+		{"server error on the referrers", http.StatusInternalServerError, func(d string) string { return "/referrers/" + d }},
+		{"refusal on the referrers", http.StatusForbidden, func(d string) string { return "/referrers/" + d }},
+		{"rate limit on the referrers tag", http.StatusTooManyRequests, func(d string) string { return "/manifests/" + strings.Replace(d, ":", "-", 1) }},
+		{"server error on the signature tag", http.StatusBadGateway, func(d string) string { return "/manifests/" + strings.Replace(d, ":", "-", 1) + ".sig" }},
+		{"refusal on the attestation tag", http.StatusForbidden, func(d string) string { return "/manifests/" + strings.Replace(d, ":", "-", 1) + ".att" }},
+	} {
+		sum := sha256.Sum256([]byte(manifest))
+		digest := "sha256:" + hex.EncodeToString(sum[:])
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch p := strings.TrimPrefix(r.URL.Path, "/v2/demo/app"); {
+			case p == "/manifests/v1":
+				_, _ = w.Write([]byte(manifest))
+			case p == c.path(digest):
+				w.WriteHeader(c.status)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		_, err := Open(Spec{Image: strings.TrimPrefix(srv.URL, "http://") + "/demo/app:v1"})
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(c.status)) {
+			t.Errorf("%s: err = %v, want one naming %d", c.name, err, c.status)
+		}
 	}
 }

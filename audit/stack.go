@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +29,7 @@ type Stack struct {
 	Uvicorn *uvicornConfig
 	Node    *nodeConfig
 	Kestrel *kestrelConfig
-	Npgsql  *npgsqlConfig
+	Npgsql  []*npgsqlConfig // every Npgsql connection string, by name
 }
 
 // timeout is a delay a stack's server keeps: how long it waits for a
@@ -107,6 +109,7 @@ type kestrelConfig struct {
 
 type npgsqlConfig struct {
 	Path    string
+	Name    string // the key of the connection string under ConnectionStrings
 	maxPool string // Maximum Pool Size, empty when left out
 }
 
@@ -342,7 +345,7 @@ func lookup(m map[string]json.RawMessage, key string) (json.RawMessage, bool) {
 // Kestrel:Limits section, and the Npgsql connection string under
 // ConnectionStrings, either left out. A JSON file is taken for one by its
 // name (appsettings*.json) or by one of the two sections.
-func parseAppSettings(path string, b []byte) (*kestrelConfig, *npgsqlConfig, error) {
+func parseAppSettings(path string, b []byte) (*kestrelConfig, []*npgsqlConfig, error) {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return nil, nil, fmt.Errorf("%s: not appsettings.json: %w", path, err)
@@ -374,12 +377,13 @@ func parseAppSettings(path string, b []byte) (*kestrelConfig, *npgsqlConfig, err
 		keepAlive: limitOf(limits, "KeepAliveTimeout", kestrelKeepAliveDflt),
 		headers:   limitOf(limits, "RequestHeadersTimeout", kestrelHeadersDefault),
 	}
-	for _, raw := range strs {
+	var npgsqls []*npgsqlConfig
+	for _, name := range slices.Sorted(maps.Keys(strs)) {
 		var cs string
-		if json.Unmarshal(raw, &cs) != nil {
+		if json.Unmarshal(strs[name], &cs) != nil {
 			continue
 		}
-		n := &npgsqlConfig{Path: path}
+		n := &npgsqlConfig{Path: path, Name: name}
 		npgsql := false
 		for _, kv := range strings.Split(cs, ";") {
 			k, v, _ := strings.Cut(kv, "=")
@@ -391,10 +395,10 @@ func parseAppSettings(path string, b []byte) (*kestrelConfig, *npgsqlConfig, err
 			}
 		}
 		if npgsql {
-			return k, n, nil
+			npgsqls = append(npgsqls, n)
 		}
 	}
-	return k, nil, nil
+	return k, npgsqls, nil
 }
 
 // limitOf is one of Kestrel's limits, its default when left out.
@@ -531,25 +535,28 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"reliability"}, Sources: {"config"}},
 		Doc:   "https://www.npgsql.org/doc/connection-string-parameters.html#pooling",
 		Check: func(t *Target, _ Answers) []Finding {
-			n := stackOf(t).Npgsql
-			if n == nil || n.maxPool != "" {
-				return nil
-			}
-			current := "Maximum Pool Size left at Npgsql's 100, in " + n.Path
-			if t.Postgres != nil {
-				if limit, ok := t.Postgres.integer("max_connections"); ok {
-					current += ", against max_connections " + strconv.FormatInt(limit, 10)
-					if limit > 100 {
-						return nil
+			var out []Finding
+			for _, n := range stackOf(t).Npgsql {
+				if n.maxPool != "" {
+					continue
+				}
+				current := "Maximum Pool Size left at Npgsql's 100, in " + n.Path
+				if t.Postgres != nil {
+					if limit, ok := t.Postgres.integer("max_connections"); ok {
+						current += ", against max_connections " + strconv.FormatInt(limit, 10)
+						if limit > 100 {
+							continue
+						}
 					}
 				}
+				out = append(out, Finding{
+					Current:  current + " (connection string " + strconv.Quote(n.Name) + ")",
+					Proposed: "Maximum Pool Size in the connection string, below max_connections divided by the server's processes",
+					Why: "the pool grows to 100 connections under load: one process can then take every slot " +
+						"of a server at 100, and the next connection is refused (\"too many clients\")",
+				})
 			}
-			return []Finding{{
-				Current:  current,
-				Proposed: "Maximum Pool Size in the connection string, below max_connections divided by the server's processes",
-				Why: "the pool grows to 100 connections under load: one process can then take every slot " +
-					"of a server at 100, and the next connection is refused (\"too many clients\")",
-			}}
+			return out
 		},
 	})
 }

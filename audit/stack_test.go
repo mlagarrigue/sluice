@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,6 +85,28 @@ func TestStackFileRefused(t *testing.T) {
 	} {
 		if _, err := Open(Spec{StackConfig: seedFile(t, name, body)}); err == nil {
 			t.Errorf("%s: read", name)
+		}
+	}
+}
+
+// TestEveryNpgsqlConnectionStringIsJudgedInAFixedOrder: a file with several
+// connection strings gives the same findings on every read, one for each
+// string that leaves the pool at Npgsql's default, whichever way the JSON
+// object happens to be walked.
+func TestEveryNpgsqlConnectionStringIsJudgedInAFixedOrder(t *testing.T) {
+	doc := seedFile(t, "appsettings.json", `{"ConnectionStrings":{
+		"zeta":"Host=h;Database=z",
+		"alpha":"Host=h;Database=a",
+		"pooled":"Host=h;Database=p;Maximum Pool Size=20",
+		"cache":"redis:6379"}}`)
+	for range 50 {
+		var got []string
+		for _, f := range stackFindings(t, Spec{StackConfig: doc})["app/npgsql-pool"] {
+			got = append(got, f.Current[max(strings.LastIndex(f.Current, "(connection string"), 0):])
+		}
+		want := []string{`(connection string "alpha")`, `(connection string "zeta")`}
+		if !slices.Equal(got, want) {
+			t.Fatalf("findings %q, want %q", got, want)
 		}
 	}
 }

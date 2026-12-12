@@ -252,6 +252,11 @@ func openImage(ref string) (*ImageChain, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ref, err)
 	}
+	if status != http.StatusOK && status != http.StatusNotFound {
+		// Only a 404 says nothing refers to the image: an error, a refusal or
+		// a rate limit says nothing at all.
+		return nil, fmt.Errorf("%s: the registry answered %d for the referrers", ref, status)
+	}
 	if status == http.StatusOK {
 		var refs index
 		if err := json.Unmarshal(body, &refs); err != nil {
@@ -269,13 +274,20 @@ func openImage(ref string) (*ImageChain, error) {
 	}
 
 	// cosign's tags, which every cosign release still writes by default.
-	for suffix, list := range map[string]*[]string{".sig": &c.Signatures, ".att": &c.Provenance} {
-		status, _, _, err := reg.get(http.MethodHead, "/v2/"+r.repo+"/manifests/"+tagged+suffix, manifestTypes...)
+	for _, t := range []struct {
+		suffix string
+		list   *[]string
+	}{{".sig", &c.Signatures}, {".att", &c.Provenance}} {
+		status, _, _, err := reg.get(http.MethodHead, "/v2/"+r.repo+"/manifests/"+tagged+t.suffix, manifestTypes...)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ref, err)
 		}
-		if status == http.StatusOK {
-			*list = append(*list, "cosign tag "+tagged+suffix)
+		switch status {
+		case http.StatusOK:
+			*t.list = append(*t.list, "cosign tag "+tagged+t.suffix)
+		case http.StatusNotFound:
+		default:
+			return nil, fmt.Errorf("%s: the registry answered %d for the tag %s%s", ref, status, tagged, t.suffix)
 		}
 	}
 	return c, nil
