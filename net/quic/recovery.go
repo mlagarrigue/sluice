@@ -731,7 +731,13 @@ func (s *sentTracker) closeGap(kept []sentPacket, i int) {
 		clear(s.packets[:dst])
 		s.packets = s.packets[dst:]
 	} else {
-		s.packets = append(kept, s.packets[i:]...)
+		old := s.packets
+		s.packets = append(kept, old[i:]...)
+		// The slots past the new length still hold the freed records, and
+		// their payloads with them: cleared, as the front is above, or a
+		// connection gone quiet keeps a whole flight's payloads reachable
+		// until new sends overwrite them.
+		clear(old[len(s.packets):])
 	}
 }
 
