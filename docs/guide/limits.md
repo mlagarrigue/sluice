@@ -245,6 +245,24 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   `MaxConcurrentStreams` times `InitialWindowSize` on HTTP/2, times
   `InitialMaxStreamDataBidiRemote` on HTTP/3 — the figure to multiply by
   the connections a server accepts.
+- **Oversized headers do not always get a 431.** `MaxHeaderBytes`
+  (32 KiB) applies twice on HTTP/2 and HTTP/3, where headers travel
+  compressed: to the block as it arrives, then to the list once decoded. A
+  decoded list over the bound gets a 431 on its stream, and the other
+  requests go on. A block already over it before decoding is not decoded,
+  and gets no 431: on HTTP/2 the connection closes, with every request it
+  carries, because skipping a block would leave the two sides with
+  different compression tables; on HTTP/3 the stream alone is cancelled
+  (`H3_EXCESSIVE_LOAD`). The server announces the bound when the connection
+  opens, so a client that honours it does not meet this case in practice. If
+  legitimate requests do, raise `MaxHeaderBytes`.
+- **Behind `stream.FromHTTP`, a read deadline does not interrupt a read
+  already waiting.** `SetReadDeadline`, from `http.ResponseController`,
+  fails the reads of the body begun after the deadline; a read already
+  waiting for the client returns at the next bytes, or at the transport's
+  `ReadTimeout` (10 s by default), which bounds every wait for a body.
+  `net/http` interrupts the read. A handler that counts on a shorter bound
+  needs a shorter `Config.ReadTimeout`, which holds for the whole server.
 - **Two token verifiers provided**: HMAC (a symmetric signature with a
   shared secret) and public key (RSA, ECDSA, Ed25519) against keys the
   configuration holds. A provider's key document (JWKS) is not fetched:
