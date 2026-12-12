@@ -687,13 +687,16 @@ func (c *Conn) retirePeerCIDLocked(seq uint64) {
 // pick (pickPeerCIDLocked) for the life of the connection, and a server
 // that issued only it and the one in use left Rebind with
 // ErrNoFreshConnectionID for good. Nothing for an identifier gone from the
-// pool or the one in use. Callers hold mu.
+// pool, the one in use, or the one of a path left that the new one has not
+// replaced yet (pathProbe.retireSeq): a Retire Prior To can make a path in
+// use share its probe's, and the path left still needs it
+// (retireLeftCIDLocked). Callers hold mu.
 func (c *Conn) retireProbeCIDLocked(cid []byte) {
 	if len(cid) == 0 {
 		return
 	}
 	for _, e := range c.peerCIDs {
-		if bytes.Equal(e.cid, cid) {
+		if bytes.Equal(e.cid, cid) && (!c.pathProbe.retireOld || e.seq != c.pathProbe.retireSeq) {
 			c.retirePeerCIDLocked(e.seq)
 			return
 		}
@@ -1341,23 +1344,14 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	// socket, or a candidate of an earlier Rebind's. Either way it is
 	// probed again from this socket, or not at all.
 	preferred := (c.pathProbe.pending && c.pathProbe.target != nil) || c.preferredCandidate.pending
-	// The identifiers those probes went under are given up with them: the
-	// preferred address is probed again, if at all, under a fresh one
-	// (§9.5), and they are retired (§5.1.2) once the new probe has its own.
-	var givenUp [][]byte
-	if c.pathProbe.pending && c.pathProbe.target != nil {
-		givenUp = append(givenUp, c.pathProbe.targetCID)
-	}
-	if c.preferredCandidate.pending {
-		givenUp = append(givenUp, c.preferredCandidate.cid)
-	}
+	// The identifiers those probes went under are retired with them
+	// (§5.1.2), the path probe's by the challenge that replaces it: the
+	// preferred address is probed again, if at all, under a fresh one (§9.5).
+	c.retireLeftCIDLocked(previous, false)
+	c.retireProbeCIDLocked(c.preferredCandidate.cid)
 	c.preferredCandidate = preferredCandidate{}
 	c.startPathChallengeLocked(now)
 	c.pathProbe.fatal = c.pathProbe.pending
-	c.retireLeftCIDLocked(previous, false)
-	for _, cid := range givenUp {
-		c.retireProbeCIDLocked(cid)
-	}
 	if preferred {
 		// The move interrupted the probe of the server's preferred
 		// address: RFC 9000 §9.6.3, "a client that migrates before it has
@@ -1402,6 +1396,10 @@ func (c *Conn) startPathChallengeLocked(now time.Time) {
 // carries fresh challenge data, so only an answer to the latest probe —
 // full-size once the budget allows — counts. Callers hold mu.
 func (c *Conn) sendPathChallengeLocked() {
+	// The control queue leaves first, in its own packet: the probe is
+	// never retransmitted, and grants riding it would be lost with it.
+	// Before full is decided: both draw on one amplification budget.
+	c.flushControlLocked()
 	full := c.pathProbe.target != nil || !c.amplActive || 3*c.amplRecv-c.amplSent >= 1200
 	if c.pathProbe.sent {
 		// A resend carries fresh data: RFC 9000 §8.2.1 wants unpredictable
@@ -1419,9 +1417,6 @@ func (c *Conn) sendPathChallengeLocked() {
 	c.pathProbe.sent = true
 	payload := varint.Append(nil, framePathChallenge)
 	payload = append(payload, c.pathProbe.data[:]...)
-	// The control queue leaves first, in its own packet: the probe is
-	// never retransmitted, and grants riding it would be lost with it.
-	c.flushControlLocked()
 	_ = c.sendPacketLocked(spaceApplication, payload, sendOpts{
 		noRetrans: true, to: c.pathProbe.target, via: c.pathProbe.via, dcid: c.pathProbe.targetCID, padTo: 1200,
 	})
@@ -1836,10 +1831,8 @@ func (c *Conn) socketLocked(via net.PacketConn) net.PacketConn {
 // anything: the caller is putting the challenge in a packet of its own.
 // Callers hold mu.
 func (c *Conn) startPathChallengeDataLocked(data []byte, now time.Time) {
-	copy(c.pathProbe.data[:], data)
-	c.pathProbe.pending = true
-	c.pathProbe.fatal = false
-	c.pathProbe.target, c.pathProbe.targetCID, c.pathProbe.via = nil, nil, nil
+	// The probe this one replaces goes first, its identifier retired: §5.1.2,
+	// "An endpoint MUST NOT forget a connection ID without retiring it".
 	// The two §9.6.2 conditions describe a probe from pathProbe.via, so they
 	// go with it: viaValidated without a socket is a validation that belongs
 	// to no path. Left standing here, they would bring a conformant client
@@ -1853,7 +1846,10 @@ func (c *Conn) startPathChallengeDataLocked(data []byte, now time.Time) {
 	// allows, so nothing hostile is needed. The invariant the two call
 	// sites of movePreferredLocked rely on is the one kept here:
 	// viaValidated implies via != nil.
-	c.pathProbe.viaValidated, c.pathProbe.viaNonProbing = false, false
+	c.dropProbeLocked()
+	copy(c.pathProbe.data[:], data)
+	c.pathProbe.pending = true
+	c.pathProbe.fatal = false
 	c.pathProbe.retransmits = 0
 	c.pathProbe.sentAt = now
 	c.pathProbe.sent, c.pathProbe.full = false, false
@@ -1993,7 +1989,8 @@ func (c *Conn) endSilentlyLocked(err error) {
 // With no validated path to return to, §9.3.2 says to close silently.
 // Callers hold mu.
 func (c *Conn) revertToValidatedLocked(now time.Time) {
-	c.pathProbe.pending, c.pathProbe.oldPending = false, false
+	c.dropProbeLocked()
+	c.pathProbe.oldPending = false
 	c.amplActive, c.amplRecv, c.amplSent = false, 0, 0
 	if c.lastValidatedPeer == nil {
 		c.endSilentlyLocked(fmt.Errorf("%w: the migrated path never validated and no validated path remains", ErrQUIC))
@@ -2098,13 +2095,13 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 	c.mu.Unlock()
 }
 
-// dropProbeLocked forgets the path probe without judging the path in use.
-// The identifier set aside for a probe from the preferred socket is retired
-// with it. Callers hold mu.
+// dropProbeLocked ends the path probe without judging the path in use. The
+// identifier set aside for a probe of the preferred address, or from the
+// preferred socket, is retired with it. Callers hold mu.
 func (c *Conn) dropProbeLocked() {
 	c.pathProbe.pending = false
 	c.retireProbeCIDLocked(c.pathProbe.targetCID)
-	c.pathProbe.via, c.pathProbe.targetCID = nil, nil
+	c.pathProbe.target, c.pathProbe.targetCID, c.pathProbe.via = nil, nil, nil
 	c.pathProbe.viaValidated, c.pathProbe.viaNonProbing = false, false
 }
 
@@ -2163,8 +2160,7 @@ func (c *Conn) pathProbeDeadlineLocked(now time.Time) time.Time {
 		// connection stays where it is, on a path that works (§9.6.2
 		// allows the client to ignore the offer), and nothing is wrong.
 		// The identifier the probe went under serves nothing any more.
-		c.retireProbeCIDLocked(c.pathProbe.targetCID)
-		c.pathProbe.target, c.pathProbe.targetCID = nil, nil
+		c.dropProbeLocked()
 		if c.pathProbe.fatal {
 			// A client's Rebind whose new path the server never answered
 			// on. The old socket is the caller's and probably closed by
