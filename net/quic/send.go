@@ -1334,11 +1334,13 @@ const _ = uint(1<<31 - (maxTrackedPackets+2)*ackAlonePingEvery)
 
 // sendAckAloneLocked sends the ACK sp owes in a packet of its own, with a
 // PING joined once ackAlonePingEvery numbers went by with no packet asking for
-// an acknowledgement. The application space only: the handshake spaces
-// exist for one handshake, which ends at confirmation (confirmLocked discards
-// them) or at its deadline (hsDeadline: DefaultHandshakeTimeout, a Listener's
-// HandshakeTimeout, or the dialer's context when that is later), far short of
-// the numbers a slice takes. The count is read off the record and the
+// an acknowledgement. The application space only: the Initial and Handshake
+// spaces are discarded as the handshake moves on (discardSpaceLocked), and
+// nothing here bounds their gap before that. The one peer that can stretch
+// it is a server that withholds HANDSHAKE_DONE from a client whose TLS is
+// done, when no handshake deadline runs any more; what it would gain, past
+// 2^31 Handshake packets of its own, is ACKs it cannot read in a space it
+// refuses to leave. The count is read off the record and the
 // largest acknowledged, not kept: the last recorded packet is the latest that
 // asks, and a peer's acknowledgement empties the record and moves largestAcked past it.
 // Everything above largestAcked leaves the record only by being
