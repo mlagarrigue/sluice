@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"sync"
@@ -320,7 +321,13 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 	}
 	retransPart := payload
 	if space == spaceApplication && !opts.noRetrans && (len(c.grants) > 0 || len(c.control) > 0) {
-		room := c.maxDatagram - c.packetOverhead(space) - len(ack) - len(payload)
+		room := c.maxDatagram
+		if len(payload) > 0 {
+			// Nor past what the anti-amplification limit leaves: the queues
+			// would have the payload withheld with them.
+			room = min(room, c.amplLeftLocked())
+		}
+		room -= c.packetOverhead(space) + len(ack) + len(payload)
 		if queued := c.takeQueuedLocked(room, len(ack)+len(payload)); len(queued) > 0 {
 			retransPart = append(queued, payload...)
 			// The record keeps queued's buffer now, not the caller's.
@@ -1839,9 +1846,37 @@ func splitDataFrame(f Frame, room int) (first, second []byte) {
 // Stream.Write's own stack, not in a queue a probe could pull from — and
 // what a probe answers is "did my oldest packet die?", which resending that
 // packet answers in one round trip where new data would take two.
+//
+// Under the limit of an unvalidated client (§8.1) the payloads are cut to
+// what the budget still holds and the second datagram leaves only if it
+// fits too: a probe the limit withholds elicits nothing, and a client that
+// waits in silence then waits until the handshake deadline.
 func (c *Conn) sendProbeLocked(space int) {
 	sp := &c.spaces[space]
 	if sp.discarded || sp.sealer == nil {
+		return
+	}
+	left := c.amplLeftLocked()
+	over := 0 // known only when the budget binds: nothing reads it otherwise
+	if left < probeDatagrams*c.maxDatagram {
+		over = c.probeOverheadLocked(space, time.Now())
+	}
+	// room is the payload the next datagram may carry, and spend takes a
+	// datagram carrying n bytes of payload off the budget.
+	room := func() int {
+		if left >= c.maxDatagram {
+			return c.maxDatagram // takeProbeLocked cuts to the packet
+		}
+		return probeCapacity(space, left) - over
+	}
+	spend := func(n int) {
+		size := min(over+n, c.maxDatagram)
+		if space == spaceInitial {
+			size = max(size, minInitialDatagram)
+		}
+		left -= size
+	}
+	if room() < 1 {
 		return
 	}
 	var payloads [probesPerSpace][]byte
@@ -1851,13 +1886,18 @@ func (c *Conn) sendProbeLocked(space int) {
 	// the next one is looked at instead.
 	n := 0
 	for n < probesPerSpace {
-		payload, ok := c.takeProbeLocked(space, c.maxDatagram)
+		r := room()
+		if r < minProbe {
+			break
+		}
+		payload, ok := c.takeProbeLocked(space, r)
 		if !ok {
 			break
 		}
 		if len(payload) > 0 {
 			payloads[n] = payload
 			n++
+			spend(len(payload))
 		}
 	}
 	taken := payloads[:n] // what left the queue or the record, each once
@@ -1866,8 +1906,10 @@ func (c *Conn) sendProbeLocked(space int) {
 		_ = c.sendPacketLocked(space, []byte{framePing}, sendOpts{})
 		return
 	case 1:
-		payloads[1] = payloads[0]
-		n = probesPerSpace
+		if room() >= len(payloads[0]) {
+			payloads[1] = payloads[0]
+			n = probesPerSpace
+		}
 	}
 	for i, payload := range payloads[:n] {
 		if err := c.sendPacketLocked(space, payload, sendOpts{own: true}); errors.Is(err, errRecordFull) {
@@ -1896,10 +1938,65 @@ func (c *Conn) requeueLocked(space int, payloads [][]byte) {
 // every space it probes together: RFC 9002 §6.2.4, "a sender MAY send up
 // to two full-sized datagrams containing ack-eliciting packets [...] to
 // transmit data from multiple packet number spaces".
+//
+// minProbe is the payload under which a cut one is not worth its packet
+// (cryptoRoomLocked's floor).
 const (
 	probesPerSpace = 2
 	probeDatagrams = 2
+	minProbe       = 32
 )
+
+// amplLeftLocked is how many bytes the anti-amplification limit still lets
+// this end send on the path in use (RFC 9000 §8.1), what the gathered
+// datagram still owes deducted; math.MaxInt when the peer's address is
+// validated and nothing limits it. Callers hold mu.
+func (c *Conn) amplLeftLocked() int {
+	if !c.amplActive {
+		return math.MaxInt
+	}
+	return max(int(3*c.amplRecv-c.amplSent)-c.owedOnPathLocked(), 0)
+}
+
+// probeCapacity is the size a datagram opened by a packet of space may have
+// with left bytes to send: none for an Initial that cannot be padded to
+// §14.1's 1200 bytes.
+func probeCapacity(space, left int) int {
+	if space == spaceInitial && left < minInitialDatagram {
+		return 0
+	}
+	return left
+}
+
+// probeOverheadLocked is what a probe of space carries besides its payload:
+// header and tag, and the ACK that rides it (sendPacketLocked) — every
+// packet of a handshake space once anything was received there, one with an
+// acknowledgement due in the application space — with four bytes for its
+// delay field to grow by the time it is encoded again. A 1-RTT packet is
+// counted long enough for one byte of payload to reach the length
+// writePacketLocked pads it to (RFC 9000 §10.3). Callers hold mu.
+func (c *Conn) probeOverheadLocked(space int, now time.Time) int {
+	n := c.packetOverhead(space)
+	if space == spaceApplication {
+		n = max(n, 21+len(c.scid))
+	}
+	ack := &c.spaces[space].ack
+	if space != spaceApplication || ack.owes(now) || ack.pending() {
+		if a := len(ack.encodeAck(nil, now)); a > 0 {
+			n += a + 4
+		}
+	}
+	return n
+}
+
+// probeFitsLocked reports whether the anti-amplification limit leaves room
+// for the smallest probe of space, a PING: a full datagram for an Initial
+// (§14.1), that one packet elsewhere. Callers hold mu.
+func (c *Conn) probeFitsLocked(space int) bool {
+	left := c.amplLeftLocked()
+	return left >= c.maxDatagram ||
+		probeCapacity(space, left) > c.probeOverheadLocked(space, time.Now())
+}
 
 // takeProbeLocked takes space's next payload to probe with, cut to room
 // bytes: the queue of declared losses first, then the oldest packet in
@@ -1957,7 +2054,10 @@ func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 // whose own probes back off, until its handshake deadline closes the
 // connection. The packets are laid out
 // before any is sent, at a size never under the sealed one, so the
-// datagrams written are never more than counted here. Callers hold mu.
+// datagrams written are never more than counted here — nor, under that
+// limit, larger than what it leaves: the second datagram is then as long as
+// the rest of the budget, and carries no Initial when that is under the
+// 1200 bytes §14.1 asks for. Callers hold mu.
 func (c *Conn) sendProbesLocked(spaces []int) {
 	if len(spaces) == 1 {
 		c.sendProbeLocked(spaces[0])
@@ -1969,47 +2069,47 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 		ping    bool
 	}
 	var plan []probe
-	used, fill := 0, 0
 	now := time.Now()
-	// over is what a packet of space carries besides its payload: header
-	// and tag, and the ACK that rides every packet of a handshake space
-	// once anything was received there (sendPacketLocked), with four bytes
-	// for its delay field to grow by the time it is encoded again.
-	over := func(space int) int {
-		n := c.packetOverhead(space)
-		if a := len(c.spaces[space].ack.encodeAck(nil, now)); a > 0 {
-			n += a + 4
+	// The datagram being filled: the bytes laid out in it, the most it may
+	// hold, and what it costs the budget, §14.1's padding included. left is
+	// the budget behind it.
+	left := c.amplLeftLocked()
+	used, fill, limit, cost := 0, 0, 0, 0
+	over := func(space int) int { return c.probeOverheadLocked(space, now) }
+	// fresh is the size a datagram opened by a packet of space may have.
+	fresh := func(space int) int {
+		if used >= probeDatagrams {
+			return 0
 		}
-		return n
+		return min(c.maxDatagram, probeCapacity(space, left-cost))
 	}
 	// place lays a packet of size bytes out: beside the gathered ones, or
-	// opening the next datagram while the budget has one. A 1-RTT packet
+	// opening the next datagram while the probe has one. A 1-RTT packet
 	// is the last of its datagram (§12.2): nothing joins it.
 	place := func(space, size int) bool {
 		switch {
-		case fill > 0 && fill+size <= c.maxDatagram:
+		case fill > 0 && fill+size <= limit:
 			fill += size
-		case used < probeDatagrams:
-			used, fill = used+1, size
+			cost = max(cost, fill)
+		case size <= fresh(space):
+			limit = fresh(space)
+			left -= cost
+			used, fill, cost = used+1, size, size
+			if space == spaceInitial {
+				cost = max(size, minInitialDatagram)
+			}
 		default:
 			return false
 		}
 		if space == spaceApplication {
-			fill = 0
+			limit = fill
 		}
 		return true
 	}
-	// room is the payload a packet of space may carry within the budget.
+	// room is the payload a packet of space may carry within both.
 	room := func(space int) int {
-		if used < probeDatagrams {
-			return c.maxDatagram - over(space)
-		}
-		if fill == 0 {
-			return 0
-		}
-		return c.maxDatagram - fill - over(space)
+		return max(limit-fill, fresh(space)) - over(space)
 	}
-	const minProbe = 32 // under it, a cut payload is not worth its packet (cryptoRoomLocked's floor)
 	for _, space := range spaces {
 		sp := &c.spaces[space]
 		if sp.discarded || sp.sealer == nil {
@@ -2043,7 +2143,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 	gather := c.gather
 	c.gather = true
 	rounds := 1
-	if used == 1 {
+	if used == 1 && left-cost >= cost {
 		rounds = probeDatagrams
 	}
 	// refused marks the payloads the record at its bound turned away in the

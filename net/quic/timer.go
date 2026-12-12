@@ -296,15 +296,17 @@ func (c *Conn) ptoDeadlineLocked(sp *space, space int) time.Time {
 	if space == spaceApplication && !c.handshakeConfirmed {
 		return time.Time{}
 	}
-	// §6.2.2.1: a server that has spent its anti-amplification budget does
-	// not arm the PTO at all — what a probe sends counts against the very
-	// limit that stops it — until the client's next datagram reopens the
-	// budget; that datagram kicks the timer (receive), and a deadline then
-	// found in the past fires at once. The count is left alone meanwhile:
-	// climbing with every probe the budget withholds would double the
-	// interval of probes that never leave, and make the first one to leave
-	// a pile of PINGs.
-	if c.amplActive && c.amplSent >= 3*c.amplRecv {
+	// §6.2.2.1: a server whose anti-amplification budget holds no probe of
+	// this space does not arm its PTO at all — what a probe sends counts
+	// against the very limit that stops it — until the client's next
+	// datagram reopens the budget; that datagram kicks the timer (receiveAt),
+	// and a deadline then found in the past fires at once. The count is
+	// left alone meanwhile: climbing with every probe the budget withholds
+	// would double the interval of probes that never leave, and make the
+	// first one to leave a pile of PINGs. The question is each space's own:
+	// under 1200 bytes no ack-eliciting Initial may leave (RFC 9000 §14.1),
+	// and a Handshake packet still does.
+	if !c.probeFitsLocked(space) {
 		return time.Time{}
 	}
 	if _, ok := sp.sent.oldestEliciting(); !ok {

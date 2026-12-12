@@ -251,8 +251,18 @@ func (c *Conn) receive(datagram []byte, from net.Addr) error {
 // (processPacket). Each step says what becomes of the packet: read on, skip
 // to the next one, or stop the datagram there.
 func (c *Conn) receiveAt(datagram []byte, from net.Addr, now time.Time) error {
-	if !c.admitSource(datagram, from) {
+	read, limited := c.admitSource(datagram, from)
+	if !read {
 		return nil
+	}
+	if limited {
+		// RFC 9002 §6.2.2.1: "When the server receives a datagram from the
+		// client, the amplification limit is increased and the server
+		// resets the PTO timer" — any datagram, one whose packets are all
+		// discarded included: processPacket kicks the timer for the others
+		// only. Once the datagram is read, so that an acknowledgement in it
+		// is taken before a probe is sent for want of one.
+		defer c.kickTimer()
 	}
 	datagramLen := len(datagram)
 	// RFC 9000 §12.2: every packet coalesced into a datagram names the
@@ -325,7 +335,7 @@ const (
 // admitSource decides whether a datagram from this sender is read at all,
 // counts its bytes for the amplification limit, and resets the per-datagram
 // receive state.
-func (c *Conn) admitSource(datagram []byte, from net.Addr) bool {
+func (c *Conn) admitSource(datagram []byte, from net.Addr) (read, limited bool) {
 	c.mu.Lock()
 	fromPeer := from == nil || sameAddr(from, c.peer)
 	if !fromPeer && c.isClient && c.probesPreferredLocked(from) {
@@ -346,7 +356,7 @@ func (c *Conn) admitSource(datagram []byte, from net.Addr) bool {
 		if c.isClient || !c.handshakeConfirmed || len(datagram) == 0 || datagram[0]&0x80 != 0 {
 			c.discarded++
 			c.mu.Unlock()
-			return false
+			return false, false
 		}
 	}
 	// A datagram is counted once, when it arrives. A packet held for keys
@@ -367,6 +377,7 @@ func (c *Conn) admitSource(datagram []byte, from net.Addr) bool {
 			// arrival too, apart, in offPath: what answers that address
 			// before anything validates it is bounded by them.
 			c.amplRecv += int64(len(datagram))
+			limited = true
 		}
 		if !fromPeer {
 			if c.offPath.addr == nil || !sameAddr(c.offPath.addr, from) {
@@ -381,7 +392,7 @@ func (c *Conn) admitSource(datagram []byte, from net.Addr) bool {
 	c.rxHighest = false
 	c.rxStaleCrypto = false
 	c.mu.Unlock()
-	return true
+	return true, limited
 }
 
 // readHeader reads the header of the packet datagram starts with and decides,
