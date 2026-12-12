@@ -232,48 +232,43 @@ func TestZeroRTTStaysWithTheInstanceThatIssuedTheTicket(t *testing.T) {
 	}
 }
 
-// lateFinishPC holds every datagram the client writes once it has heard
-// from the server until release is closed or delay has passed, whichever
-// comes first: what the client sends in its first flight — ClientHello and
-// 0-RTT — arrives at once, and its Finished arrives late, which holds the
-// server's handshake open long enough to see what happens to a 0-RTT
-// request before it completes. A nil release waits for delay alone.
+// lateFinishPC holds the server's first answer back from the client until
+// release is closed or delay has passed, whichever comes first: the client
+// cannot send its Finished without it, which keeps the server's handshake
+// open long enough to see what happens to a 0-RTT request before it
+// completes. A nil release waits for delay alone.
+//
+// It holds what the client reads, never what it writes: holding its
+// datagrams from the first answer on also held the request itself whenever
+// a loaded machine sent it after that answer, and the handler whose call
+// opens release waited for a request that waited for release.
 type lateFinishPC struct {
-	net.PacketConn // the interface only: a *net.UDPConn would let quic-go write around WriteTo
+	net.PacketConn // the interface only: a *net.UDPConn would let quic-go read around ReadFrom
 	delay          time.Duration
 	release        <-chan struct{}
-	heard          atomic.Bool
+	once           sync.Once
 }
 
 func (p *lateFinishPC) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := p.PacketConn.ReadFrom(b)
 	if err == nil {
-		p.heard.Store(true)
+		p.once.Do(func() {
+			t := time.NewTimer(p.delay)
+			defer t.Stop()
+			select {
+			case <-p.release:
+			case <-t.C:
+			}
+		})
 	}
 	return n, addr, err
 }
 
-func (p *lateFinishPC) WriteTo(b []byte, addr net.Addr) (int, error) {
-	if !p.heard.Load() {
-		return p.PacketConn.WriteTo(b, addr)
-	}
-	late := append([]byte(nil), b...)
-	go func() {
-		t := time.NewTimer(p.delay)
-		defer t.Stop()
-		select {
-		case <-p.release:
-		case <-t.C:
-		}
-		_, _ = p.PacketConn.WriteTo(late, addr)
-	}()
-	return len(b), nil
-}
-
 // TestHTTP3EarlyRequestWaitsForTheHandshake: quic-go sends a GET in 0-RTT
-// and holds back its Finished. Without Config.EarlyData the handler is
-// called only once the handshake has completed, since the request could be
-// a replay; with a predicate that allows GET it is called before.
+// and hears the server late, so its Finished leaves late. Without
+// Config.EarlyData the handler is called only once the handshake has
+// completed, since the request could be a replay; with a predicate that
+// allows GET it is called before.
 func TestHTTP3EarlyRequestWaitsForTheHandshake(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
