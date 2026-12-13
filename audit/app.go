@@ -120,6 +120,10 @@ func parseApp(text string) (*App, error) {
 			}
 			v = mapped
 		}
+		v, err := flagValue(e.flag, v, bools[e.flag])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.env, err)
+		}
 		a.Flags[e.flag] = v
 	}
 	if host := env["PGHOST"]; host != "" {
@@ -161,7 +165,8 @@ var appIntFlags = []string{"gateway-size", "max-requests-per-batch", "max-reques
 // flagValue reads a flag's value as Go's flag package does, so that a
 // value the server would refuse is refused here and one it takes is read:
 // a bool is anything strconv.ParseBool takes (-tls=0, -tls-resume=1),
-// normalised to "true" or "false"; an int is a Go integer.
+// normalised to "true" or "false"; an int is a Go integer (0x64, 1_00,
+// 0144), normalised to base 10.
 func flagValue(name, value string, isBool bool) (string, error) {
 	switch {
 	case isBool:
@@ -171,9 +176,11 @@ func flagValue(name, value string, isBool bool) (string, error) {
 		}
 		return strconv.FormatBool(b), nil
 	case slices.Contains(appIntFlags, name):
-		if _, err := strconv.ParseInt(value, 0, 64); err != nil {
+		n, err := strconv.ParseInt(value, 0, strconv.IntSize)
+		if err != nil {
 			return "", fmt.Errorf("-%s=%q is not an integer: the server would not start", name, value)
 		}
+		return strconv.FormatInt(n, 10), nil
 	case name == "gateway-within":
 		if _, err := time.ParseDuration(value); err != nil {
 			return "", fmt.Errorf("-%s=%q is not a duration: the server would not start", name, value)

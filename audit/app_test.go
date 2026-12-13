@@ -135,8 +135,9 @@ func TestTheSystemTablePublishesTheServersFlags(t *testing.T) {
 }
 
 // TestAFlagIsReadAsGoReadsIt: the server's bool flags take what
-// strconv.ParseBool takes, and a value its flag package refuses is refused
-// here, not skipped.
+// strconv.ParseBool takes and its int flags any Go integer, 0x64 as 1_00 and
+// 0144; the contract's variables are read as the flags they set; and a value
+// its flag package refuses is refused here, not skipped.
 func TestAFlagIsReadAsGoReadsIt(t *testing.T) {
 	for _, c := range []struct {
 		name, start string
@@ -153,9 +154,26 @@ func TestAFlagIsReadAsGoReadsIt(t *testing.T) {
 			t.Errorf("%s: %+v, want %s alone", c.name, got, c.rule)
 		}
 	}
-	for _, flag := range []string{"-max-requests-per-conn=abc", "-tls=maybe", "-db-conns 1.5", "-gateway-within=soon"} {
-		if _, err := Open(Spec{AppArgs: seedFile(t, "start.txt", appR+flag+"\n")}); err == nil {
-			t.Errorf("%s was read", flag)
+	const twenty = "name,setting,unit\nmax_connections,20,\nsuperuser_reserved_connections,3,\n"
+	for _, start := range []string{
+		"-db-conns=100", "-db-conns=0x64", "-db-conns=1_00", "-db-conns=0144", "-db-conns 0b1100100",
+		"STUDY_DB_POOL=0x64", "STUDY_DB_POOL=0144",
+	} {
+		got := appFindings(t, start+"\n", twenty, Selection{Components: {"app"}}, nil)
+		if len(got) != 1 || !strings.Contains(got[0].Current, "-db-conns 100 and the gateway's own connection, 101 in all") {
+			t.Errorf("%s: %+v, want 100 connections", start, got)
+		}
+		a, err := parseApp(start + "\n")
+		if err != nil || a.Flags["db-conns"] != "100" {
+			t.Errorf("%s: published as %q, %v", start, a.Flags["db-conns"], err)
+		}
+	}
+	for _, start := range []string{
+		"-max-requests-per-conn=abc", "-tls=maybe", "-db-conns 1.5", "-gateway-within=soon",
+		"STUDY_DB_POOL=abc", "STUDY_DB_POOL=08", "STUDY_DB_POOL=abc\n-db-conns=8",
+	} {
+		if _, err := Open(Spec{AppArgs: seedFile(t, "start.txt", appR+start+"\n")}); err == nil {
+			t.Errorf("%s was read", start)
 		}
 	}
 }
