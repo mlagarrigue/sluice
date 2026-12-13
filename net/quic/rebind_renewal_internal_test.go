@@ -439,8 +439,16 @@ func TestNewIdentifiersGoToThePreferredAddressToo(t *testing.T) {
 	carried := map[string]int{}
 	for _, w := range client.pc.recorded() {
 		for _, f := range openShort(t, slices.Clone(w.data), 8) {
-			if f.Type == frameNewConnectionID {
+			switch f.Type {
+			case frameNewConnectionID:
 				carried[w.to.String()]++
+			case framePathChallenge:
+				// §8.2.1: "An endpoint MUST expand datagrams that contain a
+				// PATH_CHALLENGE frame to at least the smallest allowed maximum
+				// datagram size of 1200 bytes".
+				if len(w.data) != 1200 {
+					t.Errorf("a challenge to %v in %d bytes, want 1200", w.to, len(w.data))
+				}
 			}
 		}
 	}
