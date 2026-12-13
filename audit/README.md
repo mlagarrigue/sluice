@@ -94,7 +94,7 @@ choices: a rule would read a typo as the other one.
 | `app/pool-exhausted` | the same log (`-app-log`) | a request that waited for a database connection past the pool's timeout, in the words each driver writes (HikariCP, Npgsql, node-postgres, sqlx, SQLAlchemy's `QueuePool`), put on the pool's size against `max_connections` or its timeout; pgx and asyncpg write none of their own, and `postgres/connections-saturated` reads them |
 | `app/statement-cancelled` | the same log (`-app-log`) | a statement PostgreSQL cancelled or a session it ended on a bound, in the server's own words (`ProcessInterrupts`), which every driver copies: `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, `transaction_timeout`, `idle_session_timeout`, or the client's own deadline ("due to user request") |
 | `tls/*` | the certificate chain a server serves, saved to a file (`-tls-chain`): what `openssl s_client -showcerts` printed, or its PEM file | a leaf or an intermediate that expires within 30 days, has expired or is not valid yet, or whose key is under RSA 2048 or P-256 — an expired intermediate is *undetermined* when a client may have a path without it: the last certificate sent, a root after it aside (often a cross-certificate), one that signs none of the others, or one a valid copy stands beside; a root sent along is the client's own to trust and is not judged; a chain whose certificates do not sign one another in order, *undetermined* where the signature is SHA-1 or MD5, which the audit does not check |
-| `tls/legacy-version`, `tls/version-in-comparison`, `tls/weak-cipher`, `tls/resumption-off`, `tls/resumption-in-comparison` | what `openssl s_client` printed, saved, one file per run, comma-separated (`-tls-handshake`): a run forced to one version (`-tls1_2`, `-tls1_1`), a `-reconnect` run | a version under TLS 1.2 accepted; TLS 1.2 accepted in a comparison, which fixes TLS 1.3; a suite without AEAD or forward secrecy, RC4, DES, MD5, NULL, export or anonymous (RFC 9325 §4.2); in production, a `-reconnect` run where no connection resumed; in a comparison, one that did — a refused handshake (`Cipher is (NONE)`) negotiates nothing, and the audit never dials |
+| `tls/legacy-version`, `tls/version-in-comparison`, `tls/weak-cipher`, `tls/resumption-off`, `tls/resumption-in-comparison` | what `openssl s_client` printed, saved, one file per run, comma-separated (`-tls-handshake`): a run forced to one version (`-tls1_2`, `-tls1_1`), a `-reconnect` run | a version under TLS 1.2 accepted; TLS 1.2 accepted in a comparison, which fixes TLS 1.3; a suite without AEAD or forward secrecy, RC4, DES, MD5, NULL, export or anonymous (RFC 9325 §4.2); in production, a `-reconnect` run where no connection resumed; in a comparison, one that did — a refused handshake (`Cipher is (NONE)`) negotiates nothing; a version tells of itself alone, so the rules on the older ones are listed as not read until a run is forced to one; the audit never dials |
 | `postgres/*` | `pg_settings` saved as CSV, `pg_hba.conf`, the server's log | connections against the clients' pools, `shared_buffers`, autovacuum, `password_encryption`, `ssl`, `trust`, `md5` and `password` rules; checkpoints forced by the WAL, clients refused for lack of slots |
 | `postgres/superusers`, `postgres/cve` | `pg_roles` saved as CSV; `server_version` and `pg_hba.conf` | more than one superuser that logs in; each PostgreSQL advisory the audit knows, judged on the release and on the configuration it needs |
 | `proxy/*` | `nginx.conf`, what `nginx -T` printed (every include read in its place) or `haproxy.cfg`, saved; Caddy's JSON (`caddy adapt`) or Envoy's bootstrap in JSON; the release `nginx -v` printed | connections to the application not kept alive, nginx buffering a streamed response, HAProxy waits left infinite, Envoy's 15-second route timeout cutting a stream, TLS older than 1.2, `X-Forwarded-For` not set; nginx advisories judged on the release and the directive that reaches them — what an nginx configuration lacks is *undetermined*, with the files named, when a file not read may hold it (an include of a `stream` block or of a `map` holds nothing of the `http` block, one of the main context no second `http` block); what nginx does when a directive is not set is judged on the release, since 1.29.7 keeps the connections to an upstream block and 1.27.3 drops TLS 1.0 and 1.1 without being told: without it, a rule judges what the file sets and is listed as lacking the release; *undetermined* is the keep-alive of a `proxy_pass` to a variable, or with a `Connection` header of one, a WebSocket's aside; a `stream` block is judged on its TLS alone |
@@ -203,8 +203,9 @@ inputs the run did not give: one line each, the flag that gives it, the
 first rules it silences and how many others. The `not_read` field of the
 JSON report names every rule with what it needed. One that lacks a part
 alone, nginx's release for what the file leaves to it, judges the rest; the
-others raise no finding, their silence is no clean bill, and no gate trips on them. `-components`
-and `-sources` shorten the list to what the run is about.
+others raise no finding, their silence is no clean bill, and no gate trips
+on them. `-components` and `-sources` shorten the list to what the run is
+about.
 
 The host is read under `-root`, which is `/` on the machine itself and a
 seeded directory in the tests. That is deliberate: the settings worth
@@ -250,7 +251,10 @@ table moved. A finding gone is resolved when its rule read its input again
 and no longer found it; when the input was not given this time, could not
 be read or left the rule *undetermined*, or when the selection left the
 rule out — the `rules` field of the JSON report names those it ran — the
-finding may still stand, and the comparison says so. A line of the system
+finding may still stand, and the comparison says so. Where one rule judges
+several inputs, the `fed` field names those it had, and a finding is
+resolved when all of them were given again: a report written without that
+field leaves them all possible. A line of the system
 table that one report lacks is "not in the report", never "absent", which is
 a value looked for and not found. A finding is the
 same from one report to the next when its rule, its documentation and its

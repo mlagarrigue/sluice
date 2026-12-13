@@ -77,7 +77,7 @@ func run(args []string, out *os.File) error {
 	kernelLog := fs.String("kernel-log", "", "a file holding the kernel's log (dmesg's output, or kern.log)")
 	appLog := fs.String("app-log", "", "a file holding the application's log during a load: what the server wrote to its standard error or its log file")
 	tlsChain := fs.String("tls-chain", "", "a file holding the certificate chain a server serves: what openssl s_client -showcerts printed, or its PEM file")
-	tlsHandshake := fs.String("tls-handshake", "", "what openssl s_client printed, saved, one file per run, comma-separated (a -tls1_2 run, a -reconnect run)")
+	tlsHandshake := fs.String("tls-handshake", "", "what openssl s_client printed, saved, one file per run, comma-separated (a -tls1_1 run, a -tls1_2 run, a -reconnect run)")
 	pgSettings := fs.String("pg-settings", "", "a file holding pg_settings as CSV: psql -X --csv -c 'SELECT name, setting, unit FROM pg_settings'")
 	pgHBA := fs.String("pg-hba", "", "a PostgreSQL server's pg_hba.conf; what its include directives name goes after it, comma-separated: each file, or the directory of an include_dir")
 	pgLog := fs.String("pg-log", "", "a PostgreSQL server's log")
@@ -196,7 +196,10 @@ func run(args []string, out *os.File) error {
 	if findings == nil {
 		findings = []audit.Finding{} // "findings": [] says nothing was found; null would say nothing was asked
 	}
-	current := audit.Report{Findings: findings, System: system, NotRead: audit.NotRead(sel, audit.Answers(answers), target), Rules: audit.Selected(sel)}
+	current := audit.Report{
+		Findings: findings, System: system, NotRead: audit.NotRead(sel, audit.Answers(answers), target),
+		Rules: audit.Selected(sel), Fed: audit.Fed(sel, audit.Answers(answers), target),
+	}
 	var diff *audit.Diff
 	if *compare != "" {
 		b, err := os.ReadFile(*compare) //nolint:gosec // G304: the path is the caller's

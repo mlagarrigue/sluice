@@ -34,6 +34,8 @@ func TestARuleGivenItsInputIsNotListed(t *testing.T) {
 		return Spec{TLSHandshake: seedFile(t, "s_client.txt", sClient(sessions...))}
 	}
 	const tls13 = "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"
+	const tls12 = "New, TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256"
+	const tls11 = "New, TLSv1.1, Cipher is AES128-SHA"
 	metrics := func(batches int) Spec {
 		return Spec{
 			MetricsBefore: seedFile(t, "m0", studyDocument(1, 0, 0, 0)),
@@ -107,9 +109,11 @@ func TestARuleGivenItsInputIsNotListed(t *testing.T) {
 		{"Npgsql", stack("appsettings.json", `{"ConnectionStrings":{"Db":"Host=db;Database=x"}}`), nil, []string{"app/npgsql-pool", "app/read-timeouts"}},
 		{"Kestrel", stack("appsettings.json", `{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:01:00"}}}`), nil, []string{"app/read-timeouts"}},
 		{"a certificate", Spec{TLSChain: seedFile(t, "chain.pem", chain)}, nil, []string{"tls/cert-expiry", "tls/cert-key", "tls/cert-chain"}},
-		{"a handshake", shake(tls13), nil, []string{"tls/weak-cipher"}},
-		{"a handshake refused", shake("New, (NONE), Cipher is (NONE)"), nil, []string{"tls/legacy-version", "tls/version-in-comparison"}},
-		{"two handshakes of one run", shake(tls13, tls13), nil, []string{"tls/weak-cipher", "tls/resumption-off", "tls/resumption-in-comparison"}},
+		{"a handshake", shake(tls13), nil, nil},
+		{"a handshake under TLS 1.2", shake(tls12), nil, []string{"tls/version-in-comparison", "tls/weak-cipher"}},
+		{"a handshake under TLS 1.1", shake(tls11), nil, []string{"tls/legacy-version", "tls/weak-cipher"}},
+		{"a handshake refused", shake("New, (NONE), Cipher is (NONE)"), nil, []string{"tls/legacy-version", "tls/version-in-comparison", "tls/weak-cipher"}},
+		{"two handshakes of one run", shake(tls13, tls13), nil, []string{"tls/resumption-off", "tls/resumption-in-comparison"}},
 	} {
 		target := hostTarget(t, c.spec)
 		listed := map[string]bool{}

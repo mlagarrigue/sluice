@@ -26,6 +26,11 @@ func TestEveryRuleNamesItsInput(t *testing.T) {
 			t.Errorf("the table gives an input to %s, which no rule is called", name)
 		}
 	}
+	for name, ins := range feeds {
+		if !slices.Contains(names, name) || len(ins) < 2 {
+			t.Errorf("%d inputs judged apart for %s, want several, of a rule", len(ins), name)
+		}
+	}
 	silent := Rule{
 		Name:  "x/silent",
 		Needs: Selection{Components: {"gobuild"}, Goals: {"security"}, Sources: {"binary"}},

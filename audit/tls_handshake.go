@@ -94,12 +94,6 @@ func (h *TLSHandshake) versions(keep func(string) bool) []string {
 	return out
 }
 
-// tellsOlder says whether a run was forced to a version older than TLS
-// 1.3: the server took it, or refused it.
-func (h *TLSHandshake) tellsOlder() bool {
-	return h.Refused > 0 || len(h.versions(func(v string) bool { return v != "TLSv1.3" })) > 0
-}
-
 // reconnects says whether a transcript holds a connection after its first,
 // which has no session to resume.
 func (h *TLSHandshake) reconnects() bool {

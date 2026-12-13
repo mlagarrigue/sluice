@@ -65,21 +65,31 @@ var (
 	inTLSChain = given("the certificate chain served, -tls-chain", func(t *Target) bool { return t.TLSChain != nil })
 
 	inHandshake = given("what openssl s_client printed, -tls-handshake", func(t *Target) bool { return t.TLSHandshake != nil })
-	// A server that ends on the latest version says nothing of the others:
-	// only a run forced to an older one does, taken or refused.
-	inForced     = after(inHandshake, given("what openssl s_client printed forced to an older version (-tls1_1, -tls1_2), -tls-handshake", func(t *Target) bool { return t.TLSHandshake.tellsOlder() }))
-	inNegotiated = after(inHandshake, given("a handshake that openssl s_client completed, -tls-handshake", func(t *Target) bool { return len(t.TLSHandshake.Conns) > 0 }))
-	inReconnect  = after(inHandshake, given("what openssl s_client -reconnect printed, -tls-handshake", func(t *Target) bool { return t.TLSHandshake.reconnects() }))
+	// A connection says that the server takes its version, and nothing of the
+	// others: only a run forced to an older one does, taken or refused.
+	inForced11  = inVersion("forced to a version before TLS 1.2 (-tls1_1)", func(v string) bool { return v != "TLSv1.3" && v != "TLSv1.2" })
+	inForced12  = inVersion("forced to TLS 1.2 (-tls1_2)", func(v string) bool { return v == "TLSv1.2" })
+	inOldSuites = inVersion("forced to TLS 1.2 or before (-tls1_2), whose suites alone may be weak", func(v string) bool { return v != "TLSv1.3" })
+	inReconnect = after(inHandshake, given("what openssl s_client -reconnect printed, -tls-handshake", func(t *Target) bool { return t.TLSHandshake.reconnects() }))
 
 	inSpring  = inStack("a Spring Boot application's configuration", func(s *Stack) bool { return s.Spring != nil })
 	inUvicorn = inStack("the command line that starts uvicorn", func(s *Stack) bool { return s.Uvicorn != nil })
 	inNode    = inStack("a Node server's source", func(s *Stack) bool { return s.Node != nil })
+	inKestrel = inStack("an appsettings.json with a Kestrel section", func(s *Stack) bool { return s.Kestrel != nil })
 	inNpgsql  = inStack("an appsettings.json with an Npgsql connection string", func(s *Stack) bool { return s.Npgsql != nil })
 	// uvicorn has no timeout on a request still arriving.
 	inReadGuards = inStack("the configuration of a Spring Boot, a Node or an ASP.NET Core server", func(s *Stack) bool {
 		return s.Spring != nil || s.Node != nil || s.Kestrel != nil
 	})
 )
+
+// inVersion is a handshake that ended on one of the versions, or that the
+// server refused.
+func inVersion(how string, versions func(string) bool) input {
+	return after(inHandshake, given("what openssl s_client printed "+how+", -tls-handshake", func(t *Target) bool {
+		return t.TLSHandshake.Refused > 0 || len(t.TLSHandshake.versions(versions)) > 0
+	}))
+}
 
 // inStack is the file of one stack: those of another say nothing of it.
 func inStack(what string, has func(*Stack) bool) input {

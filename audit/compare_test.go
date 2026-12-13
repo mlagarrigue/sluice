@@ -273,8 +273,31 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Report{Findings: findings, NotRead: NotRead(r.sel, r.ans, target), Rules: Selected(r.sel), System: System(target)}
+		return Report{Findings: findings, NotRead: NotRead(r.sel, r.ans, target), Rules: Selected(r.sel), Fed: Fed(r.sel, r.ans, target), System: System(target)}
 	}
+	shook := func(sessions ...string) run {
+		var files []string
+		for _, s := range sessions {
+			files = append(files, seedFile(t, "s_client.txt", sClient(s)))
+		}
+		return run{Spec{TLSHandshake: strings.Join(files, ",")}, Selection{Goals: {"security"}}, nil}
+	}
+	const tls13, tls12 = "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256", "New, TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256"
+	const tls12Weak, tls11 = "New, TLSv1.2, Cipher is ECDHE-RSA-AES128-SHA", "New, TLSv1.1, Cipher is ECDHE-RSA-AES128-GCM-SHA256"
+	const none = "New, (NONE), Cipher is (NONE)"
+	node := func(text string) string { return seedFile(t, "server.js", text) }
+	const sound, endless = "http.createServer(f);\n", "http.createServer(f); server.requestTimeout = 0;\n"
+	spring := seedFile(t, "application.properties", "server.tomcat.connection-timeout=-1\nspring.threads.virtual.enabled=true\n")
+	timeouts := func(files ...string) run {
+		return run{Spec{StackConfig: strings.Join(files, ",")}, Selection{Goals: {"reliability", "security"}}, nil}
+	}
+	environ := healthyRoot()
+	environ["proc/42/environ"] = "HOME=/\x00"
+	process := Spec{Root: seedRoot(t, environ), PID: 42}
+	container := func(env string) Spec {
+		return Spec{ContainerJSON: seedFile(t, "web.json", `[{"Config":{"Env":["`+env+`"]},"HostConfig":{}}]`), Root: process.Root}
+	}
+	goOnly := Selection{Components: {"go"}, Goals: {"security"}, Sources: {"config"}}
 	cve := Selection{CVEs: {"yes"}}
 	file := func(text string) string { return seedFile(t, "saved", text) }
 	const rows = "name,setting,unit\nserver_version,14.0,\nssl,off,\nmax_connections,50,\nautovacuum,off,\nshared_buffers,16384,8kB\npassword_encryption,md5,\n"
@@ -353,6 +376,15 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 			run{Spec{Dockerfile: file("FROM scratch\nRUN <<EOF\n")}, cve, nil},
 			"", "docker/multi-stage docker/user",
 		},
+		{"TLS 1.1 not tried again", shook(tls11), shook(tls12), "", "tls/legacy-version"},
+		{"TLS 1.1 refused", shook(tls11), shook(tls12, none), "tls/legacy-version", ""},
+		{"TLS 1.2 not tried again", shook(tls12Weak), shook(tls13), "", "tls/weak-cipher"},
+		{"TLS 1.1 and its weak suite not tried again", shook("New, TLSv1.1, Cipher is AES128-SHA"), shook(tls12), "", "tls/legacy-version tls/weak-cipher"},
+		{"TLS 1.2 with a sound suite", shook(tls12Weak), shook(tls12), "tls/weak-cipher", ""},
+		{"one stack of two not given", timeouts(node(sound), spring), timeouts(node(sound)), "", "app/read-timeouts"},
+		{"a stack more", timeouts(node(endless)), timeouts(node(sound), spring), "app/read-timeouts", ""},
+		{"the container not given, a process is", run{container("GODEBUG=tls10server=1"), goOnly, nil}, run{process, goOnly, nil}, "", "go/godebug"},
+		{"the container corrected", run{container("GODEBUG=tls10server=1"), goOnly, nil}, run{container("A=b"), goOnly, nil}, "go/godebug", ""},
 		{"the host not given", run{Spec{Root: seedRoot(t, small)}, cve, nil}, run{Spec{PGSettings: settings}, cve, nil}, "", "linux/somaxconn"},
 		{"the host corrected", run{Spec{Root: seedRoot(t, small)}, cve, nil}, run{Spec{Root: seedRoot(t, healthy)}, cve, nil}, "linux/somaxconn", ""},
 	} {
@@ -368,6 +400,23 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 				t.Errorf("%s: the system table says %+v", c.name, s)
 			}
 		}
+	}
+}
+
+// TestAReportWithoutItsInputsResolvesNothingByThem: one written before the
+// reports said what fed a rule leaves in doubt which input gave a finding.
+func TestAReportWithoutItsInputsResolvesNothingByThem(t *testing.T) {
+	was := Report{Findings: []Finding{finding("app/read-timeouts", "server.headersTimeout at 0", "")}}
+	one := Report{Fed: map[string][]string{"app/read-timeouts": {"node"}}}
+	all := Report{Fed: map[string][]string{"app/read-timeouts": {"kestrel", "node", "spring"}}}
+	if d := Compare(was, one); len(d.Resolved) != 0 || len(d.NotReadAnyMore) != 1 {
+		t.Errorf("one input given: %+v", d)
+	}
+	if d := Compare(was, all); len(d.Resolved) != 1 || len(d.NotReadAnyMore) != 0 {
+		t.Errorf("every input given: %+v", d)
+	}
+	if d := Compare(one, Report{}); len(d.Resolved) != 0 {
+		t.Errorf("no finding before: %+v", d)
 	}
 }
 

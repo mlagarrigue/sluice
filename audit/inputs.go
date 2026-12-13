@@ -113,9 +113,9 @@ var inputs = map[string][]input{
 	"tls/cert-expiry":              {inTLSChain},
 	"tls/cert-key":                 {inTLSChain},
 	"tls/cert-chain":               {inTLSChain},
-	"tls/legacy-version":           {inForced},
-	"tls/version-in-comparison":    {inForced},
-	"tls/weak-cipher":              {inNegotiated},
+	"tls/legacy-version":           {inForced11},
+	"tls/version-in-comparison":    {inForced12},
+	"tls/weak-cipher":              {inOldSuites},
 	"tls/resumption-off":           {inReconnect},
 	"tls/resumption-in-comparison": {inReconnect},
 }
@@ -127,6 +127,30 @@ var inputs = map[string][]input{
 var inPart = map[string]input{
 	"proxy/upstream-keepalive": inRelease(func(p *Proxy) bool { return len(p.keepaliveGaps().release) > 0 }),
 	"proxy/tls-protocols":      inRelease((*Proxy).tlsOnRelease),
+}
+
+// feeds are the inputs of the rules that judge each of several apart, any
+// one of which is enough to run: what one of them says is not judged again
+// by a run given another. Two ways to give one same figure are not here.
+var feeds = map[string]map[string]input{
+	"go/godebug":        {"container": inContainer, "process": inProcess("environment", "environ")},
+	"app/read-timeouts": {"spring": inSpring, "node": inNode, "kestrel": inKestrel},
+	"tls/weak-cipher":   {"tls1.2": inForced12, "before tls1.2": inForced11},
+}
+
+// Fed names, for each rule selected that judges several inputs apart, those
+// the run was given.
+func Fed(sel Selection, answers Answers, t *Target) map[string][]string {
+	out := map[string][]string{}
+	for _, rule := range Selected(sel) {
+		for name, in := range feeds[rule] {
+			if in(t, answers) == "" {
+				out[rule] = append(out[rule], name)
+			}
+		}
+		slices.Sort(out[rule])
+	}
+	return out
 }
 
 // betweenInputs parts the inputs a rule misses in [NotReadRule.Needs].
