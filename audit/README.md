@@ -170,7 +170,9 @@ Wherever such a rule could turn the answer round, the finding is
 *undetermined* and names the line: never a port called open, nor a silence
 that would read as closed. A source restricted to some addresses closes the
 port to the others, up to a network of 2^24 IPv4 addresses; a wider one is
-*undetermined*.
+*undetermined*. So is an address of a network that the host translates, which
+may be its own, as a gateway's is: only a rule that excepts an interface,
+Docker's `! -o docker0`, says that the network is behind the host.
 
 **One answer for each family, and for each interface.** IPv4 and IPv6 are
 asked apart, and named when they do not answer the same. A port is open

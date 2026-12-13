@@ -420,7 +420,7 @@ func TestADNATIsReadInEveryForm(t *testing.T) {
 			"\t\tip saddr 172.17.0.0/16 oifname != \"docker0\" masquerade\n\t}\n}\n" + closed
 	}
 	ipt := func(rule string) string {
-		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n-A POSTROUTING -s 10.0.0.0/24 -j MASQUERADE\n" + rule +
+		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n-A POSTROUTING -s 10.0.0.0/24 ! -o br0 -j MASQUERADE\n" + rule +
 			"\nCOMMIT\n*filter\n:INPUT DROP [0:0]\n:FORWARD ACCEPT [0:0]\nCOMMIT\n"
 	}
 	checkFirewall(t, []firewallCase{

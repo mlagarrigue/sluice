@@ -65,7 +65,7 @@ type fwPlace struct {
 	host bool
 	addr netip.Addr
 	// behind are the networks behind the host, whose addresses are not the
-	// ones another machine reaches it at.
+	// ones another machine reaches it at, or may not be: see fwNetwork.
 	behind []fwNetwork
 }
 
@@ -153,7 +153,7 @@ func (r *fwRule) holds(p *fwPacket) fwAnswer {
 // it names, and asks nothing else that is not known: the port is open at
 // that address, whatever becomes of the packets sent to the others.
 func (r *fwRule) publishesAt(p *fwPacket) bool {
-	return r.Verdict == fwNAT && !slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return !m.namesHost() && m.holds(p) != fwYes })
+	return r.Verdict == fwNAT && !slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return !m.namesHost(&p.dst) && m.holds(p) != fwYes })
 }
 
 // only says whether the condition is on key alone.
@@ -162,12 +162,22 @@ func (m *fwMatch) only(key string) bool {
 }
 
 // namesHost says whether the condition is on the destination's address
-// alone, each of its values read.
-func (m *fwMatch) namesHost() bool {
-	return m.only(keyDaddr) && !slices.ContainsFunc(m.Any, func(all []fwCond) bool {
-		_, _, ok := addressRange(all[0].Value)
-		return !ok
-	})
+// alone, each of its values read, and leaves it one that another machine
+// reaches host at: not one of a network that may be behind it.
+func (m *fwMatch) namesHost(host *fwPlace) bool {
+	if !m.only(keyDaddr) {
+		return false
+	}
+	reached := m.Not
+	for _, all := range m.Any {
+		lo, hi, ok := addressRange(all[0].Value)
+		if !ok {
+			return false
+		}
+		_, behind := networkOf(host.behind, lo, hi)
+		reached = reached || !behind && host.in(all[0].Value) != fwNo
+	}
+	return reached
 }
 
 func (m *fwMatch) holds(p *fwPacket) fwAnswer {
@@ -393,10 +403,8 @@ func (e fwPlace) hasHost(lo, hi netip.Addr) fwAnswer {
 			return fwNo
 		}
 	}
-	for _, n := range e.behind {
-		if n.Contains(lo) && n.Contains(hi) {
-			return fwNo
-		}
+	if n, ok := networkOf(e.behind, lo, hi); ok && n.out != noInterface {
+		return fwNo
 	}
 	return fwUnknown
 }

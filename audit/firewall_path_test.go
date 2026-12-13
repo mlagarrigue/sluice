@@ -180,7 +180,7 @@ func TestANetworkBehindTheHostIsOneItTranslates(t *testing.T) {
 	}
 	ipt := func(post string) string {
 		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n:OWN - [0:0]\n-A PREROUTING -d 192.168.1.10/32 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.88.0.2:5432\n" +
-			post + "-A POSTROUTING -s 10.88.0.0/24 -j OWN\n-A OWN ! -d 224.0.0.0/4 -j MASQUERADE\nCOMMIT\n*filter\n:INPUT DROP [0:0]\n:FORWARD ACCEPT [0:0]\nCOMMIT\n"
+			post + "-A POSTROUTING -s 10.88.0.0/24 ! -o pod0 -j OWN\n-A OWN ! -d 224.0.0.0/4 -j MASQUERADE\nCOMMIT\n*filter\n:INPUT DROP [0:0]\n:FORWARD ACCEPT [0:0]\nCOMMIT\n"
 	}
 	checkFirewall(t, []firewallCase{
 		{"no other source", ipt(""), "published by a DNAT", false},
@@ -188,6 +188,41 @@ func TestANetworkBehindTheHostIsOneItTranslates(t *testing.T) {
 		{"its own network accepted", ipt("-A POSTROUTING -s 192.168.0.0/16 -j ACCEPT\n"), "published by a DNAT", false},
 		{"nft, accepted", nft("nat", "ip saddr 192.168.0.0/16 accept"), "published by a DNAT", false},
 		{"nft, a filter on another port", nft("filter", "ip saddr 192.168.0.0/16 udp sport 53 drop"), "published by a DNAT", false},
+		{"nft, a filter that counts it", nft("filter", "ip saddr 192.168.0.0/16 oifname != \"eth1\" jump count\n\t}\n\tchain count {\n\t\tcounter"), "published by a DNAT", false},
+	})
+}
+
+// TestANetworkTranslatedMayBeTheHostsOwn: a gateway translates the network it
+// is on, and firewalld hands that of a source to a zone's chain. Only a rule
+// that excepts the network's interface says that it is behind the host; a
+// port open at an address of any other is not known to be, nor closed.
+func TestANetworkTranslatedMayBeTheHostsOwn(t *testing.T) {
+	ipt := func(post, pre, input, forward string) string {
+		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n:ZONE - [0:0]\n" + pre + post +
+			"COMMIT\n*filter\n:INPUT DROP [0:0]\n:FORWARD " + forward + " [0:0]\n" + input + "COMMIT\n"
+	}
+	const docker, podman = "-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE\n", "-A POSTROUTING -s 172.17.0.0/16 -j ZONE\n-A ZONE ! -d 224.0.0.0/4 -j MASQUERADE\n"
+	const gateway, zone = "-A POSTROUTING -s 192.168.1.0/24 -o eth0 -j MASQUERADE\n", "-A POSTROUTING -s 192.168.1.0/24 -j ZONE\n"
+	const port = "-p tcp -m tcp --dport 5432 -j "
+	accept := func(at string) string { return "-A INPUT -d " + at + " " + port + "ACCEPT\n" }
+	publish := func(at, to string) string {
+		return "-A PREROUTING " + at + port + "DNAT --to-destination " + to + ":5432\n"
+	}
+	const lan, container = "192.168.1.1", "172.17.0.2"
+	const translated = "-A INPUT -m conntrack --ctstate DNAT -j ACCEPT\n"
+	checkFirewall(t, []firewallCase{
+		{"a gateway, published at its address", ipt(docker+gateway, publish("-d "+lan+"/32 ", container), "", "ACCEPT"), "not known: sent on behind a condition", true},
+		{"a gateway, accepted at its address", ipt(gateway, "", accept(lan), "DROP"), "not known: accepted behind a condition", true},
+		{"a zone's source, published at the host's address", ipt(docker+zone, publish("-d "+lan+"/32 ", container), "", "ACCEPT"), "not known: sent on behind a condition", true},
+		{"a zone's source, accepted at the host's address", ipt(zone, "", accept(lan), "DROP"), "not known: accepted behind a condition", true},
+		{"a gateway, sent on to its own address", ipt(gateway, publish("", lan), translated, "DROP"), "whether 192.168.1.1 is the host's own address", true},
+		{"and refused there", ipt(gateway, publish("", lan), "", "ACCEPT"), "whether 192.168.1.1 is the host's own address", true},
+		{"podman, published at its bridge's address", ipt(podman, publish("-d 172.17.0.1/32 ", container), "", "ACCEPT"), "not known: sent on behind a condition", true},
+		{"podman, accepted at its bridge's address", ipt(podman, "", accept("172.17.0.1"), "DROP"), "not known: accepted behind a condition", true},
+		{"podman, published, as the host's port is", ipt(podman, publish("", container), "-A INPUT "+port+"ACCEPT\n", "ACCEPT"), "from any address: published by a DNAT", false},
+		{"Docker, published at its bridge's address", ipt(docker, publish("-d 172.17.0.1/32 ", container), "", "ACCEPT"), "", false},
+		{"Docker, accepted at its bridge's address", ipt(docker, "", accept("172.17.0.1"), "DROP"), "", false},
+		{"Docker behind a gateway of a wider network", ipt("-A POSTROUTING -s 172.16.0.0/12 -o eth0 -j MASQUERADE\n"+docker, "", accept("172.17.0.1"), "DROP"), "", false},
 	})
 }
 
@@ -205,7 +240,7 @@ func TestWhichTranslationTakesThePacketIsNotGuessed(t *testing.T) {
 	const all = "-A PREROUTING -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"
 	chain := func(table, priority, rule string) string {
 		return "table ip " + table + " {\n\tchain pre {\n\t\ttype nat hook prerouting priority " + priority + "; policy accept;\n\t\t" + rule + "\n\t}\n" +
-			"\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 10.88.0.0/24 masquerade\n\t}\n}\n"
+			"\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 10.88.0.0/24 oifname != \"pod0\" masquerade\n\t}\n}\n"
 	}
 	const dnat, redirect = "tcp dport 5432 dnat to 10.88.0.2:5432", "tcp dport 5432 redirect to :6432"
 	closed := nftInput("drop", "ct state established,related accept")

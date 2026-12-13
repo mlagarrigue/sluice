@@ -13,12 +13,27 @@ import (
 // its answer's way back. And the question, asked for each address family,
 // for each interface the rules name, and for one they do not.
 
-// A fwNetwork is one the host translates the addresses of on their way out:
-// a network behind it, as a container engine's. out is the interface it is
-// behind, noInterface when the rules do not tell.
+// A fwNetwork is one the host translates the addresses of on their way out.
+// out is the interface that the rule excepts, as a container engine's does:
+// the network is behind the host, there. It is noInterface when the rule
+// excepts none: a network behind the host, or the host's own.
 type fwNetwork struct {
 	netip.Prefix
 	out string
+}
+
+// networkOf is the network that the addresses from lo to hi are of, one whose
+// interface is told before one that may be the host's own.
+func networkOf(networks []fwNetwork, lo, hi netip.Addr) (found fwNetwork, ok bool) {
+	for _, n := range networks {
+		if n.Contains(lo) && n.Contains(hi) {
+			found, ok = n, true
+			if n.out != noInterface {
+				break
+			}
+		}
+	}
+	return found, ok
 }
 
 // fwAsk is the question, for one port.
@@ -61,8 +76,7 @@ func (fw *Firewall) reached(chains []*fwChain) []*fwRule {
 }
 
 // networks are the sources that a rule of postrouting translates, or hands to
-// a chain of translations: their addresses are written another way on their
-// way out, so another machine does not reach the host at one of them.
+// a chain of translations.
 func (fw *Firewall) networks() []fwNetwork {
 	var out []fwNetwork
 	translations := slices.DeleteFunc(slices.Clone(fw.Hooks[hookPostrouting]), func(c *fwChain) bool { return !c.NAT })
@@ -87,16 +101,6 @@ func (fw *Firewall) networks() []fwNetwork {
 		}
 	}
 	return out
-}
-
-// behind is the network behind the host that addr is of.
-func (a *fwAsk) behind(addr netip.Addr) (n fwNetwork, ok bool) {
-	for _, n := range a.networks {
-		if n.Contains(addr) {
-			return n, true
-		}
-	}
-	return fwNetwork{out: noInterface}, false
 }
 
 // published are the ports that a rule of prerouting may send on to port: a
@@ -342,13 +346,13 @@ func (a *fwAsk) deliver(p fwPacket) fwReach {
 		}
 		return a.arrive(p)
 	}
-	network, behind := a.behind(addr)
+	network, _ := networkOf(a.networks, addr, addr)
 	onward := p
 	onward.translated = fwYes
 	here := p
 	here.dst.host = true
 	switch {
-	case behind:
+	case network.IsValid() && network.out != noInterface:
 		return a.forward(onward, network.out)
 	case addr.IsLoopback():
 		return a.arrive(here).and(fwReach{answer: fwUnknown, doubts: []string{"the kernel drops it unless route_localnet is set"}})
