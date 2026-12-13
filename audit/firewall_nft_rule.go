@@ -302,7 +302,7 @@ func (r *fwRule) nftXT(w []string) int {
 	case "target":
 		t, known := iptablesTargets[name]
 		if known {
-			r.Verdict, r.Untracks = t.verdict, t.untracks
+			r.Verdict, r.Untracks, r.Masks = t.verdict, t.untracks, t.masks
 			return 3
 		}
 	}

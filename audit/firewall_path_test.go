@@ -223,6 +223,8 @@ func TestANetworkTranslatedMayBeTheHostsOwn(t *testing.T) {
 		{"Docker, published at its bridge's address", ipt(docker, publish("-d 172.17.0.1/32 ", container), "", "ACCEPT"), "", false},
 		{"Docker, accepted at its bridge's address", ipt(docker, "", accept("172.17.0.1"), "DROP"), "", false},
 		{"Docker behind a gateway of a wider network", ipt("-A POSTROUTING -s 172.16.0.0/12 -o eth0 -j MASQUERADE\n"+docker, "", accept("172.17.0.1"), "DROP"), "", false},
+		{"Docker, as nft prints the targets of iptables", "table ip nat {\n\tchain POSTROUTING {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 172.17.0.0/16 oifname != \"docker0\" counter packets 0 bytes 0 xt target \"MASQUERADE\"\n\t}\n}\n" +
+			nftInput("drop", "ct state established,related accept", "ip daddr 172.17.0.1 tcp dport 5432 accept"), "", false},
 	})
 }
 
