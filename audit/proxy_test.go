@@ -326,8 +326,8 @@ func TestADumpWithAPieceMissingSaysSo(t *testing.T) {
 }
 
 // TestADumpIsReadWithinBounds: a file that includes itself, files that
-// double at each level and two dumps in one file are refused, by an error
-// that says which.
+// double at each level, masks tried on thousands of names and two dumps in
+// one file are refused, by an error that says which.
 func TestADumpIsReadWithinBounds(t *testing.T) {
 	section := func(name, body string) string { return "# configuration file /n/" + name + ":\n" + body + "\n" }
 	var doubling strings.Builder
@@ -336,9 +336,27 @@ func TestADumpIsReadWithinBounds(t *testing.T) {
 		doubling.WriteString(section(fmt.Sprintf("f%d", i), strings.Repeat(fmt.Sprintf("include f%d;\n", i+1), 2)))
 	}
 	doubling.WriteString(section("f40", "user a;"))
+	var text, masks, empty, levels strings.Builder
+	text.WriteString(section("nginx.conf", strings.Repeat("include a;\n", 100)))
+	text.WriteString(section("a", strings.Repeat("user a;\n", 10_000)))
+	masks.WriteString(section("nginx.conf", strings.Repeat("include nothing-of-that-name-*;\n", 20_000)))
+	empty.WriteString(section("nginx.conf", strings.Repeat("include e*;\n", 20_000)))
+	for i := range 2_000 {
+		fmt.Fprintf(&masks, "# configuration file /n/e%d:\n", i)
+		fmt.Fprintf(&empty, "# configuration file /n/e%d:\n", i)
+	}
+	levels.WriteString(section("nginx.conf", "include f0;"))
+	for i := range 13 {
+		levels.WriteString(section(fmt.Sprintf("f%d", i), strings.Repeat(fmt.Sprintf("include f%d;", i+1), 2)))
+	}
+	levels.WriteString(section("f13", strings.Repeat("a;", 950)))
 	for name, c := range map[string]struct{ dump, want string }{
 		"a loop":       {section("nginx.conf", "events {}\ninclude a;") + section("a", "include b;") + section("b", "include a;"), "/n/a includes itself"},
-		"doubling":     {doubling.String(), "bytes once its includes are read"},
+		"doubling":     {doubling.String(), "files once its includes are read"},
+		"much text":    {text.String(), "bytes once its includes are read"},
+		"many masks":   {masks.String(), "include masks"},
+		"empty files":  {empty.String(), "files once its includes are read"},
+		"13 levels":    {levels.String(), "once its includes are read"},
 		"two machines": {section("nginx.conf", "events {}") + section("nginx.conf", "events {}"), "/n/nginx.conf twice"},
 	} {
 		if _, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", c.dump)}); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -442,6 +460,96 @@ http {
 	for _, f := range proxyFindings(t, above, "", Selection{Components: {"proxy"}, Goals: {"performance"}}) {
 		if f.Verdict != VerdictUndetermined {
 			t.Errorf("set above an include not read: %+v", f)
+		}
+	}
+}
+
+// TestADumpIsKnownBehindTheLogOfItsRun: the output of nginx -T holds what
+// the official image's scripts and nginx's error log printed before it. An
+// ordinary file that quotes a dump's header in a comment stays one file.
+func TestADumpIsKnownBehindTheLogOfItsRun(t *testing.T) {
+	for name, said := range map[string]string{
+		"the image's scripts": "/docker-entrypoint.sh: Looking for shell scripts in /docker-entrypoint.d/\n" +
+			"10-listen-on-ipv6-by-default.sh: info: Enabled listen on IPv6 in /etc/nginx/conf.d/default.conf\n" +
+			"/docker-entrypoint.sh: Sourcing /docker-entrypoint.d/15-local-resolvers.envsh\n",
+		"the error log": "2026/12/13 01:08:28 [warn] 1#1: conflicting server name \"a\" on 0.0.0.0:80, ignored\n" +
+			"nginx: [warn] conflicting server name \"a\" on 0.0.0.0:80, ignored\n",
+	} {
+		target, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", said+soundDump)})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if unread := target.Proxy.Unread; len(unread) != 0 {
+			t.Errorf("%s: not read: %q", name, unread)
+		}
+	}
+	quoted := strings.Replace(nginxTuned, "    server {\n", "    # configuration file x:\n    include conf.d/*.conf;\n    server {\n# configuration file y:\n", 1)
+	target, err := Open(Spec{ProxyConfig: seedFile(t, "nginx.conf", quoted)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"include conf.d/*.conf (line 8)"}; !slices.Equal(target.Proxy.Unread, want) {
+		t.Errorf("a comment after code: not read %q, want %q", target.Proxy.Unread, want)
+	}
+}
+
+// TestAFileSpelledTwoWaysIsOneFile: nginx prints a file under each spelling
+// an include gives its path. The dump is one machine's as long as the
+// contents agree and no name comes twice.
+func TestAFileSpelledTwoWaysIsOneFile(t *testing.T) {
+	const snippet = "proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header X-Forwarded-For $remote_addr; proxy_buffering off;\n"
+	dump := func(second string) string {
+		return `# configuration file /etc/nginx/nginx.conf:
+events {}
+http {
+  upstream app { server 127.0.0.1:8080; keepalive 32; }
+  server { listen 80; include ./snippets/x.conf; location / { proxy_pass http://app; } }
+  server { listen 81; include snippets/x.conf; location / { proxy_pass http://app; } }
+}
+
+# configuration file /etc/nginx/./snippets/x.conf:
+` + snippet + `
+# configuration file /etc/nginx/snippets/x.conf:
+` + second
+	}
+	if got := proxyFindings(t, dump(snippet), "", Selection{Components: {"proxy"}}); len(got) != 0 {
+		t.Errorf("one file under two spellings: %+v", got)
+	}
+	_, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", dump("proxy_buffering on;\n"))})
+	if err == nil || !strings.Contains(err.Error(), "line 12: an nginx -T dump with /etc/nginx/snippets/x.conf twice, first on line 9") {
+		t.Errorf("two contents under one path: err = %v", err)
+	}
+}
+
+// TestAMaskMayExcludeCharacters: [!_] in an include is glob(3)'s negation,
+// and the files it leaves out are said unread.
+func TestAMaskMayExcludeCharacters(t *testing.T) {
+	dump := strings.Replace(soundDump, "conf.d/*.conf", "conf.d/[!_]*.conf", 1)
+	if got := proxyFindings(t, dump, "", Selection{Components: {"proxy"}}); len(got) != 0 {
+		t.Errorf("a mask that excludes a character: %+v", got)
+	}
+}
+
+// TestAnIncludeReadTwiceIsSaidOnce: the file two servers include is read in
+// each, and what it lacks is one line of the dump.
+func TestAnIncludeReadTwiceIsSaidOnce(t *testing.T) {
+	const dump = `# configuration file /n/nginx.conf:
+events {}
+http {
+  server { listen 80; include app; }
+  server { listen 81; include app; }
+}
+# configuration file /n/app:
+location / { proxy_pass http://127.0.0.1:8080; }
+`
+	got := proxyFindings(t, dump, "", Selection{Components: {"proxy"}, CVEs: {"no"}})
+	if len(got) != 3 {
+		t.Errorf("%v, want the keep-alive, the buffering and the address", ruleNames(got))
+	}
+	for _, f := range got {
+		if n := strings.Count(f.Current, "line 8") + strings.Count(f.Current, ", 8"); n != 1 {
+			t.Errorf("%s names line 8 %d times: %s", f.Rule, n, f.Current)
 		}
 	}
 }

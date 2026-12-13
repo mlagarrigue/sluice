@@ -123,10 +123,11 @@ func haproxyText(text string) bool {
 
 // ngxParser reads one file, or a dump's files into one another.
 type ngxParser struct {
-	dump *ngxDump        // nil for a file read alone
-	open []string        // the dump's files being read, each included by the one before
-	read map[string]bool // the dump's files read at least once
-	size int             // bytes of the dump read, a file counted each time
+	dump        *ngxDump        // nil for a file read alone
+	open        []string        // the dump's files being read, each included by the one before
+	read        map[string]bool // the dump's files read at least once
+	opens, size int             // the dump's files read and their bytes, a file counted each time
+	masks       int             // bytes of mask tried on the names of the dump
 }
 
 // parse reads nginx's syntax into root: directives ended by ';', blocks in

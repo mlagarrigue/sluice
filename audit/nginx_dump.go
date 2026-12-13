@@ -1,8 +1,10 @@
 package audit
 
 import (
+	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -18,53 +20,75 @@ type ngxFile struct {
 	line int
 }
 
-// ngxDump is a dump cut into its files.
+// ngxDump is a dump cut into its files, by their cleaned paths.
 type ngxDump struct {
 	main  string
 	names []string // sorted, the order glob(3) gives a mask's files in
 	files map[string]ngxFile
 }
 
-// maxNginxText bounds the text read once every include is in its place: a
-// few files that include one another twice would otherwise double at each
-// level.
-const maxNginxText = 16 << 20
+// What one configuration may ask of the audit once every include is read in
+// its place: a few files that include one another twice double at each
+// level, and a mask is tried on every file of the dump. An installation of a
+// thousand sites that each include a few snippets is within each bound.
+const (
+	maxNginxOpens = 10_000   // files read, one counted each time it is included
+	maxNginxText  = 4 << 20  // bytes of their text
+	maxNginxMasks = 64 << 20 // bytes of mask tried on the names of the dump
+)
+
+// ngxSaid is a line a saved output holds before the first file: nginx's own
+// words on the test, a message of its error log, or what the scripts of the
+// official image print as they start it.
+var ngxSaid = regexp.MustCompile(`^(?:nginx: |\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[|\S+\.(?:sh|envsh): )`)
 
 // nginxDump cuts a dump into its files, and says whether text is one: a
-// dump has nothing before its first file but what nginx says of the test.
+// dump has nothing before its first file but what was said of the run. A
+// file included under two spellings of its path is printed under each, and
+// is one file here; a name printed twice, or two contents under one path,
+// are two dumps.
 func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
-	d = &ngxDump{files: map[string]ngxFile{}}
-	name, start, line, at := "", 0, 1, 0
-	end := func(to int) {
-		if name != "" {
-			f := d.files[name]
-			f.text = text[start:to]
-			d.files[name] = f
-		}
+	type section struct {
+		name             string // as printed
+		line, start, end int    // the line of its name; its text
 	}
+	var sections []section
+	line, at := 1, 0
 	for l := range strings.Lines(text) {
 		head, isHead := strings.CutPrefix(strings.TrimRight(l, "\r\n"), "# configuration file ")
 		head, colon := strings.CutSuffix(head, ":")
+		n := len(sections)
 		switch {
 		case isHead && colon:
-			end(at)
-			name, start = path.Clean(head), at+len(l)
-			if f, twice := d.files[name]; twice {
-				return nil, false, fmt.Errorf("line %d: an nginx -T dump with %s twice, first on line %d: give one dump", line, name, f.line-1)
+			if n > 0 {
+				sections[n-1].end = at
 			}
-			d.files[name] = ngxFile{line: line + 1}
-			d.names = append(d.names, name)
-		case name == "" && strings.TrimSpace(l) != "" && l[0] != '#' && !strings.HasPrefix(l, "nginx: "):
+			sections = append(sections, section{name: head, line: line, start: at + len(l)})
+		case n == 0 && strings.TrimSpace(l) != "" && l[0] != '#' && !ngxSaid.MatchString(l):
 			return nil, false, nil // an ordinary file
 		}
 		at += len(l)
 		line++
 	}
-	end(len(text))
-	if name == "" {
+	if len(sections) == 0 {
 		return nil, false, nil // an ordinary file
 	}
-	d.main = d.names[0]
+	sections[len(sections)-1].end = len(text)
+
+	d = &ngxDump{main: path.Clean(sections[0].name), files: map[string]ngxFile{}}
+	printed := map[string]bool{}
+	for _, s := range sections {
+		name, body := path.Clean(s.name), text[s.start:s.end]
+		first, again := d.files[name]
+		if printed[s.name] || again && strings.TrimSpace(first.text) != strings.TrimSpace(body) {
+			return nil, false, fmt.Errorf("line %d: an nginx -T dump with %s twice, first on line %d: give one dump", s.line, name, first.line-1)
+		}
+		printed[s.name] = true
+		if !again {
+			d.files[name] = ngxFile{text: body, line: s.line + 1}
+			d.names = append(d.names, name)
+		}
+	}
 	slices.Sort(d.names)
 	return d, true, nil
 }
@@ -73,27 +97,29 @@ func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
 // the main file's directory as nginx does; false when the dump does not
 // hold it. A mask no file of the dump matches matched none when nginx read
 // it, and names none: nginx prints every file it opens.
-func (d *ngxDump) matching(include string) ([]string, bool) {
+func (p *ngxParser) matching(include string) (names []string, held bool, err error) {
+	d := p.dump
 	if !path.IsAbs(include) {
 		include = path.Join(path.Dir(d.main), include)
 	}
 	include = path.Clean(include)
 	if !strings.ContainsAny(include, "*?[") {
 		_, ok := d.files[include]
-		return []string{include}, ok
+		return []string{include}, ok, nil
+	}
+	if p.masks += len(include) * len(d.names); p.masks > maxNginxMasks {
+		return nil, false, errors.New("more include masks, on more files, than the audit compares")
 	}
 	mask := strings.ReplaceAll(include, "[!", "[^") // glob(3)'s negation, as path.Match writes it
-	var out []string
+	held = true
 	for _, name := range d.names {
 		ok, err := path.Match(mask, name)
-		if err != nil {
-			return nil, false
-		}
+		held = held && err == nil // a mask path.Match does not read may have matched
 		if ok {
-			out = append(out, name)
+			names = append(names, name)
 		}
 	}
-	return out, true
+	return names, held, nil
 }
 
 // include reads the files d names into the block it stands in; false when
@@ -102,9 +128,9 @@ func (p *ngxParser) include(d, into *ngxBlock) (bool, error) {
 	if p.dump == nil || len(d.Args) != 1 {
 		return false, nil
 	}
-	names, ok := p.dump.matching(d.Args[0])
-	if !ok {
-		return false, nil
+	names, held, err := p.matching(d.Args[0])
+	if err != nil || !held {
+		return false, err
 	}
 	for _, name := range names {
 		if err := p.file(name, into); err != nil {
@@ -120,6 +146,10 @@ func (p *ngxParser) file(name string, into *ngxBlock) error {
 		return fmt.Errorf("%s includes itself", name)
 	}
 	f := p.dump.files[name]
+	p.opens++
+	if p.opens > maxNginxOpens {
+		return fmt.Errorf("more than %d files once its includes are read", maxNginxOpens)
+	}
 	if p.size += len(f.text); p.size > maxNginxText {
 		return fmt.Errorf("more than %d bytes once its includes are read", maxNginxText)
 	}
