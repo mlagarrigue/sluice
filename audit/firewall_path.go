@@ -16,7 +16,8 @@ import (
 // A fwNetwork is one the host translates the addresses of on their way out.
 // out is the interface that the rule excepts, as a container engine's does:
 // the network is behind the host, there. It is noInterface when the rule
-// excepts none: a network behind the host, or the host's own.
+// excepts none, the loopback being no network's: a network behind the host,
+// or the host's own.
 type fwNetwork struct {
 	netip.Prefix
 	out string
@@ -92,7 +93,7 @@ func (fw *Firewall) networks() []fwNetwork {
 			switch c := m.Any[0][0]; {
 			case c.Key == keySaddr && !m.Not:
 				n.Prefix, _ = netip.ParsePrefix(c.Value)
-			case c.Key == keyOif && m.Not: // "-s 172.17.0.0/16 ! -o docker0"
+			case c.Key == keyOif && m.Not && c.Value != "lo": // "-s 172.17.0.0/16 ! -o docker0"
 				n.out = c.Value
 			}
 		}

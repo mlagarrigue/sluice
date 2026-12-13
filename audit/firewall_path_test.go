@@ -203,6 +203,7 @@ func TestANetworkTranslatedMayBeTheHostsOwn(t *testing.T) {
 	}
 	const docker, podman = "-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE\n", "-A POSTROUTING -s 172.17.0.0/16 -j ZONE\n-A ZONE ! -d 224.0.0.0/4 -j MASQUERADE\n"
 	const gateway, zone = "-A POSTROUTING -s 192.168.1.0/24 -o eth0 -j MASQUERADE\n", "-A POSTROUTING -s 192.168.1.0/24 -j ZONE\n"
+	const noLoopback = "-A POSTROUTING -s 192.168.1.0/24 ! -o lo -j MASQUERADE\n"
 	const port = "-p tcp -m tcp --dport 5432 -j "
 	accept := func(at string) string { return "-A INPUT -d " + at + " " + port + "ACCEPT\n" }
 	publish := func(at, to string) string {
@@ -213,6 +214,9 @@ func TestANetworkTranslatedMayBeTheHostsOwn(t *testing.T) {
 	checkFirewall(t, []firewallCase{
 		{"a gateway, published at its address", ipt(docker+gateway, publish("-d "+lan+"/32 ", container), "", "ACCEPT"), "not known: sent on behind a condition", true},
 		{"a gateway, accepted at its address", ipt(gateway, "", accept(lan), "DROP"), "not known: accepted behind a condition", true},
+		{"a gateway that excepts the loopback, accepted at its address", ipt(noLoopback, "", accept(lan), "DROP"), "not known: accepted behind a condition", true},
+		{"a gateway that excepts the loopback, published at its address", ipt(docker+noLoopback, publish("-d "+lan+"/32 ", container), "", "ACCEPT"), "not known: sent on behind a condition", true},
+		{"published at every address but the network's", ipt(docker+gateway, publish("! -d 192.168.1.0/24 ", container), "", "ACCEPT"), "published by a DNAT", false},
 		{"a zone's source, published at the host's address", ipt(docker+zone, publish("-d "+lan+"/32 ", container), "", "ACCEPT"), "not known: sent on behind a condition", true},
 		{"a zone's source, accepted at the host's address", ipt(zone, "", accept(lan), "DROP"), "not known: accepted behind a condition", true},
 		{"a gateway, sent on to its own address", ipt(gateway, publish("", lan), translated, "DROP"), "whether 192.168.1.1 is the host's own address", true},
@@ -225,6 +229,8 @@ func TestANetworkTranslatedMayBeTheHostsOwn(t *testing.T) {
 		{"Docker behind a gateway of a wider network", ipt("-A POSTROUTING -s 172.16.0.0/12 -o eth0 -j MASQUERADE\n"+docker, "", accept("172.17.0.1"), "DROP"), "", false},
 		{"Docker, as nft prints the targets of iptables", "table ip nat {\n\tchain POSTROUTING {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 172.17.0.0/16 oifname != \"docker0\" counter packets 0 bytes 0 xt target \"MASQUERADE\"\n\t}\n}\n" +
 			nftInput("drop", "ct state established,related accept", "ip daddr 172.17.0.1 tcp dport 5432 accept"), "", false},
+		{"nft, a gateway that excepts the loopback", "table ip nat {\n\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 192.168.1.0/24 oifname != \"lo\" masquerade\n\t}\n}\n" +
+			nftInput("drop", "ct state established,related accept", "ip daddr 192.168.1.1 tcp dport 5432 accept"), "not known", true},
 	})
 }
 

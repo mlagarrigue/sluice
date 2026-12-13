@@ -171,8 +171,11 @@ Wherever such a rule could turn the answer round, the finding is
 that would read as closed. A source restricted to some addresses closes the
 port to the others, up to a network of 2^24 IPv4 addresses; a wider one is
 *undetermined*. So is an address of a network that the host translates, which
-may be its own, as a gateway's is: only a rule that excepts an interface,
-Docker's `! -o docker0`, says that the network is behind the host.
+may be its own, as a gateway's is: only a rule that excepts an interface
+other than `lo`, Docker's `! -o docker0`, says that the network is behind the
+host. A gateway that translates its own network with `! -o eth1`, that
+network's interface, writes the same rule as Docker, and is read as Docker: a
+port it accepts at its address there alone is not reported.
 
 **One answer for each family, and for each interface.** IPv4 and IPv6 are
 asked apart, and named when they do not answer the same. A port is open
