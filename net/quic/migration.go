@@ -1921,11 +1921,13 @@ func (c *Conn) sendOldPathChallengeLocked() {
 		}
 	}
 	if !found {
-		var ok bool
-		if dcid, c.pathProbe.oldSeq, ok = c.takeFreshPeerCIDLocked(); !ok {
+		cid, seq, ok := c.takeFreshPeerCIDLocked()
+		if !ok {
 			c.pathProbe.oldPending = false
 			return
 		}
+		dcid = cid
+		c.replaceOldSeqLocked(seq)
 	}
 	if c.pathProbe.oldSentOnce {
 		// A resend carries fresh data: §8.2.1 has the endpoint "use
@@ -1950,6 +1952,26 @@ func (c *Conn) sendOldPathChallengeLocked() {
 	_ = c.sendPacketLocked(spaceApplication, payload, sendOpts{
 		noRetrans: true, to: c.pathProbe.oldPeer, via: c.pathProbe.oldPC, dcid: dcid, padTo: 1200, leaving: true,
 	})
+}
+
+// replaceOldSeqLocked makes seq, taken for the path left in place of an
+// identifier the peer had retired, that path's in every record of it: the
+// one a return there goes under, when it is the last validated path
+// (§9.3.2), and the one retired once the new path answers (§5.1.2). Another
+// address that shared the identifier gone — a NAT rebinding keeps it — does
+// not share this one (§9.5). Callers hold mu.
+func (c *Conn) replaceOldSeqLocked(seq uint64) {
+	p := &c.pathProbe
+	gone := p.oldSeq
+	p.oldSeq = seq
+	if c.lastValidatedSeq == gone && c.lastValidatedPC == p.oldPC &&
+		c.lastValidatedPeer != nil && sameAddr(c.lastValidatedPeer, p.oldPeer) {
+		c.lastValidatedSeq = seq
+	}
+	if p.retireOld && p.retireSeq == gone {
+		p.retireOld = false // the peer's Retire Prior To retired it
+	}
+	c.retireLeftCIDLocked(seq, false)
 }
 
 // takeFreshPeerCIDLocked marks a pooled peer identifier never used on any
