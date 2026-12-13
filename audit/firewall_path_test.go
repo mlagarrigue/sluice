@@ -2,6 +2,7 @@ package audit
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ import (
 func TestAFamilyNotGivenIsSaid(t *testing.T) {
 	checkFirewall(t, []firewallCase{
 		{"nft, IPv4 alone and closed", strings.Replace(nftInput("drop", "tcp dport 22 accept"), "inet", "ip", 1), "over IPv6, no chain", true},
-		{"nft, IPv4 alone and open", strings.Replace(nftInput("drop", "tcp dport 5432 accept"), "inet", "ip", 1), "not known: over IPv6, no chain", false},
+		{"nft, IPv4 alone and open", strings.Replace(nftInput("drop", "tcp dport 5432 accept"), "inet", "ip", 1), "over IPv4, from any address\nany other way is not known: over IPv6, no chain", false},
 	})
 	ufw, ufw6 := savedRuleset(t, "ufw.txt"), savedRuleset(t, "ufw6.txt")
 	for _, c := range []struct{ name, ruleset, says string }{
@@ -76,17 +77,18 @@ func TestAnInterfaceNotKnownIsSaid(t *testing.T) {
 		{"a policy that accepts, a country", iptablesInput("ACCEPT", "-A INPUT -i eth0 -p tcp -m tcp --dport 5432 -m geoip ! --source-country FR -j DROP"), "by eth0, refused behind", true},
 		{
 			"the port accepted, a mark", iptablesInput("DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"),
-			"through every interface but eth1: ", false,
-		},
-		{
-			"and what is not known is said", iptablesInput("DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"),
-			"not known: by eth1, refused behind", false,
+			"through every interface but eth1: \nnot known: by eth1, refused behind", false,
 		},
 		{
 			"a family of interfaces and one of its own", iptablesInput("DROP", "-A INPUT -i br-1 -j DROP", "-A INPUT -i br-+ -p tcp -m tcp --dport 5432 -j ACCEPT"),
 			"through br-* other than br-1: ", false,
 		},
 	})
+	// Each finding names the interfaces it is about, and no other.
+	got := firewallFindings(t, iptablesInput("DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"), "")
+	if len(got) != 2 || !slices.Equal(got[0].Names, []string{"all but eth1", "the port"}) || !slices.Equal(got[1].Names, []string{"eth1"}) {
+		t.Errorf("the port accepted, a mark on eth1: %+v", got)
+	}
 }
 
 // TestOnlyRulesInForceAreJudged: a table asleep, a connection the kernel is
@@ -294,9 +296,9 @@ func TestAHugeRulesetIsAnswered(t *testing.T) {
 		}
 		a := fw.ask(5432)
 		a.steps = min(a.steps, 1_000_000) // the bound, sooner
-		how, _, doubts := a.family("", fw.interfaces())
-		if how != "" || !strings.Contains(strings.Join(doubts, "\n"), c.says) {
-			t.Errorf("%s: %q, %.200q, want %q", c.name, how, doubts, c.says)
+		got := a.family("", fw.interfaces())
+		if got.how != "" || !strings.Contains(strings.Join(got.doubts, "\n"), c.says) {
+			t.Errorf("%s: %q, %.200q, want %q", c.name, got.how, got.doubts, c.says)
 		}
 		if a.steps > 0 && c.name == "interfaces" {
 			t.Errorf("%s: %d steps left", c.name, a.steps)

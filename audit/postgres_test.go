@@ -134,8 +134,8 @@ func TestTheHBARulesAreReadWhereTheyAre(t *testing.T) {
 	}
 	// ssl off with remote rules is said whatever the exposure answer; line
 	// 3 is loopback and not one of them.
-	if ssl := strings.Join(byRule["postgres/ssl"], ""); !strings.HasSuffix(ssl, "(line 4, 7)") {
-		t.Errorf("postgres/ssl said %q, want the remote rules 4 and 7", ssl)
+	if ssl := byRule["postgres/ssl"]; len(ssl) != 2 || !strings.HasSuffix(ssl[0], "(line 4, 7)") || !strings.HasSuffix(ssl[1], "extra.conf (line 6)") {
+		t.Errorf("postgres/ssl said %q, want the remote rules 4 and 7, and the include of line 6", ssl)
 	}
 }
 

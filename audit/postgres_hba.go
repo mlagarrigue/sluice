@@ -551,24 +551,16 @@ func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) (places, names []string)
 	return places, names
 }
 
-// hbaLacks is what a finding on pg_hba.conf says of the part not read, empty
-// when it was read whole.
-func (pg *Postgres) hbaLacks() string {
-	if len(pg.HBAUnread) == 0 {
-		return ""
-	}
-	return "; not read: " + strings.Join(pg.HBAUnread, "; ")
-}
-
-// hbaUnsure is the finding of a rule that found nothing in what was read of
-// pg_hba.conf; nil when that is all of it.
+// hbaUnsure is what a rule leaves in doubt, whatever it found, when pg_hba.conf
+// was not read whole; nil when it was.
 func (pg *Postgres) hbaUnsure(what string) []Finding {
 	if len(pg.HBAUnread) == 0 {
 		return nil
 	}
 	return []Finding{{
 		Case:     "a file not read",
-		Current:  what + " in what was read of " + pg.HBAPath + pg.hbaLacks(),
+		Unjudged: true,
+		Current:  what + " in what was read of " + pg.HBAPath + "; not read: " + strings.Join(pg.HBAUnread, "; "),
 		Proposed: "give the included files too, -pg-hba pg_hba.conf,<file or directory>,…",
 		Verdict:  VerdictUndetermined,
 		Why: "the records of an included file stand in the place of the directive, and the first that matches a " +

@@ -178,9 +178,9 @@ network's interface, writes the same rule as Docker, and is read as Docker: a
 port it accepts at its address there alone is not reported.
 
 **One answer for each family, and for each interface.** IPv4 and IPv6 are
-asked apart, and named when they do not answer the same. A port is open
-"from any address" when every interface the rules name lets it in, and one
-they do not name; otherwise the finding says which do, and what is not
+asked apart, and named when they do not answer the same. A port is open "from
+any address" when every interface the rules name lets it in, and one they do
+not name; otherwise the finding says which do, and a second one what is not
 known of the others. An interface let in whole (`-i tailscale0 -j ACCEPT`,
 firewalld's trusted zone) is *undetermined*, the ruleset not telling which
 network is behind it. `iptables-save` prints IPv4 alone: until
@@ -232,8 +232,8 @@ pg_settings' > settings.csv`, with `pg_hba.conf` and the log as they are.
 The records of `pg_hba.conf` are read in order, and one that an earlier
 record always decides first is not judged. A file it includes is given after
 it, `-pg-hba pg_hba.conf,conf.d` (the directory, for an `include_dir`);
-until then a rule that found nothing says `undetermined` and names the
-include.
+until then each rule on the records says `undetermined` and names the include,
+beside the records it found.
 What the clients' pools open together is read nowhere: `-answer pools=N`
 gives it, and until then the rule that compares it with `max_connections`
 is listed as not read.
@@ -250,20 +250,22 @@ the same table.
 
 A report in JSON (`-output json`) is kept; the next run names it with
 `-compare` and says what **appeared**, what **changed** — the same finding
-with another value, `somaxconn = 128` become `512` — what was
-**resolved**, what is **not read any more**, and which lines of the system
-table moved. A finding gone is resolved when its rule read its input again
-and no longer found it; when the input was not given this time, could not
-be read or left the rule *undetermined*, or when the selection left the
-rule out — the `rules` field of the JSON report names those it ran — the
-finding may still stand, and the comparison says so. A rule that lacks an
-input resolves nothing, even one it lacked before: without nginx's release,
-a setting taken out of the file is left to that release. Where one rule judges
-several inputs, several files of one kind, or an input or an answer it can do
-without, the `fed` field counts those it had of each, and a finding is resolved
-when it had as many again: a report written without that field leaves them all
-possible. A line of the system table that one report lacks is "not in the
-report", never "absent", which is a value looked for and not found.
+with another value, `somaxconn = 128` become `512` — what was **resolved**,
+what is **not read any more**, and which lines of the system table moved. A
+finding gone is resolved when its rule read its input again and no longer
+found it; when the input was not given this time, could not be read or left
+the rule *undetermined*, or when the selection left the rule out — the `rules`
+field of the JSON report names those it ran — the finding may still stand, and
+the comparison says so. A rule that lacks an input resolves nothing, even one
+it lacked before: without nginx's release, a setting taken out of the file is
+left to that release. Where one rule judges several inputs, several files of
+one kind, or an input or an answer it can do without, the `fed` field counts
+those it had of each, and a finding is resolved when it had as many again: a
+report written without that field leaves them all possible. What a rule could
+not conclude is a finding of its own, beside what it is sure of: one corrected
+leaves the other as it was. A line of the system table that one report lacks
+is "not in the report", never "absent", which is a value looked for and not
+found.
 
 **A finding is known by what it declares, not by its sentence.** Two fields of
 the JSON report say it: `case`, which of the rule's defects this is, in words

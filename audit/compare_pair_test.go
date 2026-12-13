@@ -246,7 +246,7 @@ func TestTwoReportsArePairedInOnePass(t *testing.T) {
 		"no name is the same":  {of(before, own), of(after, func(i int) []string { return other(i)[1:] })},
 	} {
 		p := pairFindings(c.was, c.is)
-		if p.looked > 20*n+maxLikened {
+		if p.looked > 22*n {
 			t.Errorf("%s: %d findings looked at for %d", name, p.looked, n)
 		}
 		paired := 0
@@ -259,13 +259,28 @@ func TestTwoReportsArePairedInOnePass(t *testing.T) {
 			t.Errorf("%s: %d paired, want %d", name, paired, want)
 		}
 	}
+	// One finding more, or a report in another order, moves no other.
+	was := of(before, one)
+	same := append([]Finding{about("FROM alpine", "debian")}, was...)
+	for i, o := range pairFindings(was, same).of {
+		if o != i-1 {
+			t.Fatalf("%q is paired with %d", same[i].Current, o)
+		}
+	}
+	turned := of(after, one)
+	slices.Reverse(turned)
+	for i, o := range pairFindings(was, turned).of {
+		if o != n-1-i {
+			t.Fatalf("%q is paired with %q", turned[i].Current, was[o].Current)
+		}
+	}
 	// Many names in common are one pair.
 	names := make([]string, n)
 	for i := range names {
 		names[i] = fmt.Sprintf("role%05d", i)
 	}
-	two := []Finding{about("one, the other", names...), about("far", names[1:]...)}
-	is := []Finding{about("far away", names[2:]...), about("one, the other, and more", append(slices.Clone(names), "z")...)}
+	two := []Finding{about("1 one", names...), about("2 two", names[1:]...)}
+	is := []Finding{about("1 two", names[2:]...), about("2 one", append(slices.Clone(names), "z")...)}
 	if p := pairFindings(two, is); p.looked > 40*n || !slices.Equal(p.of, []int{1, 0}) {
 		t.Errorf("%d names: %d looked at, paired %v", n, p.looked, p.of)
 	}

@@ -111,7 +111,7 @@ func TestThePostgresPortOpenToAnyAddressIsReported(t *testing.T) {
 		name, ruleset, settings, want string
 	}{
 		{"nft, a set holding 5432", nftOpen, "", "line 6"},
-		{"nft, a policy that accepts", nftPolicyAccept, "", "policy of chain input"},
+		{"nft, a policy that accepts", nftPolicyAccept, "", "policy of chain input\nnot known: over IPv6, no chain"},
 		{"iptables-save, a multiport range", iptablesOpen, "", "line 6"},
 		{"Docker's DNAT to 5432", iptablesDocker, "", "DNAT"},
 		{"a port read in pg_settings", strings.ReplaceAll(nftOpen, "5432", "6543"), "name,setting,unit\nport,6543,\n", "line 6"},
@@ -121,13 +121,14 @@ func TestThePostgresPortOpenToAnyAddressIsReported(t *testing.T) {
 		{"Docker published on 127.0.0.1", iptablesDockerLoopback, "", ""},
 		{"a server listening on localhost", nftOpen, "name,setting,unit\nlisten_addresses,localhost,\n", ""},
 	} {
-		got := firewallFindings(t, c.ruleset, c.settings)
-		switch {
-		case c.want == "" && len(got) != 0:
-			t.Errorf("%s: reported: %+v", c.name, got)
-		case c.want == "":
-		case len(got) != 1 || got[0].Rule != "firewall/postgres-exposed" || !strings.Contains(got[0].Current, c.want):
-			t.Errorf("%s: %+v, want a finding naming %q", c.name, got, c.want)
+		var want []string
+		if c.want != "" {
+			want = strings.Split(c.want, "\n") // the doubt beside it, if any
+		}
+		if got := firewallFindings(t, c.ruleset, c.settings); !slices.EqualFunc(got, want, func(f Finding, says string) bool {
+			return f.Rule == portExposed && strings.Contains(f.Current, says)
+		}) {
+			t.Errorf("%s: %+v, want a finding for each of %q", c.name, got, want)
 		}
 	}
 }
@@ -196,7 +197,8 @@ func without(t *testing.T, text, line string) string {
 }
 
 // A firewallCase is a ruleset and what is said of it: says is in the
-// finding, and unknown is whether it is undetermined; no says, no finding.
+// finding, and unknown is whether it is undetermined; no says, no finding. A
+// second line of says is in a second finding, the doubt beside a port open.
 type firewallCase struct {
 	name, ruleset, says string
 	unknown             bool
@@ -212,12 +214,16 @@ func checkFirewall(t *testing.T, cases []firewallCase) {
 			}
 			continue
 		}
-		if len(got) != 1 {
-			t.Errorf("%s: %d findings, want one saying %q", c.name, len(got), c.says)
+		says := strings.Split(c.says, "\n")
+		if len(got) != len(says) {
+			t.Errorf("%s: %d findings, want %d saying %q", c.name, len(got), len(says), c.says)
 			continue
 		}
-		if unknown := got[0].Verdict == VerdictUndetermined; unknown != c.unknown || !strings.Contains(got[0].Current, c.says) {
-			t.Errorf("%s: (%s) %q, want %q, undetermined %t", c.name, got[0].Verdict, got[0].Current, c.says, c.unknown)
+		for i := range got {
+			f := &got[i]
+			if want := c.unknown || i > 0; (f.Verdict == VerdictUndetermined) != want || !strings.Contains(f.Current, says[i]) {
+				t.Errorf("%s: (%s) %q, want %q, undetermined %t", c.name, f.Verdict, f.Current, says[i], want)
+			}
 		}
 	}
 }

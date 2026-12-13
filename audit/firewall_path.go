@@ -459,18 +459,27 @@ func (a *fwAsk) by(family, iif string) fwReach {
 	return out
 }
 
+// A fwExposure is what the rules say of a port: how a connection from another
+// machine reaches it, empty when none is shown to, and through which
+// interfaces; and what is left not known, empty when all is answered, of which
+// interfaces.
+type fwExposure struct {
+	how     string
+	through []string
+	doubts  []string
+	of      []string
+}
+
 // family asks the question over one family, for each interface the rules
 // name and for one they do not, and says what the answers make together.
-// how is empty when the port is not shown open, and doubts when nothing is
-// left unknown. Which network is behind an interface is not in the ruleset,
-// so a port open on some interfaces alone is never said open to any
-// address, and one let in whole is a doubt. by is the interfaces of the
-// answer, each that is a doubt with a question mark.
-func (a *fwAsk) family(family string, names []string) (how string, by, doubts []string) {
+// Which network is behind an interface is not in the ruleset, so a port open
+// on some interfaces alone is never said open to any address, and one let in
+// whole is a doubt.
+func (a *fwAsk) family(family string, names []string) fwExposure {
 	other := a.by(family, "")
 	var open, whole, closed, unknown, refused []string
 	var openBy, wholeBy string
-	doubts = slices.Clone(other.doubts)
+	doubts := slices.Clone(other.doubts)
 	for _, name := range names {
 		r := a.by(family, name)
 		switch {
@@ -500,9 +509,12 @@ func (a *fwAsk) family(family string, names []string) (how string, by, doubts []
 		not := append(closed, unknown...)
 		switch {
 		case len(not) == 0:
-			return "from any address: " + other.by, []string{anyInterface}, nil
+			return fwExposure{how: "from any address: " + other.by, through: []string{anyInterface}}
 		case other.named && len(refused) == 0:
-			return "through every interface but " + listed(not, names) + ": " + other.by, []string{allBut + strings.Join(distinct(not), ", ")}, doubts
+			return fwExposure{
+				how: "through every interface but " + listed(not, names) + ": " + other.by, through: []string{allBut + strings.Join(distinct(not), ", ")},
+				doubts: doubts, of: unknown,
+			}
 		case len(closed) > 0:
 			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
 			doubted = append(doubted, otherNames, allBut+strings.Join(distinct(closed), ", "))
@@ -514,14 +526,11 @@ func (a *fwAsk) family(family string, names []string) (how string, by, doubts []
 	if len(whole) > 0 {
 		doubts = append(doubts, "everything that comes in by "+listed(whole, names)+" is let through: "+wholeBy)
 	}
-	by = slices.Clone(open)
-	for _, name := range doubted {
-		by = append(by, name+"?")
-	}
+	out := fwExposure{through: open, doubts: doubts, of: doubted}
 	if len(open) > 0 {
-		return "through " + listed(open, names) + ": " + openBy, by, doubts
+		out.how = "through " + listed(open, names) + ": " + openBy
 	}
-	return "", by, doubts
+	return out
 }
 
 // otherNames stands for the interfaces that no rule names, anyInterface and
@@ -536,7 +545,6 @@ const (
 // held: a port closed on one interface more is open on none that it was not.
 func held(gained, was []string) []string {
 	parts := func(name string) (family, through string) {
-		name = strings.TrimSuffix(name, "?")
 		for _, f := range []string{"ip", "ip6"} {
 			if rest, ok := strings.CutPrefix(name, f+" "); ok {
 				return f, rest
@@ -584,41 +592,42 @@ func (r *fwRule) takes(name string) bool {
 	return !slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return m.only(keyIif) && m.holds(&p) == fwNo })
 }
 
-// exposed says how a new connection from another machine reaches port,
-// empty when none is shown to, and what is left not known, empty when all
-// is answered. IPv4 and IPv6 are asked apart, and each is named when the
-// two do not say the same. through is the interfaces of the answer, each with
-// its family, and the port itself over a family it is open in: it is the same
-// port, whatever interface it is open on.
-func (fw *Firewall) exposed(port int) (how string, through, unknown []string) {
+// exposed asks whether a new connection from another machine reaches port.
+// IPv4 and IPv6 are asked apart, and each is named when the two do not say the
+// same. The interfaces are named with their family, and with them the port
+// itself over a family it is open in: it is the same port, whatever interface
+// it is open on.
+func (fw *Firewall) exposed(port int) fwExposure {
 	if len(fw.Unread) > 0 {
-		return "", nil, fw.Unread
+		return fwExposure{doubts: fw.Unread}
 	}
 	a := fw.ask(port)
 	names := fw.interfaces()
-	type told struct {
-		how    string
-		doubts []string
-	}
-	var all []told
+	var all []fwExposure
+	var out fwExposure
 	same := true
 	for _, family := range fw.Families {
-		h, by, doubts := a.family(family, names)
-		slices.Sort(doubts)
-		all = append(all, told{h, slices.Compact(doubts)})
-		same = same && h == all[0].how && slices.Equal(all[0].doubts, all[len(all)-1].doubts)
-		if h != "" {
-			through = append(through, "the port"+overFamily(family))
+		one := a.family(family, names)
+		slices.Sort(one.doubts)
+		one.doubts = slices.Compact(one.doubts)
+		all = append(all, one)
+		same = same && one.how == all[0].how && slices.Equal(all[0].doubts, one.doubts)
+		if one.how != "" {
+			out.through = append(out.through, "the port"+overFamily(family))
 		}
-		for _, name := range by {
-			through = append(through, strings.TrimSpace(family+" "+name))
+		for _, name := range one.through {
+			out.through = append(out.through, strings.TrimSpace(family+" "+name))
+		}
+		for _, name := range one.of {
+			out.of = append(out.of, strings.TrimSpace(family+" "+name))
 		}
 	}
 	if same {
 		if len(all) == 0 {
-			return "", nil, []string{fw.Path + " holds no table"}
+			return fwExposure{doubts: []string{fw.Path + " holds no table"}}
 		}
-		return all[0].how, through, all[0].doubts
+		out.how, out.doubts = all[0].how, all[0].doubts
+		return out
 	}
 	var hows []string
 	for i, t := range all {
@@ -627,8 +636,9 @@ func (fw *Firewall) exposed(port int) (how string, through, unknown []string) {
 			hows = append(hows, over+t.how)
 		}
 		for _, d := range t.doubts {
-			unknown = append(unknown, over+d)
+			out.doubts = append(out.doubts, over+d)
 		}
 	}
-	return strings.Join(hows, "; and "), through, unknown
+	out.how = strings.Join(hows, "; and ")
+	return out
 }

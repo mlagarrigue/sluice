@@ -200,29 +200,27 @@ func init() {
 			if n, ok := t.Postgres.integer("port"); ok && n > 0 && n <= 65535 {
 				port = int(n)
 			}
-			how, names, unknown := t.Firewall.exposed(port)
+			found := t.Firewall.exposed(port)
 			why := "a database port open to every address is tried by every scanner on the " +
 				"network; pg_hba.conf then stands alone between them and the data, and a " +
 				"trust or md5 line there becomes the whole defence"
 			var out []Finding
-			switch {
-			case how != "":
-				current := fmt.Sprintf("PostgreSQL's port %d reachable %s", port, how)
-				if len(unknown) > 0 {
-					current += "; not known: " + atMost(5, unknown)
-				}
+			from := "from another machine"
+			if found.how != "" {
+				from = "any other way"
 				out = append(out, Finding{
 					Case:     "a port reachable",
-					Names:    names,
-					Current:  current,
+					Names:    found.through,
+					Current:  fmt.Sprintf("PostgreSQL's port %d reachable %s", port, found.how),
 					Proposed: "accept the port from the application's network alone (a source address on the rule), or publish it on 127.0.0.1",
 					Why:      why,
 				})
-			case len(unknown) > 0:
+			}
+			if len(found.doubts) > 0 {
 				out = append(out, Finding{
 					Case:     "a port not known to be closed",
-					Names:    names,
-					Current:  fmt.Sprintf("whether PostgreSQL's port %d is reachable from another machine is not known: %s", port, atMost(5, unknown)),
+					Names:    found.of,
+					Current:  fmt.Sprintf("whether PostgreSQL's port %d is reachable %s is not known: %s", port, from, atMost(5, found.doubts)),
 					Proposed: "check the rules and the interfaces named by hand; save the ruleset whole (nft list ruleset, iptables-save without a table named), and with iptables-save where nft prints xt match or xt target",
 					Verdict:  VerdictUndetermined,
 					Why:      "a rule the audit does not read whole, or an interface it cannot tell the network of, may open the port: " + why,

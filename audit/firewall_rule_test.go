@@ -85,7 +85,7 @@ func TestAProtocolBehindAConditionNotKnown(t *testing.T) {
 		{"a rate", nftInput("drop", "limit rate 100/second ip protocol tcp accept"), "not known", true},
 		{"a rate and IPv6", nftInput("drop", "ct state new limit rate 100/second ip6 nexthdr tcp accept"), "not known", true},
 		{"the protocol of a connection", nftInput("drop", "ct protocol tcp accept"), "not known", true},
-		{"a mark, dropped", nftInput("accept", "meta mark 0x00000000 ip protocol tcp drop"), "not known: over IPv4, refused behind", false},
+		{"a mark, dropped", nftInput("accept", "meta mark 0x00000000 ip protocol tcp drop"), "over IPv6, from any address\nany other way is not known: over IPv4, refused behind", false},
 		{"a rate on another protocol", nftInput("drop", "limit rate 5/second icmp type echo-request accept"), "", false},
 		{"a mark and a source", nftInput("drop", "meta mark 0x00000001 ip saddr 10.0.0.0/8 tcp dport 5432 accept"), "", false},
 	})
@@ -188,8 +188,8 @@ func TestASetIsReadOnceForItsRules(t *testing.T) {
 	}
 	a := fw.ask(5432)
 	a.steps = 1_000_000 // the bound, sooner
-	if how, _, doubts := a.family("ip", nil); how != "" || !strings.Contains(strings.Join(doubts, ""), "more rules than the audit follows") {
-		t.Errorf("a thousand rules on a set: %q, %.200q", how, doubts)
+	if got := a.family("ip", nil); got.how != "" || !strings.Contains(strings.Join(got.doubts, ""), "more rules than the audit follows") {
+		t.Errorf("a thousand rules on a set: %q, %.200q", got.how, got.doubts)
 	}
 	if last := fw.Rules[999]; last.holds(&fwPacket{family: "ip"}) != fwUnknown || last.Verdict != fwAccept {
 		t.Errorf("past the bound, a set is still looked at: %+v", last)

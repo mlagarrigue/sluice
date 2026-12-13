@@ -543,8 +543,12 @@ func (p *Proxy) unsure(what string, contexts ...string) Finding {
 				"or which upstream block, the connection goes to, nor whether it is closed after the request",
 		}
 	}
+	// Named by itself before what it may set, so that it is the same finding
+	// once nothing is left that it may.
 	return Finding{
 		Case:     "a file not read",
+		Names:    []string{"a file not read"},
+		Unjudged: true,
 		Current:  what + " in " + p.Path + ", without what the audit did not read: " + strings.Join(unread, ", "),
 		Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",
 		Verdict:  VerdictUndetermined,
@@ -594,7 +598,7 @@ func init() {
 			var out []Finding
 			if len(gaps.maybe.texts) > 0 {
 				f := p.unsure("connections to the application not seen kept alive: "+strings.Join(gaps.maybe.texts, "; "), "http")
-				f.Names = gaps.maybe.names()
+				f.Names = append(f.Names, gaps.maybe.names()...)
 				out = append(out, f)
 			}
 			if len(gaps.bad.texts) == 0 {
@@ -632,7 +636,7 @@ func init() {
 			var out []Finding
 			if len(maybe.texts) > 0 {
 				f := p.unsure("proxy_buffering off not seen for the proxy_pass of line "+strings.Join(maybe.texts, ", "), "http")
-				f.Names = maybe.names()
+				f.Names = append(f.Names, maybe.names()...)
 				out = append(out, f)
 			}
 			if len(lines.texts) == 0 {
@@ -749,7 +753,7 @@ func init() {
 			bad, maybe := p.split(s)
 			if len(maybe.texts) > 0 {
 				f := p.unsure("X-Forwarded-For not seen for "+strings.Join(maybe.texts, ", "), "http")
-				f.Names = maybe.names()
+				f.Names = append(f.Names, maybe.names()...)
 				return []Finding{f}
 			}
 			for i, s := range p.HAProxy {
@@ -816,7 +820,7 @@ func (p *Proxy) tlsByDefault(listens said) Finding {
 	what, names := "ssl_protocols not seen for the listen of line "+strings.Join(listens.texts, ", "), listens.names()
 	if contexts := []string{"http", "stream", "mail"}; len(p.unreadIn(contexts...)) > 0 {
 		f := p.unsure(what, contexts...)
-		f.Names = names
+		f.Names = append(f.Names, names...)
 		return f
 	}
 	return Finding{

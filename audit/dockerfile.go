@@ -159,28 +159,29 @@ func init() {
 				}
 				seen[written] = true
 			}
-			switch {
-			case len(large) == 0 && len(unknown) == 0:
-				return nil
-			case len(large) == 0:
-				return []Finding{{
+			var out []Finding
+			if len(large) > 0 {
+				out = append(out, Finding{
+					Case:     "a runtime image with a shell",
+					Names:    imageNames(large...),
+					Current:  "the runtime stage is " + atMost(3, large),
+					Proposed: "scratch, or a distroless image, when the binary is static",
+					Why: "a shell, a package manager and a libc in the image are what an attacker uses " +
+						"after the first mistake; a static Go binary needs none of them. The trade is " +
+						"that there is nothing to debug with inside the container",
+				})
+			}
+			if len(unknown) > 0 {
+				out = append(out, Finding{
 					Case:     "a runtime image not known",
 					Names:    imageNames(unknown...),
 					Current:  "the runtime stage is " + atMost(3, unknown) + ": the file does not say what its variable holds",
 					Proposed: "scratch, or a distroless image, when the binary is static",
 					Verdict:  VerdictUndetermined,
 					Why:      "a shell, a package manager and a libc in the image are what an attacker uses after the first mistake",
-				}}
+				})
 			}
-			return []Finding{{
-				Case:     "a runtime image with a shell",
-				Names:    imageNames(large...),
-				Current:  "the runtime stage is " + atMost(3, large),
-				Proposed: "scratch, or a distroless image, when the binary is static",
-				Why: "a shell, a package manager and a libc in the image are what an attacker uses " +
-					"after the first mistake; a static Go binary needs none of them. The trade is " +
-					"that there is nothing to debug with inside the container",
-			}}
+			return out
 		},
 	})
 

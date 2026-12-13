@@ -21,7 +21,7 @@ type gestured struct {
 	one, two   string
 	alone      bool // the machine has one at most
 	alike      bool // the two bear one name: one for the other is not seen
-	doubt      bool // a part was not read: what goes is not resolved
+	doubt      bool // a file was not read, before and after: what goes is not resolved
 }
 
 // asRead is a report as the next run reads it.
@@ -86,7 +86,7 @@ func TestWhatOneGestureChangesIsWhatIsSaid(t *testing.T) {
 		check("the first one", none, one, true, false)
 		check("the last one gone", one, none, false, true)
 		check("one for another", one, two, !c.alike, !c.alike)
-		if _, d := compared(t, c.rule, one, none); c.doubt && len(d.NotReadAnyMore) == 0 || !c.doubt && len(d.Resolved) == 0 {
+		if _, d := compared(t, c.rule, one, none); c.doubt && len(d.NotReadAnyMore)+len(d.Modified) == 0 || !c.doubt && len(d.Resolved) == 0 {
 			t.Errorf("%s, %s: the last one gone is said %+v", c.rule, c.what, d)
 		}
 		if c.alone {
@@ -238,7 +238,29 @@ func gesturedRules(t *testing.T) []gestured {
 	route := func(prefix string) string { return `{"match":{"prefix":"` + prefix + `"},"route":{"cluster":"a"}}` }
 	backend := func(name, with string) string { return "backend " + name + "\n  mode http\n" + with }
 	const waits = "  timeout connect 5s\n"
-	return []gestured{
+	// A doubt that was there before and is there after, beside the defects.
+	const (
+		include = "include conf.d/*.conf; "
+		never   = "\ninclude never.conf\n"
+		neverOn = "server { listen 80; proxy_buffering on; %s }"
+	)
+	beside := []gestured{
+		{rule: "docker/minimal-runtime", what: "an image beside one not known", of: docker("FROM $X AS s-0\n%s\nFROM s-$TARGETARCH\nUSER 1\n"), one: "FROM debian:12 AS s-1", two: "FROM alpine:3 AS s-2"},
+		{rule: portExposed, what: "an interface beside one not known", of: func(defects ...string) Report {
+			return ruleset("DROP")(append(defects, "-A INPUT -i eth9"+marked+port+"ACCEPT")...)
+		}, one: "-A INPUT -i eth0" + port + "ACCEPT", two: "-A INPUT -i eth1" + port + "ACCEPT"},
+		{rule: "postgres/hba-trust", what: "a record beside a file not read", of: hba("local all all peer\n%s" + never), one: "host all a 0.0.0.0/0 trust", two: "host all b 0.0.0.0/0 trust", doubt: true},
+		{rule: "postgres/hba-trust", what: "a record of the socket beside a file not read", of: hba("host all all all scram-sha-256\n%s" + never), one: "local all a trust", two: "local all b trust", doubt: true},
+		{rule: "postgres/hba-md5", what: "a record beside a file not read", of: hba("local all all peer\n%s" + never), one: "host all a 0.0.0.0/0 md5", two: "host all b 0.0.0.0/0 md5", doubt: true},
+		{rule: "proxy/buffering", what: "a location beside a file not read", of: nginx(include + neverOn), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }", doubt: true},
+		{rule: "proxy/buffering", what: "a location that a file not read may set", of: nginx(include + "%s"), one: location("a", ""), two: location("b", ""), doubt: true},
+		{rule: "proxy/forwarded-for", what: "a location that a file not read may set", of: nginx(include + "%s"), one: location("a", ""), two: location("b", ""), doubt: true},
+		{rule: "proxy/tls-protocols", what: "a server beside a file not read", of: nginx(include + "%s"), one: serverTLS("a", "443"), two: serverTLS("b", "443"), doubt: true},
+		{rule: "proxy/tls-protocols", what: "a server that a file not read may set", of: nginx(include + "%s"), one: "server { listen 443 ssl; server_name a; }", two: "server { listen 443 ssl; server_name b; }", doubt: true},
+		{rule: "proxy/upstream-keepalive", what: "a host that a file not read may set", of: nginx(include + "%s"), one: "server { location / { proxy_pass http://app1:80; } }", two: "server { location / { proxy_pass http://app2:80; } }", doubt: true},
+		{rule: "tls/cert-chain", what: "a certificate followed by no issuer of its own", of: chain(365, sound), one: "a", two: "b"},
+	}
+	return append(beside, []gestured{
 		{rule: "app/db-in-clear", what: "a host", of: start, one: "-db db1:5432", two: "-db db2:5432", alone: true},
 		{rule: "app/max-requests-per-conn", what: "a transport", of: start, one: "-transport httpstream-h1 -max-requests-per-conn 9", two: "-transport httpstream-h2 -max-requests-per-conn 9", alone: true},
 		{rule: "app/node-defaults", what: "a pool", of: stack("server.js", "\n", "s.keepAliveTimeout = 75000;\n%s\n"), one: "new Pool()", two: "new Pool({})", alike: true},
@@ -302,7 +324,7 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "tls/cert-key", what: "a certificate", of: chain(365, weak), one: "a", two: "b"},
 		{rule: "tls/legacy-version", what: "a version", of: shook, one: "TLSv1.1, Cipher is ECDHE-RSA-AES128-SHA", two: "TLSv1, Cipher is ECDHE-RSA-AES128-SHA"},
 		{rule: "tls/weak-cipher", what: "a suite", of: shook, one: "TLSv1.2, Cipher is ECDHE-RSA-AES128-SHA", two: "TLSv1.2, Cipher is ECDHE-RSA-AES256-SHA"},
-	}
+	}...)
 }
 
 // TestWhatIsSaidTwiceIsOneThing: what a rule meets by two ways is named once,
@@ -357,6 +379,15 @@ func TestAValueThatIsNoLongerReadResolvesNothing(t *testing.T) {
 		if _, d := compared(t, c.rule, given(c.was), given(c.is)); len(d.Resolved) > 0 || len(d.NotReadAnyMore) == 0 {
 			t.Errorf("%s: resolved %+v, not read any more %+v", name, d.Resolved, d.NotReadAnyMore)
 		}
+	}
+	// A port open on eth0, the one of eth9 not known; then a line not read.
+	ruleset := func(more string) Report {
+		const port = " -p tcp -m tcp --dport 5432 -j ACCEPT"
+		rules := iptablesInput("DROP", "-A INPUT -i eth0"+port, "-A INPUT -i eth9 -m mark --mark 0x1"+port) + more
+		return reportOf(t, hostTarget(t, Spec{Firewall: seedFile(t, "rules", rules)}), nil)
+	}
+	if _, d := compared(t, portExposed, ruleset(""), ruleset("a line of another tool\n")); len(d.Resolved) > 0 || len(d.NotReadAnyMore) == 0 {
+		t.Errorf("a ruleset not read whole: resolved %+v, not read any more %+v", d.Resolved, d.NotReadAnyMore)
 	}
 }
 
@@ -475,5 +506,60 @@ func TestALongNameIsCutWithItsDigest(t *testing.T) {
 	jwalk(map[string]any{"name": long, "servers": map[string]any{"a": map[string]any{"x": true}}}, "", func(_ map[string]any, at string) { in = at })
 	if len(in) > 1100 {
 		t.Errorf("a place of %d bytes", len(in))
+	}
+}
+
+// TestAnIncludeNotGivenResolvesNothing: what it held may stand, whatever else
+// was not read before.
+func TestAnIncludeNotGivenResolvesNothing(t *testing.T) {
+	const main = "# configuration file /n/nginx.conf:\nhttp { include /n/never.conf; include /n/b.conf; }\n"
+	whole := main + "# configuration file /n/b.conf:\nserver { listen 443 ssl; server_name b; ssl_protocols TLSv1; location / { proxy_pass http://app:1; proxy_buffering on; } }\n"
+	given := func(text string) Report {
+		return reportOf(t, hostTarget(t, Spec{ProxyConfig: seedFile(t, "n.conf", text), ProxyVersion: "1.26.2"}), nil)
+	}
+	d := Compare(asRead(t, given(whole)), given(main))
+	for _, f := range d.Resolved {
+		t.Errorf("resolved %s: %s", f.Rule, f.Current)
+	}
+	for _, rule := range []string{"proxy/tls-protocols", "proxy/buffering"} {
+		if !slices.Contains(rulesOf(d.NotReadAnyMore), rule) {
+			t.Errorf("not read any more: %v, want %s", rulesOf(d.NotReadAnyMore), rule)
+		}
+	}
+}
+
+// TestADoubtIsSaidBesideWhatIsSure: in a finding of its own from the first
+// report, so that it is nothing new once what was sure is set right.
+func TestADoubtIsSaidBesideWhatIsSure(t *testing.T) {
+	hba := func(text string) string { return seedFile(t, "pg_hba.conf", text+"\ninclude never.conf\n") }
+	off := seedFile(t, "settings.csv", "name,setting,unit\nssl,off,\n")
+	for what, c := range map[string]struct {
+		rule          string
+		was, is       Spec
+		sure, unknown string
+	}{
+		"a trust": {"postgres/hba-trust", Spec{PGHBA: hba("host all all 0.0.0.0/0 trust")}, Spec{PGHBA: hba("host all all 0.0.0.0/0 scram-sha-256")}, "line 1", "no other trust record in what was read of"},
+		"a md5":   {"postgres/hba-md5", Spec{PGHBA: hba("host all all 0.0.0.0/0 md5")}, Spec{PGHBA: hba("host all all 0.0.0.0/0 scram-sha-256")}, "line 1 (md5)", "no other md5 or password record in what was read of"},
+		"a remote record without TLS": {
+			"postgres/ssl",
+			Spec{PGSettings: off, PGHBA: hba("host all all 0.0.0.0/0 scram-sha-256")},
+			Spec{PGSettings: off, PGHBA: hba("local all all peer")},
+			"admits other machines (line 1)", "no other record that admits other machines in what was read of",
+		},
+	} {
+		was, is := reportOf(t, hostTarget(t, c.was), nil), reportOf(t, hostTarget(t, c.is), nil)
+		var said []Finding
+		for _, f := range was.Findings {
+			if f.Rule == c.rule {
+				said = append(said, f)
+			}
+		}
+		if len(said) != 2 || said[0].Verdict != "" || !strings.Contains(said[0].Current, c.sure) || said[1].Verdict != VerdictUndetermined || !strings.Contains(said[1].Current, c.unknown) ||
+			!strings.Contains(said[1].Current, "never.conf") || strings.Contains(said[0].Current, "never.conf") {
+			t.Errorf("%s: %+v, want what is sure, then the doubt", what, said)
+		}
+		if causes, d := compared(t, c.rule, was, is); len(causes)+len(d.Resolved) > 0 {
+			t.Errorf("%s set right: the gate says %q, resolved %+v", what, causes, d.Resolved)
+		}
 	}
 }

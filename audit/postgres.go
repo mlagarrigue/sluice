@@ -292,17 +292,19 @@ func init() {
 				return pg.hbaUnsure("ssl = off, and no record that admits other machines")
 			}
 			current := "ssl = off"
+			var doubt []Finding
 			if len(remote) > 0 {
 				current += ", and pg_hba.conf admits other machines (line " + strings.Join(remote, ", ") + ")"
+				doubt = pg.hbaUnsure("ssl = off, and no other record that admits other machines")
 			}
-			return []Finding{{
+			return append([]Finding{{
 				Case:     "TLS off",
 				Current:  current,
 				Proposed: "ssl = on with a certificate, and hostssl in place of host for the remote rules",
 				Why: "without TLS the queries, the rows and the authentication exchange cross the " +
 					"network in clear: anyone on the path reads the data, and with md5 or password " +
 					"authentication, enough to log in",
-			}}
+			}}, doubt...)
 		})
 
 	register("hba-trust", "security", "config",
@@ -318,8 +320,7 @@ func init() {
 				out = append(out, Finding{
 					Case:     "trust over the network",
 					Names:    hosts,
-					Unjudged: len(pg.HBAUnread) > 0,
-					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", ") + pg.hbaLacks(),
+					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", "),
 					Proposed: "scram-sha-256 on every host rule",
 					Why: "trust lets whoever reaches the port connect as any role it names, the " +
 						"superuser included, with no password: on loopback that is every process " +
@@ -330,15 +331,14 @@ func init() {
 				out = append(out, Finding{
 					Case:     "trust on the socket",
 					Names:    sockets,
-					Unjudged: len(pg.HBAUnread) > 0,
-					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", ") + pg.hbaLacks(),
+					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", "),
 					Proposed: "peer, so that a system user connects as the role of the same name only",
 					Why: "any user of the machine may connect as any role through the socket; the " +
 						"official image sets it so that its init scripts run, and a server kept on it " +
 						"has no boundary between its system users and its superuser",
 				})
 			}
-			return out
+			return append(out, pg.hbaUnsure("no other trust record")...)
 		})
 
 	register("hba-md5", "security", "config",
@@ -358,16 +358,15 @@ func init() {
 			if len(weak) == 0 {
 				return pg.hbaUnsure("no md5 or password record")
 			}
-			return []Finding{{
+			return append([]Finding{{
 				Case:     "a weak password method",
 				Names:    names,
-				Unjudged: len(pg.HBAUnread) > 0,
-				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", ") + pg.hbaLacks(),
+				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", "),
 				Proposed: "scram-sha-256",
 				Why: "password sends the password in clear; md5 sends a hash that a captured " +
 					"exchange or a stolen hash replays. Both are deprecated, and a client that " +
 					"requires SCRAM refuses them",
-			}}
+			}}, pg.hbaUnsure("no other md5 or password record")...)
 		})
 
 	register("checkpoints", "performance", "logs",

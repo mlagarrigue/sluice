@@ -217,14 +217,14 @@ func init() {
 
 	register("cert-chain", "https://www.rfc-editor.org/rfc/rfc9846#section-4.5.1",
 		func(c *TLSChain, _ time.Time) []Finding {
-			var unchecked []Finding
+			var out []Finding
 			for i := 0; i+1 < len(c.Certs); i++ {
 				cert, next := c.Certs[i], c.Certs[i+1]
 				err := cert.CheckSignatureFrom(next)
 				if _, insecure := errors.AsType[x509.InsecureAlgorithmError](err); insecure && issued(next, cert) {
-					unchecked = append(unchecked, Finding{
+					out = append(out, Finding{
 						Case:  "a signature not checked",
-						Names: slices.Concat(certNames(cert), certNames(next)),
+						Names: certNames(cert),
 						Current: fmt.Sprintf("in %s, certificate %d (%q) names certificate %d (%q) as its issuer, by a %s signature the audit does not check",
 							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, cert.SignatureAlgorithm),
 						Proposed: "a certificate signed with SHA-256 or better",
@@ -235,16 +235,16 @@ func init() {
 					continue
 				}
 				if err != nil {
-					return []Finding{{
+					out = append(out, Finding{
 						Case:  "a broken chain",
-						Names: slices.Concat(certNames(cert), certNames(next)),
+						Names: certNames(cert),
 						Current: fmt.Sprintf("in %s, certificate %d (%q) is not signed by certificate %d (%q): %v",
 							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, err),
 						Proposed: "the chain served in order, each certificate followed by its issuer's",
 						Why:      "TLS 1.3 wants each certificate to certify the one before it; a client that cannot build the path refuses the handshake, or fetches what is missing and pays a round trip",
-					}}
+					})
 				}
 			}
-			return unchecked
+			return out
 		})
 }

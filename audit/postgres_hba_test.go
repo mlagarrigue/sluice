@@ -87,10 +87,10 @@ func TestAnIncludeOfPgHBANotGivenIsSaid(t *testing.T) {
 			t.Errorf("%s said %q of a file read whole", rule, got)
 		}
 	}
-	// What was found is said as it is, with what was not read.
+	// What was found is said as it is, and beside it what was not read.
 	said = hbaSaid(t, seedFile(t, "pg_hba.conf", "host all all 10.0.0.0/8 trust\ninclude extra.conf\n"))
-	if got := said["postgres/hba-trust"]; strings.HasPrefix(got, VerdictUndetermined) ||
-		!strings.Contains(got, "line 1; not read: include extra.conf (line 2)") {
+	if got := said["postgres/hba-trust"]; !strings.Contains(got, "pg_hba.conf, line 1\n"+VerdictUndetermined+": no other trust record") ||
+		strings.HasPrefix(got, VerdictUndetermined) || !strings.HasSuffix(got, "not read: include extra.conf (line 2)\n") {
 		t.Errorf("a trust record beside an include said %q", got)
 	}
 	// A line PostgreSQL does not load is a part not read either.
