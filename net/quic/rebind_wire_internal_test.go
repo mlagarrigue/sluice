@@ -235,3 +235,48 @@ func TestAnUploadOutlivesANATAndARebind(t *testing.T) {
 		}
 	})
 }
+
+// A server that can answer keeps its identifiers for as long as its answer
+// may be on its way: the one its new path goes under is not asked back, which
+// a server that goes on sending under it there would lose the connection for.
+// A round trip longer than the first challenge's timer changes nothing to it.
+func TestAnAnswerSlowerThanAResendFindsItsIdentifierInPlace(t *testing.T) {
+	const roundTrip = 1200 * time.Millisecond
+	for _, limit := range []uint64{2, 3, 4} {
+		onWire(t, roundTrip/2, limit, func(t *testing.T, w *rebindWire, client, server *Conn) {
+			t.Helper()
+			far := w.socket("far")
+			if err := client.Rebind(far); err != nil {
+				t.Fatal(err)
+			}
+			start, proven, resends := time.Now(), false, 0
+			for ; !proven; time.Sleep(10 * time.Millisecond) {
+				client.mu.Lock()
+				proven, resends = !client.pathProbe.pending, client.pathProbe.retransmits
+				asked := client.localRetirePrior
+				client.mu.Unlock()
+				server.mu.Lock()
+				var used uint64 // the newest the server has sent under: the new path's
+				for _, e := range server.peerCIDs {
+					if e.used {
+						used = max(used, e.seq)
+					}
+				}
+				server.mu.Unlock()
+				if asked > used {
+					t.Fatalf("limit %d, %v into the move: Retire Prior To %d asks back identifier %d, which the server answers under",
+						limit, time.Since(start), asked, used)
+				}
+				if time.Since(start) > 20*time.Second {
+					t.Fatalf("limit %d: the path is unproven after 20 s: %v", limit, client.Err())
+				}
+			}
+			if resends == 0 {
+				t.Fatalf("limit %d: setup: the answer came before any challenge was resent", limit)
+			}
+			if got := server.RemoteAddr(); !sameAddr(got, far.addr) {
+				t.Errorf("limit %d: the server sends to %v, want %v", limit, got, far.addr)
+			}
+		})
+	}
+}

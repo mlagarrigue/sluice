@@ -477,7 +477,9 @@ func (c *Conn) activeLocalCIDsLocked() uint64 {
 // section names are checked first — a sequence this end never issued, and
 // the identifier the frame's own packet arrived under (retiring the thing
 // you are using to say so proves the sender confused, and §5.1.2 forbids
-// honouring it).
+// honouring it). The second holds for an identifier this end asked back too:
+// the peer known to do it, lsquic (4.13.0) on a path it was validating, never
+// gives that path another, and would go on under one that routes nowhere.
 // It reports whether it moved anything, which the frame loop turns into
 // rxProgress. That field is the receive goroutine's alone (conn.go), and
 // every handler runs on it, so setting it under the lock, as
@@ -2426,7 +2428,7 @@ func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
 // of the preferred address leaves the connection on the path in use, as does
 // a server's from that address's socket when the path in use is proven
 // (abandonViaProbeLocked). A client's Rebind has no path to return to: from
-// its first resend, its challenges bring the server new identifiers to
+// its second resend, its challenges bring the server new identifiers to
 // answer under (renewLocalCIDsLocked), and the connection ends with the last.
 // Returns the next deadline, zero when none is armed. Callers hold mu.
 func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
@@ -2472,9 +2474,14 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 		}
 		return time.Time{}
 	}
-	if c.pathProbe.fatal && c.pathProbe.retransmits == 0 {
-		// Once a Rebind, and not with its first challenge, which most servers
-		// can answer.
+	if c.pathProbe.fatal && c.pathProbe.retransmits == 1 {
+		// Once a Rebind, and not before its second resend, some three
+		// seconds into it: most servers can answer, and the answer may take
+		// longer than the first timer. A Retire Prior To sent meanwhile asks
+		// back the identifier of the path such a server is validating, and
+		// one that goes on sending under it there, as lsquic does, retires
+		// it in a packet that names it, which handleRetireConnectionID
+		// refuses (§19.16).
 		c.renewLocalCIDsLocked()
 	}
 	c.pathProbe.retransmits++

@@ -227,6 +227,7 @@ func TestARebindReachesAServerWithNoIdentifierLeft(t *testing.T) {
 
 			client.rebindTo(t, "new")
 			client.say(t)
+			client.resendChallenge()
 			client.carry(t, server)
 			if server.carry(t, client) != 0 {
 				t.Fatal("setup: the server had an identifier to answer under")
@@ -257,6 +258,7 @@ func TestNewIdentifiersDoNotWaitForTheWindow(t *testing.T) {
 
 				client.rebindTo(t, "new")
 				client.fillWindow(t)
+				client.resendChallenge()
 				client.carry(t, server)
 				if server.carry(t, client) != 0 {
 					t.Fatal("setup: the server had an identifier to answer under")
@@ -292,6 +294,7 @@ func TestNewIdentifiersPastADatagramGoByTheQueue(t *testing.T) {
 	client.rebindTo(t, "new")
 	client.resendChallenge()
 	client.resendChallenge()
+	client.resendChallenge()
 	client.c.mu.Lock()
 	riding := 0
 	for _, e := range client.c.localCIDs {
@@ -325,7 +328,7 @@ func TestNewIdentifiersPastADatagramGoByTheQueue(t *testing.T) {
 	}
 }
 
-// One set of identifiers a Rebind, once a challenge was left unanswered
+// One set of identifiers a Rebind, once two challenges were left unanswered
 // and never again, toward a server that says nothing: each challenge after
 // that repeats it, the series ends, and the connection with it.
 func TestARebindRenewsItsIdentifiersOnce(t *testing.T) {
@@ -333,15 +336,16 @@ func TestARebindRenewsItsIdentifiersOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("limit %d", limit), func(t *testing.T) {
 			client, _ := renewalPair(t, limit)
 			client.rebindTo(t, "silent")
+			client.resendChallenge()
 			if got := newHeldCIDs(limit).read(t, client); len(got) != 0 {
-				t.Errorf("identifiers renewed at once, before any challenge went unanswered: %v", got)
+				t.Errorf("identifiers renewed with a first answer perhaps on its way: %v", got)
 			}
 			for range 2 * (pathProbeMaxRetransmits + 1) {
 				client.resendChallenge()
 			}
 			held := newHeldCIDs(limit)
-			if got, want := held.read(t, client), []int{int(limit), int(limit), int(limit)}; !slices.Equal(got, want) {
-				t.Errorf("identifiers in each datagram %v, want %v: each challenge resent", got, want)
+			if got, want := held.read(t, client), []int{int(limit), int(limit)}; !slices.Equal(got, want) {
+				t.Errorf("identifiers in each datagram %v, want %v: the last two challenges", got, want)
 			}
 			if !slices.Equal(held.sets, []uint64{limit}) {
 				t.Errorf("Retire Prior To %v over the whole series, want %d once", held.sets, limit)
@@ -386,7 +390,8 @@ func TestRebindsInARowAskForTwoSetsAtMost(t *testing.T) {
 	for i, name := range []string{"first", "second", "third"} {
 		client.rebindTo(t, name)
 		client.resendChallenge()
-		want := [][]int{{limit}, {limit, 2 * limit}, {2 * limit, 2 * limit}}[i]
+		client.resendChallenge()
+		want := [][]int{{limit}, {limit, limit, 2 * limit}, {2 * limit, 2 * limit, 2 * limit}}[i]
 		if got := held.read(t, client); !slices.Equal(got, want) {
 			t.Errorf("%s Rebind: identifiers in each datagram %v, want %v", name, got, want)
 		}
@@ -408,6 +413,7 @@ func TestRebindsInARowAskForTwoSetsAtMost(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.rebindTo(t, "fourth")
+	client.resendChallenge()
 	client.resendChallenge()
 	held.read(t, client)
 	if want := []uint64{limit, 2 * limit, 3 * limit}; !slices.Equal(held.sets, want) {
