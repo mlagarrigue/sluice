@@ -92,9 +92,10 @@ type pmtuState struct {
 	// probes counts every probe sent on this path.
 	probes int
 	// acked is what this path has carried, in bytes released from flight
-	// by an acknowledgement. It is what earns a probe: see
+	// by an acknowledgement: an int64, for a path may carry more than an int
+	// holds on a 32-bit platform. It is what earns a probe: see
 	// maybeProbePMTULocked.
-	acked int
+	acked int64
 	// largeLost counts the packets above pmtuBaseSize declared lost since
 	// one of that size was last acknowledged: the black-hole indicator.
 	largeLost int
@@ -187,7 +188,7 @@ func (c *Conn) maybeProbePMTULocked() {
 	// which a single loss halves. RFC 8899 leaves the moment to probe to
 	// the implementation (§5.2 arms the search, it does not time it);
 	// nothing here changes what the search then finds.
-	if c.pmtu.acked < pmtuEarnedAfter() {
+	if c.pmtu.acked < int64(pmtuEarnedAfter()) {
 		return
 	}
 	target := c.pmtuTargetLocked()

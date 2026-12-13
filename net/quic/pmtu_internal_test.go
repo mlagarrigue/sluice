@@ -504,6 +504,6 @@ func warmOneWay(t *testing.T, client, server *Conn) {
 	waitFor(t, "the warm-up acknowledged", func() bool {
 		client.mu.Lock()
 		defer client.mu.Unlock()
-		return client.pmtu.acked >= size
+		return client.pmtu.acked >= int64(size)
 	})
 }

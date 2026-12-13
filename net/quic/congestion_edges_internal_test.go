@@ -465,7 +465,7 @@ func TestPMTUSearchAtItsEdges(t *testing.T) {
 	}
 	for _, acked := range []int{pmtuEarnedAfter() - 1, pmtuEarnedAfter()} {
 		c = &Conn{maxDatagram: pmtuBaseSize, handshakeConfirmed: true}
-		c.pmtu.acked = acked
+		c.pmtu.acked = int64(acked)
 		c.maybeProbePMTULocked()
 		if want := acked == pmtuEarnedAfter(); c.pmtu.done != want {
 			t.Errorf("%d bytes acknowledged: search done %v, want %v", acked, c.pmtu.done, want)
@@ -480,6 +480,28 @@ func TestPMTUSearchAtItsEdges(t *testing.T) {
 	}
 }
 
+// What earns the search runs as long as the path does, past what a 32-bit
+// int holds: wrapped there, a probe held back all that time would wait for
+// two gibibytes more.
+func TestPMTUSearchIsEarnedPastTwoGibibytes(t *testing.T) {
+	c := &Conn{maxDatagram: pmtuBaseSize, cc: newNewReno(pmtuBaseSize)}
+	c.cond.L = &c.mu
+	now := time.Now()
+	sp := &c.spaces[spaceApplication]
+	sp.nextPN = 3
+	for pn := range uint64(3) {
+		sp.sent.record(sentPacket{pn: pn, sentAt: now, size: 1 << 30, ackEliciting: true})
+		if err := c.handleAck(spaceApplication, ackCovering(t, now, pn), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.handshakeConfirmed = true // what held the search back until now
+	c.maybeProbePMTULocked()
+	if !c.pmtu.done { // no parameters from the peer: nothing to search once begun
+		t.Errorf("3 GiB acknowledged, counted as %d: the search did not begin", c.pmtu.acked)
+	}
+}
+
 // A probe the window has no room for waits without telling the controller
 // the window limited the flight (RFC 9002 §7.8): that signal is a send
 // refused for lack of window, and a probe of the path's size is not one.
@@ -487,7 +509,7 @@ func TestARefusedPMTUProbeIsNotWindowLimited(t *testing.T) {
 	c := &Conn{maxDatagram: pmtuBaseSize, handshakeConfirmed: true, hasPeerParams: true}
 	c.params.MaxDatagramSize = 9000
 	c.peerParams.MaxUDPPayloadSize = 65527
-	c.pmtu.acked = pmtuEarnedAfter()
+	c.pmtu.acked = int64(pmtuEarnedAfter())
 	nr := newNewReno(pmtuBaseSize)
 	nr.ssthresh = nr.cwnd // congestion avoidance: the refusal alone is the signal
 	nr.inFlight = nr.cwnd - pmtuBaseSize

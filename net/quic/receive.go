@@ -1968,7 +1968,7 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 		// probe (pmtu.go). Reset with the rest of the path's state on a
 		// migration, since what the old path carried proves nothing
 		// about the new one.
-		c.pmtu.acked += out.newlyAcked
+		c.pmtu.acked += int64(out.newlyAcked)
 	} else if out.newlyAckedCount > 0 || out.lostCount > 0 {
 		// Only packets sent off the path in use, or packets declared lost,
 		// left the flight: the window did not grow, but drain waits on
