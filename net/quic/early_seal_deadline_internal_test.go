@@ -149,12 +149,15 @@ func TestAWaitForKeysEndsAsClosedWhenTheConnectionCloses(t *testing.T) {
 					done := make(chan error, 1)
 					go func() { done <- send(c, s) }()
 					synctest.Wait() // parked on the keys
+					start := time.Now()
 					c.mu.Lock()
 					set(c)
 					c.cond.Broadcast() // an unrelated wake, before Close runs
 					c.mu.Unlock()
-					if err := <-done; !errors.Is(err, errClosed) {
-						t.Errorf("%s = %v, want errClosed", name, err)
+					err = <-done
+					// The idle timeout ends the wait as closed too, 30 seconds on.
+					if waited := time.Since(start); !errors.Is(err, errClosed) || waited != 0 {
+						t.Errorf("%s = %v after %v, want errClosed at once", name, err, waited)
 					}
 				})
 			})
