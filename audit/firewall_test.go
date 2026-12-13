@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"io/fs"
+	"os"
 	"strings"
 	"testing"
 )
@@ -120,31 +122,6 @@ func TestARulesetMustBeOneOfTheTwo(t *testing.T) {
 	}
 }
 
-// ufw keeps every rule in chains of its own, under a DROP policy: INPUT
-// only jumps (trimmed from what ufw 0.36 writes).
-const ufwOpen = `*filter
-:INPUT DROP [0:0]
-:ufw-before-input - [0:0]
-:ufw-user-input - [0:0]
-:ufw-after-input - [0:0]
-:ufw-skip-to-policy-input - [0:0]
-:ufw-logging-deny - [0:0]
--A INPUT -j ufw-before-input
--A INPUT -j ufw-after-input
--A ufw-before-input -i lo -j ACCEPT
--A ufw-before-input -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
--A ufw-before-input -m conntrack --ctstate INVALID -j ufw-logging-deny
--A ufw-before-input -m conntrack --ctstate INVALID -j DROP
--A ufw-before-input -m addrtype --dst-type BROADCAST -j ufw-skip-to-policy-input
--A ufw-before-input -j ufw-user-input
--A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT
--A ufw-user-input -p tcp -m tcp --dport 5432 -j ACCEPT
--A ufw-after-input -p udp -m udp --dport 137 -j ufw-skip-to-policy-input
--A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] "
--A ufw-skip-to-policy-input -j DROP
-COMMIT
-`
-
 // firewalld keeps its zones in chains jumped to from its input chain
 // (trimmed from what firewalld 1.3 writes).
 const firewalldOpen = `table inet firewalld {
@@ -181,22 +158,324 @@ const firewalldOpen = `table inet firewalld {
 }
 `
 
-func TestUfwAndFirewalldChainsAreFollowed(t *testing.T) {
-	for _, c := range []struct {
-		name, ruleset, want string
-	}{
-		{"ufw, 5432 allowed", ufwOpen, "line 17"},
-		{"ufw, 5432 not allowed", strings.Replace(ufwOpen, "-A ufw-user-input -p tcp -m tcp --dport 5432 -j ACCEPT\n", "", 1), ""},
-		{"firewalld, 5432 in the zone", firewalldOpen, "line 30"},
-		{"firewalld, 5432 not in the zone", strings.Replace(firewalldOpen, "\t\ttcp dport 5432 accept\n", "", 1), ""},
-	} {
+// savedRuleset is a ruleset a real machine printed, in testdata/firewall:
+// ufw 0.36 and a RHEL-like default as iptables-save writes them, the same
+// default as nft prints it, firewalld 2 with docker0 in its trusted zone.
+func savedRuleset(t *testing.T, name string) string {
+	t.Helper()
+	b, err := fs.ReadFile(os.DirFS("testdata/firewall"), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// without is text with one line taken out, which must be there.
+func without(t *testing.T, text, line string) string {
+	t.Helper()
+	if strings.Count(text, line) != 1 {
+		t.Fatalf("%q is %d times in the ruleset, want once", line, strings.Count(text, line))
+	}
+	return strings.Replace(text, line, "", 1)
+}
+
+// A firewallCase is a ruleset and what is said of it: says is in the
+// finding, and unknown is whether it is undetermined; no says, no finding.
+type firewallCase struct {
+	name, ruleset, says string
+	unknown             bool
+}
+
+func checkFirewall(t *testing.T, cases []firewallCase) {
+	t.Helper()
+	for _, c := range cases {
 		got := firewallFindings(t, c.ruleset, "")
-		switch {
-		case c.want == "" && len(got) != 0:
-			t.Errorf("%s: %+v", c.name, got)
-		case c.want == "":
-		case len(got) != 1 || got[0].Verdict != "" || !strings.Contains(got[0].Current, c.want):
-			t.Errorf("%s: %+v, want the rule of %s named", c.name, got, c.want)
+		if c.says == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: %q, want no finding", c.name, got[0].Current)
+			}
+			continue
+		}
+		if len(got) != 1 {
+			t.Errorf("%s: %d findings, want one saying %q", c.name, len(got), c.says)
+			continue
+		}
+		if unknown := got[0].Verdict == VerdictUndetermined; unknown != c.unknown || !strings.Contains(got[0].Current, c.says) {
+			t.Errorf("%s: (%s) %q, want %q, undetermined %t", c.name, got[0].Verdict, got[0].Current, c.says, c.unknown)
+		}
+	}
+}
+
+// nftInput is an inet input chain of one policy holding rules, one a line.
+func nftInput(policy string, rules ...string) string {
+	return "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy " + policy + ";\n\t\t" +
+		strings.Join(rules, "\n\t\t") + "\n\t}\n}\n"
+}
+
+// iptablesInput is a filter table whose INPUT has one policy.
+func iptablesInput(policy string, rules ...string) string {
+	return "*filter\n:INPUT " + policy + " [0:0]\n" + strings.Join(rules, "\n") + "\nCOMMIT\n"
+}
+
+func TestUfwAndFirewalldChainsAreFollowed(t *testing.T) {
+	ufw, firewalld, rhel := savedRuleset(t, "ufw.txt"), savedRuleset(t, "firewalld.txt"), savedRuleset(t, "rhel.txt")
+	filter, _, _ := strings.Cut(rhel, "*nat")
+	const firewalldPort = "\t\ttcp dport 5432 accept\n"
+	var noDocker []string
+	for line := range strings.Lines(firewalld) {
+		if !strings.Contains(line, "docker0") {
+			noDocker = append(noDocker, line)
+		}
+	}
+	checkFirewall(t, []firewallCase{
+		{"ufw, 5432 allowed", ufw, "line 100: -A ufw-user-input", false},
+		{"ufw, 5432 not allowed", without(t, ufw, "-A ufw-user-input -p tcp -m tcp --dport 5432 -j ACCEPT\n"), "", false},
+		{"firewalld, 5432 in the zone", firewalldOpen, "line 30", false},
+		{"firewalld, 5432 not in the zone", without(t, firewalldOpen, firewalldPort), "", false},
+		{"firewalld with docker0, 5432 in the public zone", firewalld, "from any address: accepted", false},
+		{"firewalld with docker0, 5432 in no zone", without(t, firewalld, firewalldPort), "comes in by docker0 is let through", true},
+		{"firewalld without docker0, 5432 in no zone", without(t, strings.Join(noDocker, ""), firewalldPort), "", false},
+		{"RHEL's default, a REJECT at the end", filter, "", false},
+		{"RHEL's default, 5432 published as 5433 by Docker", rhel, "DNAT", false},
+		{"RHEL's default as nft prints it, the matches unread", savedRuleset(t, "rhel_nft.txt"), "not known", true},
+	})
+}
+
+// TestARejectIsARefusal: a reject says how it answers after it, in options
+// and words that are no condition.
+func TestARejectIsARefusal(t *testing.T) {
+	checkFirewall(t, []firewallCase{
+		{"iptables, tcp-reset", iptablesInput("ACCEPT", "-A INPUT -p tcp -m tcp --dport 5432 -j REJECT --reject-with tcp-reset"), "", false},
+		{"iptables, an ICMP code", iptablesInput("ACCEPT", "-A INPUT -j REJECT --reject-with icmp-host-prohibited"), "", false},
+		{"nft, tcp reset", nftInput("accept", "tcp dport 5432 reject with tcp reset"), "", false},
+		{"nft, alone", nftInput("accept", "tcp dport 5432 reject"), "", false},
+		{"nft, icmpx", nftInput("accept", "reject with icmpx admin-prohibited"), "", false},
+		{"nft, icmp in an ip table", strings.Replace(nftInput("accept", "reject with icmp host-prohibited"), "inet", "ip", 1), "", false},
+		{"nft, icmp in an inet table answers IPv4 alone", nftInput("accept", "reject with icmp host-prohibited"), "over IPv6", false},
+		{"iptables, a log prefix after the target", iptablesInput("DROP", `-A INPUT -j LOG --log-prefix "-j ACCEPT "`), "", false},
+	})
+}
+
+// TestAServiceNameIsItsPort: postgresql is 5432, as IANA registers it, and
+// another name is another port; on a server moved to another port, a name
+// the audit does not know may be that one.
+func TestAServiceNameIsItsPort(t *testing.T) {
+	checkFirewall(t, []firewallCase{
+		{"nft -S, accepted", nftInput("drop", `tcp dport "postgresql" accept`), "from any address", false},
+		{"nft -S, dropped", nftInput("accept", `tcp dport "postgresql" drop`), "", false},
+		{"nft -S, in a set", nftInput("drop", `tcp dport { 22, "postgresql" } accept`), "from any address", false},
+		{"nft, another name dropped", nftInput("accept", "tcp dport ssh drop"), "policy of chain input", false},
+		{"nft, another name accepted", nftInput("drop", "tcp dport ssh accept"), "", false},
+		{"nft, another name with a dash", nftInput("drop", `tcp dport { "ssh", "http-alt" } accept`), "", false},
+		{"iptables, accepted", iptablesInput("DROP", "-A INPUT -p tcp -m tcp --dport postgresql -j ACCEPT"), "from any address", false},
+		{"iptables, another name", iptablesInput("DROP", "-A INPUT -p tcp -m tcp --dport ssh -j ACCEPT"), "", false},
+	})
+	moved := "name,setting,unit\nport,6543,\n"
+	if got := firewallFindings(t, nftInput("drop", "tcp dport lds accept"), moved); len(got) != 1 || got[0].Verdict != VerdictUndetermined {
+		t.Errorf("a name that may be the server's port: %+v", got)
+	}
+	if got := firewallFindings(t, nftInput("drop", "tcp dport postgresql accept"), moved); len(got) != 0 {
+		t.Errorf("postgresql is not 6543: %+v", got)
+	}
+}
+
+// TestTheFormsNftPrintsAreRead: a log before the verdict, sets of protocols,
+// a state as nft -n prints it, verdict maps. Accepted under a policy that
+// drops, 5432 is open; dropped under one that accepts, it is closed.
+func TestTheFormsNftPrintsAreRead(t *testing.T) {
+	for _, rule := range []string{
+		`tcp dport 5432 log prefix "pg " VERDICT`,
+		`tcp dport 5432 log prefix "drop { " level info flags all counter packets 3 bytes 180 VERDICT`,
+		`tcp dport { 22, 5432 } VERDICT`,
+		`tcp dport 5000-6000 VERDICT`,
+		`meta l4proto { tcp, udp } th dport 5432 VERDICT`,
+		`meta l4proto { 6, 17 } th dport 5432 VERDICT`,
+		`ct state 0x8 tcp dport 5432 VERDICT`,
+		`ct state { 0x2, 0x8 } tcp dport 5432 VERDICT`,
+		`ct state vmap { established : VERDICT, new : VERDICT }`,
+		`tcp dport vmap { 5432 : VERDICT, 6000 : continue }`,
+		`tcp dport vmap { 23 : continue, 5432 : VERDICT }`,
+		`tcp dport vmap { 22 : continue, * : VERDICT }`,
+		`tcp flags syn / fin,syn,rst,ack tcp dport 5432 VERDICT`,
+		`tcp flags & (fin | syn | rst | ack) == syn tcp dport 5432 VERDICT`,
+		`fib daddr type local tcp dport 5432 VERDICT`,
+		`meta pkttype host tcp dport 5432 VERDICT`,
+		`tcp dport 5432 counter packets 12 bytes 720 VERDICT comment "drop" # handle 4`,
+		`tcp dport { 22,
+			5432 } VERDICT`,
+	} {
+		checkFirewall(t, []firewallCase{
+			{"drop, " + rule, nftInput("drop", strings.ReplaceAll(rule, "VERDICT", "accept")), "from any address: accepted", false},
+			{"accept, " + rule, nftInput("accept", strings.ReplaceAll(rule, "VERDICT", "drop")), "", false},
+		})
+	}
+	checkFirewall(t, []firewallCase{
+		{"a map that sends 5432 to another chain", "table inet filter {\n\tchain pg {\n\t\taccept\n\t}\n\tchain input {\n" +
+			"\t\ttype filter hook input priority filter; policy drop;\n\t\ttcp dport vmap { 22 : drop, 5432 : jump pg }\n\t}\n}\n", "from any address", false},
+		{"a map that keeps established connections", nftInput("drop", "ct state vmap { invalid : drop, established : accept, related : accept }"), "", false},
+		{"a map named, its entries elsewhere", nftInput("drop", "tcp dport vmap @ports"), "not known", true},
+		{"a set named, its elements elsewhere", nftInput("drop", "tcp dport @ports accept"), "not known", true},
+		{"a SYN is not a packet without SYN", nftInput("accept", "tcp flags & (fin | syn | rst | ack) != syn ct state new drop"), "policy", false},
+		{"a list of sources named", nftInput("drop", "ip saddr @office tcp dport 5432 accept"), "", false},
+		{"sources and ports together", nftInput("drop", "ip saddr . tcp dport { 10.0.0.0/8 . 5432 } accept"), "", false},
+		{"UDP from port 53", nftInput("drop", "udp sport 53 accept"), "", false},
+		{"a set declared before the chain", strings.Replace(nftInput("drop", "tcp dport 22 accept"), "\tchain",
+			"\tset pg {\n\t\ttype inet_service\n\t\telements = { 22,\n\t\t\t     5432 }\n\t}\n\n\tchain", 1), "", false},
+	})
+}
+
+// TestAConditionNotReadLeavesTheAnswerOpen: whatever the verdict behind it,
+// a condition the audit does not read makes the answer unknown when the
+// verdict would turn it round, and changes nothing when it would not.
+func TestAConditionNotReadLeavesTheAnswerOpen(t *testing.T) {
+	const user = ":pg - [0:0]\n"
+	ipt := func(policy string, rules ...string) string {
+		return strings.Replace(iptablesInput(policy, rules...), "[0:0]\n", "[0:0]\n"+user, 1)
+	}
+	checkFirewall(t, []firewallCase{
+		{"accept under drop", iptablesInput("DROP", "-A INPUT -m mark --mark 0x1 -j ACCEPT"), "accepted behind a condition not read", true},
+		{"accept under accept", iptablesInput("ACCEPT", "-A INPUT -m mark --mark 0x1 -j ACCEPT"), "policy of chain INPUT", false},
+		{"drop under accept", iptablesInput("ACCEPT", "-A INPUT -m mark --mark 0x1 -j DROP"), "refused behind a condition not read", true},
+		{"reject under accept", nftInput("accept", "meta mark 0x1 reject with tcp reset"), "refused behind a condition not read", true},
+		{"drop under drop", iptablesInput("DROP", "-A INPUT -m mark --mark 0x1 -j DROP"), "", false},
+		{"drop, then the port accepted", nftInput("drop", "limit rate over 10/second drop", "tcp dport 5432 accept"), "refused behind", true},
+		{"return before a drop", ipt("ACCEPT", "-A INPUT -j pg", "-A pg -m mark --mark 0x1 -j RETURN", "-A pg -j DROP"), "returned behind", true},
+		{"return before an accept", ipt("DROP", "-A INPUT -j pg", "-A pg -m mark --mark 0x1 -j RETURN", "-A pg -p tcp --dport 5432 -j ACCEPT"), "returned behind", true},
+		{"jump to a chain that drops", ipt("ACCEPT", "-A INPUT -m mark --mark 0x1 -j pg", "-A pg -j DROP"), "refused behind", true},
+		{"jump to a chain that only logs", ipt("DROP", "-A INPUT -m mark --mark 0x1 -j pg", "-A pg -j LOG"), "", false},
+		{"goto a chain that accepts", ipt("DROP", "-A INPUT -m mark --mark 0x1 -g pg", "-A pg -j ACCEPT"), "accepted behind", true},
+		{"a goto does not come back", ipt("DROP", "-A INPUT -g pg", "-A INPUT -p tcp --dport 5432 -j ACCEPT", "-A pg -j LOG"), "", false},
+		{"a target the audit does not know", iptablesInput("DROP", "-A INPUT -p tcp --dport 5432 -j SYNPROXY --mss 1460"), "not known", true},
+		{"a queue to a program", nftInput("drop", "tcp dport 5432 queue to 1"), "not known", true},
+		{"an address the host may not have", iptablesInput("DROP", "-A INPUT -d 203.0.113.5/32 -p tcp --dport 5432 -j ACCEPT"), "not known", true},
+		{"a prerouting chain that drops the port", "*raw\n:PREROUTING ACCEPT [0:0]\n-A PREROUTING -p tcp --dport 5432 -j DROP\nCOMMIT\n" +
+			iptablesInput("ACCEPT"), "", false},
+		{"a save without the filter table", "*mangle\n:INPUT ACCEPT [0:0]\nCOMMIT\n", "filters what comes to the host", true},
+	})
+}
+
+// TestAnInterfaceIsNamedNeverCalledAnywhere: what one interface lets in is
+// not open to any address. The port named on it is a finding that names it;
+// an interface let in whole, whose network the ruleset does not tell, is
+// undetermined.
+func TestAnInterfaceIsNamedNeverCalledAnywhere(t *testing.T) {
+	cases := []firewallCase{
+		{"iptables, the port on one", iptablesInput("DROP", "-A INPUT -i eth0 -p tcp --dport 5432 -j ACCEPT"), "reachable through eth0: ", false},
+		{"nft, the port on a set with the loopback", nftInput("drop", `iifname { "lo", "wg0" } tcp dport 5432 accept`), "reachable through wg0: ", false},
+		{"nft, the port in a chain one interface jumps to", "table inet filter {\n\tchain public {\n\t\ttcp dport 5432 accept\n\t}\n\tchain input {\n" +
+			"\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"eth0\" jump public\n\t}\n}\n", "reachable through eth0: ", false},
+		{"iptables, one whole", iptablesInput("DROP", "-A INPUT -i tailscale0 -j ACCEPT"), "comes in by tailscale0", true},
+		{"iptables, a family of them", iptablesInput("DROP", "-A INPUT -i br-+ -j ACCEPT"), "comes in by br-*", true},
+		{"nft, one whole", nftInput("drop", `iifname "docker0" accept`), "comes in by docker0", true},
+		{"nft, one whole in a set with the loopback", nftInput("drop", `iifname { "lo", "docker0" } accept`), "comes in by docker0", true},
+		{"nft, a map of them", nftInput("drop", `iifname vmap { "lo" : accept, "docker0" : accept }`), "comes in by docker0", true},
+		{"iptables, refused on one and the policy accepts", iptablesInput("ACCEPT", "-A INPUT -i eth0 -p tcp --dport 5432 -j DROP"), "refused on eth0 and nowhere else", true},
+		{"iptables, the port on all but one", iptablesInput("DROP", "-A INPUT ! -i eth0 -p tcp --dport 5432 -j ACCEPT"), "through every interface but eth0", false},
+		{"the loopback is no way in", iptablesInput("DROP", "-A INPUT -i lo -j ACCEPT"), "", false},
+		{"nft, a multicast destination", nftInput("drop", "ip daddr 224.0.0.0/4 accept"), "", false},
+		{"iptables, a multicast address", iptablesInput("DROP", "-A INPUT -d 224.0.0.18/32 -j ACCEPT"), "", false},
+	}
+	checkFirewall(t, cases)
+	for _, c := range cases {
+		for _, f := range firewallFindings(t, c.ruleset, "") {
+			if strings.Contains(f.Current, "from any") {
+				t.Errorf("%s: %q says any address", c.name, f.Current)
+			}
+		}
+	}
+}
+
+// TestADNATIsReadInEveryForm: what Docker's -p writes, as iptables-save and
+// nft print it: closed on the loopback, published elsewhere, and said not
+// known when the destination or a condition is not in the text.
+func TestADNATIsReadInEveryForm(t *testing.T) {
+	const closed = "table ip filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n}\n"
+	nft := func(rule string) string {
+		return "table ip nat {\n\tchain DOCKER {\n\t\t" + rule + "\n\t}\n}\n" + closed
+	}
+	ipt := func(rule string) string { return "*nat\n" + rule + "\nCOMMIT\n" + iptablesInput("DROP") }
+	checkFirewall(t, []firewallCase{
+		{"nft, on 127.0.0.1", nft(`iifname != "docker0" ip daddr 127.0.0.1 tcp dport 5432 counter packets 0 bytes 0 dnat to 172.17.0.2:5432`), "", false},
+		{"nft, on every address", nft(`iifname != "docker0" tcp dport 15432 counter packets 0 bytes 0 dnat to 172.17.0.2:5432`), "published by a DNAT", false},
+		{"nft, on one address", nft(`ip daddr 203.0.113.5 tcp dport 5432 dnat to 172.17.0.2:5432`), "published by a DNAT", false},
+		{"nft, behind fib", nft(`fib daddr type local tcp dport 5432 dnat to 172.17.0.2:5432`), "published by a DNAT", false},
+		{"nft, behind a condition not read", nft(`meta mark 0x1 tcp dport 5432 dnat to 172.17.0.2:5432`), "DNAT not read whole", true},
+		{"nft, an iptables target on 5432", nft(`iifname != "docker0" tcp dport 5432 counter packets 0 bytes 0 xt target "DNAT"`), "published by a DNAT", false},
+		{"nft, an iptables target on another port", nft(`iifname != "docker0" tcp dport 5433 counter packets 0 bytes 0 xt target "DNAT"`), "DNAT not read whole", true},
+		{"nft, an iptables target on 127.0.0.1", nft(`ip daddr 127.0.0.1 tcp dport 5433 xt target "DNAT"`), "", false},
+		{"nft, a map of destinations", nft(`dnat to tcp dport map { 5432 : 172.17.0.2 }`), "DNAT not read whole", true},
+		{"nft, another port to another server", nft(`tcp dport 8080 dnat to 172.17.0.2:80`), "", false},
+		{"iptables, behind --dst-type LOCAL", ipt("-A PREROUTING -p tcp -m addrtype --dst-type LOCAL -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "published by a DNAT", false},
+		{"iptables, behind a condition not read", ipt("-A PREROUTING -p tcp -m mark --mark 0x1 -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "DNAT not read whole", true},
+		{"iptables, on one interface", ipt("-A PREROUTING -i eth0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "through eth0: published by a DNAT", false},
+		{"iptables, a source named", ipt("-A PREROUTING -s 10.0.0.0/8 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "", false},
+		{"ip6tables, a destination without a port", ipt("-A PREROUTING -p tcp -m tcp --dport 22 -j DNAT --to-destination fd00::5432"), "", false},
+	})
+}
+
+// TestIPv4AndIPv6AreAskedApart: a port closed over one family and open over
+// the other is open; tables of other families hold none of the question.
+func TestIPv4AndIPv6AreAskedApart(t *testing.T) {
+	table := func(family, rule string) string {
+		return "table " + family + " filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy drop;\n\t\t" + rule + "\n\t}\n}\n"
+	}
+	const loopback = `iifname "lo" accept`
+	checkFirewall(t, []firewallCase{
+		{"IPv4 alone", table("ip", "tcp dport 5432 accept") + table("ip6", loopback), "over IPv4, from any address", false},
+		{"IPv6 alone", table("ip", loopback) + table("ip6", "tcp dport 5432 accept"), "over IPv6, from any address", false},
+		{"both", table("ip", "tcp dport 5432 accept") + table("ip6", "tcp dport 5432 accept"), "from any address", false},
+		{"neither", table("ip", loopback) + table("ip6", loopback), "", false},
+		{"an inet table closes both", table("ip", "tcp dport 5432 accept") + table("inet", loopback), "", false},
+		{"IPv4 dropped in an inet table", nftInput("accept", "ip saddr != 10.0.0.0/8 tcp dport 5432 drop"), "over IPv6", false},
+		{"arp and bridge tables", "table arp filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy accept;\n\t}\n}\n" +
+			table("bridge", "tcp dport 5432 accept") + table("inet", loopback), "", false},
+		{"an IPv6 table with no input chain", table("ip", loopback) + "table ip6 nat {\n\tchain DOCKER {\n\t}\n}\n", "over IPv6", true},
+	})
+}
+
+// TestCountersAndHandlesChangeNothing: iptables-save -c and nft -a print the
+// same rules with their counters before and their handles after.
+func TestCountersAndHandlesChangeNothing(t *testing.T) {
+	ufw := savedRuleset(t, "ufw.txt")
+	counted := strings.ReplaceAll(ufw, "\n-A ", "\n[12:345] -A ")
+	var handled strings.Builder
+	for line := range strings.Lines(savedRuleset(t, "firewalld.txt")) {
+		line = strings.TrimSuffix(line, "\n")
+		if strings.HasPrefix(line, "\t\t") || strings.HasSuffix(line, "{") {
+			line += " # handle 4"
+		}
+		handled.WriteString(line + "\n")
+	}
+	for name, c := range map[string][2]string{
+		"iptables-save -c": {ufw, counted},
+		"nft -a":           {savedRuleset(t, "firewalld.txt"), handled.String()},
+	} {
+		plain, option := firewallFindings(t, c[0], ""), firewallFindings(t, c[1], "")
+		if len(plain) != 1 || len(option) != 1 {
+			t.Errorf("%s: %d findings, %d without the option", name, len(option), len(plain))
+			continue
+		}
+		_, a, _ := strings.Cut(plain[0].Current, " line ")
+		_, b, _ := strings.Cut(option[0].Current, " line ")
+		if a != b {
+			t.Errorf("%s: %q, want %q", name, b, a)
+		}
+	}
+}
+
+// TestARulesetCutShortIsRead: a file cut at any of its bytes is read
+// without a fault, whatever the rule it stops in.
+func TestARulesetCutShortIsRead(t *testing.T) {
+	const nft = "table inet f {\n chain input {\n  type filter hook input priority 0; policy drop;\n  tcp flags & (fin | syn) != syn / fin ct original ip saddr 1.2.3.4 drop\n" +
+		"  ip saddr . tcp dport vmap { 10.0.0.1 . 5432 : jump a, * : drop } comment \"x\"\n  meta l4proto { tcp } fib daddr . iif type { local } dnat ip to [fd00::1]:5432\n }\n}\n"
+	const ipt = "*filter\n:INPUT DROP [0:0]\n[1:2] -A INPUT ! -i eth+ -m set --match-set a src -m tcp --tcp-flags FIN,SYN SYN --comment \"a \\\" b\" -j DNAT --to-destination :5432\nCOMMIT\n"
+	for _, text := range []string{nft, ipt} {
+		for i := range len(text) {
+			fw, err := parseFirewall(text[:i])
+			if err != nil {
+				continue
+			}
+			fw.exposed(5432)
 		}
 	}
 }
@@ -216,23 +495,17 @@ func TestAJumpNotFollowedIsSaidNotSilenced(t *testing.T) {
 	}
 }
 
-// TestAnAcceptanceNotReadIsSaidNotSilenced: a service name for a port, a
-// connection state, a negated port and a comment each give a finding that
-// is right, or a line saying the rule was not read; never a port that reads
-// as closed or as open for no reason.
+// TestAnAcceptanceNotReadIsSaidNotSilenced: a connection state, a negated
+// port and a comment each give a finding that is right, or a line saying
+// the rule was not read; never a port that reads as closed or as open for
+// no reason.
 func TestAnAcceptanceNotReadIsSaidNotSilenced(t *testing.T) {
-	nft := func(policy, rule string) string {
-		return "table inet filter {\n chain input {\n  type filter hook input priority filter; policy " + policy + ";\n  " + rule + "\n }\n}\n"
-	}
-	ipt := func(policy, rule string) string {
-		return "*filter\n:INPUT " + policy + " [0:0]\n" + rule + "\nCOMMIT\n"
-	}
+	nft := func(policy, rule string) string { return nftInput(policy, rule) }
+	ipt := func(policy, rule string) string { return iptablesInput(policy, rule) }
 	for _, c := range []struct {
 		name, ruleset string
 		want          string // "reachable", "not known" or "" for no finding
 	}{
-		{"nft, a service name under a drop policy", nft("drop", "tcp dport ssh accept"), "not known"},
-		{"nft, a service name that drops under an accept policy", nft("accept", "tcp dport ssh drop"), "reachable"},
 		{"nft, ct state new accepts a new connection", nft("drop", "ct state new tcp dport 5432 accept"), "reachable"},
 		{"nft, ct state established is no new connection", nft("drop", "ct state { established, related } tcp dport 5432 accept"), ""},
 		{"nft, a negated port", nft("drop", "tcp dport != 22 accept"), "reachable"},
@@ -241,7 +514,6 @@ func TestAnAcceptanceNotReadIsSaidNotSilenced(t *testing.T) {
 		{"iptables, --state NEW", ipt("DROP", "-A INPUT -p tcp -m state --state NEW -m tcp --dport 5432 -j ACCEPT"), "reachable"},
 		{"iptables, --ctstate ESTABLISHED", ipt("DROP", "-A INPUT -p tcp -m conntrack --ctstate ESTABLISHED -m tcp --dport 5432 -j ACCEPT"), ""},
 		{"iptables, a comment is no condition", ipt("DROP", `-A INPUT -p tcp -m tcp --dport 5432 -m comment --comment "pg server" -j ACCEPT`), "reachable"},
-		{"iptables, a service name under a drop policy", ipt("DROP", "-A INPUT -p tcp -m tcp --dport ssh -j ACCEPT"), "not known"},
 		{"iptables, ! --dport 5432 drops the others", ipt("ACCEPT", "-A INPUT -p tcp -m tcp ! --dport 5432 -j DROP"), "reachable"},
 		{"iptables, ! --dport 22 accepts 5432", ipt("DROP", "-A INPUT -p tcp -m tcp ! --dport 22 -j ACCEPT"), "reachable"},
 		{"iptables, ! --dport 5432 accepts the others", ipt("DROP", "-A INPUT -p tcp -m tcp ! --dport 5432 -j ACCEPT"), ""},

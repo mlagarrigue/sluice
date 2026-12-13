@@ -98,7 +98,7 @@ sets one.
 | `postgres/superusers`, `postgres/cve` | `pg_roles` saved as CSV; `server_version` and `pg_hba.conf` | more than one superuser that logs in; each PostgreSQL advisory the audit knows, judged on the release and on the configuration it needs |
 | `proxy/*` | `nginx.conf`, what `nginx -T` printed (every include read in its place) or `haproxy.cfg`, saved; Caddy's JSON (`caddy adapt`) or Envoy's bootstrap in JSON; the release `nginx -v` printed | connections to the application not kept alive, nginx buffering a streamed response, HAProxy waits left infinite, Envoy's 15-second route timeout cutting a stream, TLS older than 1.2, `X-Forwarded-For` not set; nginx advisories judged on the release and the directive that reaches them — what an nginx configuration lacks is *undetermined*, with the files named, when it includes files not read, and so is the keep-alive of a `proxy_pass` to a variable |
 | `app/*` | how the comparison's Sluice.go server was started, saved: its `NAME=value` environment and its command line, each value read as the server's flags read it and refused where they refuse it | a connection closed every few requests, a remote database reached in clear and unauthenticated, more connections than the database's slots, TLS off on the internet, session resumption in a comparison; the server's flags in the system table |
-| `firewall/postgres-exposed` | `nft list ruleset` or `iptables-save`, saved | PostgreSQL's port reachable from any address: accepted by an input chain — the chains it jumps to followed, ufw's and firewalld's — or by its policy, or published by a DNAT (Docker's `-p`, which never crosses INPUT); "undetermined" when a jump cannot be followed |
+| `firewall/postgres-exposed` | `nft list ruleset` or `iptables-save`, saved | PostgreSQL's port reachable from another machine, over IPv4 or IPv6: accepted by the chains it crosses — the ones they jump to followed, ufw's and firewalld's — or by their policy, or published by a DNAT (Docker's `-p`, which never crosses INPUT); the interface named when the port is open on that one alone; *undetermined* when a condition not read, or an interface let in whole, could open it |
 | `go/*` | the cgroup, the module's `go` directive, the environment | whether the runtime will read the CPU quota, or use every core of the machine; a `GODEBUG` that restores an older behaviour |
 | `-sbom` | the binary | the bill of materials: the main module, the toolchain, every dependency linked, each with its licence when the module cache is there |
 
@@ -136,20 +136,29 @@ says nothing. Today the list holds one, CVE-2021-23214, reached through
 same way, on the release `-proxy-version` gives and the directive whose
 module the flaw is in: CVE-2024-7347 needs `mp4`.
 
-**The firewall is asked one question, the kernel's way.** Would a new
-connection from anywhere reach the server's port: the first rule that
-decides, chain by chain, the jumps into chains of your own followed —
+**The firewall is asked one question, the kernel's way.** Would a new TCP
+connection from another machine reach the server's port: the first rule
+that decides, chain by chain, the jumps into chains of your own followed —
 ufw and firewalld keep every acceptance there, under a drop policy — then
-the chain's policy. A connection state is read — a rule on established or
-related connections never admits a new one, a rule on new ones does — and
-so is a negated port; a comment is no condition. A port given by name
-(`tcp dport ssh`, nft without `-n`), a mark or any other condition the
-audit does not read is not taken as deciding: an acceptance behind one, or
-a jump the audit cannot follow — a chain the ruleset does not define, a
-loop, a condition it does not read in front of a chain that would accept —
-makes the answer *undetermined*, never a silence that would read as a
-closed port. A server whose `listen_addresses` is the
-loopback alone is not asked about.
+the chain's policy. IPv4 and IPv6 are asked apart, and one of them open is
+a finding that says which. The audit reads protocols, ports, addresses,
+interfaces, connection states, the TCP flags, the kind of the destination
+(`--dst-type LOCAL`, `fib daddr type local`) and verdict maps, with or
+without `iptables-save -c` and `nft -a`, `-n` or `-S`. nft prints ports as
+numbers; the names `-S` asks for are read for what they are, `postgresql`
+being 5432 and any other name another port.
+
+A condition it does not read — a mark, a rate, a named set of ports — may
+hold or not. Whatever the verdict behind it, where that verdict would turn
+the answer round the finding is *undetermined* and names the rule: never a
+port called open, nor a silence that would read as closed. So is a jump to
+a chain the ruleset does not define.
+
+An interface is named, never called "any address": 5432 accepted on `eth0`
+alone is "reachable through eth0", and an interface let in whole
+(`-i tailscale0 -j ACCEPT`, firewalld's trusted zone) is *undetermined*,
+the ruleset not telling which network is behind it. A server whose
+`listen_addresses` is the loopback alone is not asked about.
 
 Every reason says where the value shows up under load, because that is
 what makes it actionable: a listen queue too short is `ListenOverflows` in

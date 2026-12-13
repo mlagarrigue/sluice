@@ -1,0 +1,21 @@
+table ip filter {
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		xt match "conntrack" counter packets 0 bytes 0 accept
+		ip protocol icmp counter packets 0 bytes 0 accept
+		iifname "lo" counter packets 0 bytes 0 accept
+		ip protocol tcp xt match "conntrack" tcp dport 22 counter packets 0 bytes 0 accept
+		counter packets 0 bytes 0 xt target "REJECT"
+	}
+}
+table ip nat {
+	chain DOCKER {
+		ip daddr 127.0.0.1 iifname != "docker0" tcp dport 5432 counter packets 0 bytes 0 xt target "DNAT"
+		iifname != "docker0" tcp dport 5433 counter packets 0 bytes 0 xt target "DNAT"
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		xt match "addrtype" counter packets 0 bytes 0 jump DOCKER
+	}
+}
