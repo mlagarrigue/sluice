@@ -334,6 +334,7 @@ func init() {
 			if on, known := s.enabled("spring.threads.virtual.enabled"); !on {
 				if _, set := s.get("server.tomcat.threads.max"); !set {
 					f := Finding{
+						Case:    "the default threads",
 						Current: "server.tomcat.threads.max left at 200 and virtual threads off, in " + s.Path,
 						Proposed: "spring.threads.virtual.enabled=true (Spring Boot 3.2 and later, Java 21), " +
 							"or server.tomcat.threads.max set from the requests in flight the load holds",
@@ -343,7 +344,7 @@ func init() {
 					}
 					if !known {
 						v, _ := s.get("spring.threads.virtual.enabled")
-						f.Verdict = VerdictUndetermined
+						f.Case, f.Verdict = "the default threads, unless they are virtual", VerdictUndetermined
 						f.Current = "server.tomcat.threads.max left at 200 and spring.threads.virtual.enabled set to " + v +
 							", which the audit does not evaluate, in " + s.Path
 					}
@@ -352,6 +353,7 @@ func init() {
 			}
 			if _, set := s.get("server.tomcat.max-connections"); !set && t.Load != nil && t.Load.Conns > 8192 {
 				out = append(out, Finding{
+					Case: "the default connections",
 					Current: fmt.Sprintf("server.tomcat.max-connections left at 8192 in %s, under a load of %d connections (%s)",
 						s.Path, t.Load.Conns, t.Load.Path),
 					Proposed: "server.tomcat.max-connections above the connections the load keeps open",
@@ -361,6 +363,7 @@ func init() {
 			}
 			if _, set := s.get("spring.datasource.hikari.maximum-pool-size"); !set {
 				out = append(out, Finding{
+					Case:     "the default pool",
 					Current:  "spring.datasource.hikari.maximum-pool-size left at HikariCP's 10, in " + s.Path,
 					Proposed: "spring.datasource.hikari.maximum-pool-size set from the database's cores and max_connections",
 					Why: "ten connections serve the requests in flight ten at a time: the others wait " +
@@ -417,14 +420,15 @@ func init() {
 					}
 				}
 				f := Finding{
+					Case:     "the default pool",
+					Names:    []string{n.Name},
 					Current:  current + " (connection string " + strconv.Quote(n.Name) + ")",
-					Key:      n.Name,
 					Proposed: "Maximum Pool Size in the connection string, below max_connections divided by the server's processes",
 					Why: "the pool grows to 100 connections under load: one process can then take every slot " +
 						"of a server at 100, and the next connection is refused (\"too many clients\")",
 				}
 				if !n.sure {
-					f.Verdict = VerdictUndetermined
+					f.Case, f.Verdict = "the default pool, if Npgsql reads the string", VerdictUndetermined
 					f.Why += "; " + n.others + " the same keys, and the string does not say which driver reads it"
 				}
 				out = append(out, f)
@@ -447,6 +451,7 @@ func (u *uvicornConfig) defaults() []Finding {
 	var out []Finding
 	if _, set := u.flags["--timeout-keep-alive"]; !set {
 		out = append(out, Finding{
+			Case:     "the default keep-alive",
 			Current:  "--timeout-keep-alive left at 5 seconds, in " + u.Path,
 			Proposed: "--timeout-keep-alive above the longest pause of the clients, and above a proxy's own keep-alive towards it",
 			Why: "uvicorn closes a connection idle for 5 s: a client that pauses longer, or a " +
@@ -457,6 +462,7 @@ func (u *uvicornConfig) defaults() []Finding {
 	_, off := u.flags["--no-access-log"]
 	if _, logging := u.flags["--access-log"]; logging || !off {
 		out = append(out, Finding{
+			Case:     "the access log on",
 			Current:  "the access log on (no --no-access-log), in " + u.Path,
 			Proposed: "--no-access-log, and the access log taken at a proxy if it is needed",
 			Why: "uvicorn writes a line for every request from the event loop that serves them: " +
@@ -465,6 +471,7 @@ func (u *uvicornConfig) defaults() []Finding {
 	}
 	if _, set := u.flags["--workers"]; !set {
 		out = append(out, Finding{
+			Case:     "one worker",
 			Current:  "--workers left at 1 (or $WEB_CONCURRENCY), in " + u.Path,
 			Proposed: "--workers set to the cores the server is given",
 			Why: "one uvicorn process runs its event loop on one core: the others the server " +

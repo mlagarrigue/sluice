@@ -227,8 +227,9 @@ func init() {
 				return nil // 0 is the package's 1,024, -1 unbounded
 			}
 			return []Finding{{
+				Case:     "a low budget of requests",
+				Names:    []string{a.Flags["transport"]},
 				Current:  fmt.Sprintf("-max-requests-per-conn %d on %s, in %s", n, a.Flags["transport"], a.Path),
-				Key:      a.Flags["transport"],
 				Proposed: "0, the package's 1,024, or -1 where every client is trusted",
 				Why: fmt.Sprintf("the server closes each connection after %d requests: one request in %d "+
 					"then pays a new connection, a TCP and a TLS handshake, two round trips more, and "+
@@ -248,8 +249,9 @@ func init() {
 				current += ", and no password is given (-db-password, PGPASSWORD, SLUICE_PG_PASSWORD): the role is let in by trust"
 			}
 			return []Finding{{
+				Case:     "a database in clear",
+				Names:    []string{hostName(a.Flags["db"])},
 				Current:  current,
-				Key:      hostName(a.Flags["db"]),
 				Proposed: "a private network between the two machines, or TLS to the database (postgres.DialTLS) with RequireAuth and a SCRAM password",
 				Why: "across machines, the queries, the rows and the authentication cross the network in " +
 					"clear, and a server that answers AuthenticationOk without asking for anything is " +
@@ -274,6 +276,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case: "more connections than slots",
 				Current: fmt.Sprintf("-db-conns %d and the gateway's own connection, %d in all, against %d max_connections less %d reserved",
 					conns, want, limit, reserved+more),
 				Proposed: fmt.Sprintf("-db-conns %d at most, or max_connections raised", open-1),
@@ -289,6 +292,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "TLS off",
 				Current:  "-tls=false on a machine reachable from the internet, in " + a.Path,
 				Proposed: "-tls (R), or a TLS proxy in front on the same machine",
 				Why: "the responses, the requests and whatever credentials they carry cross the internet in " +
@@ -302,6 +306,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "sessions resumed",
 				Current:  "-tls-resume in " + a.Path + ": returning clients resume their TLS session",
 				Proposed: "-tls-resume=false, R's: the study's new connection is a new visitor",
 				Why: "a resumed handshake skips the certificate and the key exchange: a run with it measures " +

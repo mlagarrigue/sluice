@@ -82,16 +82,15 @@ func openHandshakes(paths string) (*TLSHandshake, error) {
 	return h, nil
 }
 
-// versions is each version negotiated, once, with the transcript that shows it.
-func (h *TLSHandshake) versions(keep func(string) bool) []string {
-	var out, seen []string
+// versions is each version negotiated, once, with the transcript that shows
+// it, and alone.
+func (h *TLSHandshake) versions(keep func(string) bool) (shown, names []string) {
 	for _, c := range h.Conns {
-		if keep(c.version) && !slices.Contains(seen, c.version) {
-			seen = append(seen, c.version)
-			out = append(out, c.version+" ("+c.path+")")
+		if keep(c.version) && !slices.Contains(names, c.version) {
+			shown, names = append(shown, c.version+" ("+c.path+")"), append(names, c.version)
 		}
 	}
-	return out
+	return shown, names
 }
 
 // transcripts counts those that hold a connection of a version kept, and the
@@ -155,13 +154,15 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"security"}, Sources: {"config"}},
 		Doc:   tlsDoc,
 		Check: func(t *Target, _ Answers) []Finding {
-			old := handshakes(t).versions(func(v string) bool {
+			old, names := handshakes(t).versions(func(v string) bool {
 				return v == "SSLv3" || v == "TLSv1" || v == "TLSv1.1"
 			})
 			if len(old) == 0 {
 				return nil
 			}
 			return []Finding{{
+				Case:     "an old version accepted",
+				Names:    names,
 				Current:  "the server accepts " + strings.Join(old, ", "),
 				Proposed: "TLS 1.2 at least, TLS 1.3 preferred: the older versions off in the server's TLS configuration",
 				Why: "TLS 1.0 and 1.1 are deprecated (RFC 8996) and SSL 3.0 broken: a client can be led to " +
@@ -175,11 +176,12 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"performance"}, Sources: {"config"}, Profile: {"comparative"}},
 		Doc:   tlsDoc,
 		Check: func(t *Target, _ Answers) []Finding {
-			v12 := handshakes(t).versions(func(v string) bool { return v == "TLSv1.2" })
+			v12, _ := handshakes(t).versions(func(v string) bool { return v == "TLSv1.2" })
 			if len(v12) == 0 {
 				return nil
 			}
 			return []Finding{{
+				Case:     "TLS 1.2 accepted",
 				Current:  "the server accepts " + strings.Join(v12, ", "),
 				Proposed: "TLS 1.3 alone, as every contender of the comparison",
 				Why: "the study fixes TLS 1.3 for everyone: a TLS 1.2 handshake costs one more round trip, " +
@@ -202,8 +204,9 @@ func init() {
 				}
 				seen = append(seen, c.cipher)
 				out = append(out, Finding{
+					Case:     "a weak suite",
+					Names:    []string{c.cipher},
 					Current:  fmt.Sprintf("%s negotiated under %s (%s)", c.cipher, c.version, c.path),
-					Key:      c.cipher,
 					Proposed: "ECDHE with AES-GCM or ChaCha20-Poly1305 alone before TLS 1.3, the others off",
 					Why:      "the suite is " + why,
 				})
@@ -244,6 +247,7 @@ func init() {
 					continue // one connection says nothing of the next
 				}
 				out = append(out, Finding{
+					Case:     "no session resumed",
 					Current:  fmt.Sprintf("%d connections of one run, none resumed its session (%s)", n, path),
 					Proposed: "session tickets or a session cache on, the tickets' keys rotated",
 					Why: "a returning client then does the whole handshake again — the certificate sent and " +
@@ -264,6 +268,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "sessions resumed",
 				Current:  fmt.Sprintf("%d of %d connections resumed their session (%s)", resumed, resumed+fresh, strings.Join(handshakes(t).Paths, ", ")),
 				Proposed: "resumption off in the comparison, as for every contender (see app/tls-resume)",
 				Why: "the study's new connection is a new visitor: a resumed handshake skips the certificate " +

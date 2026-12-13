@@ -199,6 +199,7 @@ func init() {
 			share, ok := c.stealShare()
 			if !ok {
 				return []Finding{{
+					Case:     "a share not known",
 					Current:  fmt.Sprintf("no CPU time passed between %s and %s: the share stolen is not known", c.BeforePath, c.AfterPath),
 					Proposed: "two copies of /proc/stat taken before and after the load, with the load between them",
 					Verdict:  VerdictUndetermined,
@@ -209,6 +210,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "time stolen",
 				Current:  fmt.Sprintf("%.1f%% of the CPU time stolen by the hypervisor between %s and %s", share, c.BeforePath, c.AfterPath),
 				Proposed: fmt.Sprintf("under %.0f%%: a size with dedicated vCPUs, or the step run again at another time", stealBound),
 				Why: "steal is time the program was ready to run and the hypervisor gave to another " +
@@ -233,6 +235,7 @@ func init() {
 				current += fmt.Sprintf(" (%d CPUs on %d cores)", cpus, cores)
 			}
 			return []Finding{{
+				Case:     "shared cores",
 				Current:  current,
 				Proposed: "the same SMT setting on every machine of the comparison, published; processes pinned to whole cores where a figure depends on it",
 				Why: "two threads on one core share its execution units and caches: a server and a load " +

@@ -260,21 +260,30 @@ several inputs, or several files of one kind, the `fed` field counts those it
 had of each, and a finding is resolved when it had as many again: a report
 written without that field leaves them all possible. A line of the system
 table that one report lacks is "not in the report", never "absent", which is
-a value looked for and not found. A finding is the same from one report to
-the next when its rule, its documentation, its `key` and its text match, the
-numbers of the text set aside and the line of a log it cites left out. The
-`key` field names what the finding is about where the digits of a name are
-all that tells two findings apart — an interface and IPv4 or IPv6, a role, an
-image without its tag, a host, a module: a port closed on `eth1` and opened on
-`eth0` is new, and so is a second CVE of one rule, told by its identifier. The
-first comparison with a report written without that field gives the findings
-that have a key as new.
+a value looked for and not found.
+
+**A finding is known by what it declares, not by its sentence.** Two fields of
+the JSON report say it: `case`, which of the rule's defects this is, in words
+that never change, and `names`, what it is about — a role, an interface with
+IPv4 or IPv6, an image without its tag, a record of `pg_hba.conf`, a server
+and its location, a module. With the rule, its documentation and the
+advisories it cites, they make the finding; the text, which holds paths, lines
+and dates, is only shown. So a port closed on `eth1` and opened on `eth0` is
+new, and a log under another date, a comment added above a line, or roles
+listed in another order are not. A finding is paired with the same one, then
+with one of the same names, then with one that shares a name, the nearest text
+first. Two files of one role, `s1/server.js` and `s2/server.js`, have no name
+to tell them apart: one corrected while the same defect appears in the other
+reads as "changed". The first comparison with a report written without these
+fields gives every finding as new, once.
 
 `-fail-on` turns the run into a gate: `new` trips on any finding that
 appeared, `cve` on an advisory that appeared with the verdict *applies* —
 or whose verdict became *applies* — and `security` on a new finding of
-that goal. An advisory more in a finding that gathers several is new as a
-finding is, and trips `cve` when the configuration reaches it. A finding
+that goal. A finding that names one thing more than before, a second role or
+another interface, is new for what it gained, and the line says which; a name
+fewer trips nothing. An advisory more in a finding that gathers several is new
+as a finding is, and trips `cve` when the configuration reaches it. A finding
 that counts events (processes killed for memory, connections refused, lines
 of a log) carries their number in `count`, and is new again when it grew; no
 other number that moved is, nor a count the earlier report did not write.

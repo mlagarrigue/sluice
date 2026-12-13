@@ -463,12 +463,12 @@ func (a *fwAsk) by(family, iif string) fwReach {
 // how is empty when the port is not shown open, and doubts when nothing is
 // left unknown. Which network is behind an interface is not in the ruleset,
 // so a port open on some interfaces alone is never said open to any
-// address, and one let in whole is a doubt. key names the interfaces of the
-// answer ([Finding.Key]), each that is a doubt with a question mark.
-func (a *fwAsk) family(family string, names []string) (how, key string, doubts []string) {
+// address, and one let in whole is a doubt. by is the interfaces of the
+// answer, each that is a doubt with a question mark.
+func (a *fwAsk) family(family string, names []string) (how string, by, doubts []string) {
 	other := a.by(family, "")
 	var open, whole, closed, unknown, refused []string
-	var by, wholeBy string
+	var openBy, wholeBy string
 	doubts = slices.Clone(other.doubts)
 	for _, name := range names {
 		r := a.by(family, name)
@@ -486,38 +486,45 @@ func (a *fwAsk) family(family string, names []string) (how, key string, doubts [
 				}
 			}
 		case r.named:
-			open, by = append(open, name), cmp.Or(by, r.by)
+			open, openBy = append(open, name), cmp.Or(openBy, r.by)
 		default:
 			whole, wholeBy = append(whole, name), cmp.Or(wholeBy, r.by)
 		}
 	}
 	doubted := slices.Concat(whole, unknown)
+	if other.answer == fwUnknown {
+		doubted = append(doubted, otherNames)
+	}
 	if other.answer == fwYes {
 		not := append(closed, unknown...)
 		switch {
 		case len(not) == 0:
-			return "from any address: " + other.by, "any", nil
+			return "from any address: " + other.by, []string{"any"}, nil
 		case other.named && len(refused) == 0:
-			return "through every interface but " + listed(not, names) + ": " + other.by, "all but " + keyOf(not...), doubts
+			return "through every interface but " + listed(not, names) + ": " + other.by, []string{"all but " + strings.Join(named(not), ", ")}, doubts
 		case len(closed) > 0:
 			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
 			doubted = append(doubted, closed...)
 		default:
 			doubts = append(doubts, "on the other interfaces, "+other.by)
+			doubted = append(doubted, otherNames)
 		}
 	}
 	if len(whole) > 0 {
 		doubts = append(doubts, "everything that comes in by "+listed(whole, names)+" is let through: "+wholeBy)
 	}
-	for i := range doubted {
-		doubted[i] += "?"
+	by = slices.Clone(open)
+	for _, name := range doubted {
+		by = append(by, name+"?")
 	}
-	key = keyOf(append(doubted, open...)...)
 	if len(open) > 0 {
-		return "through " + listed(open, names) + ": " + by, key, doubts
+		return "through " + listed(open, names) + ": " + openBy, by, doubts
 	}
-	return "", key, doubts
+	return "", by, doubts
 }
+
+// otherNames stands for the interfaces that no rule names.
+const otherNames = "the others"
 
 // listed joins the interfaces of list; a family of them, br-*, is told from
 // those of its members that the rules name and list leaves out.
@@ -547,11 +554,11 @@ func (r *fwRule) takes(name string) bool {
 // exposed says how a new connection from another machine reaches port,
 // empty when none is shown to, and what is left not known, empty when all
 // is answered. IPv4 and IPv6 are asked apart, and each is named when the
-// two do not say the same. key names the families and the interfaces of the
-// answer ([Finding.Key]).
-func (fw *Firewall) exposed(port int) (how, key string, unknown []string) {
+// two do not say the same. through is the interfaces of the answer, each with
+// its family.
+func (fw *Firewall) exposed(port int) (how string, through, unknown []string) {
 	if len(fw.Unread) > 0 {
-		return "", "", fw.Unread
+		return "", nil, fw.Unread
 	}
 	a := fw.ask(port)
 	names := fw.interfaces()
@@ -560,24 +567,21 @@ func (fw *Firewall) exposed(port int) (how, key string, unknown []string) {
 		doubts []string
 	}
 	var all []told
-	var keys []string
 	same := true
 	for _, family := range fw.Families {
 		h, by, doubts := a.family(family, names)
 		slices.Sort(doubts)
 		all = append(all, told{h, slices.Compact(doubts)})
 		same = same && h == all[0].how && slices.Equal(all[0].doubts, all[len(all)-1].doubts)
-		if h != "" || len(doubts) > 0 {
-			keys = append(keys, strings.TrimSpace(family+" "+by))
+		for _, name := range by {
+			through = append(through, strings.TrimSpace(family+" "+name))
 		}
 	}
-	slices.Sort(keys)
-	key = strings.Join(keys, "; ")
 	if same {
 		if len(all) == 0 {
-			return "", "", []string{fw.Path + " holds no table"}
+			return "", nil, []string{fw.Path + " holds no table"}
 		}
-		return all[0].how, key, all[0].doubts
+		return all[0].how, through, all[0].doubts
 	}
 	var hows []string
 	for i, t := range all {
@@ -589,5 +593,5 @@ func (fw *Firewall) exposed(port int) (how, key string, unknown []string) {
 			unknown = append(unknown, over+d)
 		}
 	}
-	return strings.Join(hows, "; and "), key, unknown
+	return strings.Join(hows, "; and "), through, unknown
 }

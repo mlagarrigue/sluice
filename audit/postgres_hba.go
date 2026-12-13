@@ -489,16 +489,33 @@ func (b *HBALine) place() string {
 	return at + " (names of " + strings.Join(lists, " and ") + " not read)"
 }
 
-// hbaWhere returns the places of the records in use that are asked for, a
-// record a connection never reaches left out: an earlier one decides it.
-func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) []string {
-	var out []string
+// name is the record as it names itself in a finding: its type, databases,
+// users, address and method, wherever it stands and in whatever order its
+// lists are.
+func (b *HBALine) name() string {
+	list := func(field []hbaToken) string {
+		var words []string
+		for _, t := range field {
+			if t.quoted {
+				t.text = strconv.Quote(t.text)
+			}
+			words = append(words, t.text)
+		}
+		return strings.Join(named(words), ",")
+	}
+	return strings.Join(strings.Fields(b.Type+" "+list(b.databases)+" "+list(b.users)+" "+b.Address+" "+b.Method), " ")
+}
+
+// hbaWhere returns the places and the names of the records in use that are
+// asked for, a record a connection never reaches left out: an earlier one
+// decides it.
+func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) (places, names []string) {
 	for i := range pg.HBA {
 		if l := &pg.HBA[i]; l.reach != 0 && asked(l) {
-			out = append(out, l.place())
+			places, names = append(places, l.place()), append(names, l.name())
 		}
 	}
-	return out
+	return places, names
 }
 
 // hbaLacks is what a finding on pg_hba.conf says of the part not read, empty
@@ -517,6 +534,7 @@ func (pg *Postgres) hbaUnsure(what string) []Finding {
 		return nil
 	}
 	return []Finding{{
+		Case:     "a file not read",
 		Current:  what + " in what was read of " + pg.HBAPath + pg.hbaLacks(),
 		Proposed: "give the included files too, -pg-hba pg_hba.conf,<file or directory>,…",
 		Verdict:  VerdictUndetermined,

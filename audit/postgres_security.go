@@ -104,7 +104,7 @@ var pgAdvisories = []pgAdvisory{{
 		if pg.HBAPath == "" {
 			return "", "pg_hba.conf, which was not given"
 		}
-		lines := pg.hbaWhere(func(l *HBALine) bool {
+		lines, _ := pg.hbaWhere(func(l *HBALine) bool {
 			clientcert := slices.ContainsFunc(l.Options, func(o string) bool { return strings.HasPrefix(o, "clientcert=") })
 			return l.reach&hbaTLS != 0 && (l.Method == "cert" || l.Method == "trust" && clientcert)
 		})
@@ -137,8 +137,9 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "several superusers",
+				Names:    supers,
 				Current:  fmt.Sprintf("%d superusers that log in, in %s: %s", len(supers), t.Postgres.RolesPath, strings.Join(supers, ", ")),
-				Key:      keyOf(supers...),
 				Proposed: "one superuser, for administration; the applications' roles without SUPERUSER, granted what they use",
 				Why: "a superuser bypasses every permission check, row security included, and can " +
 					"run programs on the server's machine (COPY … PROGRAM): each one that logs in " +
@@ -159,6 +160,7 @@ func init() {
 			num, ok := pg.versionNum()
 			if !ok {
 				return []Finding{{
+					Case:     "no advisory judged",
 					Current:  "the server's version was not read: pg_settings holds no server_version",
 					Proposed: "save pg_settings whole, server_version_num included",
 					Verdict:  VerdictUndetermined,
@@ -200,7 +202,7 @@ func judge(adv pgAdvisory, pg *Postgres, num int) (Finding, bool) {
 		proposed = "the latest minor release of this major, " + versionName(fixed) + " or later"
 	}
 	where, missing := adv.Exposed(pg)
-	f := Finding{Current: current, Proposed: proposed, Doc: doc}
+	f := Finding{Case: "a known vulnerability", Current: current, Proposed: proposed, Doc: doc}
 	switch {
 	case !listed:
 		f.Verdict = VerdictUndetermined
@@ -216,6 +218,7 @@ func judge(adv pgAdvisory, pg *Postgres, num int) (Finding, bool) {
 		f.Verdict = VerdictApplies
 		f.Why = "the release is affected and the configuration reaches the flaw: " + where
 	}
+	f.Advisories = []Advisory{{ID: adv.ID, Reached: f.Verdict == VerdictApplies}}
 	return f, true
 }
 

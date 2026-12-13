@@ -1,21 +1,22 @@
 package audit
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
-	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Two reports of the same target, taken at two moments: what appeared,
-// what went, what changed. A finding is the same finding from one report
-// to the next when its rule, its documentation, its key and its text match
-// once the numbers in the text are set aside — "somaxconn = 128" and
-// "somaxconn = 4096" are one setting that moved, not one finding resolved
-// and another raised. Two CVEs of one rule are two findings, and so are a
-// port open through eth0 and one open through eth1: the key names them.
+// what went, what changed. A finding is the same finding from one report to
+// the next by what the rule declares of it — which of its defects
+// ([Finding.Case]), on what ([Finding.Names]) — and never by its text, which
+// holds the path of a file, the number of a line, the order of a list:
+// "somaxconn = 128" and "somaxconn = 4096" are one setting that moved, and a
+// port open through eth0 is not one open through eth1.
 
 // Report is the JSON form of a run: the findings always, and the system
 // table when the comparative profile asked for it.
@@ -60,143 +61,192 @@ type SettingChange struct {
 	Is   string `json:"is"`
 }
 
-var (
-	advisoryID = regexp.MustCompile(`\b(CVE|GO|GHSA)-[0-9A-Za-z-]+`)
-	numbers    = regexp.MustCompile(`\d+`)
+// kind is what two findings must share to be one: a rule, a documentation, a
+// case ([Finding.Case]).
+func (f *Finding) kind() [3]string { return [3]string{f.Rule, f.Doc, f.Case} }
+
+// gained are the names of f that was has not.
+func (f *Finding) gained(was *Finding) []string {
+	return slices.DeleteFunc(slices.Clone(f.Names), func(n string) bool { return slices.Contains(was.Names, n) })
+}
+
+// cites says whether two findings have an advisory in common, or neither has
+// any.
+func (f *Finding) cites(of *Finding) bool {
+	if len(f.Advisories) == 0 || len(of.Advisories) == 0 {
+		return len(f.Advisories) == len(of.Advisories)
+	}
+	return slices.ContainsFunc(f.Advisories, func(a Advisory) bool {
+		return slices.ContainsFunc(of.Advisories, func(b Advisory) bool { return a.ID == b.ID })
+	})
+}
+
+// How near two findings of one kind are, the nearest last. Two that name
+// nothing in common are two findings.
+const (
+	apart = iota
+	oneName
+	sameNames
+	identical
 )
 
-// identity is what a finding is called from one report to the next: its
-// rule, its documentation, its key ([Finding.Key]), and its text with every
-// number but an advisory's identifier set aside, the line of a log it cites
-// left out. The advisories it gathers ([Finding.Advisories]) may change, and
-// it is the same.
-func identity(f *Finding) string {
-	said, _, _ := strings.Cut(f.Current, citing)
-	ids := advisoryID.FindAllString(said, -1)
-	text := numbers.ReplaceAllString(advisoryID.ReplaceAllString(said, "\x01"), "#")
-	return strings.Join([]string{f.Rule, f.Doc, f.Key, text, strings.Join(ids, ",")}, "\x00")
-}
-
-// keyOf is the key ([Finding.Key]) of a finding on the things named, in any
-// order.
-func keyOf(names ...string) string {
-	names = slices.DeleteFunc(slices.Sorted(slices.Values(names)), func(n string) bool { return n == "" })
-	return strings.Join(slices.Compact(names), ", ")
-}
-
-// hostName is the host that address names, its port left out; empty for one
-// given by its number, which is no name.
-func hostName(address string) string {
-	if host, _, err := net.SplitHostPort(address); err == nil {
-		address = host
+func nearness(was, is *Finding) int {
+	switch {
+	case !was.cites(is):
+		return apart
+	case !slices.Equal(was.Names, is.Names):
+		if len(is.gained(was)) == len(is.Names) {
+			return apart
+		}
+		return oneName
+	case was.Current == is.Current && was.Verdict == is.Verdict && slices.Equal(was.Advisories, is.Advisories):
+		return identical
 	}
-	if _, err := netip.ParseAddr(address); err == nil {
+	return sameNames
+}
+
+// likeness counts the words two texts share. One with a letter in it, a
+// path or a name, outweighs any number: the line of a file moves more than
+// the file.
+func likeness(a, b string) int {
+	left := map[string]int{}
+	for w := range strings.FieldsSeq(a) {
+		left[w]++
+	}
+	shared := 0
+	for w := range strings.FieldsSeq(b) {
+		if left[w] == 0 {
+			continue
+		}
+		left[w]--
+		shared++
+		if strings.ContainsFunc(w, unicode.IsLetter) {
+			shared += 1000
+		}
+	}
+	return shared
+}
+
+// paired gives, for each finding of is, the index of the one of was it is,
+// -1 for none. The nearest of all are paired first, so that the order of a
+// report changes nothing.
+func paired(was, is []Finding) []int {
+	type pair struct{ was, is, near, like int }
+	olds := map[[3]string][]int{}
+	for i := range was {
+		olds[was[i].kind()] = append(olds[was[i].kind()], i)
+	}
+	var pairs []pair
+	out := make([]int, len(is))
+	for i := range is {
+		out[i] = -1
+		for _, o := range olds[is[i].kind()] {
+			if near := nearness(&was[o], &is[i]); near != apart {
+				pairs = append(pairs, pair{o, i, near, likeness(was[o].Current, is[i].Current)})
+			}
+		}
+	}
+	slices.SortFunc(pairs, func(a, b pair) int {
+		return cmp.Or(
+			cmp.Compare(b.near, a.near), cmp.Compare(b.like, a.like),
+			was[a.was].compare(&was[b.was]), is[a.is].compare(&is[b.is]),
+			// What is left is equal in all that is written.
+			cmp.Compare(a.was, b.was), cmp.Compare(a.is, b.is),
+		)
+	})
+	taken := make([]bool, len(was))
+	for _, p := range pairs {
+		if out[p.is] < 0 && !taken[p.was] {
+			out[p.is], taken[p.was] = p.was, true
+		}
+	}
+	return out
+}
+
+// compare orders two findings of one kind by what they say.
+func (f *Finding) compare(g *Finding) int {
+	return cmp.Or(
+		cmp.Compare(f.Current, g.Current), slices.Compare(f.Names, g.Names),
+		cmp.Compare(f.Verdict, g.Verdict), cmp.Compare(f.Count, g.Count), cmp.Compare(f.Why, g.Why),
+	)
+}
+
+// hostName is the host that address names, with its port, as the name of a
+// finding; empty for a host given by its number, which is no name: another
+// machine may have it tomorrow.
+func hostName(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = strings.Trim(address, "[]")
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
 		return ""
 	}
 	return address
 }
 
-// advisories are the identifiers a finding is about.
-func (f *Finding) advisories() []string {
-	ids := advisoryID.FindAllString(f.Current, -1)
-	for _, a := range f.Advisories {
-		ids = append(ids, a.ID)
-	}
-	return ids
-}
-
 // Compare says what changed from was to is.
 func Compare(was, is Report) Diff {
 	d := Diff{Appeared: []Finding{}, Resolved: []Finding{}, Modified: []Modified{}}
-	pending := map[string][]Finding{}
-	for i := range was.Findings {
-		k := identity(&was.Findings[i])
-		pending[k] = append(pending[k], was.Findings[i])
+	found := make([]bool, len(was.Findings))
+	var doubts []*Finding
+	for i, o := range paired(was.Findings, is.Findings) {
+		f := &is.Findings[i]
+		var old *Finding
+		switch {
+		case o < 0:
+			d.Appeared = append(d.Appeared, *f)
+		default:
+			found[o], old = true, &was.Findings[o]
+			if nearness(old, f) == identical {
+				d.Unchanged++
+			} else {
+				d.Modified = append(d.Modified, Modified{Was: *old, Is: *f})
+			}
+		}
+		if f.leavesInDoubt(old) {
+			doubts = append(doubts, f)
+		}
 	}
-	for i := range is.Findings {
-		f := is.Findings[i]
-		k := identity(&f)
-		olds := pending[k]
-		if len(olds) == 0 {
-			d.Appeared = append(d.Appeared, f)
-			continue
-		}
-		// The same text first, so that a finding repeated with two values
-		// pairs each value with itself.
-		i := slices.IndexFunc(olds, func(o Finding) bool {
-			return o.Current == f.Current && o.Verdict == f.Verdict && slices.Equal(o.Advisories, f.Advisories)
-		})
-		if i >= 0 {
-			d.Unchanged++
-		} else {
-			i = 0
-			d.Modified = append(d.Modified, Modified{Was: olds[0], Is: f})
-		}
-		pending[k] = slices.Delete(olds, i, i+1)
-	}
-	blind := is.blind(d.Appeared)
 	for i := range was.Findings {
-		k := identity(&was.Findings[i])
-		if len(pending[k]) == 0 {
-			continue
-		}
-		f := pending[k][0]
-		pending[k] = pending[k][1:]
-		if blind.hides(&is, &f) || !is.fedAs(&was, f.Rule) {
-			d.NotReadAnyMore = append(d.NotReadAnyMore, f)
-		} else {
-			d.Resolved = append(d.Resolved, f)
+		f := &was.Findings[i]
+		switch {
+		case found[i]:
+		case is.judged(&was, f.Rule) && !slices.ContainsFunc(doubts, func(g *Finding) bool { return g.Rule == f.Rule && (len(g.Advisories) == 0 || g.cites(f)) }):
+			d.Resolved = append(d.Resolved, *f)
+		default:
+			d.NotReadAnyMore = append(d.NotReadAnyMore, *f)
 		}
 	}
 	d.System = compareSystem(was.System, is.System)
 	return d
 }
 
-// A blindness is what a report cannot say of the findings of an earlier one
-// that it lacks: it did not judge again what they were judged on.
-type blindness struct {
-	rules      map[string]bool
-	advisories map[string]bool // a rule and an advisory's identifier
-}
-
-// blind says which rules did not judge as they did for the earlier report:
-// those the selection left out, those that lack an input, whether or not they
-// lacked it then, and those that could not read it whole or conclude, when the
-// earlier report did not say the same. fresh are the findings of r that the
-// earlier report lacks. One that is not determined on an advisory says
-// nothing of the others.
-func (r *Report) blind(fresh []Finding) blindness {
-	b := blindness{rules: map[string]bool{}, advisories: map[string]bool{}}
-	for _, n := range r.NotRead {
-		b.rules[n.Rule] = true
-	}
-	for i := range fresh {
-		f := &fresh[i]
-		ids := f.advisories()
-		switch {
-		case f.Unread || f.Unjudged, f.Verdict == VerdictUndetermined && len(ids) == 0:
-			b.rules[f.Rule] = true
-		case f.Verdict == VerdictUndetermined:
-			for _, id := range ids {
-				b.advisories[f.Rule+"\x00"+id] = true
-			}
-		}
-	}
-	return b
-}
-
-// hides says whether f may still stand, unseen by r.
-func (b *blindness) hides(r *Report, f *Finding) bool {
-	if b.rules[f.Rule] || r.Rules != nil && !slices.Contains(r.Rules, f.Rule) {
+// leavesInDoubt says whether a finding that went may still stand, f being
+// what its rule says now and was the same finding before, nil for a new one:
+// the rule did not judge all it reads, or could not conclude where it did.
+// What it could not read or conclude before either took nothing away, unless
+// it does not name it: another file may be the one missing. One that is not
+// determined on an advisory says nothing of the others.
+func (f *Finding) leavesInDoubt(was *Finding) bool {
+	switch {
+	case f.Unjudged, was == nil && f.Unread:
 		return true
+	case f.Unread:
+		return len(f.Names) == 0 && f.Current != was.Current
 	}
-	return slices.ContainsFunc(f.advisories(), func(id string) bool { return b.advisories[f.Rule+"\x00"+id] })
+	return f.Verdict == VerdictUndetermined && (was == nil || was.Verdict != VerdictUndetermined || len(f.gained(was)) > 0)
 }
 
-// fedAs says whether rule was given in r as many of each kind as in was: any
-// of them may have given the finding that went. A report that does not say
-// leaves every kind possible.
-func (r *Report) fedAs(was *Report, rule string) bool {
+// judged says whether rule ran in r on all that it had in was: the selection
+// has it, it lacks no input, whether or not it lacked it then, and it was
+// given as many of each kind ([Fed]), any of which may have given the finding
+// that went. A report that does not say leaves every kind possible.
+func (r *Report) judged(was *Report, rule string) bool {
+	if r.Rules != nil && !slices.Contains(r.Rules, rule) ||
+		slices.ContainsFunc(r.NotRead, func(n NotReadRule) bool { return n.Rule == rule }) {
+		return false
+	}
 	before, told := was.Fed[rule]
 	for kind := range feeds[rule] {
 		n := before[kind]
@@ -247,11 +297,11 @@ var Gates = []string{"new", "cve", "security"}
 // trips one, empty when it passes. With a diff, only what is new trips
 // it — a finding that appeared, an advisory whose verdict became
 // "applies", a finding whose count of events grew ([Finding.Count]; a
-// report written without counts trips nothing) or that gathers one advisory
-// more ([Finding.Advisories]) — and no other number of its text; without
-// one, every finding of the report counts as new. A
-// file that could not be read ([Finding.Unread]) trips none: it is in the
-// report, and says nothing of what was audited.
+// report written without counts trips nothing), that names one thing more
+// ([Finding.Names]) or gathers one advisory more ([Finding.Advisories]) —
+// and no other change; without one, every finding of the report counts as
+// new. A file that could not be read ([Finding.Unread]) trips none: it is in
+// the report, and says nothing of what was audited.
 func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 	for _, g := range gates {
 		if !slices.Contains(Gates, g) {
@@ -265,10 +315,14 @@ func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 			m := &d.Modified[i]
 			applies := m.Is.Verdict == VerdictApplies && m.Was.Verdict != VerdictApplies
 			f := m.Is
+			gained := f.gained(&m.Was)
 			f.Advisories = slices.DeleteFunc(slices.Clone(f.Advisories), func(a Advisory) bool {
 				return slices.Contains(m.Was.Advisories, a) || slices.Contains(m.Was.Advisories, Advisory{a.ID, true})
 			})
-			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count || len(f.Advisories) > 0 {
+			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count || len(gained) > 0 || len(f.Advisories) > 0 {
+				if len(gained) > 0 {
+					f.Current += " — not named before: " + strings.Join(gained, ", ")
+				}
 				fresh = append(fresh, f)
 			}
 		}
@@ -278,6 +332,9 @@ func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 		f := &fresh[i]
 		all, reached := []string{f.Rule + ": " + f.Current}, []string{f.Rule + ": " + f.Current}
 		for _, a := range f.Advisories {
+			if strings.Contains(f.Current, a.ID) {
+				continue // an advisory of its own finding
+			}
 			if all = append(all, a.ID); a.Reached {
 				reached = append(reached, a.ID)
 			}

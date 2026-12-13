@@ -114,6 +114,7 @@ func init() {
 					return nil
 				}
 				return []Finding{{
+					Case:     "a low limit",
 					Current:  fmt.Sprintf("%s = %d %s", f.path, got, f.unit),
 					Proposed: fmt.Sprintf("%d %s at least (%s)", f.least, f.unit, f.fix),
 					Why:      f.why,
@@ -142,6 +143,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "few ports",
 				Current:  fmt.Sprintf("%d ports (%d to %d)", high-low+1, low, high),
 				Proposed: "sysctl -w net.ipv4.ip_local_port_range=\"10240 65535\"",
 				Why: "every outgoing connection takes one port per destination, and a closed one " +
@@ -170,6 +172,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "swap used early",
 				Current:  fmt.Sprintf("swap is on and vm.swappiness = %d", swappiness),
 				Proposed: "vm.swappiness=1 on a latency-sensitive server, or no swap at all",
 				Why: "a page of the heap swapped out costs a disk read the next time the garbage " +
@@ -189,6 +192,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "huge pages for every program",
 				Current:  "transparent hugepages: " + text,
 				Proposed: "madvise, so that only a program asking for them gets them",
 				Why: "under always, the kernel compacts memory to hand out huge pages while the " +
@@ -211,6 +215,7 @@ func init() {
 				return nil // a laptop trades the clock for its battery on purpose
 			}
 			return []Finding{{
+				Case:     "a clock that ramps",
 				Current:  "scaling_governor = " + text,
 				Proposed: "performance on a server, or a measurement machine",
 				Why: "the clock ramps when the load arrives, so the first requests of a burst are " +
@@ -249,6 +254,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "a low limit",
 				Current:  fmt.Sprintf("the process may open %d files", soft),
 				Proposed: "LimitNOFILE=65536 in the unit file, or --ulimit nofile=65536 on the container",
 				Why: "a connection is a file: this is the ceiling on connections the server can " +
@@ -275,6 +281,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case: "a quota not read by the runtime",
 				Current: fmt.Sprintf("the cgroup allows %.2f CPU and the module's language version is 1.%d",
 					quota, lang-100),
 				Proposed: "raise the go directive to 1.25 or later, or set GOMAXPROCS to the quota",

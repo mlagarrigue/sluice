@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,17 +56,35 @@ func jget(v any, keys ...string) any {
 	return v
 }
 
-// jwalk calls fn on every object under v, v included, depth first.
-func jwalk(v any, fn func(map[string]any)) {
+// jwalk calls fn on every object under v, v included, depth first, with the
+// place it stands in: the names of the objects around it and its own, and the
+// keys of Caddy's servers, each cut as a place is. in is v's, empty at the top.
+func jwalk(v any, in string, fn func(m map[string]any, in string)) {
+	within := func(name string) string {
+		if name = strings.TrimSpace(in + " " + name); len(name) > maxPlace {
+			return name[:maxPlace]
+		}
+		return name
+	}
 	switch x := v.(type) {
 	case map[string]any:
-		fn(x)
+		if name, ok := x["name"].(string); ok {
+			in = within(name)
+		}
+		fn(x, in)
 		for _, k := range slices.Sorted(maps.Keys(x)) {
-			jwalk(x[k], fn)
+			servers, _ := x[k].(map[string]any)
+			if k != "servers" || servers == nil {
+				jwalk(x[k], in, fn)
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(servers)) {
+				jwalk(servers[name], within(name), fn)
+			}
 		}
 	case []any:
 		for _, e := range x {
-			jwalk(e, fn)
+			jwalk(e, in, fn)
 		}
 	}
 }
@@ -94,25 +113,27 @@ func jname(m map[string]any) string {
 // Caddy's keep_alive disabled, an Envoy cluster that closes a connection
 // after a few requests.
 func (p *Proxy) jsonKeepaliveGaps() hopGaps {
-	gaps := hopGaps{names: map[string]string{}}
-	add := func(what, name string) { gaps.bad, gaps.names[what] = append(gaps.bad, what), name }
+	gaps := hopGaps{names: proxyNames{}}
+	add := func(what string, names ...string) {
+		gaps.bad, gaps.names[what] = append(gaps.bad, what), append(gaps.names[what], names...)
+	}
 	switch p.Kind {
 	case "caddy":
-		jwalk(p.JSON, func(m map[string]any) {
+		jwalk(p.JSON, "", func(m map[string]any, in string) {
 			if m["handler"] != "reverse_proxy" {
 				return
 			}
 			if jget(m, "transport", "keep_alive", "enabled") == false {
-				var dials, hosts []string
+				var dials, names []string
 				if ups, ok := m["upstreams"].([]any); ok {
 					for _, u := range ups {
 						if d, ok := jget(u, "dial").(string); ok {
 							dials = append(dials, d)
-							hosts = append(hosts, hostName(d))
+							names = append(names, cmp.Or(hostName(d), in))
 						}
 					}
 				}
-				add("reverse_proxy to "+strings.Join(dials, ", ")+": transport.keep_alive.enabled false", keyOf(hosts...))
+				add("reverse_proxy to "+strings.Join(dials, ", ")+": transport.keep_alive.enabled false", names...)
 			}
 		})
 	case "envoy":
@@ -142,8 +163,9 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 			return nil
 		}
 		f := Finding{
+			Case:     "a connection for few requests",
+			Names:    gaps.names.of(gaps.bad),
 			Current:  "connections to the application closed after a few requests in " + p.Path + ": " + strings.Join(gaps.bad, "; "),
-			Key:      gaps.key(gaps.bad),
 			Proposed: "Caddy: keep_alive left enabled (its default, 2 minutes idle); Envoy: max_requests_per_connection unset",
 			Why: "each request then opens a TCP connection to the application, and a TLS session when " +
 				"the hop is encrypted: a round trip or two before the first byte, and under load " +
@@ -158,22 +180,24 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 		if p.Kind != "envoy" {
 			return nil
 		}
-		var routes []string
-		jwalk(p.JSON, func(m map[string]any) {
+		var routes, names []string
+		jwalk(p.JSON, "", func(m map[string]any, in string) {
 			r, ok := m["route"].(map[string]any)
 			if !ok || r["cluster"] == nil && r["weighted_clusters"] == nil {
 				return
 			}
 			if _, set := r["timeout"]; !set {
-				routes = append(routes, fmt.Sprintf("%v", jget(m, "match")))
+				match := fmt.Sprintf("%v", jget(m, "match"))
+				routes, names = append(routes, match), append(names, strings.TrimSpace(in+" "+match))
 			}
 		})
 		if len(routes) == 0 {
 			return nil
 		}
 		return []Finding{{
+			Case:     "a route cut at the default timeout",
+			Names:    names,
 			Current:  fmt.Sprintf("%d route(s) without timeout in %s, so 15 s, Envoy's default: %s", len(routes), p.Path, strings.Join(routes, ", ")),
-			Key:      keyOf(routes...),
 			Proposed: "timeout: 0s on the routes whose responses stream, with idle_timeout bounding a stalled stream",
 			Why: "the route's timeout runs from the end of the request until the response is complete: " +
 				"a stream that lasts longer than 15 s is cut in the middle, and the client receives " +
@@ -181,21 +205,22 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 			Doc: envoyRoute,
 		}}
 	case "tls-protocols":
-		var bad []string
-		jwalk(p.JSON, func(m map[string]any) {
+		var bad, names []string
+		jwalk(p.JSON, "", func(m map[string]any, in string) {
 			if v, ok := m["protocol_min"].(string); ok && (v == "tls1.0" || v == "tls1.1") {
-				bad = append(bad, "protocol_min "+v)
+				bad, names = append(bad, "protocol_min "+v), append(names, strings.TrimSpace(in+" "+v))
 			}
 			if v, ok := m["tls_minimum_protocol_version"].(string); ok && (v == "TLSv1_0" || v == "TLSv1_1") {
-				bad = append(bad, "tls_minimum_protocol_version "+v)
+				bad, names = append(bad, "tls_minimum_protocol_version "+v), append(names, strings.TrimSpace(in+" "+v))
 			}
 		})
 		if len(bad) == 0 {
 			return nil
 		}
 		f := Finding{
+			Case:     "an old version accepted",
+			Names:    names,
 			Current:  "TLS versions older than 1.2 accepted in " + p.Path + ": " + strings.Join(bad, "; "),
-			Key:      keyOf(bad...),
 			Proposed: "Caddy: protocol_min tls1.2 (its default); Envoy: tls_minimum_protocol_version TLSv1_2 (its default for servers)",
 			Why: "TLS 1.0 and 1.1 are deprecated by RFC 8996: their handshakes rest on SHA-1 and MD5, and " +
 				"a client offered them can be steered down to them",
@@ -209,23 +234,24 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 		if p.Kind != "envoy" {
 			return nil // Caddy sets X-Forwarded-For by default
 		}
-		var bad []string
-		jwalk(p.JSON, func(m map[string]any) {
+		var bad, names []string
+		jwalk(p.JSON, "", func(m map[string]any, in string) {
 			t, _ := m["@type"].(string)
 			if !strings.HasSuffix(t, "HttpConnectionManager") {
 				return
 			}
 			hops, _ := jnum(m["xff_num_trusted_hops"])
 			if m["use_remote_address"] != true && hops == 0 {
-				bad = append(bad, "connection manager "+jname(m))
+				bad, names = append(bad, "connection manager "+jname(m)), append(names, strings.TrimSpace(in+" "+jname(m)))
 			}
 		})
 		if len(bad) == 0 {
 			return nil
 		}
 		return []Finding{{
+			Case:     "the client's address not sent on",
+			Names:    names,
 			Current:  "X-Forwarded-For not set by " + strings.Join(bad, ", ") + " in " + p.Path + ": use_remote_address is false and no hop is trusted",
-			Key:      keyOf(bad...),
 			Proposed: "use_remote_address: true on the Envoy that faces the clients",
 			Why: "Envoy then neither appends the client's address nor takes it as the downstream address: " +
 				"the application sees the proxy as every client, and its logs and limits apply to one address",

@@ -210,6 +210,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case: "fewer slots than the pools",
 				Current: fmt.Sprintf("max_connections = %d, of which %d reserved: %d for clients whose pools open %d",
 					limit, reserved+more, open, pools),
 				Proposed: fmt.Sprintf("max_connections = %d at least (the pools, the reserved slots, and %d for the connections a person opens)",
@@ -234,6 +235,7 @@ func init() {
 				label = "below the 128 MB default"
 			}
 			return []Finding{{
+				Case:     "a small cache",
 				Current:  fmt.Sprintf("shared_buffers = %d MB, %s", b>>20, label),
 				Proposed: "about a quarter of the machine's memory, as the documentation starts from",
 				Why: "128 MB is a default chosen to start on any machine, not to serve: a working " +
@@ -249,6 +251,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "autovacuum off",
 				Current:  "autovacuum = off for the whole server",
 				Proposed: "autovacuum = on; switched off per table (autovacuum_enabled = off) where a measurement needs it",
 				Fix:      &Fix{Kind: FixPostgres, Name: "autovacuum", Value: "on"},
@@ -267,6 +270,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "a weak hash",
 				Current:  "password_encryption = " + s.Value,
 				Proposed: "password_encryption = scram-sha-256, then each password set again",
 				Fix:      &Fix{Kind: FixPostgres, Name: "password_encryption", Value: "scram-sha-256"},
@@ -282,7 +286,7 @@ func init() {
 			if s, ok := pg.setting("ssl"); !ok || s.Value != "off" {
 				return nil
 			}
-			remote := pg.hbaWhere(func(l *HBALine) bool { return l.reach&hbaClear != 0 && l.Method != "reject" && !l.loopback() })
+			remote, _ := pg.hbaWhere(func(l *HBALine) bool { return l.reach&hbaClear != 0 && l.Method != "reject" && !l.loopback() })
 			if len(remote) == 0 && a.Get("exposure") != "internet" {
 				// reached from the machine alone, or nothing says otherwise
 				return pg.hbaUnsure("ssl = off, and no record that admits other machines")
@@ -292,6 +296,7 @@ func init() {
 				current += ", and pg_hba.conf admits other machines (line " + strings.Join(remote, ", ") + ")"
 			}
 			return []Finding{{
+				Case:     "TLS off",
 				Current:  current,
 				Proposed: "ssl = on with a certificate, and hostssl in place of host for the remote rules",
 				Why: "without TLS the queries, the rows and the authentication exchange cross the " +
@@ -303,14 +308,16 @@ func init() {
 	register("hba-trust", "security", "config",
 		"https://www.postgresql.org/docs/current/auth-trust.html",
 		func(pg *Postgres, _ Answers) []Finding {
-			local := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type == "local" })
-			remote := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type != "local" })
+			local, sockets := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type == "local" })
+			remote, hosts := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type != "local" })
 			if len(local)+len(remote) == 0 {
 				return pg.hbaUnsure("no trust record")
 			}
 			var out []Finding
 			if len(remote) > 0 {
 				out = append(out, Finding{
+					Case:     "trust over the network",
+					Names:    hosts,
 					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", ") + pg.hbaLacks(),
 					Proposed: "scram-sha-256 on every host rule",
 					Why: "trust lets whoever reaches the port connect as any role it names, the " +
@@ -320,6 +327,8 @@ func init() {
 			}
 			if len(local) > 0 {
 				out = append(out, Finding{
+					Case:     "trust on the socket",
+					Names:    sockets,
 					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", ") + pg.hbaLacks(),
 					Proposed: "peer, so that a system user connects as the role of the same name only",
 					Why: "any user of the machine may connect as any role through the socket; the " +
@@ -333,16 +342,18 @@ func init() {
 	register("hba-md5", "security", "config",
 		"https://www.postgresql.org/docs/current/auth-password.html",
 		func(pg *Postgres, _ Answers) []Finding {
-			var weak []string
+			var weak, names []string
 			for i := range pg.HBA {
 				if l := &pg.HBA[i]; l.reach != 0 && (l.Method == "md5" || l.Method == "password") {
-					weak = append(weak, l.place()+" ("+l.Method+")")
+					weak, names = append(weak, l.place()+" ("+l.Method+")"), append(names, l.name())
 				}
 			}
 			if len(weak) == 0 {
 				return pg.hbaUnsure("no md5 or password record")
 			}
 			return []Finding{{
+				Case:     "a weak password method",
+				Names:    names,
 				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", ") + pg.hbaLacks(),
 				Proposed: "scram-sha-256",
 				Why: "password sends the password in clear; md5 sends a hash that a captured " +
@@ -363,6 +374,7 @@ func init() {
 				current += ", with max_wal_size = " + s.Value + s.Unit
 			}
 			return []Finding{{
+				Case:     "checkpoints too frequent",
 				Current:  current,
 				Count:    int64(len(lines)),
 				Proposed: "max_wal_size raised until the line stops, so that checkpoint_timeout starts the checkpoints",
@@ -381,6 +393,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "connections refused",
 				Current:  fmt.Sprintf("%d connection(s) refused for lack of slots in %s", len(lines), pg.LogPath),
 				Count:    int64(len(lines)),
 				Proposed: "max_connections above the sum of the pools (see postgres/max-connections with -answer pools=N), or smaller pools",

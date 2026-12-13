@@ -218,12 +218,16 @@ type Finding struct {
 	Proposed string `json:"proposed"`
 	Goal     string `json:"goal"`
 
-	// Key names what the finding is about — an interface, a role, an image, a
-	// host — for a rule whose findings may differ by the digits of a name
-	// alone: the numbers of Current are set aside when two reports are
-	// compared ([Compare]), and those of Key are not. It holds no path, no
-	// date, and nothing that moves when what was audited does not.
-	Key string `json:"key,omitempty"`
+	// Case says in a few words which of the rule's defects this is, a constant
+	// of the code, and Names what the finding is about — roles, interfaces,
+	// images, locations, modules — sorted, each once; none is the whole
+	// machine, or the whole run. With the rule, the documentation and the
+	// advisories they are what tells a finding from another when two reports
+	// are compared ([Compare]), Current being text alone. No name is a path the
+	// run was given, a line, a date, a digest, a process's number or a quantity
+	// measured: it moves only when what was audited does.
+	Case  string   `json:"case,omitempty"`
+	Names []string `json:"names,omitempty"`
 
 	// Verdict is [VerdictApplies], [VerdictUndetermined] or [VerdictAbsent]
 	// for an advisory, which is judged. A setting is proposed, not judged,
@@ -236,11 +240,11 @@ type Finding struct {
 	// audited, so no gate trips on it ([Gate]).
 	Unread bool `json:"unread,omitempty"`
 
-	// Unjudged marks a finding that says the rule judged nothing: the tool
-	// it calls failed, or the run did not name what it needs. Gates trip on
-	// it as on any other — a run asked to judge advisories and that judged
-	// none has not passed — and it resolves no earlier finding of its rule
-	// ([Compare]).
+	// Unjudged marks a finding whose rule did not judge all it was to: the tool
+	// it calls failed, the run did not name what it needs, or a part of a file
+	// was not read. Gates trip on it as on any other — a run asked to judge
+	// advisories and that judged none has not passed — and it resolves no
+	// earlier finding of its rule ([Compare]).
 	Unjudged bool `json:"unjudged,omitempty"`
 
 	// Count is how many events the finding counts — processes killed,
@@ -248,8 +252,9 @@ type Finding struct {
 	// that grew is a new event, and the gate trips on it ([Gate]).
 	Count int64 `json:"count,omitempty"`
 
-	// Advisories are those the finding gathers, for a rule that says in one
-	// what a release alone leaves in doubt. Each is new on its own ([Gate]).
+	// Advisories are those the finding is about: its own, or all that a rule
+	// gathers in one, saying what a release alone leaves in doubt. Each is new
+	// on its own ([Gate]).
 	Advisories []Advisory `json:"advisories,omitempty"`
 
 	Why string `json:"why"`
@@ -266,7 +271,7 @@ type Finding struct {
 	Refs []Reference `json:"refs,omitempty"`
 }
 
-// An Advisory is one of those a finding gathers.
+// An Advisory is one that a finding is about.
 type Advisory struct {
 	ID string `json:"id"`
 	// Reached: what was read holds all the flaw needs, the release given
@@ -379,6 +384,7 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 			// A file that could not be read is not a file that is absent: the
 			// rule that asked for it did not conclude.
 			found = append(found, Finding{
+				Case:     "a file not read",
 				Current:  "a file the rule reads could not be read: " + err,
 				Proposed: "make it readable by the user running the audit, or run the audit as one who can read it",
 				Verdict:  VerdictUndetermined,
@@ -391,6 +397,7 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 		for i := range found {
 			f := &found[i]
 			f.Rule = r.Name
+			f.Names = named(f.Names)
 			if f.Doc == "" {
 				// The rule's link is the default, not the law: an advisory
 				// has a page of its own, and a finding that named it must
@@ -407,4 +414,11 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 		}
 	}
 	return out, nil
+}
+
+// named is the form of a finding's names ([Finding.Names]): sorted, each once.
+// What a file leaves without a name gives none.
+func named(names []string) []string {
+	names = slices.DeleteFunc(slices.Sorted(slices.Values(names)), func(n string) bool { return n == "" })
+	return slices.Compact(names)
 }

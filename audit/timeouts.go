@@ -122,18 +122,25 @@ func idleClosures(t *Target) (gap time.Duration, under []idleSetting, unread []s
 	return gap, under, unread
 }
 
+// guards are timeouts found wrong: what is said of each, and their settings.
+type guards struct{ said, settings []string }
+
+func (g *guards) add(setting, format string, args ...any) {
+	g.said, g.settings = append(g.said, fmt.Sprintf(format, args...)), append(g.settings, setting)
+}
+
 // readGuards are the stack's timeouts on a request still arriving, or on
 // the wait for the next one, set to no limit; and those set to an
 // expression, which may be one.
-func (st *Stack) readGuards() (off, unread []string) {
+func (st *Stack) readGuards() (off, unread guards) {
 	judge := func(o timeout, isOff bool, path string) {
 		switch {
 		case o.set && !o.known:
-			unread = append(unread, fmt.Sprintf("%s, %s", o, o.in(path)))
+			unread.add(o.setting, "%s, %s", o, o.in(path))
 		case o.known && isOff && o.d == 0: // Node writes no limit 0
-			off = append(off, fmt.Sprintf("%s 0 (no limit), %s", o.setting, o.in(path)))
+			off.add(o.setting, "%s 0 (no limit), %s", o.setting, o.in(path))
 		case o.known && isOff:
-			off = append(off, fmt.Sprintf("%s, %s", o, o.in(path)))
+			off.add(o.setting, "%s, %s", o, o.in(path))
 		}
 	}
 	for _, n := range st.Node {
@@ -141,8 +148,8 @@ func (st *Stack) readGuards() (off, unread []string) {
 			judge(o, o.d == 0, n.Path)
 		}
 		if !n.headers.set && n.requestOption && n.request.known && n.request.d == 0 {
-			off = append(off, fmt.Sprintf("server.headersTimeout left out with requestTimeout 0 given to createServer, "+
-				"whose default is the minimum of the two: 0 (no limit), in %s", n.Path))
+			off.add("server.headersTimeout", "server.headersTimeout left out with requestTimeout 0 given to createServer, "+
+				"whose default is the minimum of the two: 0 (no limit), in %s", n.Path)
 		}
 	}
 	if s := st.Spring; s != nil {
@@ -159,6 +166,10 @@ func (st *Stack) readGuards() (off, unread []string) {
 	return off, unread
 }
 
+// idleClosed is the one case of app/idle-timeout, whether the timeout that
+// closes was read or not.
+const idleClosed = "connections closed when idle"
+
 func init() {
 	Register(Rule{
 		Name:  "app/idle-timeout",
@@ -169,6 +180,7 @@ func init() {
 			l := t.Load
 			if len(under) == 0 && len(unread) > 0 {
 				return []Finding{{
+					Case: idleClosed,
 					Current: fmt.Sprintf("the server ended %d of the connections kept for %d requests (%s): each of the %d "+
 						"connections waits %s between two requests at %d a second, and the idle timeout that may end them "+
 						"is not read (%s)", l.Closed, l.Sent-l.Fresh(), l.Path, l.Conns, gap, l.Rate, strings.Join(unread, "; ")),
@@ -192,6 +204,7 @@ func init() {
 			}
 			above := gap.Truncate(time.Second) + time.Second
 			return []Finding{{
+				Case: idleClosed,
 				Current: fmt.Sprintf("the server ended %d of the connections kept for %d requests (%s): each of the %d "+
 					"connections waits %s between two requests at %d a second, past the idle timeout of %s",
 					l.Closed, l.Sent-l.Fresh(), l.Path, l.Conns, gap, l.Rate, strings.Join(names, ", or ")),
@@ -212,20 +225,24 @@ func init() {
 		Check: func(t *Target, _ Answers) []Finding {
 			off, unread := stackOf(t).readGuards()
 			var out []Finding
-			if len(unread) > 0 {
+			if len(unread.said) > 0 {
 				out = append(out, Finding{
-					Current:  strings.Join(unread, "; "),
+					Case:     "a timeout not read",
+					Names:    unread.settings,
+					Current:  strings.Join(unread.said, "; "),
 					Proposed: "give each timeout as a number, or check by hand that it is one above zero",
 					Verdict:  VerdictUndetermined,
 					Why: "the audit does not evaluate an expression: one that gives no limit leaves a slow or " +
 						"silent client holding its connection for as long as it likes",
 				})
 			}
-			if len(off) == 0 {
+			if len(off.said) == 0 {
 				return out
 			}
 			return append([]Finding{{
-				Current: strings.Join(off, "; "),
+				Case:    "no limit",
+				Names:   off.settings,
+				Current: strings.Join(off.said, "; "),
 				Proposed: "each left at its default (Node: headersTimeout 60 s, requestTimeout 300 s, keepAliveTimeout 5 s; " +
 					"Tomcat: connection-timeout 60 s; Kestrel: RequestHeadersTimeout 30 s, KeepAliveTimeout 130 s), " +
 					"or set to a number of seconds",

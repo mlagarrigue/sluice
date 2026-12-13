@@ -42,6 +42,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "a full table",
 				Current:  fmt.Sprintf("%d line(s) \"nf_conntrack: table full, dropping packet\" in %s", len(lines), t.KernelLogPath),
 				Count:    int64(len(lines)),
 				Proposed: "net.netfilter.nf_conntrack_max raised (see linux/conntrack), or the server's traffic left untracked: --network host and no NAT on its port",
@@ -69,10 +70,11 @@ func init() {
 				}
 			}
 			return []Finding{{
+				Case:  "processes killed for memory",
+				Names: victims,
 				Current: fmt.Sprintf("the OOM killer took %d process(es) in %s: %s",
 					len(lines), t.KernelLogPath, strings.Join(victims, ", ")),
 				Count:    int64(len(lines)),
-				Key:      keyOf(victims...),
 				Proposed: "a memory bound on each service above its peak (--memory, MemoryMax=), and GOMEMLIMIT under it for a Go server",
 				Why: "a process killed for memory restarts with no error of its own: its " +
 					"clients see a reset, a supervisor starts it again, and the only trace is " +

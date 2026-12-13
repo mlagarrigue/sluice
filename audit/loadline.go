@@ -172,6 +172,7 @@ func init() {
 				current += ", a limit that is no default the audit knows"
 			}
 			f := Finding{
+				Case:     "connections closed under load",
 				Current:  current,
 				Proposed: proposed,
 				Why: fmt.Sprintf("one request in %d is sent on a connection opened again, after a TCP handshake "+

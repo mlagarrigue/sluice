@@ -41,6 +41,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "no -trimpath",
 				Current:  "-trimpath absent",
 				Proposed: "go build -trimpath",
 				Why: "without it the binary carries the absolute paths of the tree it was built in, " +
@@ -62,6 +63,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "cgo on",
 				Current:  "CGO_ENABLED=1",
 				Proposed: "CGO_ENABLED=0, unless a C dependency is required",
 				Why: "the binary then needs a C library at run time, so it cannot run on a scratch or " +
@@ -91,6 +93,7 @@ func init() {
 				current = "GOAMD64 unset, so v1"
 			}
 			return []Finding{{
+				Case:     "the instructions of 2003",
 				Current:  current,
 				Proposed: "GOAMD64=v3",
 				Why: "v1 is the x86-64 of 2003: the compiler emits none of the instructions every server " +
@@ -112,6 +115,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "no profile",
 				Current:  "no profile-guided optimisation",
 				Proposed: "a default.pgo beside the main package, from a profile of the real load",
 				Why: "the toolchain inlines and lays out code by what a recorded profile says is hot; its " +
@@ -135,6 +139,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "an old toolchain",
 				Current:  "built by " + got,
 				Proposed: "rebuild with " + minGoVersion + " or later",
 				Why: "a binary is built once and run for months, so every fix released after its " +
@@ -158,6 +163,7 @@ func init() {
 			switch {
 			case !hasRev:
 				return []Finding{{
+					Case:     "no revision",
 					Current:  "no vcs.revision recorded",
 					Proposed: "build from a clean checkout, inside the repository, so the toolchain stamps it",
 					Why: "without the revision a binary in production cannot be tied to a commit: a " +
@@ -165,6 +171,7 @@ func init() {
 				}}
 			case modified == "true":
 				return []Finding{{
+					Case:     "a modified tree",
 					Current:  "built from a modified tree at " + short(rev),
 					Proposed: "build from a committed tree",
 					Why: "the revision stamped is not what ran: the diff between them lives only on the " +

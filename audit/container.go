@@ -177,7 +177,8 @@ func init() {
 			soft, hard, ok := c.ulimit("nofile")
 			if !ok {
 				return []Finding{{
-					Current:  "no --ulimit nofile: the daemon's default applies, whose soft limit may be 1024",
+					Case:     "the daemon's limit",
+					Current:  "no --ulimit nofile:the daemon's default applies, whose soft limit may be 1024",
 					Proposed: "--ulimit nofile=65536:65536",
 					Why: "a connection is a file, so this is the ceiling on connections the server " +
 						"can hold. Go raises its soft limit to the hard one by itself (since Go " +
@@ -190,6 +191,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "a low limit",
 				Current:  fmt.Sprintf("--ulimit nofile=%d:%d", soft, hard),
 				Proposed: "--ulimit nofile=65536:65536",
 				Why: "a connection is a file: past this many, accept fails with EMFILE and the " +
@@ -203,7 +205,8 @@ func init() {
 				return nil
 			}
 			return []Finding{{
-				Current:  "no --cpuset-cpus: the server runs on whichever cores the scheduler picks",
+				Case:     "no cpuset",
+				Current:  "no --cpuset-cpus:the server runs on whichever cores the scheduler picks",
 				Proposed: "--cpuset-cpus with the same cores for every implementation compared, apart from the database's and the load generator's",
 				Why: "a comparison holds the cores fixed or it measures the neighbours: a load " +
 					"generator or a database sharing a core with the server takes its time and " +
@@ -218,7 +221,8 @@ func init() {
 				return nil
 			}
 			return []Finding{{
-				Current:  "no --memory: the container may take all the host's memory",
+				Case:     "no memory bound",
+				Current:  "no --memory:the container may take all the host's memory",
 				Proposed: "--memory with a bound the server stays under at its peak, and for a Go server GOMEMLIMIT a little below it",
 				Why: "unbounded, a leak or a burst grows until the kernel's OOM killer picks a " +
 					"process on the host — maybe another one. Bounded, it is this container that " +
@@ -234,8 +238,9 @@ func init() {
 				return nil // a shared namespace is its owner's to report
 			}
 			return []Finding{{
+				Case:     "a network of its own",
+				Names:    []string{mode},
 				Current:  "--network " + mode,
-				Key:      mode,
 				Proposed: "--network host on every machine of the comparison",
 				Why: "on a bridge every packet crosses a veth pair and the NAT, and every " +
 					"connection takes a slot in the connection tracking table. That cost grows " +
@@ -251,6 +256,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "a log without a bound",
 				Current:  "log driver json-file with no max-size",
 				Proposed: "--log-driver local, or --log-opt max-size=10m --log-opt max-file=3",
 				Why: "json-file keeps every line forever by default: a server logging each " +
@@ -266,6 +272,7 @@ func init() {
 			var out []Finding
 			if hc.Privileged {
 				out = append(out, Finding{
+					Case:     "privileged",
 					Current:  "--privileged",
 					Proposed: "no --privileged; --cap-add the one capability needed, if any",
 					Why: "a privileged container has every capability, every device of the host and " +
@@ -275,6 +282,7 @@ func init() {
 			}
 			if hasFold(hc.CapAdd, "ALL") || hasFold(hc.CapAdd, "CAP_ALL") {
 				out = append(out, Finding{
+					Case:     "every capability added",
 					Current:  "--cap-add ALL",
 					Proposed: "--cap-drop ALL, then --cap-add the capability the program needs (NET_BIND_SERVICE for a port under 1024)",
 					Why: "every capability is a kernel check switched off — SYS_ADMIN alone mounts " +
@@ -284,6 +292,7 @@ func init() {
 			}
 			if !hc.Privileged && !hasFold(hc.CapDrop, "ALL") && !hasFold(hc.CapDrop, "CAP_ALL") {
 				out = append(out, Finding{
+					Case:     "the default capabilities",
 					Current:  "the default capabilities are kept (no --cap-drop ALL)",
 					Proposed: "--cap-drop ALL, and --cap-add only what the program needs",
 					Why: "the default set includes CHOWN, DAC_OVERRIDE, SETUID, NET_RAW and others " +
@@ -300,6 +309,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "new privileges allowed",
 				Current:  "no --security-opt no-new-privileges",
 				Proposed: "--security-opt no-new-privileges",
 				Why: "without it, a setuid binary inside the image raises its process to its " +
@@ -314,6 +324,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "seccomp unconfined",
 				Current:  "--security-opt seccomp=unconfined",
 				Proposed: "the default seccomp profile (no seccomp option), or a profile of your own",
 				Why: "the default profile refuses the system calls a container never needs — " +
@@ -328,6 +339,7 @@ func init() {
 				return nil // empty is a host without AppArmor, not a choice
 			}
 			return []Finding{{
+				Case:     "AppArmor unconfined",
 				Current:  "AppArmor profile unconfined",
 				Proposed: "the default docker-default profile (no apparmor option)",
 				Why: "on a host that has AppArmor, the default profile keeps the container off " +
@@ -341,6 +353,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "a writable root",
 				Current:  "the root filesystem is writable",
 				Proposed: "--read-only, with --tmpfs /tmp if the program writes temporary files",
 				Why: "a server writes nothing to its own image; a writable root lets whoever " +
@@ -359,6 +372,7 @@ func init() {
 				current = "runs as " + c.Config.User
 			}
 			return []Finding{{
+				Case:     "root",
 				Current:  current,
 				Proposed: "--user 65532:65532, or a USER in the image",
 				Why: "root in the container is uid 0 on the host: an escape, a mounted volume or " +
@@ -371,16 +385,19 @@ func init() {
 		func(c *Container, _ Answers) []Finding {
 			var out []Finding
 			for _, m := range c.Mounts {
-				var current string
+				var current, at string
 				if strings.HasSuffix(m.Source, "/docker.sock") || strings.HasSuffix(m.Destination, "/docker.sock") {
-					current = "the Docker socket is mounted at " + m.Destination
-				} else if at := socketUnder(m.Source, m.Destination); m.Type == "bind" && at != "" {
+					at = m.Destination
+					current = "the Docker socket is mounted at " + at
+				} else if at = socketUnder(m.Source, m.Destination); m.Type == "bind" && at != "" {
 					current = "the host directory " + m.Source + " is mounted at " + m.Destination +
 						", which puts the Docker socket at " + at
 				} else {
 					continue
 				}
 				out = append(out, Finding{
+					Case:     "the daemon's socket",
+					Names:    []string{at},
 					Current:  current,
 					Proposed: "no socket in the container; a proxy that allows only the calls needed, if something must reach the daemon",
 					Why: "the socket is the daemon's API: whoever reaches it starts a privileged " +
@@ -399,7 +416,9 @@ func init() {
 			var out []Finding
 			for _, env := range goDebugs(t) {
 				out = append(out, Finding{
-					Current:  env.where + " sets GODEBUG=" + env.value,
+					Case:     "a GODEBUG setting",
+					Names:    env.names(),
+					Current:  env.where + env.pid + " sets GODEBUG=" + env.value,
 					Proposed: "no GODEBUG, or each key kept with the reason it is still needed and the Go release that removes it",
 					Why: "each GODEBUG key restores a behaviour Go changed, and many of those " +
 						"changes were for security — x509sha1, tlsrsakex, tls10server, " +
@@ -413,7 +432,18 @@ func init() {
 	})
 }
 
-type goDebug struct{ where, value string }
+// A goDebug is the value found, and where: in a process, by its number.
+type goDebug struct{ where, pid, value string }
+
+// names are each setting of the value, there: two processes are told apart by
+// nothing, a process's number moving at each start.
+func (g *goDebug) names() []string {
+	var out []string
+	for s := range strings.SplitSeq(g.value, ",") {
+		out = append(out, g.where+" "+strings.TrimSpace(s))
+	}
+	return out
+}
 
 // goDebugs returns the GODEBUG values the target sets: in the container's
 // environment, and in the named process's under the root.
@@ -422,7 +452,7 @@ func goDebugs(t *Target) []goDebug {
 	if t.Container != nil {
 		for _, e := range t.Container.Config.Env {
 			if v, ok := strings.CutPrefix(e, "GODEBUG="); ok && v != "" {
-				out = append(out, goDebug{"the container", v})
+				out = append(out, goDebug{where: "the container", value: v})
 			}
 		}
 	}
@@ -430,7 +460,7 @@ func goDebugs(t *Target) []goDebug {
 		if text, ok := t.hostFile("proc/" + strconv.Itoa(t.PID) + "/environ"); ok {
 			for e := range strings.SplitSeq(text, "\x00") {
 				if v, ok := strings.CutPrefix(e, "GODEBUG="); ok && v != "" {
-					out = append(out, goDebug{"process " + strconv.Itoa(t.PID), v})
+					out = append(out, goDebug{where: "process", pid: " " + strconv.Itoa(t.PID), value: v})
 				}
 			}
 		}

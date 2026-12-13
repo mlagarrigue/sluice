@@ -197,7 +197,7 @@ func init() {
 			if n, ok := t.Postgres.integer("port"); ok && n > 0 && n <= 65535 {
 				port = int(n)
 			}
-			how, key, unknown := t.Firewall.exposed(port)
+			how, names, unknown := t.Firewall.exposed(port)
 			why := "a database port open to every address is tried by every scanner on the " +
 				"network; pg_hba.conf then stands alone between them and the data, and a " +
 				"trust or md5 line there becomes the whole defence"
@@ -209,23 +209,27 @@ func init() {
 					current += "; not known: " + atMost(5, unknown)
 				}
 				out = append(out, Finding{
+					Case:     "a port reachable",
+					Names:    names,
 					Current:  current,
-					Key:      key,
 					Proposed: "accept the port from the application's network alone (a source address on the rule), or publish it on 127.0.0.1",
 					Why:      why,
 				})
 			case len(unknown) > 0:
 				out = append(out, Finding{
+					Case:     "a port not known to be closed",
+					Names:    names,
 					Current:  fmt.Sprintf("whether PostgreSQL's port %d is reachable from another machine is not known: %s", port, atMost(5, unknown)),
-					Key:      key,
 					Proposed: "check the rules and the interfaces named by hand; save the ruleset whole (nft list ruleset, iptables-save without a table named), and with iptables-save where nft prints xt match or xt target",
 					Verdict:  VerdictUndetermined,
 					Why:      "a rule the audit does not read whole, or an interface it cannot tell the network of, may open the port: " + why,
 				})
 			}
-			if family := t.Firewall.familyNotRead(); family != "" {
+			if family, why := t.Firewall.familyNotRead(); family != "" {
 				out = append(out, Finding{
-					Current:  family,
+					Case:     "a family not read",
+					Names:    []string{family},
+					Current:  why,
 					Proposed: "give both: iptables-save > ruleset.txt; ip6tables-save >> ruleset.txt",
 					Verdict:  VerdictUndetermined,
 					Unread:   true,
@@ -238,16 +242,17 @@ func init() {
 }
 
 // familyNotRead names the address family that a ruleset of iptables is not
-// of, empty when both are there: nft prints the two together.
-func (fw *Firewall) familyNotRead() string {
+// of and says why, both empty when the two are there: nft prints them
+// together.
+func (fw *Firewall) familyNotRead() (family, why string) {
 	if fw.Format == "nft" || len(fw.Families) != 1 {
-		return ""
+		return "", ""
 	}
 	switch fw.Families[0] {
 	case "ip":
-		return "IPv6 was not read: " + fw.Path + " holds what iptables-save prints, not ip6tables-save"
+		return "IPv6", "IPv6 was not read: " + fw.Path + " holds what iptables-save prints, not ip6tables-save"
 	case "ip6":
-		return "IPv4 was not read: " + fw.Path + " holds what ip6tables-save prints, not iptables-save"
+		return "IPv4", "IPv4 was not read: " + fw.Path + " holds what ip6tables-save prints, not iptables-save"
 	}
-	return "one address family was read: " + fw.Path + " holds the rules of IPv4 or of IPv6, and not the heading that says which"
+	return "IPv4 or IPv6", "one address family was read: " + fw.Path + " holds the rules of IPv4 or of IPv6, and not the heading that says which"
 }

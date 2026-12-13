@@ -220,6 +220,7 @@ func (n *nodeConfig) defaults() []Finding {
 	var out []Finding
 	if !n.keepAlive.set {
 		out = append(out, Finding{
+			Case:     "the default keep-alive",
 			Current:  "server.keepAliveTimeout left at 5 seconds, in " + n.Path,
 			Proposed: "server.keepAliveTimeout above the longest pause of the clients, and above a proxy's own keep-alive towards it",
 			Why: "Node closes a connection idle for 5 s: a client or a proxy that keeps it longer " +
@@ -234,6 +235,7 @@ func (n *nodeConfig) defaults() []Finding {
 		}
 	}
 	pool := Finding{
+		Case:     "the default pool",
 		Proposed: "max set from the database's cores and max_connections",
 		Why: "ten connections serve the queries ten at a time: the others wait in the pool " +
 			"while the database has cores to spare (https://node-postgres.com/apis/pool)",
@@ -243,7 +245,7 @@ func (n *nodeConfig) defaults() []Finding {
 		out = append(out, pool)
 	}
 	if unread := lines[poolUnread]; len(unread) > 0 {
-		pool.Verdict = VerdictUndetermined
+		pool.Case, pool.Verdict = "a pool not known", VerdictUndetermined
 		pool.Current = "a pg Pool given an argument the audit does not evaluate, so its max is not read, in " +
 			n.Path + " (line " + strings.Join(unread, ", ") + ")"
 		out = append(out, pool)

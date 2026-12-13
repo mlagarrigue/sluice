@@ -102,6 +102,7 @@ func (p *Proxy) advisories(v [3]int) []Finding {
 	var out []Finding
 	if len(reached) > 0 {
 		f := Finding{
+			Case:    "flaws within reach",
 			Current: fmt.Sprintf("nginx %s, in the range of %d advisories that %s reaches, or may reach", p.Version, len(reached), p.Path),
 			Proposed: "look these advisories up in the security tracker of the distribution nginx was installed from " +
 				"(https://security-tracker.debian.org/tracker/source-package/nginx, https://ubuntu.com/security/cves?package=nginx, " +
@@ -125,6 +126,7 @@ func (p *Proxy) advisories(v [3]int) []Finding {
 	}
 	if len(absent) > 0 {
 		out = append(out, Finding{
+			Case:     "flaws out of reach",
 			Current:  fmt.Sprintf("nginx %s, affected by %d advisories that %s does not reach", p.Version, len(absent), p.Path),
 			Proposed: "nginx " + releaseName(lastAbsent) + " or later, or the last release of a branch still maintained",
 			Verdict:  VerdictAbsent,
@@ -169,6 +171,7 @@ func (p *Proxy) advisoriesOfNoRelease() []Finding {
 		why += "; so may what the audit did not read: " + strings.Join(p.Unread, ", ")
 	}
 	return []Finding{{
+		Case:       "flaws of a release not given",
 		Current:    fmt.Sprintf("nginx release not given, whether it has the flaws of %d advisories is not known", len(ids)),
 		Proposed:   "the release, what nginx -v printed (-proxy-version)",
 		Verdict:    VerdictUndetermined,

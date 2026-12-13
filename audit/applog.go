@@ -42,6 +42,7 @@ func init() {
 			// system's table, not the process's limit.
 			if lines := errnoLines(t, "too many open files in system", "ENFILE", ""); len(lines) > 0 {
 				out = append(out, Finding{
+					Case:     "the machine's descriptors run out",
 					Current:  fmt.Sprintf("%d line(s) naming ENFILE (\"too many open files in system\") in %s%s", len(lines), t.AppLogPath, cite(lines[0])),
 					Count:    int64(len(lines)),
 					Proposed: "fs.file-max raised (sysctl), the open files of the whole system",
@@ -52,6 +53,7 @@ func init() {
 			}
 			if lines := errnoLines(t, "too many open files", "EMFILE", "too many open files in system"); len(lines) > 0 {
 				out = append(out, Finding{
+					Case:     "the process's descriptors run out",
 					Current:  fmt.Sprintf("%d line(s) naming EMFILE (\"too many open files\") in %s%s", len(lines), t.AppLogPath, cite(lines[0])),
 					Count:    int64(len(lines)),
 					Proposed: "the server's nofile limit raised above the connections it is to hold, see linux/nofile and container/nofile",
@@ -66,17 +68,13 @@ func init() {
 	})
 }
 
-// citing comes before a line of a log in a finding: another line of the same
-// log makes no other finding ([identity]).
-const citing = ", the first: "
-
-// cite quotes a log line, kept to a length a report can carry.
+// cite quotes the first line of a log, kept to a length a report can carry.
 func cite(line string) string {
 	line = strings.TrimSpace(line)
 	if len(line) > 200 {
 		line = line[:200] + "…"
 	}
-	return citing + strconv.Quote(line)
+	return ", the first: " + strconv.Quote(line)
 }
 
 // accessLine is a line of an access log, one a server writes per request:
@@ -118,6 +116,7 @@ func init() {
 				proposed = "access_log=False in uvicorn.Config, or --no-access-log on uvicorn's command line"
 			}
 			return []Finding{{
+				Case:     "a line for each request",
 				Current:  fmt.Sprintf("%d access line(s), one per request, in %s%s", n, t.AppLogPath, cite(first)),
 				Proposed: proposed,
 				Why: "the server formats and writes a line for every request it answers: under load that is a " +
@@ -184,6 +183,8 @@ func init() {
 					continue
 				}
 				out = append(out, Finding{
+					Case:     "a pool run dry",
+					Names:    []string{p.stack},
 					Current:  fmt.Sprintf("%d line(s) of %s's pool run dry in %s%s", n, p.stack, t.AppLogPath, cite(first)),
 					Count:    n,
 					Proposed: p.settings,
@@ -251,6 +252,8 @@ func init() {
 					continue
 				}
 				out = append(out, Finding{
+					Case:     "a statement cut by the server",
+					Names:    []string{c.words},
 					Current:  fmt.Sprintf("%d line(s) of PostgreSQL %q in %s%s", n, c.words, t.AppLogPath, cite(first)),
 					Count:    n,
 					Proposed: c.setting,

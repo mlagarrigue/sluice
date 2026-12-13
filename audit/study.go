@@ -130,6 +130,7 @@ func init() {
 					cmp.Or(t.App.Env["GOGC"], "unset"), cmp.Or(t.App.Env["GOMEMLIMIT"], "unset"))
 			}
 			return []Finding{{
+				Case:     "a costly collector",
 				Current:  current,
 				Proposed: "GOMEMLIMIT near the memory the server may use, with GOGC raised (or off) under it: fewer cycles for the same heap",
 				Why: "every cycle marks the live heap: a heap that fills quickly against a small GOGC is " +
@@ -157,6 +158,7 @@ func init() {
 				current += " for -gateway-size " + t.App.Flags["gateway-size"] + " and -gateway-within " + t.App.Flags["gateway-within"]
 			}
 			return []Finding{{
+				Case:    "batches of one key",
 				Current: current,
 				Proposed: "a load with more unit reads in flight at once, or a longer -gateway-within; " +
 					"the value comes from the study's axis C, measured against the round trip to the database",
@@ -197,6 +199,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case: "ports held in TIME-WAIT",
 				Current: fmt.Sprintf("%d sockets in TIME-WAIT on ephemeral ports in %s, for %d ports (%d to %d)",
 					taken, s.Path, ports, low, high),
 				Proposed: "connections kept between requests (keep-alive towards the database and the application, " +

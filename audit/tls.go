@@ -99,6 +99,15 @@ func describe(i int, cert *x509.Certificate) string {
 	return fmt.Sprintf("the intermediate certificate %q", cert.Subject.CommonName)
 }
 
+// certNames are the names of a certificate in a finding: the subject's, or the
+// hosts it is for when its subject has none.
+func certNames(cert *x509.Certificate) []string {
+	if cert.Subject.CommonName != "" {
+		return []string{cert.Subject.CommonName}
+	}
+	return cert.DNSNames
+}
+
 // expiryMargin is how long before its end a certificate is reported: a
 // renewal that fails gets a month to be noticed and done by hand.
 const expiryMargin = 30 * 24 * time.Hour
@@ -110,12 +119,16 @@ func validity(what string, cert *x509.Certificate, now time.Time) (Finding, bool
 	switch {
 	case now.Before(cert.NotBefore):
 		return Finding{
+			Case:     "not valid yet",
+			Names:    certNames(cert),
 			Current:  fmt.Sprintf("%s is valid from %s only", what, cert.NotBefore.UTC().Format(time.DateOnly)),
 			Proposed: "a certificate valid now: the host's clock, or the one it was issued with",
 			Why:      "a client refuses a certificate before its validity starts, as it refuses one after it ends",
 		}, true
 	case !now.Before(cert.NotAfter):
 		return Finding{
+			Case:     "expired",
+			Names:    certNames(cert),
 			Current:  fmt.Sprintf("%s expired on %s", what, cert.NotAfter.UTC().Format(time.DateOnly)),
 			Proposed: "a new certificate, and its renewal automated",
 			Why:      "every client that checks it refuses the handshake: the service is down for them",
@@ -123,6 +136,8 @@ func validity(what string, cert *x509.Certificate, now time.Time) (Finding, bool
 	case cert.NotAfter.Sub(now) < expiryMargin:
 		days := int(cert.NotAfter.Sub(now).Hours() / 24)
 		return Finding{
+			Case:     "about to expire",
+			Names:    certNames(cert),
 			Current:  fmt.Sprintf("%s expires on %s, in %d day(s)", what, cert.NotAfter.UTC().Format(time.DateOnly), days),
 			Proposed: "renewed now, and its renewal automated with a margin of a month or more",
 			Why:      "past that date every client that checks it refuses the handshake; a month is the time a failed renewal needs to be noticed and done by hand",
@@ -157,7 +172,6 @@ func init() {
 				if !found {
 					continue
 				}
-				f.Key = cert.Subject.CommonName
 				if i > 0 {
 					f.Why = "a client whose path goes through this intermediate refuses the handshake outside its validity"
 					f.Proposed = "the intermediate the CA hands out today, or the chain without this one when no client needs it"
@@ -191,8 +205,9 @@ func init() {
 					continue
 				}
 				out = append(out, Finding{
+					Case:     "a weak key",
+					Names:    certNames(cert),
 					Current:  fmt.Sprintf("%s of %s has a %s key", describe(i, cert), c.Path, weak),
-					Key:      cert.Subject.CommonName,
 					Proposed: "ECDSA P-256, or RSA 2048 at least",
 					Why:      "below 112 bits of security a key is no longer approved (NIST SP 800-57), and clients and CAs refuse it",
 				})
@@ -208,9 +223,10 @@ func init() {
 				err := cert.CheckSignatureFrom(next)
 				if _, insecure := errors.AsType[x509.InsecureAlgorithmError](err); insecure && issued(next, cert) {
 					unchecked = append(unchecked, Finding{
+						Case:  "a signature not checked",
+						Names: slices.Concat(certNames(cert), certNames(next)),
 						Current: fmt.Sprintf("in %s, certificate %d (%q) names certificate %d (%q) as its issuer, by a %s signature the audit does not check",
 							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, cert.SignatureAlgorithm),
-						Key:      keyOf(cert.Subject.CommonName, next.Subject.CommonName),
 						Proposed: "a certificate signed with SHA-256 or better",
 						Verdict:  VerdictUndetermined,
 						Why: "SHA-1 and MD5 signatures can be forged, and a client that has to check one refuses the handshake; " +
@@ -220,9 +236,10 @@ func init() {
 				}
 				if err != nil {
 					return []Finding{{
+						Case:  "a broken chain",
+						Names: slices.Concat(certNames(cert), certNames(next)),
 						Current: fmt.Sprintf("in %s, certificate %d (%q) is not signed by certificate %d (%q): %v",
 							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, err),
-						Key:      keyOf(cert.Subject.CommonName, next.Subject.CommonName),
 						Proposed: "the chain served in order, each certificate followed by its issuer's",
 						Why:      "TLS 1.3 wants each certificate to certify the one before it; a client that cannot build the path refuses the handshake, or fetches what is missing and pays a round trip",
 					}}

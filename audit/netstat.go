@@ -144,6 +144,7 @@ func init() {
 					"%d drops were no accept queue's, connections dropped in their handshake", syn))
 			}
 			return []Finding{{
+				Case:     "connections dropped",
 				Current:  current,
 				Count:    max(overflows, drops),
 				Proposed: strings.Join(proposed, "; and "),

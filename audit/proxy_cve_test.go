@@ -25,7 +25,7 @@ func verdicts(t *testing.T, config, release string) map[string]string {
 			continue
 		}
 		if f.Verdict == VerdictAbsent {
-			for _, id := range advisoryID.FindAllString(f.Why, -1) {
+			for _, id := range regexp.MustCompile(`CVE-[0-9-]+`).FindAllString(f.Why, -1) {
 				out[id] = f.Verdict
 			}
 			continue
@@ -247,7 +247,7 @@ func TestTheAdvisoriesOfAReleaseAreOneFinding(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Report{Findings: findings, NotRead: NotRead(sel, nil, target), Rules: Selected(sel)}
+		return Report{Findings: findings, NotRead: NotRead(sel, nil, target), Rules: Selected(sel), Fed: Fed(sel, nil, target)}
 	}
 	const video = "http { server { listen 80; location /v/ { mp4; } } }\n"
 	debian := report(video, "nginx/1.22.1")

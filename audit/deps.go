@@ -227,12 +227,14 @@ func (v *vulnFinding) finding() Finding {
 		current += ": " + v.Summary
 	}
 	return Finding{
-		Current:  current,
-		Key:      v.Module,
-		Proposed: proposed,
-		Verdict:  v.Verdict,
-		Why:      v.Because,
-		Doc:      "https://pkg.go.dev/vuln/" + v.ID,
+		Case:       "a known vulnerability",
+		Names:      []string{v.Module},
+		Current:    current,
+		Proposed:   proposed,
+		Verdict:    v.Verdict,
+		Advisories: []Advisory{{ID: v.ID, Reached: v.Verdict == VerdictApplies}},
+		Why:        v.Because,
+		Doc:        "https://pkg.go.dev/vuln/" + v.ID,
 	}
 }
 
@@ -252,6 +254,7 @@ func init() {
 					return nil
 				}
 				return []Finding{{
+					Case:     "no advisory judged",
 					Current:  "the advisories were not read: the run names a binary and no module, and they are read from a module",
 					Proposed: "name the module the binary was built from (-module)",
 					Verdict:  VerdictUndetermined,
@@ -263,6 +266,7 @@ func init() {
 			found, err := vulnerabilities(t.ModuleDir, t.VulnDB)
 			if err != nil {
 				return []Finding{{
+					Case:     "no advisory judged",
 					Current:  "the advisories were not read: " + err.Error(),
 					Proposed: "install govulncheck, or drop the tools source from the selection",
 					Verdict:  VerdictUndetermined,
@@ -304,6 +308,7 @@ func init() {
 				return nil
 			}
 			return []Finding{{
+				Case:     "no go.sum",
 				Current:  "go.mod requires modules and there is no go.sum",
 				Proposed: "go mod tidy, and commit go.sum",
 				Why: "without the sums a build takes whatever the proxy serves: nothing ties the " +

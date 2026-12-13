@@ -469,8 +469,9 @@ func init() {
 			}
 			if unread := c.unread(true); len(unread) > 0 {
 				return []Finding{{
+					Case:     "a signature not known",
+					Names:    imageNames(c.Ref),
 					Current:  fmt.Sprintf("whether %s (%s) is signed is not known: %s", c.Ref, c.Digest, atMost(5, unread)),
-					Key:      imageKey(c.Ref),
 					Proposed: "cosign tree " + c.Ref + ", or cosign verify with the identity expected",
 					Verdict:  VerdictUndetermined,
 					Why: "a Sigstore bundle holds a signature or an attestation, and what this one holds was not read: " +
@@ -478,8 +479,9 @@ func init() {
 				}}
 			}
 			return []Finding{{
+				Case:    "no signature",
+				Names:   imageNames(c.Ref),
 				Current: fmt.Sprintf("%s (%s) has no signature in its registry: no referrer, no cosign tag", c.Ref, c.Digest),
-				Key:     imageKey(c.Ref),
 				Proposed: "sign the image by its digest at the end of the build (cosign sign, or notation sign), " +
 					"and check the signature where it is deployed",
 				Why: "an image's tag can be moved by anyone who can push to the repository: without a " +
@@ -505,8 +507,9 @@ func init() {
 					current += "; the others are " + atMost(5, others)
 				}
 				return []Finding{{
+					Case:     "a provenance not known",
+					Names:    imageNames(c.Ref),
 					Current:  current,
-					Key:      imageKey(c.Ref),
 					Proposed: "cosign tree " + c.Ref + ", or docker buildx imagetools inspect " + c.Ref + " --format '{{json .Provenance}}'",
 					Verdict:  VerdictUndetermined,
 					Why: "an attestation is a provenance, an SBOM or any other statement, as its predicate type says: " +
@@ -518,8 +521,9 @@ func init() {
 				lacks = "its attestations are " + atMost(5, others) + ", none a SLSA provenance"
 			}
 			return []Finding{{
+				Case:     "no provenance",
+				Names:    imageNames(c.Ref),
 				Current:  fmt.Sprintf("%s (%s) has no provenance attestation in its registry: %s", c.Ref, c.Digest, lacks),
-				Key:      imageKey(c.Ref),
 				Proposed: "docker buildx build --provenance=mode=max --sbom=true, or cosign attest with a SLSA predicate",
 				Why: "provenance says which source, which builder and which steps made the image: without " +
 					"it a signature proves who pushed the image, not what it was built from",

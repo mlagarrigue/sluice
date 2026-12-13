@@ -12,6 +12,13 @@ func finding(rule, current, verdict string) Finding {
 	return Finding{Rule: rule, Current: current, Verdict: verdict, Goal: "security", Doc: "https://example.invalid/" + rule}
 }
 
+// advisory is a finding on one, as a rule that judges each apart gives it.
+func advisory(id, module, verdict string) Finding {
+	f := finding("deps/cve", id+" in "+module+" v1.0.0", verdict)
+	f.Names, f.Advisories = []string{module}, []Advisory{{ID: id, Reached: verdict == VerdictApplies}}
+	return f
+}
+
 // TestTwoReportsAreCompared: one finding went, one came, one moved its
 // value, one stayed; two advisories of one rule stay two findings.
 func TestTwoReportsAreCompared(t *testing.T) {
@@ -19,15 +26,16 @@ func TestTwoReportsAreCompared(t *testing.T) {
 		Findings: []Finding{
 			finding("linux/somaxconn", "proc/sys/net/core/somaxconn = 128 connections", ""),
 			finding("postgres/ssl", "ssl = off", ""),
-			finding("deps/cve", "GO-2024-0001 in example.com/m v1.0.0", VerdictApplies),
-			finding("deps/cve", "GO-2024-0002 in example.com/m v1.0.0", VerdictApplies),
+			advisory("GO-2024-0001", "example.com/m", VerdictApplies),
+			advisory("GO-2024-0002", "example.com/m", VerdictApplies),
 		},
 		System: []Setting{{"net.core.somaxconn", "128"}, {"kernel", "6.1"}},
+		Fed:    map[string]map[string]int{"postgres/ssl": {}}, // the exposure answered neither time
 	}
 	is := Report{
 		Findings: []Finding{
 			finding("linux/somaxconn", "proc/sys/net/core/somaxconn = 512 connections", ""),
-			finding("deps/cve", "GO-2024-0002 in example.com/m v1.0.0", VerdictApplies),
+			advisory("GO-2024-0002", "example.com/m", VerdictApplies),
 			finding("postgres/hba-trust", "trust over the network in pg_hba.conf, line 3", ""),
 		},
 		System: []Setting{{"net.core.somaxconn", "512"}, {"kernel", "6.1"}, {"host smt active", "1"}},
@@ -231,7 +239,7 @@ func TestAFindingNotReadAgainIsNotResolved(t *testing.T) {
 	files["proc/sys/net/core/somaxconn"] = "128\n"
 	files["proc/42/limits"] = "Max open files            1024                 4096                 files\n"
 	was := report(seedRoot(t, files), 42)
-	cve := finding("deps/cve", "GO-2024-0001 in example.com/m v1.0.0", VerdictApplies)
+	cve := advisory("GO-2024-0001", "example.com/m", VerdictApplies)
 	for _, c := range []struct {
 		name              string
 		was, is           Report
@@ -424,51 +432,6 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 	}
 }
 
-// TestTheNumbersOfATextAreSetAside: what moved in a finding that stands is a
-// quantity, a release, a date, a place, the line of a log cited; an advisory's
-// identifier and the key make another finding.
-func TestTheNumbersOfATextAreSetAside(t *testing.T) {
-	for _, c := range []struct {
-		was, is string
-		same    bool
-	}{
-		{"CVE-2021-0001 on PostgreSQL 14.0", "CVE-2021-0002 on PostgreSQL 14.0", false},
-		{"the server accepts TLSv1 (a.txt)", "the server accepts TLSv1.1 (a.txt)", false},
-
-		{"accepted, rules line 12: --dport 5432 packets 3 bytes 180", "accepted, rules line 14: --dport 5432 packets 9 bytes 540", true},
-		{"proc/sys/net/ipv4/tcp_max_syn_backlog = 128 connections", "proc/sys/net/ipv4/tcp_max_syn_backlog = 512 connections", true},
-		{"ListenOverflows +12, ListenDrops +3", "ListenOverflows +7, ListenDrops +31", true},
-		{"3 gateway batches of 1.5 keys, GOMEMLIMIT 512MiB, -gateway-within 100us", "12 gateway batches of 1.7 keys, GOMEMLIMIT 640MiB, -gateway-within 50us", true},
-		{"max_connections = 100, of which 3 reserved", "max_connections = 50, of which 5 reserved", true},
-		{"--ulimit nofile=1024:2048", "--ulimit nofile=4096:8192", true},
-		{"GO-2024-0001 in example.com/m/v2 v2.1.0", "GO-2024-0001 in example.com/m/v2 v2.1.3", true},
-		{"built by go1.24.1", "built by go1.24.2", true},
-		{"nginx 1.22.1, in the range of 12 advisories", "nginx 1.24.0, in the range of 8 advisories", true},
-		{"process 42 sets GODEBUG=tls10server=1", "process 97 sets GODEBUG=tls10server=1", true},
-		{"max-requests-per-conn 100, in /builds/job12/start.txt", "max-requests-per-conn 50, in /builds/job13/start.txt", true},
-		{
-			`2 line(s) of HikariCP's pool run dry in app.log, the first: "2026-12-01T10:00:00Z [exec-7] HikariPool-1 (conn12)"`,
-			`9 line(s) of HikariCP's pool run dry in app.log, the first: "2026-12-02T11:30:09Z [exec-3] HikariPool-1 (conn47)"`, true,
-		},
-		{
-			`1 line(s) naming EMFILE in app.log, the first: "{\"time\":1764583200000,\"reqId\":\"req-a1\"}"`,
-			`1 line(s) naming EMFILE in app.log, the first: "{\"time\":1764669600000,\"reqId\":\"req-b7\"}"`, true,
-		},
-		{"1 connection(s) refused in postgresql-2026-12-12.log", "1 connection(s) refused in postgresql-2026-12-13.log", true},
-		{"accepted, rules-20261212.txt line 12", "accepted, rules-20261213.txt line 12", true},
-		{"FROM debian:trixie-20261101-slim", "FROM debian:trixie-20261201-slim", true},
-	} {
-		was, is := finding("x/y", c.was, ""), finding("x/y", c.is, "")
-		if got := identity(&was) == identity(&is); got != c.same {
-			t.Errorf("%q and %q are one finding: %t, want %t", c.was, c.is, got, c.same)
-		}
-		is.Key = "eth1"
-		if identity(&was) == identity(&is) {
-			t.Errorf("%q and %q, of another key, are one finding", c.was, c.is)
-		}
-	}
-}
-
 // TestAPortOpenAnotherWayTripsTheGate: one that was open over a family or by
 // an interface, and is now over the other.
 func TestAPortOpenAnotherWayTripsTheGate(t *testing.T) {
@@ -589,17 +552,19 @@ func TestAReportWithoutItsInputsResolvesNothingByThem(t *testing.T) {
 }
 
 // TestAnAdvisoryNotDeterminedHidesItselfAlone: one that could not be judged
-// this time says nothing of another that was fixed.
+// this time, in the module it was in or in another, says nothing of another
+// that was fixed.
 func TestAnAdvisoryNotDeterminedHidesItselfAlone(t *testing.T) {
 	was := Report{Findings: []Finding{
-		finding("deps/cve", "GO-2024-0001 in example.com/m v1.0.0", VerdictApplies),
-		finding("deps/cve", "GO-2024-0002 in example.com/m v1.0.0", VerdictApplies),
+		advisory("GO-2024-0001", "example.com/m", VerdictApplies),
+		advisory("GO-2024-0002", "example.com/m", VerdictApplies),
 	}}
-	is := Report{Findings: []Finding{finding("deps/cve", "GO-2024-0002 in example.com/m v1.0.0, linked", VerdictUndetermined)}}
-	d := Compare(was, is)
-	if len(d.Resolved) != 1 || !strings.HasPrefix(d.Resolved[0].Current, "GO-2024-0001") ||
-		len(d.NotReadAnyMore) != 1 || !strings.HasPrefix(d.NotReadAnyMore[0].Current, "GO-2024-0002") {
-		t.Errorf("resolved %+v, not read any more %+v", d.Resolved, d.NotReadAnyMore)
+	for module, changed := range map[string]int{"example.com/m": 1, "example.com/n": 0} {
+		d := Compare(was, Report{Findings: []Finding{advisory("GO-2024-0002", module, VerdictUndetermined)}})
+		if len(d.Resolved) != 1 || !strings.HasPrefix(d.Resolved[0].Current, "GO-2024-0001") ||
+			len(d.Modified) != changed || len(d.NotReadAnyMore) != 1-changed {
+			t.Errorf("in %s: resolved %+v, changed %+v, not read any more %+v", module, d.Resolved, d.Modified, d.NotReadAnyMore)
+		}
 	}
 }
 
@@ -609,7 +574,7 @@ func TestTheAdvisoriesOfAFindingAreCompared(t *testing.T) {
 	group := func(text string, gathered ...Advisory) Report {
 		f := finding("proxy/cve", text, VerdictUndetermined)
 		f.Advisories = gathered
-		return Report{Findings: []Finding{f}}
+		return Report{Findings: []Finding{f}, Fed: map[string]map[string]int{"proxy/cve": {"release": 1}}}
 	}
 	const ranged, unknown = "nginx 1.26.2, in the range of 2 advisories", "nginx release not given"
 	one, two, three := Advisory{"CVE-1-1", true}, Advisory{"CVE-1-2", true}, Advisory{"CVE-1-3", true}
