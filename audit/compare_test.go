@@ -368,6 +368,12 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 			run{nginx(upstream), Selection{CVEs: {"no"}}, nil},
 			"", "proxy/upstream-keepalive proxy/tls-protocols",
 		},
+		{
+			"nginx's release given neither time, a server corrected",
+			run{nginx("http { server { listen 443 ssl; ssl_protocols TLSv1; } server { listen 8443 ssl; } }\n"), Selection{CVEs: {"no"}}, nil},
+			run{nginx("http { server { listen 443 ssl; ssl_protocols TLSv1.2; } server { listen 8443 ssl; } }\n"), Selection{CVEs: {"no"}}, nil},
+			"proxy/tls-protocols", "",
+		},
 		{"a firewall not known", run{filter(accepts), cve, nil}, run{filter(strings.Replace(accepts, "-j", "-m mark --mark 0x1 -j", 1)), cve, nil}, "", "firewall/postgres-exposed"},
 		{"a firewall closed, IPv6 given neither time", run{filter(accepts), cve, nil}, run{filter(), cve, nil}, "firewall/postgres-exposed", ""},
 		{

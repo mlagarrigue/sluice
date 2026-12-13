@@ -125,7 +125,7 @@ func Compare(was, is Report) Diff {
 		}
 		pending[k] = slices.Delete(olds, i, i+1)
 	}
-	blind := is.blind(d.Appeared)
+	blind := is.blind(&was, d.Appeared)
 	for i := range was.Findings {
 		k := identity(&was.Findings[i])
 		if len(pending[k]) == 0 {
@@ -151,14 +151,25 @@ type blindness struct {
 }
 
 // blind says which rules did not judge as they did for the earlier report:
-// those the selection left out, those whose input was not given, and those
-// that could not read it whole or conclude, when the earlier report did not
-// say the same. fresh are the findings of r that the earlier report lacks.
-// One that is not determined on an advisory says nothing of the others.
-func (r *Report) blind(fresh []Finding) blindness {
+// those the selection left out, those that lack an input the earlier report
+// does not say they lacked, and those that could not read it whole or
+// conclude, when the earlier report did not say the same. fresh are the
+// findings of r that the earlier report lacks. One that is not determined on
+// an advisory says nothing of the others.
+func (r *Report) blind(was *Report, fresh []Finding) blindness {
 	b := blindness{rules: map[string]bool{}, advisories: map[string]bool{}}
+	lacked := map[[2]string]bool{}
+	for _, n := range was.NotRead {
+		for what := range strings.SplitSeq(n.Needs, betweenInputs) {
+			lacked[[2]string{n.Rule, what}] = true
+		}
+	}
 	for _, n := range r.NotRead {
-		b.rules[n.Rule] = true
+		for what := range strings.SplitSeq(n.Needs, betweenInputs) {
+			if !lacked[[2]string{n.Rule, what}] {
+				b.rules[n.Rule] = true
+			}
+		}
 	}
 	for i := range fresh {
 		f := &fresh[i]
