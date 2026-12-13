@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strconv"
+	"strings"
 )
 
 // An input is one thing a run may be given. It says what is missing, and
@@ -65,17 +66,14 @@ var (
 	inTLSChain = given("the certificate chain served, -tls-chain", func(t *Target) bool { return t.TLSChain != nil })
 
 	inHandshake = given("what openssl s_client printed, -tls-handshake", func(t *Target) bool { return t.TLSHandshake != nil })
-	// A connection says that the server takes its version, and nothing of the
-	// others: only a run forced to an older one does, taken or refused.
-	inForced11  = inVersion("forced to a version before TLS 1.2 (-tls1_1)", func(v string) bool { return v != "TLSv1.3" && v != "TLSv1.2" })
-	inForced12  = inVersion("forced to TLS 1.2 (-tls1_2)", func(v string) bool { return v == "TLSv1.2" })
-	inOldSuites = inVersion("forced to TLS 1.2 or before (-tls1_2), whose suites alone may be weak", func(v string) bool { return v != "TLSv1.3" })
-	inReconnect = after(inHandshake, given("what openssl s_client -reconnect printed, -tls-handshake", func(t *Target) bool { return t.TLSHandshake.reconnects() }))
+	inForced11  = inVersion("forced to a version before TLS 1.2 (-tls1_1)", before12)
+	inForced12  = inVersion("forced to TLS 1.2 (-tls1_2)", only12)
+	inOldSuites = inVersion("forced to TLS 1.2 or before (-tls1_2), whose suites alone may be weak", func(v string) bool { return only12(v) || before12(v) })
+	inReconnect = after(inHandshake, given("what openssl s_client -reconnect printed, -tls-handshake", func(t *Target) bool { return t.TLSHandshake.reconnects() > 0 }))
 
 	inSpring  = inStack("a Spring Boot application's configuration", func(s *Stack) bool { return s.Spring != nil })
 	inUvicorn = inStack("the command line that starts uvicorn", func(s *Stack) bool { return s.Uvicorn != nil })
 	inNode    = inStack("a Node server's source", func(s *Stack) bool { return s.Node != nil })
-	inKestrel = inStack("an appsettings.json with a Kestrel section", func(s *Stack) bool { return s.Kestrel != nil })
 	inNpgsql  = inStack("an appsettings.json with an Npgsql connection string", func(s *Stack) bool { return s.Npgsql != nil })
 	// uvicorn has no timeout on a request still arriving.
 	inReadGuards = inStack("the configuration of a Spring Boot, a Node or an ASP.NET Core server", func(s *Stack) bool {
@@ -83,11 +81,16 @@ var (
 	})
 )
 
+// A connection says that the server takes its version, and nothing of the
+// others: only a run forced to an older one does, taken or refused.
+func only12(version string) bool   { return version == "TLSv1.2" }
+func before12(version string) bool { return version != "TLSv1.3" && version != "TLSv1.2" }
+
 // inVersion is a handshake that ended on one of the versions, or that the
 // server refused.
 func inVersion(how string, versions func(string) bool) input {
 	return after(inHandshake, given("what openssl s_client printed "+how+", -tls-handshake", func(t *Target) bool {
-		return t.TLSHandshake.Refused > 0 || len(t.TLSHandshake.versions(versions)) > 0
+		return t.TLSHandshake.transcripts(versions) > 0
 	}))
 }
 
@@ -95,6 +98,44 @@ func inVersion(how string, versions func(string) bool) input {
 func inStack(what string, has func(*Stack) bool) input {
 	return given(what+", -stack-config", func(t *Target) bool { return t.Stack != nil && has(t.Stack) })
 }
+
+// A feed counts what a run was given of one kind, the files of it when a flag
+// takes several.
+type feed func(*Target) int
+
+// one is an input there is one of.
+func one(in input) feed {
+	return func(t *Target) int {
+		if in(t, nil) != "" {
+			return 0
+		}
+		return 1
+	}
+}
+
+func springFiles(t *Target) int {
+	if s := stackOf(t).Spring; s != nil {
+		return filesOf(s.Path)
+	}
+	return 0
+}
+
+func dotnetFiles(t *Target) int {
+	if k := stackOf(t).Kestrel; k != nil {
+		return filesOf(k.Path)
+	}
+	return 0
+}
+
+// filesOf is how many files make one configuration: -stack-config parts them
+// by commas, so none has one in its name.
+func filesOf(paths string) int { return strings.Count(paths, ",") + 1 }
+
+func nodeFiles(t *Target) int      { return len(stackOf(t).Node) }
+func uvicornFiles(t *Target) int   { return len(stackOf(t).Uvicorn) }
+func shaken12(t *Target) int       { return t.TLSHandshake.transcripts(only12) }
+func shakenBefore12(t *Target) int { return t.TLSHandshake.transcripts(before12) }
+func reconnected(t *Target) int    { return t.TLSHandshake.reconnects() }
 
 // after is b, asked only when a is there.
 func after(a, b input) input {

@@ -487,12 +487,89 @@ func TestAPortOpenAnotherWayTripsTheGate(t *testing.T) {
 	}
 }
 
+// TestARuleGivenFewerThanBeforeResolvesNothing: a rule that judges several
+// files of one kind, or whose finding hangs on an input it runs without, the
+// second run given one fewer; then given as many, and the fault corrected.
+func TestARuleGivenFewerThanBeforeResolvesNothing(t *testing.T) {
+	stack := func(name string, texts ...string) Spec {
+		var files []string
+		for _, text := range texts {
+			files = append(files, seedFile(t, name, text))
+		}
+		return Spec{StackConfig: strings.Join(files, ",")}
+	}
+	const node, spring, dotnet, uvicorn = "server.js", "application.properties", "appsettings.json", "start.sh"
+	const tuned, endless = "s.keepAliveTimeout = 75000;\n", "s.keepAliveTimeout = 75000; s.requestTimeout = 0;\n"
+	const uvicornTuned = "uvicorn a:a --workers 4 --no-access-log --timeout-keep-alive 75\n"
+	const threads = "spring.threads.virtual.enabled=true\nspring.datasource.hikari.maximum-pool-size=9\n"
+	const limits = `{"Kestrel":{"Limits":{"KeepAliveTimeout":"%s"}}}`
+	minute, forever := fmt.Sprintf(limits, "00:01:00"), fmt.Sprintf(limits, "-00:00:01")
+	bare, sized := `{"ConnectionStrings":{"a":"Host=db"}}`, `{"ConnectionStrings":{"b":"Host=db;Maximum Pool Size=9"}}`
+	shook := func(saved ...string) Spec {
+		var files []string
+		for _, s := range saved {
+			files = append(files, seedFile(t, "s_client.txt", s))
+		}
+		return Spec{TLSHandshake: strings.Join(files, ",")}
+	}
+	const suite12, suite13 = ", TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256", ", TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"
+	weak, sound, refused := sClient("New, TLSv1.2, Cipher is ECDHE-RSA-AES128-SHA"), sClient("New"+suite12), sClient("New, (NONE), Cipher is (NONE)")
+	old := sClient("New, TLSv1.1, Cipher is ECDHE-RSA-AES128-GCM-SHA256")
+	whole, resumed := sClient("New"+suite13, "New"+suite13), sClient("New"+suite13, "Reused"+suite13)
+	loaded := stack(spring, threads)
+	loaded.LoadLine = seedFile(t, "stage.jsonl", stageLine(1_000_000, 10_000, 0, 0))
+	opened := func(port, settings string) Spec {
+		rule := "-A INPUT -p tcp -m tcp --dport " + port + " -j ACCEPT"
+		return Spec{Firewall: seedFile(t, "rules", iptablesInput("DROP", rule)), PGSettings: seedFile(t, "s.csv", "name,setting,unit\n"+settings)}
+	}
+	noSettings := opened("5433", "")
+	noSettings.PGSettings = ""
+
+	for _, c := range []struct {
+		rule                  string
+		was, fewer, corrected Spec
+	}{
+		{"app/read-timeouts", stack(node, endless, tuned), stack(node, tuned), stack(node, tuned, tuned)},
+		{"app/read-timeouts", stack(spring, threads, "server.tomcat.connection-timeout=-1\n"), stack(spring, threads), stack(spring, threads, threads)},
+		{"app/read-timeouts", stack(dotnet, minute, forever), stack(dotnet, minute), stack(dotnet, minute, minute)},
+		{"app/node-defaults", stack(node, "http.createServer(f);\n", tuned), stack(node, tuned), stack(node, tuned, tuned)},
+		{"app/uvicorn-defaults", stack(uvicorn, "uvicorn a:a --workers 4 --no-access-log\n", uvicornTuned), stack(uvicorn, uvicornTuned), stack(uvicorn, uvicornTuned, uvicornTuned)},
+		{"app/npgsql-pool", stack(dotnet, bare, sized), stack(dotnet, sized), stack(dotnet, sized, sized)},
+		{"app/tomcat-threads", stack(spring, "server.port=80\n", threads+"spring.threads.virtual.enabled=false\n"), stack(spring, threads), stack(spring, threads, threads)},
+		{"app/tomcat-threads", loaded, stack(spring, threads), Spec{StackConfig: stack(spring, threads+"server.tomcat.max-connections=20000\n").StackConfig, LoadLine: loaded.LoadLine}},
+		{"firewall/postgres-exposed", opened("5433", "port,5433,\n"), noSettings, opened("22", "port,5433,\n")},
+		{"firewall/postgres-exposed", opened("5433", "port,5433,\n"), opened("5433", "ssl,on,\n"), opened("22", "port,5433,\n")},
+		{"tls/weak-cipher", shook(weak, sound), shook(sound), shook(sound, sound)},
+		{"tls/legacy-version", shook(old, refused), shook(refused), shook(refused, refused)},
+		{"tls/version-in-comparison", shook(sound, refused), shook(refused), shook(refused, refused)},
+		{"tls/resumption-off", shook(whole, resumed), shook(resumed), shook(resumed, resumed)},
+		{"tls/resumption-in-comparison", shook(whole, resumed), shook(whole), shook(whole, whole)},
+	} {
+		report := func(spec Spec) Report {
+			target, sel := hostTarget(t, spec), Selection{CVEs: {"no"}}
+			findings, err := Run(sel, nil, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings = slices.DeleteFunc(findings, func(f Finding) bool { return f.Rule != c.rule })
+			return Report{Findings: findings, NotRead: NotRead(sel, nil, target), Rules: Selected(sel), Fed: Fed(sel, nil, target)}
+		}
+		was := report(c.was)
+		if d := Compare(was, report(c.fewer)); len(d.Resolved) != 0 || len(d.NotReadAnyMore) == 0 {
+			t.Errorf("%s given fewer: resolved %+v, not read any more %+v", c.rule, d.Resolved, d.NotReadAnyMore)
+		}
+		if d := Compare(was, report(c.corrected)); len(d.Resolved) == 0 || len(d.NotReadAnyMore) != 0 {
+			t.Errorf("%s corrected: resolved %+v, not read any more %+v", c.rule, d.Resolved, d.NotReadAnyMore)
+		}
+	}
+}
+
 // TestAReportWithoutItsInputsResolvesNothingByThem: one written before the
 // reports said what fed a rule leaves in doubt which input gave a finding.
 func TestAReportWithoutItsInputsResolvesNothingByThem(t *testing.T) {
 	was := Report{Findings: []Finding{finding("app/read-timeouts", "server.headersTimeout at 0", "")}}
-	one := Report{Fed: map[string][]string{"app/read-timeouts": {"node"}}}
-	all := Report{Fed: map[string][]string{"app/read-timeouts": {"kestrel", "node", "spring"}}}
+	one := Report{Fed: map[string]map[string]int{"app/read-timeouts": {"node": 1}}}
+	all := Report{Fed: map[string]map[string]int{"app/read-timeouts": {"kestrel": 1, "node": 1, "spring": 1}}}
 	if d := Compare(was, one); len(d.Resolved) != 0 || len(d.NotReadAnyMore) != 1 {
 		t.Errorf("one input given: %+v", d)
 	}

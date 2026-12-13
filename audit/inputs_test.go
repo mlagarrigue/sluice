@@ -26,9 +26,9 @@ func TestEveryRuleNamesItsInput(t *testing.T) {
 			t.Errorf("the table gives an input to %s, which no rule is called", name)
 		}
 	}
-	for name, ins := range feeds {
-		if !slices.Contains(names, name) || len(ins) < 2 {
-			t.Errorf("%d inputs judged apart for %s, want several, of a rule", len(ins), name)
+	for name, kinds := range feeds {
+		if !slices.Contains(names, name) || len(kinds) == 0 {
+			t.Errorf("the table counts %d kinds of input for %s, want some, of a rule", len(kinds), name)
 		}
 	}
 	silent := Rule{

@@ -94,17 +94,29 @@ func (h *TLSHandshake) versions(keep func(string) bool) []string {
 	return out
 }
 
-// reconnects says whether a transcript holds a connection after its first,
-// which has no session to resume.
-func (h *TLSHandshake) reconnects() bool {
-	of := map[string]int{}
+// transcripts counts those that hold a connection of a version kept, and the
+// handshakes refused, which tell of every version.
+func (h *TLSHandshake) transcripts(keep func(version string) bool) int {
+	of := map[string]bool{}
 	for _, c := range h.Conns {
-		of[c.path]++
-		if of[c.path] > 1 || c.reused {
-			return true
+		if keep(c.version) {
+			of[c.path] = true
 		}
 	}
-	return false
+	return len(of) + h.Refused
+}
+
+// reconnects counts the transcripts that hold a connection after their first,
+// which has no session to resume.
+func (h *TLSHandshake) reconnects() int {
+	of, again := map[string]bool{}, map[string]bool{}
+	for _, c := range h.Conns {
+		if of[c.path] || c.reused {
+			again[c.path] = true
+		}
+		of[c.path] = true
+	}
+	return len(again)
 }
 
 // weakCipher says why a suite OpenSSL negotiated is weak, "" for none.

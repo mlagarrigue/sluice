@@ -129,26 +129,40 @@ var inPart = map[string]input{
 	"proxy/tls-protocols":      inRelease((*Proxy).tlsOnRelease),
 }
 
-// feeds are the inputs of the rules that judge each of several apart, any
-// one of which is enough to run: what one of them says is not judged again
-// by a run given another. Two ways to give one same figure are not here.
-var feeds = map[string]map[string]input{
-	"go/godebug":        {"container": inContainer, "process": inProcess("environment", "environ")},
-	"app/read-timeouts": {"spring": inSpring, "node": inNode, "kestrel": inKestrel},
-	"tls/weak-cipher":   {"tls1.2": inForced12, "before tls1.2": inForced11},
+// feeds are what a rule judges each of apart, one being enough to run, or
+// what a finding of it hangs on and it runs without: what it said of one is
+// not judged again by a run given fewer. Two ways to give one same figure are
+// not here.
+var feeds = map[string]map[string]feed{
+	"go/godebug":                   {"container": one(inContainer), "process": one(inProcess("environment", "environ"))},
+	"app/read-timeouts":            {"spring": springFiles, "node": nodeFiles, "kestrel": dotnetFiles},
+	"app/tomcat-threads":           {"spring": springFiles, "load line": one(inLoad)},
+	"app/uvicorn-defaults":         {"uvicorn": uvicornFiles},
+	"app/node-defaults":            {"node": nodeFiles},
+	"app/npgsql-pool":              {"appsettings": dotnetFiles},
+	"firewall/postgres-exposed":    {"PostgreSQL's port": one(inNumber("port", (*Postgres).integer))},
+	"tls/legacy-version":           {"before tls1.2": shakenBefore12},
+	"tls/version-in-comparison":    {"tls1.2": shaken12},
+	"tls/weak-cipher":              {"tls1.2": shaken12, "before tls1.2": shakenBefore12},
+	"tls/resumption-off":           {"reconnect": reconnected},
+	"tls/resumption-in-comparison": {"reconnect": reconnected},
 }
 
-// Fed names, for each rule selected that judges several inputs apart, those
-// the run was given.
-func Fed(sel Selection, answers Answers, t *Target) map[string][]string {
-	out := map[string][]string{}
-	for _, rule := range Selected(sel) {
-		for name, in := range feeds[rule] {
-			if in(t, answers) == "" {
-				out[rule] = append(out[rule], name)
+// Fed counts, for each rule of feeds that ran, what it was given of each
+// kind.
+func Fed(sel Selection, answers Answers, t *Target) map[string]map[string]int {
+	out := map[string]map[string]int{}
+	for i := range rules {
+		r := &rules[i]
+		if feeds[r.Name] == nil || !sel.Covers(r.Needs) || r.Input(t, answers) != "" {
+			continue
+		}
+		out[r.Name] = map[string]int{}
+		for kind, count := range feeds[r.Name] {
+			if n := count(t); n > 0 {
+				out[r.Name][kind] = n
 			}
 		}
-		slices.Sort(out[rule])
 	}
 	return out
 }

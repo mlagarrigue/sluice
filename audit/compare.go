@@ -2,7 +2,6 @@ package audit
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,9 +25,9 @@ type Report struct {
 	// Rules are the names of the rules selected ([Selected]), nil when the
 	// report does not say: one left out says nothing of what it found before.
 	Rules []string `json:"rules,omitempty"`
-	// Fed are the inputs given to each rule that judges several apart
-	// ([Fed]), nil when the report does not say.
-	Fed map[string][]string `json:"fed,omitempty"`
+	// Fed counts what each rule that judges several things apart was given of
+	// each kind ([Fed]), nil when the report does not say.
+	Fed map[string]map[string]int `json:"fed,omitempty"`
 }
 
 // Diff is what changed between two reports.
@@ -184,15 +183,21 @@ func (b *blindness) hides(r *Report, f *Finding) bool {
 	return slices.ContainsFunc(f.advisories(), func(id string) bool { return b.advisories[f.Rule+"\x00"+id] })
 }
 
-// fedAs says whether rule was given in r every input it had in was: any of
-// them may have given the finding that went. One that does not say leaves
-// them all possible.
+// fedAs says whether rule was given in r as many of each kind as in was: any
+// of them may have given the finding that went. A report that does not say
+// leaves every kind possible.
 func (r *Report) fedAs(was *Report, rule string) bool {
 	before, told := was.Fed[rule]
-	if !told {
-		before = slices.Collect(maps.Keys(feeds[rule]))
+	for kind := range feeds[rule] {
+		n := before[kind]
+		if !told {
+			n = 1
+		}
+		if r.Fed[rule][kind] < n {
+			return false
+		}
 	}
-	return !slices.ContainsFunc(before, func(in string) bool { return !slices.Contains(r.Fed[rule], in) })
+	return true
 }
 
 // noLine is the value of a line that one report lacks: what it would read
