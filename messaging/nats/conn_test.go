@@ -1,6 +1,7 @@
 package nats
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -90,5 +91,43 @@ func TestPublishRefusesPastMaxPayload(t *testing.T) {
 	}
 	if _, err := c.Request(t.Context(), "a", []byte("12345")); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("Request: %v", err)
+	}
+}
+
+// A server that refuses CONNECT answers -ERR in the PONG's place, and Connect
+// returns it as an [*Error]. The wait for the PONG has no other way out: an
+// error it dropped would be read again without end, which no context stops,
+// so the call runs apart from the test.
+func TestConnectReportsTheServersRefusal(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go func() {
+		defer server.Close()
+		_, _ = server.Write([]byte("INFO {\"headers\":true}\r\n"))
+		br := bufio.NewReader(server)
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "CONNECT ") {
+				_, _ = server.Write([]byte("-ERR 'Authorization Violation'\r\n"))
+				return
+			}
+		}
+	}()
+	refusal := make(chan error, 1)
+	go func() {
+		_, err := Connect(context.Background(), func(context.Context) (net.Conn, error) { return client, nil }, Config{User: "u", Password: "wrong"})
+		refusal <- err
+	}()
+	select {
+	case err := <-refusal:
+		var e *Error
+		if !errors.As(err, &e) || e.Message != "Authorization Violation" {
+			t.Errorf("Connect returned %v, want the server's Authorization Violation as an *Error", err)
+		}
+	case <-time.After(10 * time.Second): // a guard, not a measure
+		t.Fatal("Connect did not return after the server refused CONNECT")
 	}
 }
