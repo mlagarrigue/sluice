@@ -25,7 +25,7 @@ var inputs = map[string][]input{
 	"deps/license": {inBinary},
 
 	"go/godebug":    {either(inContainer, inProcess("environment", "environ"))},
-	"go/gomaxprocs": {inRoot, inModule},
+	"go/gomaxprocs": {inRoot, inCgroup, inModule},
 
 	"docker/pinned-base":      {inDockerfile},
 	"docker/multi-stage":      {inDockerfile},

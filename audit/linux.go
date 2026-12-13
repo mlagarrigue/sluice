@@ -294,7 +294,7 @@ func init() {
 // it on its own slice, not on the root. Without a process, or when its
 // cgroup cannot be read, the root's cpu.max alone is read. Only cgroup v2
 // is read: v1 is being retired, and a host on it reports nothing rather
-// than something half right.
+// than something half right: the rule is then listed as not read.
 func cgroupCPUQuota(t *Target) (float64, bool) {
 	dir := ""
 	if t.PID != 0 {
@@ -371,5 +371,5 @@ func moduleLanguage(t *Target) (int, bool) {
 		}
 		return major*100 + minor, true
 	}
-	return 0, false
+	return 116, true // what the go command takes a module without the directive for
 }

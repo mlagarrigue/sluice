@@ -28,7 +28,13 @@ var (
 	inImage      = given("an image's registry, -image", func(t *Target) bool { return t.Image != nil })
 	inContainer  = given("a container's record, -container or -container-json", func(t *Target) bool { return t.Container != nil })
 
-	inRoot      = given("the host's files, -root", func(t *Target) bool { return t.Root != "" })
+	inRoot = given("the host's files, -root", func(t *Target) bool { return t.Root != "" })
+	// A host on cgroup v1 keeps its quotas elsewhere, and is not read.
+	inCgroup = after(inRoot, given("the cgroup v2 files of the host, sys/fs/cgroup under -root", func(t *Target) bool {
+		_, v2 := t.hostFile("sys/fs/cgroup/cgroup.controllers")
+		_, quota := t.hostFile("sys/fs/cgroup/cpu.max")
+		return v2 || quota
+	}))
 	inKernelLog = given("the kernel's log, -kernel-log", func(t *Target) bool { return t.KernelLogPath != "" })
 	inCounters  = given("the network counters around a load, -netstat-before and -netstat-after", func(t *Target) bool { return t.Counters != nil })
 	inCPUTime   = given("two copies of /proc/stat, -stat-before and -stat-after", func(t *Target) bool { return t.CPUTime != nil })

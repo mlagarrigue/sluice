@@ -257,3 +257,42 @@ func TestAKnobThatHoldsNoNumberIsNotRead(t *testing.T) {
 		}
 	}
 }
+
+// TestAQuotaIsAskedOfCgroup2: a host whose cgroup files are of version 1, or
+// were not saved, gives no quota to judge, and the report says so; a module
+// without a go directive has the language version the go command gives it,
+// 1.16.
+func TestAQuotaIsAskedOfCgroup2(t *testing.T) {
+	bare := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bare, "go.mod"), []byte("module probe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v1, unlimited := lowRoot(), lowRoot()
+	delete(v1, "sys/fs/cgroup/cpu.max")
+	v1["sys/fs/cgroup/cpu/cpu.cfs_quota_us"] = "200000\n"
+	delete(unlimited, "sys/fs/cgroup/cpu.max")
+	unlimited["sys/fs/cgroup/cgroup.controllers"] = "cpu io memory\n"
+	for name, c := range map[string]struct {
+		files   map[string]string
+		notRead bool
+		says    string
+	}{
+		"version 1":           {v1, true, ""},
+		"no quota at the top": {unlimited, false, ""},
+		"a quota":             {lowRoot(), false, "language version is 1.16"},
+	} {
+		target, err := Open(Spec{Root: seedRoot(t, c.files), Module: bare})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sel := Selection{Components: {"go"}, Sources: {"config"}, Goals: {"performance"}}
+		listed := slices.ContainsFunc(NotRead(sel, nil, target), func(r NotReadRule) bool { return r.Rule == "go/gomaxprocs" })
+		findings, err := Run(sel, nil, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if listed != c.notRead || (c.says != "") != (len(findings) == 1 && strings.Contains(findings[0].Current, c.says)) {
+			t.Errorf("%s: listed as not read %v, findings %+v", name, listed, findings)
+		}
+	}
+}
