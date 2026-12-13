@@ -74,7 +74,7 @@ func (p *bbrPath) acked(rated bool) ackEvent {
 	s := p.queue[0]
 	p.queue = p.queue[1:]
 	p.delivered += 1200
-	p.est.delivered = p.delivered
+	p.est.delivered = int64(p.delivered)
 	p.acks = append(p.acks, p.delivered)
 	ev := ackEvent{now: p.now, sentAt: s.sentAt, size: 1200, srtt: p.rtt, delivered: p.delivered - s.prior, appLimited: s.appLimited, rated: rated}
 	ev.txInFlight, ev.lost = s.txInFlight, p.lost-s.lost

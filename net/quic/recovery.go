@@ -163,11 +163,11 @@ type sentPacket struct {
 	// (P.tx_in_flight), and the bytes declared lost so far (P.lost). Read
 	// once, when the packet is acknowledged (deliveryEstimator.update) or
 	// declared lost (declareLost).
-	delivered      int
+	delivered      int64
 	sendElapsed    time.Duration // P.sent_time - P.first_sent_time
 	sinceDelivered time.Duration // P.sent_time - P.delivered_time
 	txInFlight     int
-	lost           int
+	lost           int64
 	ackEliciting   bool
 	// acked is markAcked's working mark, and declared detectLost's: neither
 	// survives an ACK frame, release removing both (Conn.handleAck).
@@ -636,7 +636,7 @@ func (s *sentTracker) detectLost(now time.Time, rtt *rttEstimator, est *delivery
 		}
 	}
 	if est != nil {
-		est.lost += out.lostBytes
+		est.lost += int64(out.lostBytes)
 	}
 }
 
@@ -691,8 +691,8 @@ func (s *sentTracker) release(now time.Time, rtt *rttEstimator, cc congestionCon
 		if cc != nil {
 			ev := ackEvent{now: now, sentAt: p.sentAt, size: p.size, srtt: rtt.current()}
 			if est != nil {
-				ev.delivered = est.delivered - p.delivered
-				ev.txInFlight, ev.lost = p.txInFlight, est.lost-p.lost
+				ev.delivered = int(est.delivered - p.delivered)
+				ev.txInFlight, ev.lost = p.txInFlight, int(est.lost-p.lost)
 				ev.sendElapsed, ev.sinceDelivered, ev.appLimited = p.sendElapsed, p.sinceDelivered, p.appLimited
 				// Sent times rise with numbers: the highest newly
 				// marked of this path is the newest the estimator
@@ -789,7 +789,7 @@ func (s *sentTracker) collectTimeLosses(now time.Time, rtt *rttEstimator, est *d
 	}
 	s.closeGap(kept, i)
 	if est != nil {
-		est.lost += out.lostBytes
+		est.lost += int64(out.lostBytes)
 	}
 	return out
 }
@@ -839,7 +839,7 @@ func (s *sentTracker) declareLost(out *ackOutcome, p *sentPacket, est *deliveryE
 	if est != nil && out.crossing.size == 0 {
 		// C.lost as it stands after this packet: the scan adds the batch
 		// to it when done.
-		if lost := est.lost + out.lostBytes - p.lost; lossTooHigh(lost, p.txInFlight) {
+		if lost := int(est.lost-p.lost) + out.lostBytes; lossTooHigh(lost, p.txInFlight) {
 			out.crossing = lostPacket{size: p.size, txInFlight: p.txInFlight, lost: lost, appLimited: p.appLimited}
 		}
 	}
@@ -1123,20 +1123,23 @@ func (ev ackEvent) rateSample() rateSample {
 // deliveries are not evidence about this one (RFC 9000 §9.4, see
 // sentTracker.pathStart).
 type deliveryEstimator struct {
-	delivered     int       // C.delivered: bytes acknowledged so far, pure ACKs excluded
-	lost          int       // C.lost: bytes declared lost so far, on the current path
+	// The counts over the connection's life are int64, past what an int
+	// holds on a 32-bit platform; a difference between two of them, what a
+	// packet's time in flight moved them by, is an int.
+	delivered     int64     // C.delivered: bytes acknowledged so far, pure ACKs excluded
+	lost          int64     // C.lost: bytes declared lost so far, on the current path
 	deliveredTime time.Time // C.delivered_time: when delivered last moved
 	firstSentTime time.Time // C.first_sent_time: the newest delivered packet's send, or the first send after idle
 	// appLimited is C.app_limited: the delivered count the connection must
 	// pass before the bubble of idle time has left the pipeline, zero when
 	// the sender is not application-limited (§4.1.1.3, §4.1.2.4).
-	appLimited int
+	appLimited int64
 	// The newest packet the acknowledgement in progress delivered (rs.prior_*
 	// in §4.1.2.1.3), copied field by field — the record it came from is
 	// compacted under it — and sampled says whether there is one yet.
 	// finish turns them into cur, the frame's sample.
 	sampled        bool
-	priorDelivered int
+	priorDelivered int64
 	sendElapsed    time.Duration
 	sinceDelivered time.Duration
 	newestSentAt   time.Time
@@ -1168,7 +1171,7 @@ func (e *deliveryEstimator) onSent(p *sentPacket, inFlight int) {
 // delivered is application-limited — the bubble of idle time this leaves in
 // the pipeline takes a round trip to drain. Never zero, which means unmarked.
 func (e *deliveryEstimator) markAppLimited(inFlight int) {
-	e.appLimited = max(e.delivered+inFlight, 1)
+	e.appLimited = max(e.delivered+int64(inFlight), 1)
 }
 
 // begin opens an acknowledgement's sample (§4.1.2.3, GenerateRateSample).
@@ -1182,7 +1185,7 @@ func (e *deliveryEstimator) begin() {
 // most recently sent so far — the draft's IsNewestPacket, which orders by
 // send time and then by packet number.
 func (e *deliveryEstimator) update(p *sentPacket) {
-	e.delivered += p.size
+	e.delivered += int64(p.size)
 	e.sampled = true
 	e.priorDelivered = p.delivered
 	e.sendElapsed, e.sinceDelivered = p.sendElapsed, p.sinceDelivered
@@ -1201,7 +1204,7 @@ func (e *deliveryEstimator) finish(now time.Time, minRTT time.Duration) {
 	e.deliveredTime = now
 	e.firstSentTime = e.newestSentAt
 	e.cur = rateSample{
-		delivered:  e.delivered - e.priorDelivered,
+		delivered:  int(e.delivered - e.priorDelivered),
 		interval:   max(e.sendElapsed, now.Sub(e.newestSentAt)+e.sinceDelivered),
 		appLimited: e.newestLimited,
 	}

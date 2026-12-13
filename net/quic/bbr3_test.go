@@ -904,3 +904,69 @@ func TestBBR3MaxFilterSkipsAnAppLimitedLowSample(t *testing.T) {
 		t.Errorf("max_bw = %v after a sample not app-limited, want %v", b.maxBw, low.deliveryRate())
 	}
 }
+
+// The counts of delivered bytes run for the connection's life, past what a
+// 32-bit int holds at two gibibytes. Wrapped there, the sends that follow
+// carry a count under the round's mark, so no round ends for the next
+// two gibibytes; Startup's window reads as if too little had been delivered
+// to trust the model, and grows past its target; and an application-limited
+// mark, which is a count, never lifts. The 386 run of these tests is what
+// sees it.
+func TestBBRCountsPastTwoGibibytesDelivered(t *testing.T) {
+	const size, pairs = 1 << 20, 1500
+	est := &deliveryEstimator{}
+	b := newBBR3(1200, est)
+	var s sentTracker
+	var rtt rttEstimator
+	now := time.Now()
+	exchange := func(pair uint64, cc congestionController) {
+		t.Helper()
+		for i := range 2 {
+			p := sentPacket{pn: 2*pair + uint64(i), sentAt: now, size: size, ackEliciting: true}
+			est.onSent(&p, i*size)
+			s.record(p)
+		}
+		now = now.Add(20 * time.Millisecond)
+		f := ackCovering(t, now, 2*pair, 2*pair+1)
+		if _, err := s.processAck(now, f.largest, f.Data, &rtt, cc, est); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pair := range uint64(pairs) {
+		b.onSent(now, 2*size)
+		exchange(pair, b)
+	}
+	if total := int64(2 * pairs * size); b.delivered != total || est.delivered != total {
+		t.Errorf("%d bytes delivered: the controller counts %d, the estimator %d", total, b.delivered, est.delivered)
+	}
+	if b.roundCount != pairs {
+		t.Errorf("%d rounds for %d flights", b.roundCount, pairs)
+	}
+
+	b.state, b.fullBwReached = bbr3Startup, false
+	target := b.maxInflight()
+	b.cwnd = target
+	b.setCwnd(1200)
+	if b.cwnd != target {
+		t.Errorf("Startup's window went from its target %d to %d", target, b.cwnd)
+	}
+
+	est.markAppLimited(0)
+	exchange(pairs, nil)
+	if est.appLimited != 0 {
+		t.Errorf("%d bytes delivered and the mark at %d stands", est.delivered, est.appLimited)
+	}
+}
+
+// What the estimate predicts since the aggregation interval began passes two
+// gibibytes too, on a fast path gone quiet: the acknowledgement that
+// follows has fallen behind it, and starts the interval over.
+func TestBBRAggregationPredictsPastTwoGibibytes(t *testing.T) {
+	b := newBBR3(1200, nil)
+	now := time.Now()
+	b.bw, b.extraAckedIntervalStart = 100e6, now.Add(-time.Minute)
+	b.updateACKAggregation(now, 1200)
+	if !b.extraAckedIntervalStart.Equal(now) || b.extraAckedDelivered != 1200 {
+		t.Errorf("interval begun %v ago with %d bytes, want it started over with 1200", now.Sub(b.extraAckedIntervalStart), b.extraAckedDelivered)
+	}
+}

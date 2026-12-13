@@ -268,7 +268,11 @@ func TestBBRWindowAndRateAtTheirEdges(t *testing.T) {
 	}
 
 	// Startup's target is the initial window, 12000.
-	for _, c := range []struct{ cwnd, delivered, want int }{
+	for _, c := range []struct {
+		cwnd      int
+		delivered int64
+		want      int
+	}{
 		{12000, 12000, 12000}, // at the target, enough delivered
 		{13000, 12000, 13000}, // above it, exactly the initial window delivered
 		{6000, 20000, 7200},

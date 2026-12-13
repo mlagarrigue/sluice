@@ -120,27 +120,29 @@ type bbr3 struct {
 	inflightLatest     int
 	lossInRound        bool
 	lossRoundStart     bool
-	lossRoundDelivered int
+	lossRoundDelivered int64
 	lostInRound        int
 	markedInRound      int
 	lossEventsInRound  int
 
 	// Round counting (§5.5.1): delivered is the controller's own count of
 	// acknowledged bytes, and a round ends when a packet sent after the
-	// round's first delivery is acknowledged.
-	delivered          int
-	nextRoundDelivered int
+	// round's first delivery is acknowledged. The count and its marks are
+	// int64, as the estimator's (deliveryEstimator).
+	delivered          int64
+	nextRoundDelivered int64
 	roundStart         bool
 	roundCount         uint64
 	drainStartRound    uint64
 	roundsSinceBwProbe int
 
 	// Aggregation (§5.5.9): extra_acked is the max over ten rounds of what
-	// was acknowledged beyond bw × elapsed since the interval started.
+	// was acknowledged beyond bw × elapsed since the interval started,
+	// which nothing bounds: extraAckedDelivered is an int64.
 	extraAcked              int
 	extraAckedFilter        windowedMax[int]
 	extraAckedIntervalStart time.Time
-	extraAckedDelivered     int
+	extraAckedDelivered     int64
 
 	// The state machine (§5.3) and its control parameters (§5.6): rate is
 	// the pacing rate in bytes per second, zero until the first sample.
@@ -383,8 +385,8 @@ func (b *bbr3) inflightWithHeadroom() int {
 // the frame passes them an empty one.
 func (b *bbr3) onAcked(ev ackEvent) {
 	b.inFlight = max(b.inFlight-ev.size, 0)
-	b.delivered += ev.size
-	priorDelivered := b.delivered - ev.delivered // the draft's P.delivered
+	b.delivered += int64(ev.size)
+	priorDelivered := b.delivered - int64(ev.delivered) // the draft's P.delivered
 	rs := ev.rateSample()
 	rtt := ev.now.Sub(ev.sentAt)
 	if b.rate == 0 {
@@ -421,7 +423,7 @@ func (b *bbr3) onAcked(ev ackEvent) {
 // updateLatestDeliverySignals is BBRUpdateLatestDeliverySignals
 // (§5.5.10.3): the best rate and volume of the loss round, and whether this
 // packet ends the loss round — it was sent after the round's mark.
-func (b *bbr3) updateLatestDeliverySignals(rs rateSample, priorDelivered int) {
+func (b *bbr3) updateLatestDeliverySignals(rs rateSample, priorDelivered int64) {
 	b.lossRoundStart = false
 	b.bwLatest = max(b.bwLatest, rs.deliveryRate())
 	b.inflightLatest = max(b.inflightLatest, rs.delivered)
@@ -436,7 +438,7 @@ func (b *bbr3) updateLatestDeliverySignals(rs rateSample, priorDelivered int) {
 // bounds adapt to the losses and the round's byte counts are cleared. The
 // loss events stay counted until advanceLatestDeliverySignals, for
 // checkStartupHighLoss to read.
-func (b *bbr3) updateCongestionSignals(rs rateSample, priorDelivered int) {
+func (b *bbr3) updateCongestionSignals(rs rateSample, priorDelivered int64) {
 	b.updateMaxBw(rs, priorDelivered)
 	if !b.lossRoundStart {
 		return
@@ -450,7 +452,7 @@ func (b *bbr3) updateCongestionSignals(rs rateSample, priorDelivered int) {
 // nothing, leaves the filter alone — a zero inserted as a new cycle opens
 // would empty it; an application-limited sample is kept only when it beats
 // the estimate (§5.5.4).
-func (b *bbr3) updateMaxBw(rs rateSample, priorDelivered int) {
+func (b *bbr3) updateMaxBw(rs rateSample, priorDelivered int64) {
 	b.updateRound(priorDelivered)
 	if bw := rs.deliveryRate(); bw > 0 && (bw >= b.maxBw || !rs.appLimited) {
 		b.maxBw = b.maxBwFilter.update(b.cycleCount, bw, bbr3MaxBwFilterLen)
@@ -461,7 +463,7 @@ func (b *bbr3) updateMaxBw(rs rateSample, priorDelivered int) {
 // at its send reaching the mark means a packet sent after the round's
 // first delivery came back. A round's start is also where the utilisation
 // flag is cleared.
-func (b *bbr3) updateRound(priorDelivered int) {
+func (b *bbr3) updateRound(priorDelivered int64) {
 	if priorDelivered >= b.nextRoundDelivered {
 		b.startRound()
 		b.roundCount++
@@ -541,14 +543,14 @@ func (b *bbr3) checkStartupHighLoss(ev ackEvent) {
 // acknowledged beyond what bw predicts since the interval started, the
 // interval restarting whenever acknowledgements fall behind the prediction.
 func (b *bbr3) updateACKAggregation(now time.Time, acked int) {
-	expected := int(b.bw * now.Sub(b.extraAckedIntervalStart).Seconds())
+	expected := int64(b.bw * now.Sub(b.extraAckedIntervalStart).Seconds())
 	if b.extraAckedDelivered <= expected {
 		b.extraAckedDelivered = 0
 		b.extraAckedIntervalStart = now
 		expected = 0
 	}
-	b.extraAckedDelivered += acked
-	extra := min(b.extraAckedDelivered-expected, b.cwnd)
+	b.extraAckedDelivered += int64(acked)
+	extra := int(min(b.extraAckedDelivered-expected, int64(b.cwnd)))
 	var window uint64 = 1 // in Startup, just remember one round
 	if b.fullBwReached {
 		window = bbr3ExtraAckedFilterLen
@@ -970,7 +972,7 @@ func (b *bbr3) setCwnd(acked int) {
 	target := b.maxInflight()
 	if b.fullBwReached {
 		b.cwnd = min(b.cwnd+acked, target)
-	} else if b.cwnd < target || b.delivered < b.initialCwnd {
+	} else if b.cwnd < target || b.delivered < int64(b.initialCwnd) {
 		b.cwnd += acked
 	}
 	b.cwnd = max(b.cwnd, b.minPipeCwnd())
