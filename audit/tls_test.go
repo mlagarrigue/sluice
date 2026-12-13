@@ -238,6 +238,9 @@ func TestAnExpiredIntermediateIsJudgedByThePathsLeft(t *testing.T) {
 	_, gonePEM := certOf(t, "mid", -90, -5, true, 0, midKey, root, rootKey)
 	leaf, leafPEM := certOf(t, "leaf", -9, 80, false, 0, leafKey, mid, midKey)
 	_, strayPEM := certOf(t, "stray", -90, -5, true, 0, p256(t), old, oldKey)
+	_, oldPEM := certOf(t, "old root", -900, -30, true, 0, oldKey, nil, nil)
+	_, goneTooPEM := certOf(t, "mid", -90, -9, true, 0, midKey, root, rootKey)
+	_, futurePEM := certOf(t, "mid", 5, 900, true, 0, midKey, root, rootKey)
 
 	roots, sent := x509.NewCertPool(), x509.NewCertPool()
 	roots.AddCert(root)
@@ -254,7 +257,10 @@ func TestAnExpiredIntermediateIsJudgedByThePathsLeft(t *testing.T) {
 		{"a certificate that signs no other", leafPEM + strayPEM + midPEM, "stray", VerdictUndetermined},
 		{"the only intermediate, sent last", leafPEM + gonePEM, "mid", VerdictUndetermined},
 		{"a renewed copy beside it", leafPEM + gonePEM + midPEM, "mid", VerdictUndetermined},
+		{"a cross-certificate and its root sent", leafPEM + midPEM + crossPEM + oldPEM, "new root", VerdictUndetermined},
 		{"the one way to the leaf", leafPEM + gonePEM + crossPEM, "mid", ""},
+		{"an expired copy beside it", leafPEM + gonePEM + goneTooPEM + crossPEM, "mid", ""},
+		{"a copy not valid yet beside it", leafPEM + gonePEM + futurePEM + crossPEM, "mid", ""},
 	} {
 		got := tlsFindings(t, c.chain)["tls/cert-expiry"]
 		i := slices.IndexFunc(got, func(f Finding) bool {
@@ -325,5 +331,11 @@ func TestASignatureTheAuditCannotCheckIsNotDenied(t *testing.T) {
 	if len(got) != 1 || got[0].Verdict != VerdictUndetermined || strings.Contains(got[0].Current, "not signed by") ||
 		!strings.Contains(got[0].Current, "SHA1-RSA") {
 		t.Errorf("a SHA-1 intermediate followed by its issuer: %+v", got)
+	}
+	// The names alone say that another CA did not sign it.
+	_, otherPEM := certOf(t, "other root", -900, 900, true, 0, p256(t), nil, nil)
+	got = tlsFindings(t, leafPEM+midPEM+otherPEM)["tls/cert-chain"]
+	if len(got) != 1 || got[0].Verdict != "" || !strings.Contains(got[0].Current, "not signed by") {
+		t.Errorf("a SHA-1 intermediate followed by another CA: %+v", got)
 	}
 }

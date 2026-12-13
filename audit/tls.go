@@ -76,11 +76,11 @@ func (c *TLSChain) served() []*x509.Certificate {
 
 // needed says whether every path through the chain as served takes the
 // intermediate cert: it signs another certificate that no other valid one
-// served signs. The last certificate never is: what stands above it is in
-// the client's trust store, which may hold the same CA as a root — the case
-// of a cross-certificate.
+// served signs. The last one served never is, a root sent after it aside:
+// what stands above it is in the client's trust store, which may hold the
+// same CA as a root — the case of a cross-certificate.
 func (c *TLSChain) needed(cert *x509.Certificate, now time.Time) bool {
-	if cert == c.Certs[len(c.Certs)-1] {
+	if served := c.served(); cert == served[len(served)-1] {
 		return false
 	}
 	return slices.ContainsFunc(c.Certs, func(child *x509.Certificate) bool {
