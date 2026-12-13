@@ -345,3 +345,116 @@ func TestAMoveToAValidatedAddressChallengesTheAddressLeft(t *testing.T) {
 		t.Errorf("the address left was challenged in %d bytes under %q, want at least 1200 under peercid0", len(w), w[1:9])
 	}
 }
+
+// wantOldPathCadence runs the timer of the path left from its first
+// challenge, sent at now, until it is given up: each resend leaves one probe
+// timeout after the last challenge, doubled each time, never sooner, with
+// fresh data.
+func wantOldPathCadence(t *testing.T, c *Conn, pc *recordingPC, left net.Addr, now time.Time) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pto := c.rtt.pto(c.peerMaxAckDelayLocked())
+	seen := map[[8]byte]bool{c.pathProbe.oldData: true}
+	for k := range pathProbeMaxRetransmits + 1 {
+		sent := len(writesTo(pc.recorded(), left))
+		due := now.Add(pto << k)
+		for _, early := range []time.Time{now, due.Add(-1)} {
+			if d := c.oldPathDeadlineLocked(early); !d.Equal(due) {
+				t.Fatalf("challenge %d: at %v the deadline is %v after it, want %v", k+1, early.Sub(now), d.Sub(now), pto<<k)
+			}
+		}
+		if n := len(writesTo(pc.recorded(), left)) - sent; n != 0 {
+			t.Fatalf("challenge %d resent sooner than %v after it", k+1, pto<<k)
+		}
+		next := c.oldPathDeadlineLocked(due)
+		n := len(writesTo(pc.recorded(), left)) - sent
+		if k == pathProbeMaxRetransmits {
+			if n != 0 || !next.IsZero() || c.pathProbe.oldPending {
+				t.Fatalf("after the last resend: %d more, next deadline %v, pending %v; want the challenge given up", n, next, c.pathProbe.oldPending)
+			}
+			return
+		}
+		if want := due.Add(pto << (k + 1)); n != 1 || !next.Equal(want) {
+			t.Fatalf("at the deadline of challenge %d: %d resent, the next due in %v; want 1 and %v", k+1, n, next.Sub(due), want.Sub(due))
+		}
+		if seen[c.pathProbe.oldData] {
+			t.Errorf("resend %d repeats the data of an earlier challenge", k+1)
+		}
+		seen[c.pathProbe.oldData] = true
+		now = due
+	}
+}
+
+// RFC 9000 §9.4: the timer of a PATH_CHALLENGE, which sends a new one "and
+// restart[s] the timer for a longer period of time", is RFC 9002 §6.2.1's and
+// "MUST NOT be more aggressive". The path left has its own, and a second move
+// starts it over ("any subsequent migration to another path restarts this
+// entire process", §9.3.3).
+func TestThePathLeftIsChallengedAtTheProbeTimeoutsPace(t *testing.T) {
+	c, pc := newMigratableServer(t, "cadence")
+	now := time.Now().Add(time.Hour) // ahead of what the connection arms itself
+	a, to := leaveForValidated(t, c, "cadence", now)
+	wantOldPathCadence(t, c, pc, a, now)
+
+	issueCIDs(t, c, 0, now, 4)
+	later := now.Add(time.Hour)
+	moveTo(t, c, fakeFuzzAddr("cadence:peerD"), 1200, later)
+	wantOldPathCadence(t, c, pc, to, later)
+}
+
+// The path left and a probe from the preferred socket each keep their own
+// deadline; the timer is armed at the earlier, whichever it is.
+func TestTheEarlierOfTwoPathDeadlinesIsArmed(t *testing.T) {
+	c, _ := newMigratableServer(t, "earlier")
+	now := time.Now().Add(time.Hour)
+	leaveForValidated(t, c, "earlier", now)
+	c.mu.Lock()
+	pto := c.rtt.pto(c.peerMaxAckDelayLocked())
+	c.mu.Unlock()
+	probed := now.Add(pto / 2)
+	challengeOnPreferred(t, c, &recordingPC{addr: "earlier:preferred"}, probed)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d := c.pathProbeDeadlineLocked(probed); !d.Equal(now.Add(pto)) {
+		t.Errorf("deadline %v after the move, want %v, the path left's", d.Sub(now), pto)
+	}
+	// The path left's challenge resent, its next is two timeouts away.
+	if d := c.pathProbeDeadlineLocked(now.Add(pto)); !d.Equal(probed.Add(pto)) {
+		t.Errorf("after the path left's resend, deadline %v after the move, want %v, the preferred socket's", d.Sub(now), pto/2+pto)
+	}
+}
+
+// The identifier taken for the path left in place of one the peer retired
+// becomes the last validated path's only when the two are one path: the same
+// address from the same socket. Another that shared the identifier gone does
+// not share this one (RFC 9000 §9.5).
+func TestTheFreshIdentifierOfThePathLeftIsThatPathsAlone(t *testing.T) {
+	main, preferred := &recordingPC{addr: "alone:main"}, &recordingPC{addr: "alone:preferred"}
+	a := fakeFuzzAddr("alone:A")
+	for _, tc := range []struct {
+		name string
+		peer net.Addr
+		pc   net.PacketConn
+		seq  uint64
+		want uint64
+	}{
+		{"the same path", a, main, 1, 7},
+		{"another address", fakeFuzzAddr("alone:B"), main, 1, 1},
+		{"another socket", a, preferred, 1, 1},
+		{"another identifier", a, main, 2, 2},
+		{"none known", nil, main, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMigratableServer(t, "alone")
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.pathProbe.oldPeer, c.pathProbe.oldPC, c.pathProbe.oldSeq = a, main, 1
+			c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = tc.peer, tc.pc, tc.seq
+			c.replaceOldSeqLocked(7)
+			if c.pathProbe.oldSeq != 7 || c.lastValidatedSeq != tc.want {
+				t.Errorf("the path left under %d, the last validated under %d; want 7 and %d", c.pathProbe.oldSeq, c.lastValidatedSeq, tc.want)
+			}
+		})
+	}
+}

@@ -1688,8 +1688,12 @@ func TestThePreferredValidationOutlivesTheOriginalOne(t *testing.T) {
 				now = now.Add(time.Hour)
 				c.mu.Lock()
 				c.pathProbeDeadlineLocked(now)
-				toPreferred = c.pathProbe.data
+				resent := c.pathProbe.data
 				c.mu.Unlock()
+				if resent == toPreferred {
+					t.Error("the resent PATH_CHALLENGE repeats the data of the first; RFC 9000 §8.2.1 wants fresh data in every frame")
+				}
+				toPreferred = resent
 				if n := challengesTo(t, second, preferred); n != 2 {
 					t.Errorf("%d challenges to the preferred address once the first is lost, want 2", n)
 				}
