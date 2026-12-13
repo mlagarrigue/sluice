@@ -188,7 +188,7 @@ func TestASetIsReadOnceForItsRules(t *testing.T) {
 	}
 	a := fw.ask(5432)
 	a.steps = 1_000_000 // the bound, sooner
-	if how, doubts := a.family("ip", nil); how != "" || !strings.Contains(strings.Join(doubts, ""), "more rules than the audit follows") {
+	if how, _, doubts := a.family("ip", nil); how != "" || !strings.Contains(strings.Join(doubts, ""), "more rules than the audit follows") {
 		t.Errorf("a thousand rules on a set: %q, %.200q", how, doubts)
 	}
 	if last := fw.Rules[999]; last.holds(&fwPacket{family: "ip"}) != fwUnknown || last.Verdict != fwAccept {

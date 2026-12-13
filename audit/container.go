@@ -235,6 +235,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  "--network " + mode,
+				Key:      mode,
 				Proposed: "--network host on every machine of the comparison",
 				Why: "on a bridge every packet crosses a veth pair and the NAT, and every " +
 					"connection takes a slot in the connection tracking table. That cost grows " +

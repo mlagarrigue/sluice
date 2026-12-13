@@ -423,6 +423,8 @@ type seen struct {
 	// with a Connection header of a variable: a sound WebSocket proxy, whose
 	// requests that ask no upgrade may close their connection all the same.
 	websocket []string
+	// names gives the host or the value that what is said of some of them names.
+	names map[string]string
 }
 
 // add puts what under set when the configuration sets it for sure, under
@@ -435,6 +437,15 @@ func (s *seen) add(sure bool, what string) {
 	if !slices.Contains(*list, what) {
 		*list = append(*list, what)
 	}
+}
+
+// naming keeps the name that what, a thing found, gives, and returns what.
+func (s *seen) naming(what, name string) string {
+	if s.names == nil {
+		s.names = map[string]string{}
+	}
+	s.names[what] = name
+	return what
 }
 
 // split returns what is wrong and what may be: what is missing is wrong when
@@ -510,13 +521,16 @@ func init() {
 			gaps := p.keepaliveGaps()
 			var out []Finding
 			if len(gaps.maybe) > 0 {
-				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(gaps.maybe, "; "), "http"))
+				f := p.unsure("connections to the application not seen kept alive: "+strings.Join(gaps.maybe, "; "), "http")
+				f.Key = gaps.key(gaps.maybe)
+				out = append(out, f)
 			}
 			if len(gaps.bad) == 0 {
 				return out
 			}
 			f := Finding{
 				Current: "connections to the application closed after each request in " + p.Path + ": " + strings.Join(gaps.bad, "; "),
+				Key:     gaps.key(gaps.bad),
 				Proposed: "nginx: keepalive in the upstream block, proxy_http_version 1.1 and proxy_set_header Connection \"\"; " +
 					"HAProxy: neither httpclose nor http-server-close, http-reuse safe (its default)",
 				Why: "each request then opens a TCP connection to the application, and a TLS session when " +
@@ -560,7 +574,7 @@ func init() {
 
 	register("timeouts", "reliability", haproxyDoc+"#4-timeout%20client", nil,
 		func(p *Proxy) []Finding {
-			var missing []string
+			var missing, sections []string
 			for i, s := range p.HAProxy {
 				var want []string
 				switch s.Kind {
@@ -574,6 +588,7 @@ func init() {
 				for _, w := range want {
 					if !p.has(i, "timeout", w) {
 						missing = append(missing, fmt.Sprintf("timeout %s in %s (line %d)", w, s.label(), s.Line))
+						sections = append(sections, s.label())
 					}
 				}
 			}
@@ -582,6 +597,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  "no " + strings.Join(missing, ", ") + ", nor in a defaults section, in " + p.Path,
+				Key:      keyOf(sections...),
 				Proposed: "timeout connect, client and server in the defaults section, the server's longer than the longest pause of a streamed response",
 				Why: "an absent timeout is an infinite one: a client that stops reading, or an application " +
 					"that stops answering, holds a connection and its buffers for ever, and the proxy " +
@@ -608,11 +624,13 @@ func init() {
 				unset = append(unset, p.tlsByDefault(lines))
 			}
 			bad := s.set
+			var binds []string
 			for _, s := range p.HAProxy {
 				for _, l := range s.Lines {
 					// on a bind line, or in ssl-default-bind-options
 					if k := slices.Index(l, "ssl-min-ver"); k >= 0 && k+1 < len(l) && old(l[k+1]) {
 						bad = append(bad, fmt.Sprintf("%s: %s", s.label(), strings.Join(l, " ")))
+						binds = append(binds, s.label()+" "+l[k+1])
 					}
 				}
 			}
@@ -621,6 +639,7 @@ func init() {
 			}
 			f := Finding{
 				Current:  "TLS versions older than 1.2 accepted in " + p.Path + ": " + strings.Join(bad, "; "),
+				Key:      keyOf(binds...),
 				Proposed: "nginx ssl_protocols TLSv1.2 TLSv1.3, its default since 1.27.3; HAProxy ssl-min-ver TLSv1.2",
 				Why: "TLS 1.0 and 1.1 are deprecated by RFC 8996: their handshakes rest on SHA-1 and MD5, and " +
 					"a client offered them can be steered down to them; no current browser needs them",
@@ -645,9 +664,11 @@ func init() {
 			if len(maybe) > 0 {
 				return []Finding{p.unsure("X-Forwarded-For not seen for "+strings.Join(maybe, ", "), "http")}
 			}
+			var sections []string
 			for i, s := range p.HAProxy {
 				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.has(i, "option", "forwardfor") {
 					bad = append(bad, fmt.Sprintf("%s (line %d)", s.label(), s.Line))
+					sections = append(sections, s.label())
 				}
 			}
 			if len(bad) == 0 {
@@ -655,6 +676,7 @@ func init() {
 			}
 			f := Finding{
 				Current:  "X-Forwarded-For not set for " + strings.Join(bad, ", ") + " in " + p.Path,
+				Key:      keyOf(sections...),
 				Proposed: "nginx: proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; HAProxy: option forwardfor",
 				Why: "the application then sees the proxy as every client: its logs, its rate limits and " +
 					"any decision by address apply to the proxy's address, one for all",
@@ -806,21 +828,21 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 		u, named := upstreams[host]
 		switch {
 		case strings.Contains(host, "$"):
-			if what := fmt.Sprintf("line %d: proxy_pass to %s, a variable", l.Line, host); !slices.Contains(gaps.variable, what) {
+			if what := gaps.naming(fmt.Sprintf("line %d: proxy_pass to %s, a variable", l.Line, host), host); !slices.Contains(gaps.variable, what) {
 				gaps.variable = append(gaps.variable, what)
 			}
 		case !named:
-			gaps.add(false, fmt.Sprintf("line %d: proxy_pass to %s, which no upstream block with keepalive names", l.Line, host))
+			gaps.add(false, gaps.naming(fmt.Sprintf("line %d: proxy_pass to %s, which no upstream block with keepalive names", l.Line, host), hostName(host)))
 			continue
 		default:
 			cache := u.own("keepalive")
 			if len(cache) == 0 {
-				byDefault(fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host))
+				byDefault(gaps.naming(fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host), host))
 				if known && !keeps {
 					continue
 				}
 			} else if slices.Equal(cache[0].Args, []string{"0"}) {
-				gaps.add(true, fmt.Sprintf("line %d: upstream %s with keepalive 0", u.Line, host))
+				gaps.add(true, gaps.naming(fmt.Sprintf("line %d: upstream %s with keepalive 0", u.Line, host), host))
 				continue
 			}
 		}
@@ -840,7 +862,7 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 		closing, constant := p.Nginx.closes(value)
 		switch what := fmt.Sprintf("line %d: proxy_pass with Connection: close (proxy_set_header Connection \"\" absent)", l.Line); {
 		case !constant:
-			what, list := fmt.Sprintf("line %d: proxy_pass with Connection: %s, a variable", l.Line, value), &gaps.variable
+			what, list := gaps.naming(fmt.Sprintf("line %d: proxy_pass with Connection: %s, a variable", l.Line, value), value), &gaps.variable
 			if _, forwarded, _ := l.Parent.header("Upgrade"); forwarded {
 				list = &gaps.websocket
 			}
@@ -865,42 +887,56 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 // hopGaps is what keeps the proxy's connections to the application from
 // being reused, one line each.
 type hopGaps struct {
-	bad       []string // closes them after each request
-	maybe     []string // may, for want of a file or of a variable's value
-	release   []string // does before nginx 1.29.7, and the release was not given
-	websocket []string // may, in a sound WebSocket proxy
+	bad       []string          // closes them after each request
+	maybe     []string          // may, for want of a file or of a variable's value
+	release   []string          // does before nginx 1.29.7, and the release was not given
+	websocket []string          // may, in a sound WebSocket proxy
+	names     map[string]string // the host, the section or the cluster a line names
+}
+
+// key is the key ([Finding.Key]) of a finding on the gaps said.
+func (g *hopGaps) key(said []string) string {
+	var names []string
+	for _, what := range said {
+		names = append(names, g.names[what])
+	}
+	return keyOf(names...)
 }
 
 // keepaliveGaps lists what closes the proxy's connections to the
 // application after each request, empty when nothing does.
 func (p *Proxy) keepaliveGaps() (gaps hopGaps) {
 	if p.JSON != nil {
-		return hopGaps{bad: p.jsonKeepaliveGaps()}
+		return p.jsonKeepaliveGaps()
 	}
 	if p.Kind == "nginx" {
 		found := nginxKeepalive(p)
-		gaps.websocket, gaps.release = found.websocket, found.release
+		gaps.websocket, gaps.release, gaps.names = found.websocket, found.release, found.names
 		if len(p.unreadIn("http")) > 0 { // which may set them, whatever the release
 			for _, what := range found.release {
-				found.absent = append(found.absent, what+", as it is before nginx 1.29.7")
+				found.absent = append(found.absent, found.naming(what+", as it is before nginx 1.29.7", found.names[what]))
 			}
 			gaps.release = nil
 		}
 		gaps.bad, gaps.maybe = p.split(found)
 		return gaps
 	}
-	bad := &gaps.bad
+	gaps.names = map[string]string{}
+	add := func(s haSection, says string) {
+		what := fmt.Sprintf("%s (line %d): %s", s.label(), s.Line, says)
+		gaps.bad, gaps.names[what] = append(gaps.bad, what), s.label()
+	}
 	for i, s := range p.HAProxy {
 		if s.Kind == "frontend" || s.Kind == "global" {
 			continue
 		}
 		for _, opt := range []string{"httpclose", "http-server-close"} {
 			if p.has(i, "option", opt) {
-				*bad = append(*bad, fmt.Sprintf("%s (line %d): option %s", s.label(), s.Line, opt))
+				add(s, "option "+opt)
 			}
 		}
 		if p.has(i, "http-reuse", "never") {
-			*bad = append(*bad, fmt.Sprintf("%s (line %d): http-reuse never", s.label(), s.Line))
+			add(s, "http-reuse never")
 		}
 	}
 	return gaps

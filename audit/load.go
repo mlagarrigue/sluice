@@ -100,7 +100,7 @@ func init() {
 			}
 			current := fmt.Sprintf("%d requests over %d new connections (TcpPassiveOpens), %d per connection",
 				requests, opens, requests/opens)
-			var proposed, why, verdict string
+			var proposed, why, verdict, key string
 			var gaps hopGaps
 			if t.Proxy != nil {
 				gaps = t.Proxy.keepaliveGaps()
@@ -114,22 +114,26 @@ func init() {
 				why = "the server's own budget closes the connections: each client reconnects every few requests"
 			case len(gaps.bad) > 0:
 				current += "; the proxy closes its connections to the application: " + strings.Join(gaps.bad, "; ")
+				key = gaps.key(gaps.bad)
 				proposed = "keep-alive towards the application, see proxy/upstream-keepalive"
 				why = "the proxy opens a connection to the application for each request it forwards"
 			case t.Proxy != nil && len(t.Proxy.unreadIn("http")) > 0:
 				current += "; the proxy may close its connections to the application: " +
 					strings.Join(append(maybe, "its configuration includes files the audit did not read, "+strings.Join(t.Proxy.unreadIn("http"), ", ")), "; ")
+				key = gaps.key(maybe)
 				proposed = "give the audit the whole configuration (nginx -T prints it with every include), then see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, may be in a file not read"
 			case len(maybe) > 0:
 				current += "; the proxy may close its connections to the application: " + strings.Join(maybe, "; ")
+				key = gaps.key(maybe)
 				proposed = "each value the variable takes checked by hand, see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, hangs on a variable of the proxy's configuration"
 			case len(gaps.release) > 0:
 				current += "; the proxy closes its connections to the application if its nginx is older than 1.29.7, and its release was not given: " +
 					strings.Join(gaps.release, "; ")
+				key = gaps.key(gaps.release)
 				proposed = "the release, what nginx -v printed (-proxy-version), then see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, hangs on the proxy's release"
@@ -140,6 +144,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  current,
+				Key:      key,
 				Proposed: proposed,
 				Verdict:  verdict,
 				Why: why + ": every new connection costs a TCP handshake, and a TLS one when the hop is " +

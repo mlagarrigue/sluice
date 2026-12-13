@@ -418,6 +418,7 @@ func init() {
 				}
 				f := Finding{
 					Current:  current + " (connection string " + strconv.Quote(n.Name) + ")",
+					Key:      n.Name,
 					Proposed: "Maximum Pool Size in the connection string, below max_connections divided by the server's processes",
 					Why: "the pool grows to 100 connections under load: one process can then take every slot " +
 						"of a server at 100, and the next connection is refused (\"too many clients\")",

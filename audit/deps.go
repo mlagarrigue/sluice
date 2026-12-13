@@ -213,6 +213,29 @@ func requiresSomething(gomod string) bool {
 	return false
 }
 
+// finding is what deps/cve says of the advisory.
+func (v *vulnFinding) finding() Finding {
+	proposed := "no fix is published yet"
+	if v.Fixed != "" {
+		proposed = "upgrade " + v.Module + " to " + v.Fixed
+	}
+	current := v.ID
+	if v.Module != "" {
+		current += " in " + v.Module + " " + v.Version
+	}
+	if v.Summary != "" {
+		current += ": " + v.Summary
+	}
+	return Finding{
+		Current:  current,
+		Key:      v.Module,
+		Proposed: proposed,
+		Verdict:  v.Verdict,
+		Why:      v.Because,
+		Doc:      "https://pkg.go.dev/vuln/" + v.ID,
+	}
+}
+
 func init() {
 	Register(Rule{
 		Name: "deps/cve",
@@ -250,25 +273,7 @@ func init() {
 			}
 			var out []Finding
 			for i := range found {
-				v := &found[i]
-				proposed := "no fix is published yet"
-				if v.Fixed != "" {
-					proposed = "upgrade " + v.Module + " to " + v.Fixed
-				}
-				current := v.ID
-				if v.Module != "" {
-					current += " in " + v.Module + " " + v.Version
-				}
-				if v.Summary != "" {
-					current += ": " + v.Summary
-				}
-				out = append(out, Finding{
-					Current:  current,
-					Proposed: proposed,
-					Verdict:  v.Verdict,
-					Why:      v.Because,
-					Doc:      "https://pkg.go.dev/vuln/" + v.ID,
-				})
+				out = append(out, found[i].finding())
 			}
 			return out
 		},

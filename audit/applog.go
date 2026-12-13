@@ -66,8 +66,8 @@ func init() {
 	})
 }
 
-// citing comes before a line of a log in a finding: its digits are no name's
-// ([identity]).
+// citing comes before a line of a log in a finding: another line of the same
+// log makes no other finding ([identity]).
 const citing = ", the first: "
 
 // cite quotes a log line, kept to a length a report can carry.

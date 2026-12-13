@@ -228,6 +228,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  fmt.Sprintf("-max-requests-per-conn %d on %s, in %s", n, a.Flags["transport"], a.Path),
+				Key:      a.Flags["transport"],
 				Proposed: "0, the package's 1,024, or -1 where every client is trusted",
 				Why: fmt.Sprintf("the server closes each connection after %d requests: one request in %d "+
 					"then pays a new connection, a TCP and a TLS handshake, two round trips more, and "+
@@ -248,6 +249,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  current,
+				Key:      hostName(a.Flags["db"]),
 				Proposed: "a private network between the two machines, or TLS to the database (postgres.DialTLS) with RequireAuth and a SCRAM password",
 				Why: "across machines, the queries, the rows and the authentication cross the network in " +
 					"clear, and a server that answers AuthenticationOk without asking for anything is " +

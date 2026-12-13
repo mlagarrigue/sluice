@@ -157,6 +157,7 @@ func init() {
 				if !found {
 					continue
 				}
+				f.Key = cert.Subject.CommonName
 				if i > 0 {
 					f.Why = "a client whose path goes through this intermediate refuses the handshake outside its validity"
 					f.Proposed = "the intermediate the CA hands out today, or the chain without this one when no client needs it"
@@ -191,6 +192,7 @@ func init() {
 				}
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("%s of %s has a %s key", describe(i, cert), c.Path, weak),
+					Key:      cert.Subject.CommonName,
 					Proposed: "ECDSA P-256, or RSA 2048 at least",
 					Why:      "below 112 bits of security a key is no longer approved (NIST SP 800-57), and clients and CAs refuse it",
 				})
@@ -208,6 +210,7 @@ func init() {
 					unchecked = append(unchecked, Finding{
 						Current: fmt.Sprintf("in %s, certificate %d (%q) names certificate %d (%q) as its issuer, by a %s signature the audit does not check",
 							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, cert.SignatureAlgorithm),
+						Key:      keyOf(cert.Subject.CommonName, next.Subject.CommonName),
 						Proposed: "a certificate signed with SHA-256 or better",
 						Verdict:  VerdictUndetermined,
 						Why: "SHA-1 and MD5 signatures can be forged, and a client that has to check one refuses the handshake; " +
@@ -219,6 +222,7 @@ func init() {
 					return []Finding{{
 						Current: fmt.Sprintf("in %s, certificate %d (%q) is not signed by certificate %d (%q): %v",
 							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, err),
+						Key:      keyOf(cert.Subject.CommonName, next.Subject.CommonName),
 						Proposed: "the chain served in order, each certificate followed by its issuer's",
 						Why:      "TLS 1.3 wants each certificate to certify the one before it; a client that cannot build the path refuses the handshake, or fetches what is missing and pays a round trip",
 					}}

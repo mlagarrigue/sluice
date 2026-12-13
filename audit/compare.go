@@ -2,6 +2,8 @@ package audit
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -9,11 +11,11 @@ import (
 
 // Two reports of the same target, taken at two moments: what appeared,
 // what went, what changed. A finding is the same finding from one report
-// to the next when its rule, its documentation and its text match once the
-// numbers in the text are set aside — "somaxconn = 128" and "somaxconn =
-// 4096" are one setting that moved, not one finding resolved and another
-// raised. A name keeps its digits: two CVEs of one rule are two findings,
-// and so are a port open through eth0 and one open through eth1.
+// to the next when its rule, its documentation, its key and its text match
+// once the numbers in the text are set aside — "somaxconn = 128" and
+// "somaxconn = 4096" are one setting that moved, not one finding resolved
+// and another raised. Two CVEs of one rule are two findings, and so are a
+// port open through eth0 and one open through eth1: the key names them.
 
 // Report is the JSON form of a run: the findings always, and the system
 // table when the comparative profile asked for it.
@@ -61,29 +63,37 @@ type SettingChange struct {
 var (
 	advisoryID = regexp.MustCompile(`\b(CVE|GO|GHSA)-[0-9A-Za-z-]+`)
 	numbers    = regexp.MustCompile(`\d+`)
-	// placeOrWord is a path, or a word with what dots and dashes join to it:
-	// eth0.100, IPv6, 1.5, 512MiB.
-	placeOrWord = regexp.MustCompile(`[\w.-]*/[\w./-]*|\w+(?:[.-]\w+)*`)
-	// named is a word whose digits are a name's, a release aside: v1.2.0.
-	named   = regexp.MustCompile(`^[A-Za-z][^/]*$`)
-	release = regexp.MustCompile(`^(?:v|go)\d`)
 )
 
 // identity is what a finding is called from one report to the next: its
-// rule, its documentation, and its text with its numbers set aside. A name
-// keeps its digits, an interface's, a protocol's, an advisory's identifier;
-// a release, a path and the line of a log that the text cites do not. Those
-// it gathers ([Finding.Advisories]) may change, and it is the same.
+// rule, its documentation, its key ([Finding.Key]), and its text with every
+// number but an advisory's identifier set aside, the line of a log it cites
+// left out. The advisories it gathers ([Finding.Advisories]) may change, and
+// it is the same.
 func identity(f *Finding) string {
-	ids := advisoryID.FindAllString(f.Current, -1)
-	said, cited, _ := strings.Cut(advisoryID.ReplaceAllString(f.Current, "\x01"), citing)
-	said = placeOrWord.ReplaceAllStringFunc(said, func(w string) string {
-		if named.MatchString(w) && !release.MatchString(w) {
-			return w
-		}
-		return numbers.ReplaceAllString(w, "#")
-	})
-	return f.Rule + "\x00" + f.Doc + "\x00" + said + "\x00" + numbers.ReplaceAllString(cited, "#") + "\x00" + strings.Join(ids, ",")
+	said, _, _ := strings.Cut(f.Current, citing)
+	ids := advisoryID.FindAllString(said, -1)
+	text := numbers.ReplaceAllString(advisoryID.ReplaceAllString(said, "\x01"), "#")
+	return strings.Join([]string{f.Rule, f.Doc, f.Key, text, strings.Join(ids, ",")}, "\x00")
+}
+
+// keyOf is the key ([Finding.Key]) of a finding on the things named, in any
+// order.
+func keyOf(names ...string) string {
+	names = slices.DeleteFunc(slices.Sorted(slices.Values(names)), func(n string) bool { return n == "" })
+	return strings.Join(slices.Compact(names), ", ")
+}
+
+// hostName is the host that address names, its port left out; empty for one
+// given by its number, which is no name.
+func hostName(address string) string {
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		address = host
+	}
+	if _, err := netip.ParseAddr(address); err == nil {
+		return ""
+	}
+	return address
 }
 
 // advisories are the identifiers a finding is about.

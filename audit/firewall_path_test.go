@@ -288,7 +288,7 @@ func TestAHugeRulesetIsAnswered(t *testing.T) {
 		}
 		a := fw.ask(5432)
 		a.steps = min(a.steps, 1_000_000) // the bound, sooner
-		how, doubts := a.family("", fw.interfaces())
+		how, _, doubts := a.family("", fw.interfaces())
 		if how != "" || !strings.Contains(strings.Join(doubts, "\n"), c.says) {
 			t.Errorf("%s: %q, %.200q, want %q", c.name, how, doubts, c.says)
 		}

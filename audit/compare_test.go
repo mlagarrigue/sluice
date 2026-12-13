@@ -424,20 +424,16 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 	}
 }
 
-// TestANumberIsSetAsideAndANameIsNot: what moved in a finding that stands is
-// a quantity, a release, a place, a line of a log; another family, another
-// interface, another protocol is another finding.
-func TestANumberIsSetAsideAndANameIsNot(t *testing.T) {
+// TestTheNumbersOfATextAreSetAside: what moved in a finding that stands is a
+// quantity, a release, a date, a place, the line of a log cited; an advisory's
+// identifier and the key make another finding.
+func TestTheNumbersOfATextAreSetAside(t *testing.T) {
 	for _, c := range []struct {
 		was, is string
 		same    bool
 	}{
-		{"port 5432 reachable over IPv4, from any address", "port 5432 reachable over IPv6, from any address", false},
-		{"port 5432 reachable through eth1: accepted", "port 5432 reachable through eth0: accepted", false},
-		{"port 5432 reachable through eth0.100: accepted", "port 5432 reachable through eth0.200: accepted", false},
-		{"port 5432 reachable through br-1: accepted", "port 5432 reachable through br-2: accepted", false},
+		{"CVE-2021-0001 on PostgreSQL 14.0", "CVE-2021-0002 on PostgreSQL 14.0", false},
 		{"the server accepts TLSv1 (a.txt)", "the server accepts TLSv1.1 (a.txt)", false},
-		{"ECDHE-RSA-AES128-SHA negotiated", "ECDHE-RSA-AES256-SHA negotiated", false},
 
 		{"accepted, rules line 12: --dport 5432 packets 3 bytes 180", "accepted, rules line 14: --dport 5432 packets 9 bytes 540", true},
 		{"proc/sys/net/ipv4/tcp_max_syn_backlog = 128 connections", "proc/sys/net/ipv4/tcp_max_syn_backlog = 512 connections", true},
@@ -454,10 +450,21 @@ func TestANumberIsSetAsideAndANameIsNot(t *testing.T) {
 			`2 line(s) of HikariCP's pool run dry in app.log, the first: "2026-12-01T10:00:00Z [exec-7] HikariPool-1 (conn12)"`,
 			`9 line(s) of HikariCP's pool run dry in app.log, the first: "2026-12-02T11:30:09Z [exec-3] HikariPool-1 (conn47)"`, true,
 		},
+		{
+			`1 line(s) naming EMFILE in app.log, the first: "{\"time\":1764583200000,\"reqId\":\"req-a1\"}"`,
+			`1 line(s) naming EMFILE in app.log, the first: "{\"time\":1764669600000,\"reqId\":\"req-b7\"}"`, true,
+		},
+		{"1 connection(s) refused in postgresql-2026-12-12.log", "1 connection(s) refused in postgresql-2026-12-13.log", true},
+		{"accepted, rules-20261212.txt line 12", "accepted, rules-20261213.txt line 12", true},
+		{"FROM debian:trixie-20261101-slim", "FROM debian:trixie-20261201-slim", true},
 	} {
 		was, is := finding("x/y", c.was, ""), finding("x/y", c.is, "")
 		if got := identity(&was) == identity(&is); got != c.same {
 			t.Errorf("%q and %q are one finding: %t, want %t", c.was, c.is, got, c.same)
+		}
+		is.Key = "eth1"
+		if identity(&was) == identity(&is) {
+			t.Errorf("%q and %q, of another key, are one finding", c.was, c.is)
 		}
 	}
 }

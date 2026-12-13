@@ -138,6 +138,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  fmt.Sprintf("%d superusers that log in, in %s: %s", len(supers), t.Postgres.RolesPath, strings.Join(supers, ", ")),
+				Key:      keyOf(supers...),
 				Proposed: "one superuser, for administration; the applications' roles without SUPERUSER, granted what they use",
 				Why: "a superuser bypasses every permission check, row security included, and can " +
 					"run programs on the server's machine (COPY … PROGRAM): each one that logs in " +

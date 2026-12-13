@@ -261,10 +261,14 @@ had of each, and a finding is resolved when it had as many again: a report
 written without that field leaves them all possible. A line of the system
 table that one report lacks is "not in the report", never "absent", which is
 a value looked for and not found. A finding is the same from one report to
-the next when its rule, its documentation and its text match with the
-numbers set aside. A name keeps its digits — an advisory's identifier, IPv4
-and IPv6, an interface — so two CVEs of one rule stay two findings, and a
-port closed on `eth1` and opened on `eth0` is a new one.
+the next when its rule, its documentation, its `key` and its text match, the
+numbers of the text set aside and the line of a log it cites left out. The
+`key` field names what the finding is about where the digits of a name are
+all that tells two findings apart — an interface and IPv4 or IPv6, a role, an
+image without its tag, a host, a module: a port closed on `eth1` and opened on
+`eth0` is new, and so is a second CVE of one rule, told by its identifier. The
+first comparison with a report written without that field gives the findings
+that have a key as new.
 
 `-fail-on` turns the run into a gate: `new` trips on any finding that
 appeared, `cve` on an advisory that appeared with the verdict *applies* —

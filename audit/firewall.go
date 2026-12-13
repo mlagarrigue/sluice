@@ -197,7 +197,7 @@ func init() {
 			if n, ok := t.Postgres.integer("port"); ok && n > 0 && n <= 65535 {
 				port = int(n)
 			}
-			how, unknown := t.Firewall.exposed(port)
+			how, key, unknown := t.Firewall.exposed(port)
 			why := "a database port open to every address is tried by every scanner on the " +
 				"network; pg_hba.conf then stands alone between them and the data, and a " +
 				"trust or md5 line there becomes the whole defence"
@@ -210,12 +210,14 @@ func init() {
 				}
 				out = append(out, Finding{
 					Current:  current,
+					Key:      key,
 					Proposed: "accept the port from the application's network alone (a source address on the rule), or publish it on 127.0.0.1",
 					Why:      why,
 				})
 			case len(unknown) > 0:
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("whether PostgreSQL's port %d is reachable from another machine is not known: %s", port, atMost(5, unknown)),
+					Key:      key,
 					Proposed: "check the rules and the interfaces named by hand; save the ruleset whole (nft list ruleset, iptables-save without a table named), and with iptables-save where nft prints xt match or xt target",
 					Verdict:  VerdictUndetermined,
 					Why:      "a rule the audit does not read whole, or an interface it cannot tell the network of, may open the port: " + why,

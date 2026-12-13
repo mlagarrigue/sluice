@@ -93,8 +93,9 @@ func jname(m map[string]any) string {
 // jsonKeepaliveGaps lists what closes the connections to the application:
 // Caddy's keep_alive disabled, an Envoy cluster that closes a connection
 // after a few requests.
-func (p *Proxy) jsonKeepaliveGaps() []string {
-	var bad []string
+func (p *Proxy) jsonKeepaliveGaps() hopGaps {
+	gaps := hopGaps{names: map[string]string{}}
+	add := func(what, name string) { gaps.bad, gaps.names[what] = append(gaps.bad, what), name }
 	switch p.Kind {
 	case "caddy":
 		jwalk(p.JSON, func(m map[string]any) {
@@ -102,15 +103,16 @@ func (p *Proxy) jsonKeepaliveGaps() []string {
 				return
 			}
 			if jget(m, "transport", "keep_alive", "enabled") == false {
-				var dials []string
+				var dials, hosts []string
 				if ups, ok := m["upstreams"].([]any); ok {
 					for _, u := range ups {
 						if d, ok := jget(u, "dial").(string); ok {
 							dials = append(dials, d)
+							hosts = append(hosts, hostName(d))
 						}
 					}
 				}
-				bad = append(bad, "reverse_proxy to "+strings.Join(dials, ", ")+": transport.keep_alive.enabled false")
+				add("reverse_proxy to "+strings.Join(dials, ", ")+": transport.keep_alive.enabled false", keyOf(hosts...))
 			}
 		})
 	case "envoy":
@@ -123,24 +125,25 @@ func (p *Proxy) jsonKeepaliveGaps() []string {
 				{"typed_extension_protocol_options", "envoy.extensions.upstreams.http.v3.HttpProtocolOptions", "common_http_protocol_options", "max_requests_per_connection"},
 			} {
 				if n, ok := jnum(jget(cm, at...)); ok && n > 0 && n < fewRequestsPerConnection { // 0 is no maximum, in Envoy as when left out
-					bad = append(bad, fmt.Sprintf("cluster %s: %s %.0f", jname(cm), strings.Join(at, "."), n))
+					add(fmt.Sprintf("cluster %s: %s %.0f", jname(cm), strings.Join(at, "."), n), jname(cm))
 				}
 			}
 		}
 	}
-	return bad
+	return gaps
 }
 
 // jsonCheck is the rule named for a Caddy or an Envoy configuration.
 func (p *Proxy) jsonCheck(rule string) []Finding {
 	switch rule {
 	case "upstream-keepalive":
-		bad := p.jsonKeepaliveGaps()
-		if len(bad) == 0 {
+		gaps := p.jsonKeepaliveGaps()
+		if len(gaps.bad) == 0 {
 			return nil
 		}
 		f := Finding{
-			Current:  "connections to the application closed after a few requests in " + p.Path + ": " + strings.Join(bad, "; "),
+			Current:  "connections to the application closed after a few requests in " + p.Path + ": " + strings.Join(gaps.bad, "; "),
+			Key:      gaps.key(gaps.bad),
 			Proposed: "Caddy: keep_alive left enabled (its default, 2 minutes idle); Envoy: max_requests_per_connection unset",
 			Why: "each request then opens a TCP connection to the application, and a TLS session when " +
 				"the hop is encrypted: a round trip or two before the first byte, and under load " +
@@ -170,6 +173,7 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 		}
 		return []Finding{{
 			Current:  fmt.Sprintf("%d route(s) without timeout in %s, so 15 s, Envoy's default: %s", len(routes), p.Path, strings.Join(routes, ", ")),
+			Key:      keyOf(routes...),
 			Proposed: "timeout: 0s on the routes whose responses stream, with idle_timeout bounding a stalled stream",
 			Why: "the route's timeout runs from the end of the request until the response is complete: " +
 				"a stream that lasts longer than 15 s is cut in the middle, and the client receives " +
@@ -191,6 +195,7 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 		}
 		f := Finding{
 			Current:  "TLS versions older than 1.2 accepted in " + p.Path + ": " + strings.Join(bad, "; "),
+			Key:      keyOf(bad...),
 			Proposed: "Caddy: protocol_min tls1.2 (its default); Envoy: tls_minimum_protocol_version TLSv1_2 (its default for servers)",
 			Why: "TLS 1.0 and 1.1 are deprecated by RFC 8996: their handshakes rest on SHA-1 and MD5, and " +
 				"a client offered them can be steered down to them",
@@ -220,6 +225,7 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 		}
 		return []Finding{{
 			Current:  "X-Forwarded-For not set by " + strings.Join(bad, ", ") + " in " + p.Path + ": use_remote_address is false and no hop is trusted",
+			Key:      keyOf(bad...),
 			Proposed: "use_remote_address: true on the Envoy that faces the clients",
 			Why: "Envoy then neither appends the client's address nor takes it as the downstream address: " +
 				"the application sees the proxy as every client, and its logs and limits apply to one address",

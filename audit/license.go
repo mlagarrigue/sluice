@@ -141,6 +141,7 @@ func init() {
 				admitted = append(admitted, strings.TrimSpace(id))
 			}
 			var outside, unread []string
+			var outsideNames, unreadNames []string
 			for _, m := range SBOM(t) {
 				// A module replaced by a directory (replace => ../fork) is
 				// sources beside the main module's, not a download: no
@@ -150,17 +151,20 @@ func init() {
 				}
 				if m.License == "" {
 					unread = append(unread, m.Path+"@"+m.Version)
+					unreadNames = append(unreadNames, m.Path)
 					continue
 				}
 				ids := strings.Split(m.License, " AND ")
 				if slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(admitted, id) }) {
 					outside = append(outside, fmt.Sprintf("%s@%s (%s)", m.Path, m.Version, strings.Join(ids, " AND ")))
+					outsideNames = append(outsideNames, m.Path+" "+strings.Join(ids, " AND "))
 				}
 			}
 			var out []Finding
 			if len(outside) > 0 {
 				out = append(out, Finding{
 					Current: "modules linked under a licence outside " + strings.Join(admitted, ", ") + ": " + strings.Join(outside, "; "),
+					Key:     keyOf(outsideNames...),
 					Proposed: "replace the module, or admit its licence once its terms are read: " +
 						"-answer licenses=" + strings.Join(admitted, ",") + ",<identifier>",
 					Why: "a binary that links a module distributes it under that module's terms: a copyleft " +
@@ -171,6 +175,7 @@ func init() {
 			if len(unread) > 0 {
 				out = append(out, Finding{
 					Current:  "no licence file read in the module cache " + t.ModCache + " for: " + strings.Join(unread, ", "),
+					Key:      keyOf(unreadNames...),
 					Proposed: "go mod download, then audit again; a module without a licence file grants no right to use it",
 					Why: "the audit reads the licence the module itself ships; a module absent from the cache, " +
 						"or shipping none, is a licence nobody has seen",

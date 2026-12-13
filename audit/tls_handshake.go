@@ -203,6 +203,7 @@ func init() {
 				seen = append(seen, c.cipher)
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("%s negotiated under %s (%s)", c.cipher, c.version, c.path),
+					Key:      c.cipher,
 					Proposed: "ECDHE with AES-GCM or ChaCha20-Poly1305 alone before TLS 1.3, the others off",
 					Why:      "the suite is " + why,
 				})

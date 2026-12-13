@@ -218,6 +218,13 @@ type Finding struct {
 	Proposed string `json:"proposed"`
 	Goal     string `json:"goal"`
 
+	// Key names what the finding is about — an interface, a role, an image, a
+	// host — for a rule whose findings may differ by the digits of a name
+	// alone: the numbers of Current are set aside when two reports are
+	// compared ([Compare]), and those of Key are not. It holds no path, no
+	// date, and nothing that moves when what was audited does not.
+	Key string `json:"key,omitempty"`
+
 	// Verdict is [VerdictApplies], [VerdictUndetermined] or [VerdictAbsent]
 	// for an advisory, which is judged. A setting is proposed, not judged,
 	// and has none — unless the rule could not conclude from what it read:

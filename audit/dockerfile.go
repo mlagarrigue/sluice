@@ -31,6 +31,20 @@ func (d *dockerfile) notWhole() Finding {
 	}
 }
 
+// imageKey is the key ([Finding.Key]) of a finding on images: their names, the
+// tag and the digest left out, which move.
+func imageKey(references ...string) string {
+	var names []string
+	for _, r := range references {
+		name, _, _ := strings.Cut(r, "@")
+		if tag := strings.LastIndexByte(name, ':'); tag > strings.LastIndexByte(name, '/') {
+			name = name[:tag]
+		}
+		names = append(names, name)
+	}
+	return keyOf(names...)
+}
+
 // init registers the Dockerfile rules, in this order: docker/pinned-base,
 // docker/multi-stage, docker/minimal-runtime, docker/user, docker/no-secret,
 // docker/dockerignore. Each is one Register call, read on its own.
@@ -69,6 +83,7 @@ func init() {
 				}
 				f := Finding{
 					Current:  "FROM " + s.image,
+					Key:      imageKey(s.image),
 					Proposed: "FROM " + s.image + "@sha256:… (the digest the tag points at today)",
 					Why: "a tag moves: the image built tomorrow from this file is not the one built " +
 						"today, so a build cannot be reproduced and a base that changed under the " +
@@ -142,6 +157,7 @@ func init() {
 			case len(large) == 0:
 				return []Finding{{
 					Current:  "the runtime stage is " + atMost(3, unknown) + ": the file does not say what its variable holds",
+					Key:      imageKey(unknown...),
 					Proposed: "scratch, or a distroless image, when the binary is static",
 					Verdict:  VerdictUndetermined,
 					Why:      "a shell, a package manager and a libc in the image are what an attacker uses after the first mistake",
@@ -149,6 +165,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  "the runtime stage is " + atMost(3, large),
+				Key:      imageKey(large...),
 				Proposed: "scratch, or a distroless image, when the binary is static",
 				Why: "a shell, a package manager and a libc in the image are what an attacker uses " +
 					"after the first mistake; a static Go binary needs none of them. The trade is " +
@@ -181,6 +198,7 @@ func init() {
 					}
 					out = append(out, Finding{
 						Current:  current,
+						Key:      imageKey(u.base),
 						Proposed: "USER nobody, or a numeric uid the filesystem allows",
 						Why: "root in the container is uid 0 on the host: a container escape, a mounted " +
 							"volume or a shared namespace then has the host's root, and nothing the " +
@@ -189,16 +207,20 @@ func init() {
 				case strings.Contains(name, notKnown):
 					out = append(out, Finding{
 						Current:  current + ": the file does not say what its variable holds",
+						Key:      u.written,
 						Proposed: "name the user, or give the ARG a default that is not root",
 						Verdict:  VerdictUndetermined,
 						Why:      "it may be root, the same uid 0 as the host's: docker image inspect says which the image built has",
 					})
 				case name == "", name == "root", isUIDZero(name): // an empty one is none
+					variable := ""
 					if strings.Contains(u.written, "$") {
 						current += ", root by default"
+						variable = u.written
 					}
 					out = append(out, Finding{
 						Current:  current,
+						Key:      variable,
 						Proposed: "a non-root user",
 						Why:      "the same uid 0 as the host's root, set on purpose rather than by omission",
 					})
@@ -228,6 +250,7 @@ func init() {
 				}
 				out = append(out, Finding{
 					Current:  current,
+					Key:      v.name,
 					Proposed: "pass it at run time, or with a build secret mount (--mount=type=secret)",
 					Why: "an ENV or an ARG with a value is a layer of the image, and a layer is " +
 						"readable by anyone who can pull it, forever — deleting it in a later " +
