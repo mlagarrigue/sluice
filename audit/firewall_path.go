@@ -188,6 +188,10 @@ func (a *fwAsk) chains(chains []*fwChain, p fwPacket, next func(fwPacket) fwReac
 			}
 			return out.and(rest(p))
 		}
+		if a.rivals(c, chains[i+1:], &seen) {
+			return fwReach{answer: fwUnknown, doubts: []string{"two chains of one priority may each take it, and the ruleset does not say which comes first, " +
+				a.fw.where(slices.Concat(ends.to, ends.at)[0])}}
+		}
 		to := ends.to
 		if p.untracked { // a packet of no connection is not translated
 			to = append(slices.Clone(to), ends.at...)
@@ -204,12 +208,32 @@ func (a *fwAsk) chains(chains []*fwChain, p fwPacket, next func(fwPacket) fwReac
 			ways = append(ways, a.sentOn(r, p, rest))
 		}
 		got := oneOf(ways, ends.maybe)
-		for _, r := range ends.at {
-			got = got.or(a.sentOn(r, p, rest))
+		taken := false // what is sent to an address may go another way than in
+		for i, r := range ends.at {
+			way := a.sentOn(r, p, rest)
+			taken = taken || (i == 0 && way.answer != fwYes)
+			got = got.or(way)
+		}
+		if taken && got.answer == fwYes {
+			got.answer = fwUnknown
+			got.doubts = append(got.doubts, "what is sent to one address goes another way, "+a.fw.where(ends.at[0]))
 		}
 		return got
 	}
 	return next(p)
+}
+
+// rivals says whether one of the chains after c, of its priority, may
+// translate or refuse p as c may: the kernel hands it to the one created
+// last, and the ruleset does not tell when each was.
+func (a *fwAsk) rivals(c *fwChain, after []*fwChain, p *fwPacket) bool {
+	return c.NAT && c.Hook == hookPrerouting && slices.ContainsFunc(after, func(d *fwChain) bool {
+		if !d.NAT || d.Priority != c.Priority || !d.sees(p) {
+			return false
+		}
+		_, ends := a.through(d, p)
+		return ends.to != nil || ends.at != nil || ends.drop || ends.unread
+	})
 }
 
 // or is the answer of two ways in, each for some packets: one is enough.

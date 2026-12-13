@@ -32,7 +32,8 @@ type Firewall struct {
 	// Chains are every chain read, keyed by table and name.
 	Chains map[string]*fwChain
 	// Hooks are the chains the kernel hands the packets to, by hook, in the
-	// order it does.
+	// order of their priorities; those of one priority are in the file's,
+	// which is not the kernel's.
 	Hooks map[string][]*fwChain
 	// Families are the address families the ruleset is of: "ip", "ip6", or
 	// "" for an iptables-save without the line that says which.

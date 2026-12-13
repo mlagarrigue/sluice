@@ -167,6 +167,40 @@ func TestATranslationIsJudgedWhereItApplies(t *testing.T) {
 	})
 }
 
+// TestWhichTranslationTakesThePacketIsNotGuessed: a port sent elsewhere at
+// one address of the host is not open by what the rules do at the others,
+// and the order of two chains of one priority is not in the ruleset.
+func TestWhichTranslationTakesThePacketIsNotGuessed(t *testing.T) {
+	const open = "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT\n"
+	nat := func(rules ...string) string {
+		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n" + strings.Join(rules, "\n") + "\n-A POSTROUTING -s 10.0.0.0/24 ! -o br0 -j MASQUERADE\nCOMMIT\n" +
+			"*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n" + open + "-A FORWARD -d 10.0.0.5/32 -j ACCEPT\n-A FORWARD -s 10.0.0.5/32 -j ACCEPT\nCOMMIT\n"
+	}
+	const at = "-A PREROUTING -d 203.0.113.5/32 -p tcp -m tcp --dport 5432 -j "
+	const pooler, onward, refused = at + "REDIRECT --to-ports 6432", at + "DNAT --to-destination 10.0.0.5:5432", at + "DNAT --to-destination 10.0.0.9:5432"
+	const all = "-A PREROUTING -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"
+	chain := func(table, priority, rule string) string {
+		return "table ip " + table + " {\n\tchain pre {\n\t\ttype nat hook prerouting priority " + priority + "; policy accept;\n\t\t" + rule + "\n\t}\n" +
+			"\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 10.88.0.0/24 masquerade\n\t}\n}\n"
+	}
+	const dnat, redirect = "tcp dport 5432 dnat to 10.88.0.2:5432", "tcp dport 5432 redirect to :6432"
+	closed := nftInput("drop", "ct state established,related accept")
+	checkFirewall(t, []firewallCase{
+		{"a pooler at one address", nat(pooler), "not known: ", true},
+		{"a machine that forward refuses, at one address", nat(refused), "what is sent to one address goes another way", true},
+		{"a pooler, then the same address published", nat(pooler, onward), "not known: ", true},
+		{"a pooler at one address, every other published", nat(pooler, all), "not known: ", true},
+		{"one address published, then a pooler", nat(onward, pooler), "reachable from any address: ", false},
+		{"another port at one address", nat(strings.Replace(pooler, "5432", "80", 1)), "from any address: accepted", false},
+
+		{"two chains of one priority", chain("a", "dstnat", dnat) + chain("b", "dstnat", redirect) + closed, "two chains of one priority", true},
+		{"one of them that refuses", chain("a", "dstnat", dnat) + chain("b", "dstnat", "tcp dport 5432 drop") + closed, "two chains of one priority", true},
+		{"one of them on another port", chain("a", "dstnat", "tcp dport 80 redirect to :8080") + chain("b", "dstnat", dnat) + closed, "published by a DNAT", false},
+		{"two priorities, the last one first in the file", chain("a", "dstnat + 10", dnat) + chain("b", "dstnat", redirect) + closed, "sent on to port 6432", true},
+		{"two priorities, as in the file", chain("a", "dstnat", dnat) + chain("b", "dstnat + 10", redirect) + closed, "published by a DNAT", false},
+	})
+}
+
 // TestAHugeRulesetIsAnswered: thousands of interfaces, a million chains one
 // in another: an answer, or "not known", and the process stands.
 func TestAHugeRulesetIsAnswered(t *testing.T) {
