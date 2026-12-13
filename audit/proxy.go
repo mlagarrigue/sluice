@@ -406,6 +406,9 @@ type seen struct {
 	set      []string
 	absent   []string
 	variable []string
+	// release is what a release of nginx before another one is wrong to leave
+	// out, when the configuration came without its release.
+	release []string
 	// websocket are the proxy_pass that forward a client's Upgrade header
 	// with a Connection header of a variable: a sound WebSocket proxy, whose
 	// requests that ask no upgrade may close their connection all the same.
@@ -494,16 +497,27 @@ func init() {
 	register("upstream-keepalive", "performance",
 		"https://nginx.org/en/docs/http/ngx_http_upstream_module.html#keepalive", []string{"http"},
 		func(p *Proxy) []Finding {
-			bad, maybe, _ := p.keepaliveGaps()
+			gaps := p.keepaliveGaps()
 			var out []Finding
-			if len(maybe) > 0 {
-				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(maybe, "; "), "http"))
+			if len(gaps.maybe) > 0 {
+				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(gaps.maybe, "; "), "http"))
 			}
-			if len(bad) == 0 {
+			if len(gaps.release) > 0 {
+				out = append(out, Finding{
+					Current: "connections to the application closed after each request by nginx before 1.29.7, kept alive by default from it on, in " +
+						p.Path + ", whose release was not given: " + strings.Join(gaps.release, "; "),
+					Proposed: "the release, what nginx -v printed (-proxy-version); or, sound with every release, " +
+						"keepalive in the upstream block, proxy_http_version 1.1 and proxy_set_header Connection \"\"",
+					Verdict: VerdictUndetermined,
+					Why: "nginx 1.29.7 changed what these directives are when nothing sets them: the same file " +
+						"opens a connection per request with one release and keeps them with the next",
+				})
+			}
+			if len(gaps.bad) == 0 {
 				return out
 			}
 			f := Finding{
-				Current: "connections to the application closed after each request in " + p.Path + ": " + strings.Join(bad, "; "),
+				Current: "connections to the application closed after each request in " + p.Path + ": " + strings.Join(gaps.bad, "; "),
 				Proposed: "nginx: keepalive in the upstream block, proxy_http_version 1.1 and proxy_set_header Connection \"\"; " +
 					"HAProxy: neither httpclose nor http-server-close, http-reuse safe (its default)",
 				Why: "each request then opens a TCP connection to the application, and a TLS session when " +
@@ -590,6 +604,10 @@ func init() {
 					}
 				}
 			}
+			var unset []Finding
+			if lines := nginxTLSDefaults(p); len(lines) > 0 {
+				unset = append(unset, p.tlsByDefault(lines))
+			}
 			bad := s.set
 			for _, s := range p.HAProxy {
 				for _, l := range s.Lines {
@@ -600,18 +618,18 @@ func init() {
 				}
 			}
 			if len(bad) == 0 {
-				return nil
+				return unset
 			}
 			f := Finding{
 				Current:  "TLS versions older than 1.2 accepted in " + p.Path + ": " + strings.Join(bad, "; "),
-				Proposed: "TLSv1.2 TLSv1.3 (nginx's default since 1.23.4); HAProxy ssl-min-ver TLSv1.2",
+				Proposed: "nginx ssl_protocols TLSv1.2 TLSv1.3, its default since 1.27.3; HAProxy ssl-min-ver TLSv1.2",
 				Why: "TLS 1.0 and 1.1 are deprecated by RFC 8996: their handshakes rest on SHA-1 and MD5, and " +
 					"a client offered them can be steered down to them; no current browser needs them",
 			}
 			if p.Kind == "haproxy" {
 				f.Doc = haproxyDoc + "#5.1-ssl-min-ver"
 			}
-			return []Finding{f}
+			return append([]Finding{f}, unset...)
 		})
 
 	register("forwarded-for", "reliability", nginxProxy+"#proxy_set_header", []string{"http"},
@@ -647,6 +665,49 @@ func init() {
 			}
 			return []Finding{f}
 		})
+}
+
+// nginxTLS12 is the release from which nginx offers TLS 1.2 and 1.3 alone
+// when no ssl_protocols is set (https://nginx.org/en/CHANGES, 1.27.3).
+var nginxTLS12 = [3]int{1, 27, 3}
+
+// nginxTLSDefaults returns the lines that listen for TLS with the versions
+// left to a release that offers the old ones, or to one not given.
+func nginxTLSDefaults(p *Proxy) []string {
+	if p.Kind != "nginx" {
+		return nil
+	}
+	if recent, _ := p.since(nginxTLS12); recent {
+		return nil
+	}
+	var out []string
+	for _, l := range p.Nginx.all("listen") {
+		set, _ := l.Parent.inherited("ssl_protocols")
+		if line := strconv.Itoa(l.Line); len(set) == 0 && slices.Contains(l.Args, "ssl") && !slices.Contains(out, line) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// tlsByDefault is the finding of servers that leave their TLS versions to
+// nginx. The OpenSSL it runs with may refuse the old ones all the same.
+func (p *Proxy) tlsByDefault(lines []string) Finding {
+	what := "ssl_protocols not seen for the listen of line " + strings.Join(lines, ", ")
+	if contexts := []string{"http", "stream", "mail"}; len(p.unreadIn(contexts...)) > 0 {
+		return p.unsure(what, contexts...)
+	}
+	release := "nginx " + p.Version
+	if _, known := p.since(nginxTLS12); !known {
+		release = "a release not given"
+	}
+	return Finding{
+		Current:  what + " in " + p.Path + ", on " + release + ": before 1.27.3 nginx then offers TLS 1.0 and 1.1 too",
+		Proposed: "ssl_protocols TLSv1.2 TLSv1.3, sound with every release",
+		Verdict:  VerdictUndetermined,
+		Why: "whether a client is served over TLS 1.0 then hangs on the release and on the security level of " +
+			"the OpenSSL nginx runs with, neither of them in the configuration",
+	}
 }
 
 // ngxPath is a target whose variable holds the request's path and nothing of
@@ -695,11 +756,35 @@ func (b *ngxBlock) closes(value string) (closing, known bool) {
 	return false, false
 }
 
+// since says whether nginx's release is r or a later one, and whether it was
+// given.
+func (p *Proxy) since(r [3]int) (is, known bool) {
+	v, known := semver(p.Version)
+	return known && cmpVersion(v, r) >= 0, known
+}
+
+// nginxKeeps is the release from which nginx keeps the connections to an
+// upstream block unless told otherwise: its cache of connections is on,
+// proxy_http_version is 1.1 and no Connection header is sent
+// (https://nginx.org/en/CHANGES, 1.29.7). Before it, each of the three has
+// to be set. A server no upstream block names has no cache in any release.
+var nginxKeeps = [3]int{1, 29, 7}
+
 // nginxKeepalive lists what keeps the connections to the application from
 // being reused: an upstream block without keepalive, a proxy_pass to an
-// address no upstream block names, HTTP/1.0 towards it (nginx's default),
-// or a Connection header left at "close".
+// address no upstream block names, HTTP/1.0 towards it, or a Connection
+// header at "close", each set or left at what the release gives it.
 func nginxKeepalive(p *Proxy) (gaps seen) {
+	keeps, known := p.since(nginxKeeps)
+	var dated []string // what a proxy_pass leaves to a release not given
+	byDefault := func(what string) {
+		switch {
+		case !known:
+			dated = append(dated, what)
+		case !keeps:
+			gaps.add(false, what)
+		}
+	}
 	upstreams := map[string]*ngxBlock{}
 	for _, u := range p.Nginx.http("upstream") {
 		if len(u.Args) > 0 {
@@ -707,6 +792,7 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 		}
 	}
 	for _, l := range p.Nginx.http("proxy_pass") {
+		dated = nil
 		host := ngxHost(l.Args[0])
 		u, named := upstreams[host]
 		switch {
@@ -717,17 +803,34 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 		case !named:
 			gaps.add(false, fmt.Sprintf("line %d: proxy_pass to %s, which no upstream block with keepalive names", l.Line, host))
 			continue
-		case len(u.own("keepalive")) == 0:
-			gaps.add(false, fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host))
-			continue
+		default:
+			cache := u.own("keepalive")
+			if len(cache) == 0 {
+				byDefault(fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host))
+				if known && !keeps {
+					continue
+				}
+			} else if slices.Equal(cache[0].Args, []string{"0"}) {
+				gaps.add(true, fmt.Sprintf("line %d: upstream %s with keepalive 0", u.Line, host))
+				continue
+			}
 		}
+		version, closed := "", false // closed: by what the file sets, in every release
 		v, sure := l.Parent.inherited("proxy_http_version")
-		if len(v) == 0 || slices.Equal(v[0].Args, []string{"1.0"}) {
-			gaps.add(len(v) > 0 && sure, fmt.Sprintf("line %d: proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)", l.Line))
+		if len(v) > 0 && len(v[0].Args) > 0 {
+			version = v[0].Args[0]
+		}
+		switch version {
+		case "1.0":
+			closed = sure
+			gaps.add(sure, fmt.Sprintf("line %d: proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)", l.Line))
+		case "":
+			byDefault(fmt.Sprintf("line %d: proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)", l.Line))
 		}
 		value, set, sure := l.Parent.header("Connection")
-		switch closing, known := p.Nginx.closes(value); {
-		case !known:
+		closing, constant := p.Nginx.closes(value)
+		switch what := fmt.Sprintf("line %d: proxy_pass with Connection: close (proxy_set_header Connection \"\" absent)", l.Line); {
+		case !constant:
 			what, list := fmt.Sprintf("line %d: proxy_pass with Connection: %s, a variable", l.Line, value), &gaps.variable
 			if _, forwarded, _ := l.Parent.header("Upgrade"); forwarded {
 				list = &gaps.websocket
@@ -735,38 +838,61 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 			if !slices.Contains(*list, what) {
 				*list = append(*list, what)
 			}
-		case closing || !set:
-			gaps.add(set && sure, fmt.Sprintf("line %d: proxy_pass with Connection: close (proxy_set_header Connection \"\" absent)", l.Line))
+		case set && closing:
+			closed = closed || sure
+			gaps.add(sure, what)
+		case !set && version != "2": // HTTP/2 has no such header
+			byDefault(what)
+		}
+		for _, what := range dated {
+			if !closed && !slices.Contains(gaps.release, what) {
+				gaps.release = append(gaps.release, what)
+			}
 		}
 	}
 	return gaps
 }
 
+// hopGaps is what keeps the proxy's connections to the application from
+// being reused, one line each.
+type hopGaps struct {
+	bad       []string // closes them after each request
+	maybe     []string // may, for want of a file or of a variable's value
+	release   []string // does before nginx 1.29.7, and the release was not given
+	websocket []string // may, in a sound WebSocket proxy
+}
+
 // keepaliveGaps lists what closes the proxy's connections to the
-// application after each request, empty when nothing does, and what may,
-// for want of an included file or of a variable's value; apart, the sound
-// WebSocket proxies that may too.
-func (p *Proxy) keepaliveGaps() (bad, maybe, websocket []string) {
+// application after each request, empty when nothing does.
+func (p *Proxy) keepaliveGaps() (gaps hopGaps) {
 	if p.JSON != nil {
-		return p.jsonKeepaliveGaps(), nil, nil
+		return hopGaps{bad: p.jsonKeepaliveGaps()}
 	}
 	if p.Kind == "nginx" {
-		gaps := nginxKeepalive(p)
-		bad, maybe = p.split(gaps)
-		return bad, maybe, gaps.websocket
+		found := nginxKeepalive(p)
+		gaps.websocket, gaps.release = found.websocket, found.release
+		if len(p.unreadIn("http")) > 0 { // which may set them, whatever the release
+			for _, what := range found.release {
+				found.absent = append(found.absent, what+", as it is before nginx 1.29.7")
+			}
+			gaps.release = nil
+		}
+		gaps.bad, gaps.maybe = p.split(found)
+		return gaps
 	}
+	bad := &gaps.bad
 	for i, s := range p.HAProxy {
 		if s.Kind == "frontend" || s.Kind == "global" {
 			continue
 		}
 		for _, opt := range []string{"httpclose", "http-server-close"} {
 			if p.has(i, "option", opt) {
-				bad = append(bad, fmt.Sprintf("%s (line %d): option %s", s.label(), s.Line, opt))
+				*bad = append(*bad, fmt.Sprintf("%s (line %d): option %s", s.label(), s.Line, opt))
 			}
 		}
 		if p.has(i, "http-reuse", "never") {
-			bad = append(bad, fmt.Sprintf("%s (line %d): http-reuse never", s.label(), s.Line))
+			*bad = append(*bad, fmt.Sprintf("%s (line %d): http-reuse never", s.label(), s.Line))
 		}
 	}
-	return bad, nil, nil
+	return gaps
 }

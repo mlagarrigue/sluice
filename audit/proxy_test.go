@@ -378,7 +378,7 @@ func TestAVariableTargetIsNotSaidWithoutUpstream(t *testing.T) {
 			t.Errorf("%s: %+v, want it undetermined", target, got)
 		}
 		old := strings.Replace(config, "proxy_http_version 1.1;", "", 1)
-		got = proxyFindings(t, old, "", sel)
+		got = proxyFindings(t, old, "nginx/1.28.3", sel)
 		if len(got) != 2 || got[0].Verdict != "" || !strings.Contains(got[0].Current, "HTTP/1.0") || strings.Contains(got[0].Current, "$") {
 			t.Errorf("%s over HTTP/1.0: %+v, want that for sure and the target undetermined", target, got)
 		}
@@ -617,7 +617,7 @@ func TestAStreamIsNotJudgedAsHTTP(t *testing.T) {
 	const stream = "stream { upstream pg { server 10.0.0.2:5432; } server { listen 5432 ssl; proxy_pass pg; } server { listen 6432; proxy_pass $target; } }\n"
 	const fragment = "upstream pg { server 10.0.0.2:5432; }\nserver { listen 5432; proxy_pass pg; }\n"
 	for name, config := range map[string]string{"beside HTTP": nginxTuned + stream, "alone": stream, "in its own file": fragment} {
-		if got := proxyFindings(t, config, "", sel); len(got) != 0 {
+		if got := proxyFindings(t, config, "nginx/1.30.11", sel); len(got) != 0 {
 			t.Errorf("a stream %s: %+v", name, got)
 		}
 	}

@@ -1,0 +1,83 @@
+package audit
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestTheReleaseDecidesWhatIsNotSet: nginx 1.29.7 keeps the connections to
+// an upstream block by default, where the releases before it closed each one
+// after its request. Every row is what nginx 1.28.3 and 1.29.7 did with four
+// requests to a server that logged its connections.
+func TestTheReleaseDecidesWhatIsNotSet(t *testing.T) {
+	const cached, plain, off = "keepalive 8; ", "", "keepalive 0; "
+	sel := Selection{Components: {"proxy"}, Goals: {"performance"}}
+	for _, c := range []struct {
+		name, upstream, target, set string
+		before, since               bool // closed after each request
+	}{
+		{"a server no upstream names", plain, "http://127.0.0.1:9001", "", true, true},
+		{"an upstream block", plain, "http://app", "", true, false},
+		{"keepalive alone", cached, "http://app", "", true, false},
+		{"keepalive and HTTP/1.1", cached, "http://app", "proxy_http_version 1.1;", true, false},
+		{"keepalive and no Connection", cached, "http://app", `proxy_set_header Connection "";`, true, false},
+		{"all three", cached, "http://app", `proxy_http_version 1.1; proxy_set_header Connection "";`, false, false},
+		{"HTTP/1.0", plain, "http://app", "proxy_http_version 1.0;", true, true},
+		{"Connection: close", cached, "http://app", "proxy_http_version 1.1; proxy_set_header Connection close;", true, true},
+		{"keepalive 0", off, "http://app", "", true, true},
+		{"HTTP/2", cached, "http://app", "proxy_http_version 2;", false, false},
+	} {
+		config := "http { upstream app { server 127.0.0.1:9001; " + c.upstream + "}\n" +
+			"server { location / { proxy_buffering off; proxy_pass " + c.target + "; " + c.set + " } } }\n"
+		for release, closed := range map[string]bool{"1.28.3": c.before, "1.29.6": c.before, "1.29.7": c.since, "1.30.0": c.since} {
+			got := proxyFindings(t, config, "nginx version: nginx/"+release, sel)
+			if closed != (len(got) == 1 && got[0].Verdict == "") || !closed && len(got) != 0 {
+				t.Errorf("%s, nginx %s: %+v, want it said closed: %v", c.name, release, got, closed)
+			}
+			load := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config), ProxyVersion: release}, "10000")
+			if len(load) != 1 || closed != strings.Contains(load[0].Current, "the proxy closes its connections") {
+				t.Errorf("%s, nginx %s: reconnections %+v, want the proxy closing them: %v", c.name, release, load, closed)
+			}
+		}
+		got := proxyFindings(t, config, "", sel)
+		load := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)}, "10000")
+		switch {
+		case c.before != c.since: // the release decides, and the report says which does what
+			if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "before 1.29.7, kept alive by default from it on") {
+				t.Errorf("%s, no release: %+v, want which release does what", c.name, got)
+			}
+			if len(load) != 1 || load[0].Verdict != VerdictUndetermined || !strings.Contains(load[0].Current, "if its nginx is older than 1.29.7") {
+				t.Errorf("%s, no release: reconnections %+v, want them undetermined", c.name, load)
+			}
+		case c.before != (len(got) == 1 && got[0].Verdict == "") || !c.before && len(got) != 0:
+			t.Errorf("%s, no release: %+v, want it said closed: %v", c.name, got, c.before)
+		}
+	}
+}
+
+// TestTLSLeftToNginxIsJudgedByTheRelease: until 1.27.3, nginx offers TLS
+// 1.0 and 1.1 when ssl_protocols is not set.
+func TestTLSLeftToNginxIsJudgedByTheRelease(t *testing.T) {
+	sel := Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"no"}}
+	const unset = "http { server { listen 443 ssl; } server { listen 80; } }\n"
+	for name, c := range map[string]struct {
+		config, release, want string
+	}{
+		"1.27.2":                 {unset, "nginx/1.27.2", "listen of line 1"},
+		"1.27.3":                 {unset, "nginx/1.27.3", ""},
+		"no release":             {unset, "", "a release not given"},
+		"set above":              {"http { ssl_protocols TLSv1.2; server { listen 443 ssl; } }\n", "nginx/1.26.0", ""},
+		"a stream":               {"stream { server { listen 5432 ssl; } }\n", "nginx/1.26.0", "listen of line 1"},
+		"no TLS":                 {"http { server { listen 80; } }\n", "nginx/1.26.0", ""},
+		"a server alone":         {"server { listen 443 ssl; }\n", "nginx/1.26.0", "the file whose http block includes this one"},
+		"old ones beside unset":  {"http { server { listen 443 ssl; } server { listen 8443 ssl; ssl_protocols TLSv1; } }\n", "nginx/1.26.0", "listen of line 1"},
+		"an include in a server": {"http { server { listen 443 ssl; include tls.conf; } }\n", "nginx/1.26.0", "include tls.conf (line 1)"},
+	} {
+		got := proxyFindings(t, c.config, c.release, sel)
+		i := slices.IndexFunc(got, func(f Finding) bool { return f.Verdict == VerdictUndetermined })
+		if c.want == "" && len(got) != 0 || c.want != "" && (i < 0 || !strings.Contains(got[i].Current, c.want)) {
+			t.Errorf("%s: %+v, want %q", name, got, c.want)
+		}
+	}
+}
