@@ -311,6 +311,9 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 	stack := func(name, text string) Spec { return Spec{StackConfig: seedFile(t, name, text)} }
 	nginx := func(text string) Spec { return Spec{ProxyConfig: file(text)} }
 	const upstream = "http { upstream a { server b:1; } server { listen 1 ssl; location / { proxy_pass http://a; } } }\n"
+	passes := func(sets string) string {
+		return "http { upstream a { server b:1; } server { listen 80; location / { proxy_pass http://a; " + sets + " } location /b { proxy_pass http://a; } } }\n"
+	}
 	small, healthy := healthyRoot(), healthyRoot()
 	small["proc/sys/net/core/somaxconn"] = "128\n"
 	for _, c := range []struct {
@@ -372,7 +375,19 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 			"nginx's release given neither time, a server corrected",
 			run{nginx("http { server { listen 443 ssl; ssl_protocols TLSv1; } server { listen 8443 ssl; } }\n"), Selection{CVEs: {"no"}}, nil},
 			run{nginx("http { server { listen 443 ssl; ssl_protocols TLSv1.2; } server { listen 8443 ssl; } }\n"), Selection{CVEs: {"no"}}, nil},
-			"proxy/tls-protocols", "",
+			"", "proxy/tls-protocols",
+		},
+		{
+			"nginx's release given neither time, a server left to it",
+			run{nginx("http { server { listen 443 ssl; ssl_protocols TLSv1; } server { listen 8443 ssl; } }\n"), Selection{CVEs: {"no"}}, nil},
+			run{nginx("http { server { listen 443 ssl; } server { listen 8443 ssl; } }\n"), Selection{CVEs: {"no"}}, nil},
+			"", "proxy/tls-protocols",
+		},
+		{
+			"nginx's release given neither time, a proxy_pass left to it",
+			run{nginx(passes("proxy_http_version 1.0;")), Selection{CVEs: {"no"}}, nil},
+			run{nginx(passes("")), Selection{CVEs: {"no"}}, nil},
+			"", "proxy/upstream-keepalive",
 		},
 		{"a firewall not known", run{filter(accepts), cve, nil}, run{filter(strings.Replace(accepts, "-j", "-m mark --mark 0x1 -j", 1)), cve, nil}, "", "firewall/postgres-exposed"},
 		{"a firewall closed, IPv6 given neither time", run{filter(accepts), cve, nil}, run{filter(), cve, nil}, "firewall/postgres-exposed", ""},

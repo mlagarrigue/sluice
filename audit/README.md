@@ -251,7 +251,9 @@ table moved. A finding gone is resolved when its rule read its input again
 and no longer found it; when the input was not given this time, could not
 be read or left the rule *undetermined*, or when the selection left the
 rule out — the `rules` field of the JSON report names those it ran — the
-finding may still stand, and the comparison says so. Where one rule judges
+finding may still stand, and the comparison says so. A rule that lacks an
+input resolves nothing, even one it lacked before: without nginx's release,
+a setting taken out of the file is left to that release. Where one rule judges
 several inputs, the `fed` field names those it had, and a finding is
 resolved when all of them were given again: a report written without that
 field leaves them all possible. A line of the system
