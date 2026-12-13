@@ -97,10 +97,14 @@ type Conn struct {
 	// It is guarded by mu like everything else the send and receive paths
 	// share.
 	peer net.Addr
-	// handshakePC is the socket the handshake used, which a server sends from
-	// until it moves to its preferred address (RFC 9000 §9.6.2); it probes its
-	// client from any other the client writes to (maybeMigrate).
-	handshakePC net.PacketConn
+	// handshakePC and handshakePeer are the socket and the peer's address
+	// the handshake used, which a server's preferred address takes over from
+	// (RFC 9000 §9.6). The server sends from the first until it has moved,
+	// and probes from any other its client writes to (maybeMigrate). The
+	// client, once moved, sends nothing to the second and still reads what
+	// comes from it (admitSource), for as long as the connection lasts.
+	handshakePC   net.PacketConn
+	handshakePeer net.Addr
 	// peerSeen is peer as RemoteAddr reads it, without mu: an HTTP/3
 	// server asks for it with every batch, and queued for mu behind the
 	// writers that held it through sendmsg (2026-11-17 profiles, a sixth of

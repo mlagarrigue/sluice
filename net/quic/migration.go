@@ -1522,6 +1522,14 @@ func (c *Conn) fullProbeFitsLocked() bool {
 // fewer than maxOffPathAnswers off-path packets wait for their
 // acknowledgement (countOffPathAnswerLocked).
 func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
+	if c.isClient && c.rxFrom != nil && !sameAddr(c.rxFrom, c.peer) && sameAddr(c.rxFrom, c.handshakePeer) {
+		// Moved to the preferred address, this client still reads the one
+		// of the handshake and sends nothing there (§9.6.1: "discontinue use
+		// of the old server address"): the answer would have to go "on the
+		// network path where the PATH_CHALLENGE frame was received"
+		// (§8.2.2).
+		return
+	}
 	c.flushControlLocked()
 	padTo := 1200
 	onPath := c.rxFrom == nil || sameAddr(c.rxFrom, c.peer)

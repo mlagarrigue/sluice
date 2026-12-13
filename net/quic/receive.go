@@ -338,11 +338,17 @@ const (
 func (c *Conn) admitSource(datagram []byte, from net.Addr) (read, limited bool) {
 	c.mu.Lock()
 	fromPeer := from == nil || sameAddr(from, c.peer)
-	if !fromPeer && c.isClient && c.probesPreferredLocked(from) {
-		// The one other address a client listens to: the server's
-		// preferred address while this end is probing it (§9.6.2). What
-		// arrives from it is authenticated like anything else; the
-		// PATH_RESPONSE it should carry is what completes the move.
+	if !fromPeer && c.isClient && (c.probesPreferredLocked(from) || sameAddr(from, c.handshakePeer)) {
+		// The two other addresses a client listens to; what arrives from
+		// either is authenticated like anything else. The server's
+		// preferred address while this end is probing it (§9.6.2): the
+		// PATH_RESPONSE it should carry is what completes the move. And,
+		// once there, the address of the handshake, which the server "MUST"
+		// go on sending from "until it receives a non-probing packet from
+		// the client at its preferred address and until the server has
+		// validated the new path". The client sees neither, a datagram sent
+		// before may come late, and a server may have to return there
+		// (§9.3.2): the address is read for as long as the connection lasts.
 		fromPeer = true
 	}
 	if !fromPeer {
