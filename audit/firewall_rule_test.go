@@ -242,6 +242,19 @@ func TestEveryChainOnTheWayIsCrossed(t *testing.T) {
 	})
 }
 
+// TestARewrittenHeaderIsThere: a rule that writes a part of IPv6's header
+// is one of IPv6 alone, and so is the verdict after it.
+func TestARewrittenHeaderIsThere(t *testing.T) {
+	checkFirewall(t, []firewallCase{
+		{"IPv6's, accepted", nftInput("drop", "tcp dport 5432 ct state new ip6 dscp set cs0 accept"), "reachable over IPv6, from any address", false},
+		{"IPv6's, dropped", nftInput("accept", "tcp dport 5432 ip6 dscp set cs0 drop"), "reachable over IPv4, from any address", false},
+		{"IPv4's, accepted", nftInput("drop", "tcp dport 5432 ip dscp set cs0 accept"), "reachable over IPv4, from any address", false},
+		{"IPv4's, dropped", nftInput("accept", "tcp dport 5432 ip dscp set cs0 drop"), "reachable over IPv6, from any address", false},
+		{"TCP's", nftInput("drop", "tcp option maxseg size set rt mtu tcp dport 5432 accept"), "reachable from any address", false},
+		{"a mark's", nftInput("drop", "tcp dport 5432 meta mark set 0x1 accept"), "reachable from any address", false},
+	})
+}
+
 // TestARouteBackIsThere: what firewalld and others write against a source
 // address that no route leads back to.
 func TestARouteBackIsThere(t *testing.T) {
@@ -251,6 +264,9 @@ func TestARouteBackIsThere(t *testing.T) {
 	checkFirewall(t, []firewallCase{
 		{"nft, missing", pre("fib saddr . mark . iif oif missing drop"), "from any address", false},
 		{"nft, exists", pre("fib saddr . iif oif exists drop"), "", false},
+		{"nft 1.1.6, missing", pre("fib saddr . mark . iif check missing drop"), "from any address", false},
+		{"nft 1.1.6, exists", pre("fib saddr . iif check exists drop"), "", false},
+		{"nft 1.1.6, by any interface", pre("fib saddr check missing drop"), "from any address", false},
 		{"nft, the kind of the source", pre("fib saddr type local drop"), "from any address", false},
 		{"nft, of no kind a sender has", pre("fib saddr type != unicast drop"), "from any address", false},
 		{"iptables, --invert", "*raw\n:PREROUTING ACCEPT [0:0]\n-A PREROUTING -m rpfilter --validmark --invert -j DROP\nCOMMIT\n" + iptablesInput("ACCEPT"), "from any address", false},

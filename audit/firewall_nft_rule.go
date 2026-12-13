@@ -28,6 +28,8 @@ var nftConditions = map[string]string{
 	"ct state": keyState, "ct status": keyStatus, "ct direction": keyDirection,
 	"fib daddr type": keyDstType, "fib daddr . iif type": keyDstType, "fib saddr type": keySrcType, "fib saddr . iif type": keySrcType,
 	"fib saddr . iif oif": keyRoute, "fib saddr . mark . iif oif": keyRoute, "fib saddr oif": keyRoute,
+	// As nft 1.1.6 and later print them.
+	"fib saddr . iif check": keyRoute, "fib saddr . mark . iif check": keyRoute, "fib saddr check": keyRoute,
 
 	"meta mark": "", "meta length": "", "meta priority": "", "meta skuid": "", "meta skgid": "", "iifgroup": "", "oifgroup": "",
 	"ct mark": "", "ether saddr": "", "ether daddr": "", "ether type": "",
@@ -47,8 +49,8 @@ var nftNoValue = []string{
 	"accept", "drop", "return", "continue", "jump", "goto", "reject", "queue", "dnat", "redirect", "vmap", "set", "map",
 }
 
-// nftImplied is what a condition on a header asks of the packet besides:
-// that it has one.
+// nftImplied is what a condition on a header, or a value written to it, asks
+// of the packet besides: that it has one.
 var nftImplied = map[string][]fwMatch{
 	"tcp": {is(keyProto, "tcp")}, "udp": {is(keyProto, "udp")}, "udplite": {is(keyProto, "udplite")},
 	"sctp": {is(keyProto, "sctp")}, "dccp": {is(keyProto, "dccp")}, "esp": {is(keyProto, "esp")}, "ah": {is(keyProto, "ah")},
@@ -174,6 +176,7 @@ func (r *fwRule) nftStatement(w []string) int {
 		n := strings.Count(at, " ") + 1
 		if len(w) > n && strings.Join(w[:n], " ") == at && w[n] == "set" {
 			if v := nftWritten(w[n+1:]); v > 0 {
+				r.Matches = append(r.Matches, nftImplied[w[0]]...)
 				return n + 1 + v
 			}
 		}

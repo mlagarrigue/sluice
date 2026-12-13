@@ -42,7 +42,7 @@ func TestAFamilyNotGivenIsSaid(t *testing.T) {
 func TestARulesetOrdinaryToolsWriteIsAnswered(t *testing.T) {
 	ufw := savedRuleset(t, "ufw_nft.txt")
 	docker := savedRuleset(t, "docker.txt")
-	redirect := savedRuleset(t, "firewalld_redirect.txt")
+	redirect, recent := savedRuleset(t, "firewalld_redirect.txt"), savedRuleset(t, "firewalld_check.txt")
 	const publishes = "-A DOCKER ! -i docker0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 172.18.0.2:5432\n"
 	ipv4, ipv6, _ := strings.Cut(ufw, "table ip6")
 	behindDrop := strings.NewReplacer(":INPUT ACCEPT", ":INPUT DROP", ":FORWARD ACCEPT", ":FORWARD DROP").Replace(docker)
@@ -58,6 +58,8 @@ func TestARulesetOrdinaryToolsWriteIsAnswered(t *testing.T) {
 		{"Docker, on the loopback alone", without(t, behindDrop, publishes), "", false},
 		{"Docker, a rule of one's own in DOCKER-USER", savedRuleset(t, "docker_user.txt"), "refused on eth0 and nowhere else: published by a DNAT", true},
 		{"Docker as nft prints it", savedRuleset(t, "docker_nft.txt"), "a translation whose destination is not read", true},
+		{"firewalld as nft 1.1.6 prints it, 5432 open", recent, "reachable from any address: accepted", false},
+		{"firewalld as nft 1.1.6 prints it, 5432 closed", without(t, recent, "\t\ttcp dport 5432 accept\n"), "", false},
 		{"firewalld, 15432 sent on to 5432", redirect, "over IPv4, from any address: published by a redirection", false},
 		{"firewalld, 15432 sent on to another port", strings.ReplaceAll(redirect, "redirect to :5432", "redirect to :80"), "", false},
 	})
