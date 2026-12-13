@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-11-19 (`PreferredSocket`, `RetryTokenKey`; the expert settings under `ListenerConfig.Advanced`); 22 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-13 (a return without a fresh identifier; the server's original address still read); 23 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -135,14 +135,25 @@ the destination identifier rotates.
 The old path is challenged too; a legitimate peer answering there, then
 writing there, moves the connection straight back — the answer proves the
 path, the peer's own packets on it move the connection — which defeats a
-migration forged from copied packets. A path that never validates is abandoned and the last validated one
-restored (§9.3.2); with none known, the connection closes silently.
+migration forged from copied packets. A path that never validates is
+abandoned and the last validated one restored (§9.3.2); if no path was ever
+validated, the connection closes silently.
+
+The return goes under the identifier that path used, the one its address has
+been answered under since, one never used, or, for a NAT rebinding, the one
+in use. With none of the four, the connection stays on the unproven path,
+asks the peer for a replacement and validates that path again at the peer's
+next packet; a silent peer is ended by the idle timeout.
 
 The client has `Conn.Rebind` (a new socket, a fatal probe), and moves to a
-server's preferred address on its own after the handshake. The server half
-is `ListenerConfig.Advanced.PreferredSocket`, a second socket the listener reads
-and announces: it is public because the feature is otherwise unreachable,
-and the parameter's whole point (§9.6) is a server behind a shared address —
+server's preferred address on its own after the handshake. Once there, it
+still reads what comes from the address of the handshake, because the server
+sends from it until it has validated the new path and received a packet
+there that is not a probe (§9.6.2).
+
+The server half is `ListenerConfig.Advanced.PreferredSocket`, a second
+socket the listener reads and announces: it is public because the feature is
+otherwise unreachable, and the parameter's whole point (§9.6) is a server behind a shared address —
 a deployment, not a test. The preferred address is announced by
 `PreferredIPv4` and `PreferredIPv6`, one `netip.Addr` each: the transport
 parameter carries one address per family (§18.2), and the type enforces it
@@ -151,9 +162,10 @@ instead of a list being checked.
 Without a spare identifier — none of the peer's never used on any path —
 nothing is sent toward a new path, by one rule (`mayFollowLocked`): a
 PATH_CHALLENGE from a new address, or one that reached the preferred-address
-socket, goes unanswered, and a peer that moves to a new address is not
-followed; the connection keeps its path until the peer issues an identifier
-and its next packet moves it.
+socket, goes unanswered — except a challenge repeated on a path of the
+preferred socket already validated, which has its identifier — and a peer
+that moves to a new address is not followed; the connection keeps its path
+until the peer issues an identifier and its next packet moves it.
 
 §19.17's "MUST generate a PATH_RESPONSE" and
 §9.3's "MUST send subsequent packets to the new peer address" meet §9.5's

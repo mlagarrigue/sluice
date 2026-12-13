@@ -175,9 +175,11 @@ type pathProbe struct {
 	// owed says the path in use is unproven and no challenge of its own is
 	// in flight. Either a probe from the preferred socket (via) took its
 	// place: an answer at full size serves for both, and the end of that
-	// probe without one starts the path's own again (abandonViaProbeLocked).
-	// Or its validation failed while no identifier of the peer's could go to
-	// the path to return to, and the peer's next packet starts it again
+	// probe without one starts the path's own again when the address is
+	// proven and its size is not, and returns to the last validated path
+	// when the address is not either (abandonViaProbeLocked). Or its
+	// validation failed while no identifier of the peer's could go to the
+	// path to return to, and the peer's next packet starts it again
 	// (resumeValidationLocked).
 	owed bool
 	// target and targetCID are set while a client probes the server's
@@ -550,9 +552,9 @@ func (c *Conn) reaimProbesLocked(now time.Time) {
 			p.target, p.targetCID = nil, nil
 		case c.amplActive && !slices.ContainsFunc(c.peerCIDs, func(e peerCID) bool { return e.seq == c.lastValidatedSeq }):
 			// The path in use is unproven and the one to fall back to has
-			// lost its identifier as well: falling back now would end the
-			// connection for want of one that the peer's next frame may
-			// bring. The path in use is validated anew instead.
+			// lost its identifier as well: falling back now could only wait
+			// for the peer's next packet (revertToValidatedLocked). The path
+			// in use is validated anew at once instead.
 			c.startPathChallengeLocked(now)
 			c.kickTimer()
 		default:

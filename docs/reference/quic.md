@@ -156,10 +156,14 @@ A section number with no RFC named is RFC 9000's.
   fresh destination identifier adopted when one is pooled (§9.5). The probe
   is expanded to 1200 bytes as far as the amplification budget allows, and
   a path validated by a smaller one is validated again at full size
-  (§8.2.1). The path left behind is challenged too (§9.3.3), and the peer
+  (§8.2.1).
+
+  The path left behind is challenged too (§9.3.3), and the peer
   returning to it ends the move; a probe unanswered after three
   retransmissions sends the connection back to the last validated path
-  (§9.3.2) rather than leaving it throttled — a peer gone from both dies by
+  (§9.3.2) rather than leaving it throttled, except when no identifier is
+  left for that path: the connection then waits for a packet of the peer's,
+  and the idle timeout ends it if none comes. A peer gone from both dies by
   the ordinary idle timeout, not by a second kill path.
 - **Client-initiated migration and the server's preferred address** (§9.2,
   §9.6): `Conn.Rebind` moves a client onto a new socket behind a
