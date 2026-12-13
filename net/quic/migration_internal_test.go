@@ -1476,6 +1476,9 @@ type parkedPC struct {
 	recordingPC
 	deadline atomic.Pointer[time.Time]
 	moved    chan struct{} // the deadline changed under a blocked ReadFrom
+	reads    atomic.Int64
+	// arming, when set, runs once, as the first deadline is about to be set.
+	arming atomic.Pointer[func()]
 }
 
 func newParkedPC(name string) *parkedPC {
@@ -1483,6 +1486,7 @@ func newParkedPC(name string) *parkedPC {
 }
 
 func (p *parkedPC) ReadFrom([]byte) (int, net.Addr, error) {
+	p.reads.Add(1)
 	for {
 		var expired <-chan time.Time
 		if d := p.deadline.Load(); d != nil {
@@ -1497,6 +1501,9 @@ func (p *parkedPC) ReadFrom([]byte) (int, net.Addr, error) {
 }
 
 func (p *parkedPC) SetReadDeadline(t time.Time) error {
+	if arming := p.arming.Swap(nil); arming != nil {
+		(*arming)()
+	}
 	p.deadline.Store(&t)
 	select {
 	case p.moved <- struct{}{}:
@@ -1643,6 +1650,52 @@ func TestRebindLeavesTheOldSocketAfterTheReadUnderWay(t *testing.T) {
 				}
 				if err := c.Err(); err != nil {
 					t.Errorf("Err = %v", err)
+				}
+			})
+		})
+	}
+}
+
+// Rebind wakes the read loop out of a socket nothing arrives on, and a loop
+// that had not yet read it never does: whichever of Rebind and the loop sets
+// the old socket's deadline last, the next read is on the new one, not a
+// whole idle period later.
+func TestRebindTakesTheReadLoopToTheNewSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		arming   bool // Rebind runs as the loop arms the old socket's deadline
+		oldReads int64
+	}{
+		{"while the loop reads the old socket", false, 1},
+		{"before the loop arms the old socket", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, fresh := newParkedPC("wake:old"), newParkedPC("wake:new")
+				c := newConn(old, fakeFuzzAddr("wake:peer"), []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+				defer func() { _ = c.Close() }()
+				installAppSealer(t, c)
+				c.mu.Lock()
+				c.handshakeConfirmed = true
+				c.peerCIDs = append(c.peerCIDs, peerCID{seq: 1, cid: []byte("peercid1")})
+				c.closing.loop = true // as the handshake leaves it to the loop it starts
+				c.mu.Unlock()
+				rebind := func() {
+					if err := c.Rebind(fresh); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc.arming {
+					old.arming.Store(&rebind)
+				}
+				go c.readLoop()
+				synctest.Wait()
+				if !tc.arming {
+					rebind()
+					synctest.Wait()
+				}
+				if o, n := old.reads.Load(), fresh.reads.Load(); o != tc.oldReads || n != 1 {
+					t.Errorf("%d reads of the old socket and %d of the new, want %d and 1", o, n, tc.oldReads)
 				}
 			})
 		})
