@@ -274,3 +274,134 @@ func TestRootIsRootInEveryForm(t *testing.T) {
 		}
 	}
 }
+
+// secretsOf are what docker/no-secret found in a file of one stage holding
+// body, whose every value is hunter2: no finding of any rule may quote it.
+func secretsOf(t *testing.T, body string) []string {
+	t.Helper()
+	var out []string
+	found := dockerFindingsOf(t, body)
+	for i := range found {
+		f := &found[i]
+		if strings.Contains(f.Current+f.Proposed+f.Why, "hunter2") {
+			t.Errorf("%q: the report holds the value: %+v", body, f)
+		}
+		if f.Rule == "docker/no-secret" {
+			out = append(out, f.Current)
+		}
+	}
+	return out
+}
+
+// TestAContinuationIsJoinedAsDockerJoinsIt: the next line keeps its
+// indentation, which parts two words; comments and empty lines between are
+// skipped; and a comment continues nothing, whatever it ends with.
+func TestAContinuationIsJoinedAsDockerJoinsIt(t *testing.T) {
+	for _, c := range []struct{ body, want string }{
+		{"ENV LANG=C\\\n    DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV FOO=bar \\\n# c\n  DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV FOO=bar \\\n\n  DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV FOO=bar \\  \n  DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV FOO=bar \\\r\n  DB_PASSWORD=hunter2\r\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV\\\n  DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV DB_PASS\\\nWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"# ENV \\\nENV DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV FOO=bar \\\\\nENV DB_PASSWORD=hunter2\n", "ENV DB_PASSWORD carries a value"},
+		{"ENV FOO=bar \\\n  # DB_PASSWORD=hunter2\nRUN x\n", ""},
+	} {
+		if got := strings.Join(secretsOf(t, "FROM scratch\nUSER 1\n"+c.body), "; "); got != c.want {
+			t.Errorf("%q: %q, want %q", c.body, got, c.want)
+		}
+	}
+	for body, want := range map[string]string{
+		"FROM scratch\nUSER\\\n  1000\n":                     "1000",
+		"FROM scratch\n# RUN foo \\\nUSER 65532\n":           "65532",
+		"FROM golang:1.26\\\n  AS build\nUSER 1\nFROM build": "1",
+	} {
+		if got := userOf(stages(body)); got != want {
+			t.Errorf("%q: user %q, want %q", body, got, want)
+		}
+	}
+}
+
+// TestAVariablesNameEndsAtAnyBlank: a tab parts a name from its value as a
+// space does, and what is not written as a name is not quoted.
+func TestAVariablesNameEndsAtAnyBlank(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"ENV DB_PASSWORD\thunter2", "ENV DB_PASSWORD carries a value"},
+		{"ENV DB_PASSWORD\thunter2 tail", "ENV DB_PASSWORD carries a value"},
+		{"ENV DB_PASSWORD \t a token=hunter2", "ENV DB_PASSWORD carries a value"},
+		{"ENV A=1\tDB_PASSWORD=hunter2", "ENV DB_PASSWORD carries a value"},
+		{"ENV my.password:hunter2 x", "ENV gives a value to a variable named as a secret is"},
+		{`ENV "DB_PASSWORD"="hunter2"`, "ENV DB_PASSWORD carries a value"},
+		{"ONBUILD ENV DB_PASSWORD=hunter2", "ENV DB_PASSWORD carries a value"},
+		{"ENV --unset DB_PASSWORD API_TOKEN", ""},
+		{"ENV FOO='a DB_PASSWORD=hunter2'", ""},
+		{"ARG DB_PASSWORD API_TOKEN", ""},
+	} {
+		if got := strings.Join(secretsOf(t, "FROM scratch\nUSER 1\n"+c.line+"\n"), "; "); got != c.want {
+			t.Errorf("%q: %q, want %q", c.line, got, c.want)
+		}
+	}
+}
+
+// TestOnlyInstructionsAreRead: the body of a here-document is a script's
+// text, the escape directive names the character that continues a line, and
+// an ARG before the first FROM is an ARG.
+func TestOnlyInstructionsAreRead(t *testing.T) {
+	for _, body := range []string{
+		"FROM scratch\nUSER 1\nRUN <<EOF\nUSER root\nFROM users\nENV API_TOKEN=x\nEOF\n",
+		"FROM scratch\nUSER 1\nRUN cat <<-'EOF' > x && cat 3<<\"B\"\nUSER root\n\tEOF\nFROM users\nB\n",
+		"FROM scratch\nUSER 1\nCOPY <<a <<b /\nUSER root\na\nFROM users\nb\n",
+		"FROM scratch\nUSER 1\nRUN <<EOF\nUSER root\n",
+	} {
+		ss := stages(body)
+		if len(ss) != 1 || userOf(ss) != "1" || len(secretsOf(t, body)) != 0 {
+			t.Errorf("%q: the script was read as instructions: %+v", body, ss)
+		}
+	}
+	after := "FROM scratch\nRUN <<EOF\necho\nEOF\nENV API_TOKEN=hunter2\n"
+	if got := secretsOf(t, after); len(got) != 1 {
+		t.Errorf("what follows a here-document: %q", got)
+	}
+	windows := "# syntax=docker/dockerfile:1\n# Escape = `\nFROM scratch\nENV DIR=c:\\temp\\\nUSER app\nENV A=1 `\n  API_TOKEN=hunter2\n"
+	if ss := stages(windows); userOf(ss) != "app" || len(secretsOf(t, windows)) != 1 {
+		t.Errorf("the escape directive: %+v", ss)
+	}
+	late := "# a comment\n# escape=`\nFROM scratch\nENV A=1 \\\n  API_TOKEN=hunter2\n"
+	if got := secretsOf(t, late); len(got) != 1 {
+		t.Errorf("an escape after a comment is a comment: %q", got)
+	}
+	if got := secretsOf(t, "ARG API_TOKEN=hunter2\nFROM scratch\nARG API_TOKEN\nUSER 1\n"); len(got) != 1 || got[0] != "ARG API_TOKEN carries a value" {
+		t.Errorf("an ARG before the first FROM: %q", got)
+	}
+}
+
+// TestAStageStartsFromAnEarlierOne: the image has the USER and the base of
+// the stages it starts from, and a stage is no base of its own.
+func TestAStageStartsFromAnEarlierOne(t *testing.T) {
+	said := func(body string) map[string]string {
+		out := map[string]string{}
+		found := dockerFindingsOf(t, body)
+		for i := range found {
+			out[found[i].Rule] = found[i].Current
+		}
+		return out
+	}
+	if got := said("FROM scratch AS Base\nUSER app\nFROM base AS mid\nFROM mid\nCMD x\n"); got["docker/user"] != "" || got["docker/minimal-runtime"] != "" || got["docker/pinned-base"] != "" {
+		t.Errorf("a USER and a base two stages up: %v", got)
+	}
+	if got := said("FROM scratch AS base\nUSER app\nFROM base\nUSER root\n"); got["docker/user"] != "USER root" {
+		t.Errorf("a USER of its own: %v", got)
+	}
+	if got := said("FROM alpine AS alpine\nUSER app\n"); got["docker/pinned-base"] != "FROM alpine" {
+		t.Errorf("a stage named as its image: %v", got)
+	}
+	// What the base sets is not in the file.
+	if got := said("FROM gcr.io/distroless/static:nonroot\n"); !strings.Contains(got["docker/user"], "unless gcr.io/distroless/static:nonroot sets another") {
+		t.Errorf("no USER over an image that may set one: %v", got)
+	}
+	if got := said("FROM scratch\n"); got["docker/user"] != "no USER in the runtime stage, so root" {
+		t.Errorf("no USER over scratch: %v", got)
+	}
+}

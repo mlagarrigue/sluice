@@ -13,55 +13,7 @@ import (
 // source with its own rules. Six things are checked, and each of them is
 // something a reader of the file could miss.
 
-// A dockerStage is one FROM and the instructions under it.
-type dockerStage struct {
-	image string // what FROM named, as written
-	as    string // its name under AS, empty when it has none
-	lines []string
-}
-
-var (
-	fromLine   = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$`)
-	userLine   = regexp.MustCompile(`(?i)^\s*USER\s+(\S+)`)
-	secretName = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)`)
-	envOrArg   = regexp.MustCompile(`(?i)^\s*(ENV|ARG)\s+(.*)$`)
-)
-
-// stages splits a Dockerfile into its stages, continuation lines joined so
-// that an instruction broken over several lines is read as one.
-func stages(text string) []dockerStage {
-	var joined []string
-	var current strings.Builder
-	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimRight(line, " \t\r")
-		if current.Len() > 0 {
-			trimmed = strings.TrimLeft(trimmed, " \t") // what follows a continuation starts flush
-		}
-		if strings.HasSuffix(trimmed, "\\") {
-			current.WriteString(strings.TrimSuffix(trimmed, "\\"))
-			continue
-		}
-		current.WriteString(trimmed)
-		joined = append(joined, current.String())
-		current.Reset()
-	}
-	if current.Len() > 0 {
-		joined = append(joined, current.String())
-	}
-
-	var out []dockerStage
-	for _, line := range joined {
-		if m := fromLine.FindStringSubmatch(line); m != nil {
-			out = append(out, dockerStage{image: m[1], as: m[2]})
-			continue
-		}
-		if len(out) == 0 {
-			continue // a directive or a comment before the first FROM
-		}
-		out[len(out)-1].lines = append(out[len(out)-1].lines, line)
-	}
-	return out
-}
+var userLine = regexp.MustCompile(`(?i)^USER\s+(\S+)`)
 
 // isUIDZero says whether a USER names uid 0 by number, however it is padded.
 func isUIDZero(s string) bool {
@@ -69,68 +21,27 @@ func isUIDZero(s string) bool {
 	return err == nil && n == 0
 }
 
-// A variable is one name an ENV or an ARG sets. Its value is read only to
-// know whether there is one: it is never kept, so no report can quote it.
-type variable struct {
-	name     string
-	hasValue bool
-}
-
-// variables reads the arguments of an ENV or an ARG: "name=value" pairs,
-// values quoted or not, and for an ENV the older "name value…" form, where
-// the first word is the name and the rest, spaces included, its value.
-func variables(args string, old bool) []variable {
-	args = strings.TrimSpace(args)
-	if first, _, _ := strings.Cut(args, " "); old && !strings.Contains(first, "=") {
-		name, value, _ := strings.Cut(args, " ")
-		return []variable{{name, strings.TrimSpace(value) != ""}}
-	}
-	var out []variable
-	for args != "" {
-		name, rest, hasEq := strings.Cut(args, "=")
-		if sp := strings.IndexAny(name, " \t"); sp >= 0 { // a name without a value, then the next
-			out = append(out, variable{name: name[:sp]})
-			args = strings.TrimLeft(args[sp:], " \t")
-			continue
-		}
-		if !hasEq {
-			out = append(out, variable{name: name})
-			break
-		}
-		rest, args = splitWord(rest)
-		out = append(out, variable{name, strings.Trim(rest, `"'`) != ""})
-	}
-	return out
-}
-
-// splitWord cuts the first word of s, a quoted stretch counting as part of
-// it, and returns it with what follows.
-func splitWord(s string) (word, rest string) {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\\' && i+1 < len(s):
-			i++
-		case quote != 0:
-			if c == quote {
-				quote = 0
+// userOf is the last USER of the image's stage, or of the nearest stage it
+// starts from that sets one; empty when none does.
+func userOf(ss []dockerStage) string {
+	for _, s := range lineage(ss) {
+		for i := len(s.lines) - 1; i >= 0; i-- {
+			if m := userLine.FindStringSubmatch(s.lines[i]); m != nil {
+				return m[1]
 			}
-		case c == '"' || c == '\'':
-			quote = c
-		case c == ' ' || c == '\t':
-			return s[:i], strings.TrimLeft(s[i:], " \t")
 		}
 	}
-	return s, ""
+	return ""
 }
 
-// final is the stage the image is: the last one, which is what docker
-// build produces when no target is named.
-func final(ss []dockerStage) dockerStage {
-	if len(ss) == 0 {
-		return dockerStage{}
+// baseOf is the image the runtime stage starts from, through the stages
+// between; empty for a file with no FROM.
+func baseOf(ss []dockerStage) string {
+	l := lineage(ss)
+	if len(l) == 0 {
+		return ""
 	}
-	return ss[len(ss)-1]
+	return l[len(l)-1].image
 }
 
 // init registers the Dockerfile rules, in this order: docker/pinned-base,
@@ -161,12 +72,8 @@ func init() {
 				return nil
 			}
 			var out []Finding
-			names := map[string]bool{}
-			for _, s := range ss {
-				if s.as != "" {
-					names[s.as] = true
-				}
-				if names[s.image] || strings.EqualFold(s.image, "scratch") {
+			for i, s := range ss {
+				if parent(ss, i) >= 0 || strings.EqualFold(s.image, "scratch") {
 					continue // an earlier stage of this file, or the empty image
 				}
 				if strings.Contains(s.image, "@sha256:") {
@@ -212,7 +119,7 @@ func init() {
 			if !ok {
 				return nil
 			}
-			base := final(ss).image
+			base := baseOf(ss)
 			for _, small := range []string{"scratch", "distroless"} {
 				if strings.Contains(strings.ToLower(base), small) {
 					return nil
@@ -237,17 +144,15 @@ func init() {
 			if !ok {
 				return nil
 			}
-			last := final(ss)
-			user := ""
-			for _, line := range last.lines {
-				if m := userLine.FindStringSubmatch(line); m != nil {
-					user = m[1]
-				}
-			}
+			user := userOf(ss)
 			switch name, _, _ := strings.Cut(user, ":"); {
 			case user == "":
+				current := "no USER in the runtime stage, so root"
+				if base := baseOf(ss); !strings.EqualFold(base, "scratch") {
+					current = "no USER in the runtime stage: root, unless " + base + " sets another"
+				}
 				return []Finding{{
-					Current:  "no USER in the runtime stage, so root",
+					Current:  current,
 					Proposed: "USER nobody, or a numeric uid the filesystem allows",
 					Why: "root in the container is uid 0 on the host: a container escape, a mounted " +
 						"volume or a shared namespace then has the host's root, and nothing the " +
@@ -269,30 +174,26 @@ func init() {
 		Needs: needs("security", "config"),
 		Doc:   "https://docs.docker.com/build/building/secrets/",
 		Check: func(t *Target, _ Answers) []Finding {
-			ss, ok := read(t)
-			if !ok {
+			if t.Dockerfile == "" {
 				return nil
 			}
+			d := readDockerfile(t.Dockerfile)
 			var out []Finding
-			for _, s := range ss {
-				for _, line := range s.lines {
-					m := envOrArg.FindStringSubmatch(line)
-					if m == nil {
-						continue
-					}
-					for _, v := range variables(m[2], strings.EqualFold(m[1], "ENV")) {
-						if !secretName.MatchString(v.name) || !v.hasValue {
-							continue
-						}
-						out = append(out, Finding{
-							Current:  strings.ToUpper(m[1]) + " " + v.name + " carries a value",
-							Proposed: "pass it at run time, or with a build secret mount (--mount=type=secret)",
-							Why: "an ENV or an ARG with a value is a layer of the image, and a layer is " +
-								"readable by anyone who can pull it, forever — deleting it in a later " +
-								"layer removes nothing",
-						})
-					}
+			for _, v := range d.variables() {
+				if !v.secret || !v.hasValue {
+					continue
 				}
+				current := v.instruction + " " + v.name + " carries a value"
+				if v.name == "" {
+					current = v.instruction + " gives a value to a variable named as a secret is"
+				}
+				out = append(out, Finding{
+					Current:  current,
+					Proposed: "pass it at run time, or with a build secret mount (--mount=type=secret)",
+					Why: "an ENV or an ARG with a value is a layer of the image, and a layer is " +
+						"readable by anyone who can pull it, forever — deleting it in a later " +
+						"layer removes nothing",
+				})
 			}
 			return out
 		},
