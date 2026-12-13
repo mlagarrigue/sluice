@@ -3952,14 +3952,14 @@ func TestOffPathResponseIsExpandedWithinTheBudget(t *testing.T) {
 // more than one destination address." The fallback to the last validated
 // path (§9.3.2) goes back under the identifier used there; when the peer has
 // retired that one since, it takes one never used, and with none left it
-// sends nothing — the connection ends silently, as the fallback does with no
-// validated path at all — rather than reuse one another address has seen.
+// sends nothing there — the connection keeps the path in use — rather than
+// reuse one another address has seen.
 func TestFallbackNeverReusesAnIdentifierSentToAnotherAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		pool    []peerCID
 		wantSeq uint64
-		closes  bool
+		stays   bool
 	}{
 		{name: "a never-used identifier is taken", pool: []peerCID{
 			{seq: 1, cid: []byte("peercid1"), used: true},
@@ -3969,13 +3969,15 @@ func TestFallbackNeverReusesAnIdentifierSentToAnotherAddress(t *testing.T) {
 		{name: "with none left, nothing is sent", pool: []peerCID{
 			{seq: 1, cid: []byte("peercid1"), used: true},
 			{seq: 2, cid: []byte("peercid2"), used: true},
-		}, closes: true},
+		}, wantSeq: 1, stays: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pc := &recordingPC{addr: fakeFuzzAddr("fb:self")}
 			validated := fakeFuzzAddr("fb:validated")
-			c := newConn(pc, fakeFuzzAddr("fb:failed"), []byte("peercid1"), []byte("selfcid0"), true, DefaultConfig())
+			failed := fakeFuzzAddr("fb:failed")
+			c := newConn(pc, failed, []byte("peercid1"), []byte("selfcid0"), false, DefaultConfig())
 			defer c.Close()
+			installAppSealer(t, c)
 			c.mu.Lock()
 			c.handshakeConfirmed = true
 			// Sequence 0, the validated path's, was retired by the peer
@@ -3983,17 +3985,27 @@ func TestFallbackNeverReusesAnIdentifierSentToAnotherAddress(t *testing.T) {
 			c.peerCIDs = tc.pool
 			c.currentPeerSeq, c.dcid = 1, []byte("peercid1")
 			c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = validated, pc, 0
+			// The two paths' packets name two identifiers of this end: no
+			// NAT rebinding, which could keep the one in use.
+			c.lastValidatedLocalSeq, c.pathLocalSeq = 0, 1
 			c.revertToValidatedLocked(time.Now())
-			seq, closing := c.currentPeerSeq, c.closeErr != nil
+			peer, seq, closeErr := c.peer, c.currentPeerSeq, c.closeErr
+			_ = c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{}) // the traffic that follows
 			c.mu.Unlock()
-			if closing != tc.closes {
-				t.Fatalf("closing = %v, want %v", closing, tc.closes)
+			if closeErr != nil {
+				t.Fatalf("the connection ended with a validated path known: %v", closeErr)
 			}
-			if !tc.closes && seq != tc.wantSeq {
-				t.Fatalf("the fallback sends under sequence %d, want %d", seq, tc.wantSeq)
+			if sameAddr(peer, failed) != tc.stays || seq != tc.wantSeq {
+				t.Fatalf("the fallback sends to %v under sequence %d, want %d, on the path in use %v", peer, seq, tc.wantSeq, tc.stays)
 			}
-			if tc.closes && seq == 2 {
-				t.Fatal("the fallback reuses sequence 2, already sent to another address")
+			want := fmt.Sprintf("peercid%d", tc.wantSeq)
+			for _, w := range pc.recorded() {
+				if cid := string(w.data[1:9]); cid != want || sameAddr(w.to, validated) == tc.stays {
+					t.Errorf("a datagram left for %v under %q, sent to another address", w.to, cid)
+				}
+			}
+			if len(pc.recorded()) == 0 {
+				t.Error("no datagram left at all")
 			}
 		})
 	}

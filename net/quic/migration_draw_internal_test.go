@@ -23,6 +23,12 @@ func (s *splitMix) intn(n int) int {
 	return int((z ^ z>>31) % uint64(n))
 }
 
+// drawChallenge is a PATH_CHALLENGE the client received, and where.
+type drawChallenge struct {
+	data [8]byte
+	to   string
+}
+
 // pathDraw is one server under a random sequence of what its client, and
 // whoever copies the client's packets, can make arrive: challenges and data
 // from five addresses on two sockets, answers, new identifiers, silence.
@@ -38,22 +44,28 @@ type pathDraw struct {
 	nat     bool
 	retire  bool // the client raises Retire Prior To
 	nextCID uint64
-	learnt  [][8]byte         // challenges the client may still answer
+	learnt  []drawChallenge   // challenges the client may still answer
 	sentTo  map[string]string // the path each identifier was sent on
-	log     []string
+	// What each address sent and was sent, and whether it answered a
+	// challenge: RFC 9000 §8.1 holds one that did not to three times what it
+	// sent.
+	recv, sent map[string]int
+	proven     map[string]bool
+	log        []string
 }
 
 var drawAddrs = []net.Addr{fakeFuzzAddr("draw:A"), fakeFuzzAddr("draw:B"), fakeFuzzAddr("draw:C"), fakeFuzzAddr("draw:V1"), fakeFuzzAddr("draw:V2")}
 
-func newPathDraw(t *testing.T, seed uint64, nat, retire bool) *pathDraw {
+func newPathDraw(t *testing.T, seed, limit uint64, nat, retire bool) *pathDraw {
 	t.Helper()
 	d := &pathDraw{
 		t: t, r: splitMix(seed), now: time.Now(), nat: nat, retire: retire, nextCID: 1,
 		pcs:  []*recordingPC{{addr: "draw:self"}, {addr: "draw:preferred"}},
 		seen: make([]int, 2), sentTo: map[string]string{},
+		recv: map[string]int{}, sent: map[string]int{}, proven: map[string]bool{"draw:A": true},
 	}
 	p := DefaultConfig()
-	p.ActiveConnIDLimit = uint64(2 + d.r.intn(4))
+	p.ActiveConnIDLimit = limit
 	// Assembled, not started: no loop of its own runs beside the draw.
 	d.c = assembleConn(d.pcs[0], drawAddrs[0], []byte("cid00000"), []byte("selfcid0"), false, p)
 	installAppSealer(t, d.c)
@@ -102,6 +114,7 @@ func (d *pathDraw) arrive(what string) {
 	if sameAddr(drawAddrs[i], d.c.peer) && d.c.amplActive {
 		d.c.amplRecv += int64(size)
 	}
+	d.recv[drawAddrs[i].String()] += size
 	rxFromNewAddress(d.c, drawAddrs[i], size, true)
 	d.c.rxVia, d.c.rxLocalCIDSeq = via, names
 	d.c.spaces[spaceApplication].sent.offPathOut = 0 // acknowledged
@@ -117,10 +130,11 @@ func (d *pathDraw) step() {
 		d.arrive("challenge")
 		d.frames(append(varint.Append(nil, framePathChallenge), 1, 2, 3, 4, 5, 6, 7, 8))
 	case 1:
-		for _, data := range d.learnt {
+		for _, ch := range d.learnt {
 			if d.r.intn(2) == 0 {
 				d.log = append(d.log, "answer")
-				d.frames(pathResponse(data))
+				d.proven[ch.to] = true
+				d.frames(pathResponse(ch.data))
 			}
 		}
 		d.learnt = nil
@@ -152,12 +166,16 @@ func (d *pathDraw) check() {
 				d.fail("%s was sent to %s, then to %s", cid, prev, path)
 			}
 			d.sentTo[cid] = path
+			to := w.to.String()
+			if d.sent[to] += len(w.data); !d.proven[to] && d.sent[to] > 3*d.recv[to] {
+				d.fail("%d bytes were sent to %s, which proved nothing and sent %d", d.sent[to], to, d.recv[to])
+			}
 			if strings.HasPrefix(w.to.String(), "draw:V") {
 				continue
 			}
 			for _, f := range openShort(d.t, w.data, 8) {
 				if f.Type == framePathChallenge {
-					d.learnt = append(d.learnt, [8]byte(f.Data))
+					d.learnt = append(d.learnt, drawChallenge{[8]byte(f.Data), w.to.String()})
 				}
 			}
 		}
@@ -166,11 +184,11 @@ func (d *pathDraw) check() {
 	for _, seq := range d.c.peerRetiredSelf {
 		d.sentTo[fmt.Sprintf("cid%05d", seq)] = "retired"
 	}
+	for seq := range d.c.peerRetirePrior {
+		d.sentTo[fmt.Sprintf("cid%05d", seq)] = "retired"
+	}
 	if d.c.closeErr != nil {
-		if !d.retire {
-			d.fail("the connection ended, its client still there: %v", d.c.closeErr)
-		}
-		return
+		d.fail("the connection ended, its client still there: %v", d.c.closeErr)
 	}
 	for _, e := range d.c.peerCIDs {
 		if e.used && !d.c.peerCIDNeededLocked(e) {
@@ -179,23 +197,41 @@ func (d *pathDraw) check() {
 	}
 }
 
-// settle lets every probe run out, then forgets the addresses answered: the
-// identifier in use is the only one held, and the client may issue up to the
-// limit again.
-func (d *pathDraw) settle() {
+// silence runs the path timers, without a packet of the client's, until none
+// is armed.
+func (d *pathDraw) silence() {
 	d.t.Helper()
 	d.log = append(d.log, "silence")
 	timers := 0
-	for next := d.now; !next.IsZero() && d.c.closeErr == nil; next = d.c.pathProbeDeadlineLocked(d.now) {
+	for next := d.now; !next.IsZero(); next = d.c.pathProbeDeadlineLocked(d.now) {
 		timers++
 		if timers > 4*(pathProbeMaxRetransmits+2) {
 			d.fail("the path timers never run out")
 		}
 		d.now = next
+		d.check()
 	}
 	d.check()
-	if d.c.closeErr != nil {
-		return
+}
+
+// settle lets every probe run out, then forgets the addresses answered: the
+// identifier in use is the only one held, and the client may issue up to the
+// limit again.
+func (d *pathDraw) settle() {
+	d.t.Helper()
+	d.silence()
+	if d.c.pathUnprovenLocked() {
+		// Only a client that retired the validated path's identifier leaves
+		// none to return under. It issues another, and its next packet, from
+		// wherever the server sends to, lets the server decide.
+		if unused := d.c.pickPeerCIDLocked(true) >= 0; !d.retire || unused {
+			d.fail("the path in use is unproven, the client retired some %v, an identifier is unused %v", d.retire, unused)
+		}
+		d.retire = false
+		d.issue()
+		d.c.rxFrom, d.c.rxVia, d.c.rxLocalCIDSeq = d.c.peer, d.c.pc, d.c.pathLocalSeq
+		d.c.maybeMigrate([]Frame{{Type: framePing}}, d.now)
+		d.silence()
 	}
 	if d.c.pathUnprovenLocked() || d.c.pathProbe.oldPending {
 		d.fail("after the last probe: path in use unproven %v, path left challenged %v", d.c.pathUnprovenLocked(), d.c.pathProbe.oldPending)
@@ -219,22 +255,21 @@ func (d *pathDraw) settle() {
 // Whatever the order of moves, probes, answers and silences, an identifier
 // of the client's is kept while a path needs it and retired after: never
 // sent on two paths nor once retired, none held for good, and no connection
-// ended for want of one its client did not itself retire.
+// ended while its client is there, whatever it retired.
 func TestIdentifiersFollowThePathsInAnyOrder(t *testing.T) {
 	for _, tc := range []struct{ nat, retire bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
-		t.Run(fmt.Sprintf("rebindings %v retire prior to %v", tc.nat, tc.retire), func(t *testing.T) {
-			for seed := range uint64(50) {
-				d := newPathDraw(t, seed, tc.nat, tc.retire)
-				d.log = append(d.log, fmt.Sprintf("seed %d", seed))
-				for range 30 {
-					d.step()
-					d.check()
-					if d.c.closeErr != nil {
-						break
+		for limit := uint64(2); limit <= 5; limit++ {
+			t.Run(fmt.Sprintf("rebindings %v retire prior to %v limit %d", tc.nat, tc.retire, limit), func(t *testing.T) {
+				for seed := range uint64(50) {
+					d := newPathDraw(t, seed, limit, tc.nat, tc.retire)
+					d.log = append(d.log, fmt.Sprintf("seed %d", seed))
+					for range 30 {
+						d.step()
+						d.check()
 					}
+					d.settle()
 				}
-				d.settle()
-			}
-		})
+			})
+		}
 	}
 }

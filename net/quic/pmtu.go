@@ -165,7 +165,7 @@ func (c *Conn) resetPMTULocked() {
 // every processed packet, so the probe leaves as soon as the path or the
 // window allows. Callers hold mu.
 func (c *Conn) maybeProbePMTULocked() {
-	if c.pmtu.done || c.pmtu.inFlight || c.fragmentable || !c.handshakeConfirmed || c.amplActive || c.pathProbe.pending || c.closeSent || c.draining {
+	if c.pmtu.done || c.pmtu.inFlight || c.fragmentable || !c.handshakeConfirmed || c.pathUnprovenLocked() || c.pathProbe.pending || c.closeSent || c.draining {
 		return
 	}
 	// Nor before the connection has sent enough to earn the probe. A probe

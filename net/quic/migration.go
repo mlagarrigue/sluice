@@ -169,8 +169,14 @@ type pathProbe struct {
 	// fatal marks a probe whose failure ends the connection: the client
 	// side of [Conn.Rebind], where the old path is gone and there is
 	// nothing to fall back to. A server's probe of a migrated client is
-	// never fatal: it returns to the last validated path (§9.3.2).
+	// never fatal while a validated path is known: the server returns to it
+	// (§9.3.2, revertToValidatedLocked).
 	fatal bool
+	// owed says the path in use is unproven and nothing is sent to prove it:
+	// its validation failed while no identifier of the peer's could go to
+	// the path to return to. The peer's next packet starts it again
+	// (resumeValidationLocked).
+	owed bool
 	// target and targetCID are set while a client probes the server's
 	// preferred address (§9.6.2): the challenge goes there, under that
 	// identifier, while everything else stays on the path in use. A
@@ -816,6 +822,7 @@ func isLoopback(a net.Addr) bool {
 func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer c.resumeValidationLocked(now)
 	addrChanged := c.rxFrom != nil && !sameAddr(c.rxFrom, c.peer)
 	viaChanged := c.rxVia != nil && c.rxVia != c.pc
 	if !addrChanged && !viaChanged {
@@ -952,8 +959,10 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// The peer is back on the path this end last validated while the
 		// new one is still unproven — the §9.3.3 outcome of a migration
 		// forged from copied packets, or a peer that never really left.
+		// The identifier of this end that path names is the packet's,
+		// whatever rotation the peer made meanwhile.
+		c.lastValidatedLocalSeq = c.rxLocalCIDSeq
 		c.revertToValidatedLocked(now)
-		c.pathLocalSeq = c.rxLocalCIDSeq // whatever rotation the peer made meanwhile
 		return
 	}
 	if !c.mayFollowLocked(to, newPC) {
@@ -1025,7 +1034,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// left, its resends would take its identifier to a second one (§9.5),
 		// and §9.6.2 wants the path from that socket to this address
 		// validated, which the client's next challenge there starts.
-		c.amplActive = false
+		c.amplActive, c.pathProbe.owed = false, false
 		c.dropProbeLocked()
 		c.retireUnusedPeerCIDsLocked()
 		c.kickTimer()
@@ -1042,7 +1051,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 // of the one in use. Callers hold mu.
 func (c *Conn) pathUnprovenLocked() bool {
 	p := &c.pathProbe
-	return c.amplActive || (p.pending && p.via == nil && p.target == nil)
+	return c.amplActive || p.owed || (p.pending && p.via == nil && p.target == nil)
 }
 
 // mayFollowLocked is the one rule for sending toward a new peer address,
@@ -1384,8 +1393,20 @@ func (c *Conn) startPathChallengeLocked(now time.Time) {
 		return
 	}
 	c.startPathChallengeDataLocked(data, now)
+	c.pathProbe.owed = false
 	c.retireUnusedPeerCIDsLocked()
 	c.sendPathChallengeLocked()
+}
+
+// resumeValidationLocked starts the validation the path in use is owed
+// (pathProbe.owed), on a packet of the peer's, wherever it came from: one
+// series of challenges a packet at most, and none toward a peer that is
+// gone, which the idle timeout ends. Callers hold mu.
+func (c *Conn) resumeValidationLocked(now time.Time) {
+	if c.pathProbe.owed && !c.pathProbe.pending {
+		c.startPathChallengeLocked(now)
+		c.kickTimer()
+	}
 }
 
 // sendPathChallengeLocked writes one PATH_CHALLENGE datagram to the current
@@ -1700,18 +1721,18 @@ func (c *Conn) rememberAnsweredLocked(a answeredPath) {
 	c.retireUnusedPeerCIDsLocked()
 }
 
-// reclaimAnsweredLocked forgets the oldest address answered, when a probe
-// or a migration finds no identifier left to send under. The attempt at
-// hand still goes without (mayFollowLocked), but the retirement asks the
-// peer for a replacement (§5.1.2), and the next attempt finds it. The
-// oldest is the address least likely still in play: one the peer is
-// probing now has had its challenge answered most recently. Callers hold
-// mu.
+// reclaimAnsweredLocked forgets the oldest address answered that holds an
+// identifier, when a probe, a migration or a return to the validated path
+// finds none left to send under. The attempt at hand still goes without
+// (mayFollowLocked, returnCIDLocked), but the retirement asks the peer for a
+// replacement (§5.1.2), and the next attempt finds it. The oldest is the
+// address least likely still in play: one the peer is probing now has had
+// its challenge answered most recently. Callers hold mu.
 func (c *Conn) reclaimAnsweredLocked() {
-	if len(c.answered) == 0 {
-		return
+	i := slices.IndexFunc(c.answered, func(a answeredPath) bool { return c.pooledPeerCIDLocked(a.cid) })
+	if i >= 0 {
+		c.answered = slices.Delete(c.answered, i, i+1)
 	}
-	c.answered = slices.Delete(c.answered, 0, 1)
 	c.retireUnusedPeerCIDsLocked()
 }
 
@@ -1981,45 +2002,72 @@ func (c *Conn) endSilentlyLocked(err error) {
 	c.closeAsyncLocked()
 }
 
-// revertToValidatedLocked is §9.3.2's fallback: sending returns to the last
-// validated peer address and socket, under the identifier used there (or
-// one never used, if the peer has retired it since, and with none the
-// connection ends silently: §9.5), with no amplification limit and the
+// returnCIDLocked chooses the pooled peer identifier a return to the last
+// validated path goes under, or -1: the one that path used; the one its
+// address was answered under since, from the same socket; one never used on
+// any path; or the one in use, when the packets of both paths name the same
+// identifier of this end on the same socket — a NAT rebinding, where RFC
+// 9000 §9.5 lets this end "continue to use the current connection ID". Any
+// other has been sent to another address, and §9.5 forbids it here.
+// Callers hold mu.
+func (c *Conn) returnCIDLocked() int {
+	at := func(match func(peerCID) bool) int { return slices.IndexFunc(c.peerCIDs, match) }
+	if i := at(func(e peerCID) bool { return e.seq == c.lastValidatedSeq }); i >= 0 {
+		return i
+	}
+	if cid, ok := c.answeredCIDLocked(c.lastValidatedPeer, c.lastValidatedPC); ok {
+		if i := at(func(e peerCID) bool { return bytes.Equal(e.cid, cid) }); i >= 0 {
+			return i
+		}
+	}
+	if i := c.pickPeerCIDLocked(true); i >= 0 {
+		return i
+	}
+	if c.lastValidatedPC == c.pc && c.lastValidatedLocalSeq == c.pathLocalSeq {
+		return at(func(e peerCID) bool { return e.seq == c.currentPeerSeq })
+	}
+	return -1
+}
+
+// revertToValidatedLocked is §9.3.2's fallback, when the path in use does
+// not validate or the peer is back on the last validated one: sending
+// returns to that address and socket, with no amplification limit and the
 // abandoned path's probe dropped. Path state resets once more (§9.4): the
 // abandoned path's short history polluted it. Not counted as a migration —
 // it undoes one.
-// With no validated path to return to, §9.3.2 says to close silently.
-// Callers hold mu.
+//
+// With no validated path known, §9.3.2 says to close silently. With one
+// known and no identifier that may go there (returnCIDLocked), nothing does:
+// the connection keeps the path in use, as unproven as it was, and asks the
+// peer for a replacement (reclaimAnsweredLocked). §9.3.2 ends a connection
+// for want of that path only, and §8.2.4 lets an endpoint "wait for a new
+// path to become available". Callers hold mu.
 func (c *Conn) revertToValidatedLocked(now time.Time) {
-	c.dropProbeLocked()
-	c.pathProbe.oldPending = false
-	c.amplActive, c.amplRecv, c.amplSent = false, 0, 0
 	if c.lastValidatedPeer == nil {
+		c.dropProbeLocked()
 		c.endSilentlyLocked(fmt.Errorf("%w: the migrated path never validated and no validated path remains", ErrQUIC))
 		return
 	}
-	restored := false
-	for i := range c.peerCIDs {
-		if e := &c.peerCIDs[i]; e.seq == c.lastValidatedSeq {
-			c.dcid, c.currentPeerSeq = e.cid, e.seq
-			c.rollSpinLocked()
-			restored = true
-		}
+	pick := c.returnCIDLocked()
+	if pick < 0 && len(c.dcid) != 0 {
+		c.pathProbe.owed = !c.pathProbe.pending
+		c.reclaimAnsweredLocked()
+		// Now: on the timer's call no packet follows to carry the
+		// retirement, and the replacement waits for it.
+		c.flushControlLocked()
+		return
 	}
-	if !restored && len(c.dcid) != 0 {
-		// Only a never-used identifier may go to the validated address
-		// (§9.5): every used one has been sent to another. With none left
-		// the path cannot be reached without breaking that rule, which
-		// makes it no path to return to.
-		pick := c.pickPeerCIDLocked(true)
-		if pick < 0 {
-			c.endSilentlyLocked(fmt.Errorf("%w: the validated path's identifier was retired and no unused one remains to return under (RFC 9000 §9.5)", ErrQUIC))
-			return
-		}
+	c.dropProbeLocked()
+	c.pathProbe.oldPending, c.pathProbe.owed = false, false
+	c.amplActive, c.amplRecv, c.amplSent = false, 0, 0
+	if pick >= 0 {
 		c.adoptPeerCIDAtLocked(pick)
 	}
 	c.setPeerLocked(c.lastValidatedPeer)
 	c.pc, c.pathLocalSeq = c.lastValidatedPC, c.lastValidatedLocalSeq
+	// The address answered is the path in use from here, and the identifier
+	// it was answered under goes with that path.
+	c.answered = slices.DeleteFunc(c.answered, c.answeredAtLocked(c.peer, c.pc))
 	c.retireUnusedPeerCIDsLocked()
 	c.resetPathStateLocked(now)
 	c.kickTimer()
