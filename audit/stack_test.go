@@ -274,11 +274,12 @@ func TestAPoolIsJudgedByTheKeysItIsGiven(t *testing.T) {
 		"new Pool({ host }.with(x))":                                  VerdictUndetermined,
 		"new Pool(Object.assign({ host }, base))":                     VerdictUndetermined,
 		"new Pool({ host":                                             VerdictUndetermined,
+		"new Pool({ host }":                                           VerdictUndetermined,
 		"// new Pool({ host })\nconst p = new pg.Pool({ max: 2 })":    "none",
 		"null; const u = 'http://a/*'; new Pool({ host: '*/', max })": "none",
 	} {
 		doc := seedFile(t, "server.js", "server.keepAliveTimeout = 75000;\nconst pool = "+js+";\n")
-		if strings.HasSuffix(js, "host") {
+		if !strings.HasSuffix(js, ")") { // the file is cut there
 			doc = seedFile(t, "server.js", "server.keepAliveTimeout = 75000;\nconst pool = "+js)
 		}
 		got := stackFindings(t, Spec{StackConfig: doc})["app/node-defaults"]
