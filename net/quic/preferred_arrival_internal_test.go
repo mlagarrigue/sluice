@@ -2,6 +2,7 @@ package quic
 
 import (
 	"net"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -84,6 +85,53 @@ func TestDataOnThePreferredSocketStartsTheServersProbe(t *testing.T) {
 				t.Errorf("identifiers %v serve no path and were never retired", s)
 			}
 		})
+	}
+}
+
+// Data on the preferred socket with no unused identifier left, the last one
+// held by an address answered: that address gives it back, or the client, at
+// its limit, has nothing to replace and is never joined there (RFC 9000
+// §5.1.2).
+func TestDataOnThePreferredSocketAsksForTheIdentifierItLacks(t *testing.T) {
+	c, pref := answeredOnPreferred(t, "lack", 2)
+	x := fakeFuzzAddr("lack:X")
+	probeFrom(t, c, x, 2) // the validated path gives its identifier back
+	issueCIDs(t, c, 0, time.Now(), 2)
+	probeFrom(t, c, x, 2) // answered, under the replacement
+	dataOnPreferred(t, c, pref, fakeFuzzAddr("lack:peerA"), 1200)
+	if got := retiredSeqs(t, c); !slices.Contains(got, 2) {
+		t.Fatalf("identifiers %v retired, want 2 among them", got)
+	}
+}
+
+// A client that chose a zero-length identifier (RFC 9000 §5.1) has none to
+// issue: its data on the preferred socket draws the server's probe all the
+// same, and it is joined there.
+func TestDataOnThePreferredSocketOfAClientWithNoIdentifier(t *testing.T) {
+	c, _ := newMigratableServer(t, "zero")
+	c.mu.Lock()
+	c.dcid, c.peerCIDs = nil, []peerCID{{seq: 0, used: true}}
+	c.mu.Unlock()
+	pref, a := &recordingPC{addr: "zero:preferred"}, fakeFuzzAddr("zero:peerA")
+	dataOnPreferred(t, c, pref, a, 1200)
+	if n := len(pref.recorded()); n != 1 {
+		t.Fatalf("%d datagrams left the preferred socket, want the challenge", n)
+	}
+	answerProbe(t, c, time.Now())
+	wantOnPreferred(t, c, pref, a, "")
+}
+
+// RFC 9000 §8.1 counts what came from an address toward what may be sent to
+// it. A server that followed its client to B, unproven, gains nothing there
+// from a datagram of the address the handshake used.
+func TestTheHandshakesAddressIsNoCreditForAnother(t *testing.T) {
+	c, _ := limited(t, "credit", 4)
+	moveTo(t, c, fakeFuzzAddr("credit:B"), 100, time.Now())
+	c.admitSource(append([]byte{0x40}, make([]byte, 1199)...), c.handshakePeer)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.amplRecv != 100 {
+		t.Errorf("%d bytes credited to B, which sent 100", c.amplRecv)
 	}
 }
 
