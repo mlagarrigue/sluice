@@ -3,8 +3,11 @@ package quic
 import (
 	"fmt"
 	"net"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/mlagarrigue/sluice/internal/varint"
 )
 
 // RFC 9000 §9.4: "Packets sent on the old path MUST NOT contribute to
@@ -183,5 +186,139 @@ func TestARevertLeavesTheFreshIdentifierOfAnUnprovenPathLeft(t *testing.T) {
 	}
 	if s := stranded(c); len(s) != 0 {
 		t.Errorf("identifiers %v serve no path and were never retired", s)
+	}
+}
+
+// leaveForValidated has the client of a server on A move to C, validated
+// beforehand, and returns the two addresses.
+func leaveForValidated(t *testing.T, c *Conn, name string, now time.Time) (a, to net.Addr) {
+	t.Helper()
+	a, to = fakeFuzzAddr(name+":peerA"), fakeFuzzAddr(name+":peerC")
+	issueCIDs(t, c, 0, now, 1, 2, 3)
+	validateBeforeMove(t, c, to, now)
+	moveTo(t, c, to, 1200, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.amplActive || c.pathProbe.pending || !c.pathProbe.oldPending {
+		t.Fatalf("setup: C limited %v, probed %v, A challenged %v; want only the last", c.amplActive, c.pathProbe.pending, c.pathProbe.oldPending)
+	}
+	return a, to
+}
+
+// RFC 9000 §9.3.3: an endpoint "MUST validate the previously active path",
+// and "if the path is no longer viable, the validation attempt will time
+// out and fail". A move to a validated address leaves no probe of the path
+// in use: the challenge of the path left runs on a deadline of its own,
+// resent as often as any, then given up with the identifier it went under,
+// and no later probe revives it.
+func TestThePathLeftTimesOutWithoutAProbeOfThePathInUse(t *testing.T) {
+	c, pc := newMigratableServer(t, "old-timer")
+	now := time.Now()
+	a, to := leaveForValidated(t, c, "old-timer", now)
+	now = runProbeTimers(c, now)
+	toA := writesTo(pc.recorded(), a)
+	if len(toA) != 1+pathProbeMaxRetransmits {
+		t.Errorf("%d challenges to the address left, want %d", len(toA), 1+pathProbeMaxRetransmits)
+	}
+	for _, w := range toA {
+		if got := string(w.data[1:9]); got != "peercid0" {
+			t.Errorf("a challenge to the address left went under %q, want peercid0, its own", got)
+		}
+	}
+	c.mu.Lock()
+	if s := stranded(c); c.pathProbe.oldPending || len(s) != 0 {
+		t.Errorf("after the last resend: challenge pending %v, identifiers %v neither in use nor retired", c.pathProbe.oldPending, s)
+	}
+	// Another probe, from the preferred socket, long after.
+	c.rxFrom, c.rxVia, c.rxDatagramLen, c.rxHighest = to, &recordingPC{addr: "old-timer:preferred"}, 1200, true
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1), now); err != nil {
+		t.Fatal(err)
+	}
+	runProbeTimers(c, now)
+	if n := len(writesTo(pc.recorded(), a)) - len(toA); n != 0 {
+		t.Errorf("%d datagrams left for the address left on the timer of another probe", n)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := stranded(c); len(s) != 0 {
+		t.Errorf("identifiers %v serve no path and were never retired", s)
+	}
+}
+
+// The first challenge of the path left is lost and the second answered: the
+// path is validated, its identifier retired, and nothing more goes there. An
+// answer to the preferred socket's probe meanwhile says nothing of the path
+// left and ends neither.
+func TestThePathLeftIsValidatedByItsResentChallenge(t *testing.T) {
+	c, pc := newMigratableServer(t, "old-answer")
+	now := time.Now()
+	a, to := leaveForValidated(t, c, "old-answer", now)
+	c.mu.Lock()
+	c.rxFrom, c.rxVia, c.rxDatagramLen, c.rxHighest = to, &recordingPC{addr: "old-answer:preferred"}, 1200, true
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.rxVia = nil
+	preferred, first := c.pathProbe.data, c.pathProbe.oldData
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, pathResponse(preferred), now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	c.mu.Lock()
+	next := c.pathProbeDeadlineLocked(now)
+	second, pending := c.pathProbe.oldData, c.pathProbe.oldPending
+	c.mu.Unlock()
+	if !pending || second == first || next.IsZero() {
+		t.Fatalf("the lost challenge: pending %v, renewed %v, next deadline %v; want it resent, and another deadline", pending, second != first, next)
+	}
+	if err := c.frames(spaceApplication, pathResponse(second), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	if c.pathProbe.oldPending || !retired(c, 0) {
+		t.Errorf("after the answer: challenge pending %v, identifier 0 retired %v; want it ended and retired", c.pathProbe.oldPending, retired(c, 0))
+	}
+	c.mu.Unlock()
+	n := len(writesTo(pc.recorded(), a))
+	runProbeTimers(c, now)
+	if got := len(writesTo(pc.recorded(), a)); n != 2 || got != n {
+		t.Errorf("%d challenges to the address left at the answer, %d after; want 2 and no more", n, got)
+	}
+}
+
+// An unproven path left keeps its own amplification books (RFC 9000 §8.1)
+// for the deadline of its challenge: never more than three times what it
+// sent, whatever the resends.
+func TestTheDeadlineOfAnUnprovenPathLeftStaysWithinItsBudget(t *testing.T) {
+	for _, size := range []int{40, 300, 600, 1200} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			c, pc := newMigratableServer(t, "old-budget")
+			b, to := fakeFuzzAddr("old-budget:peerB"), fakeFuzzAddr("old-budget:peerC")
+			now := time.Now()
+			issueCIDs(t, c, 0, now, 1, 2, 3)
+			moveTo(t, c, b, size, now)
+			validateBeforeMove(t, c, to, now)
+			moveTo(t, c, to, 1200, now)
+			runProbeTimers(c, now)
+			total := 0
+			for _, w := range writesTo(pc.recorded(), b) {
+				total += len(w.data)
+			}
+			if total == 0 || total > 3*size {
+				t.Errorf("%d bytes left for an unproven address that sent %d, want some, at most %d", total, size, 3*size)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.pathProbe.oldPending || !sameAddr(c.peer, to) || c.closeErr != nil {
+				t.Errorf("challenge pending %v, on %v, ended with %v; want it given up and the connection on C", c.pathProbe.oldPending, c.peer, c.closeErr)
+			}
+			if s := stranded(c); len(s) != 0 {
+				t.Errorf("identifiers %v serve no path and were never retired", s)
+			}
+		})
 	}
 }

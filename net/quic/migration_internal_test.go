@@ -1849,6 +1849,21 @@ func TestReturnToTheValidatedPathEndsAnUnprovenMigration(t *testing.T) {
 	}
 }
 
+// challengesTo counts the PATH_CHALLENGE frames that left for addr, under
+// identifiers of eight bytes.
+func challengesTo(t *testing.T, pc *recordingPC, addr net.Addr) int {
+	t.Helper()
+	n := 0
+	for _, w := range writesTo(pc.recorded(), addr) {
+		for _, f := range openShort(t, w.data, 8) {
+			if f.Type == framePathChallenge {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // validateBeforeMove has the client probe the server from addr, on the
 // socket in use, and echo the challenge the answer carries (RFC 9000
 // §9.6.3): the address is validated at full size before the client moves
@@ -1902,7 +1917,7 @@ func TestAMoveToAValidatedAddressEndsTheProbeOfTheMoveBefore(t *testing.T) {
 
 	rxFromNewAddress(c, addrC, 1200, true)
 	c.maybeMigrate([]Frame{{Type: framePing}}, now)
-	before := len(writesTo(pc.recorded(), addrC))
+	before := challengesTo(t, pc, addrC)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !sameAddr(c.peer, addrC) || c.amplActive {
@@ -1918,7 +1933,7 @@ func TestAMoveToAValidatedAddressEndsTheProbeOfTheMoveBefore(t *testing.T) {
 	if !sameAddr(c.peer, addrC) || c.closeErr != nil {
 		t.Errorf("after the probe timer ran out: on %v, ended with %v; want still on C", c.peer, c.closeErr)
 	}
-	if n := len(writesTo(pc.recorded(), addrC)) - before; n != 0 {
+	if n := challengesTo(t, pc, addrC) - before; n != 0 {
 		t.Errorf("%d challenges left for C, validated before the move; want none", n)
 	}
 }

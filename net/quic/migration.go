@@ -223,15 +223,19 @@ type pathProbe struct {
 	// address in the middle is a victim whose source may have been forged.
 	// oldSentOnce says a challenge already went, so the next carries fresh
 	// data (§8.2.1, as sendPathChallengeLocked does for the path in use).
-	oldPending   bool
-	oldData      [8]byte
-	oldPeer      net.Addr
-	oldPC        net.PacketConn
-	oldSeq       uint64
-	oldValidated bool
-	oldSentOnce  bool
-	oldRecv      int64
-	oldSent      int64
+	// oldSentAt and oldRetransmits drive its resends (oldPathDeadlineLocked),
+	// whatever becomes of the probe of the path in use.
+	oldPending     bool
+	oldData        [8]byte
+	oldPeer        net.Addr
+	oldPC          net.PacketConn
+	oldSeq         uint64
+	oldValidated   bool
+	oldSentOnce    bool
+	oldSentAt      time.Time
+	oldRetransmits int
+	oldRecv        int64
+	oldSent        int64
 	// viaValidated and viaNonProbing are §9.6.2's two conditions for a
 	// server to send from its preferred address: the probe it sent from
 	// via was answered, and a non-probing packet with a new largest number
@@ -708,9 +712,10 @@ func (c *Conn) retireProbeCIDLocked(cid []byte) {
 // keeps its pool full issue the replacement the next move needs (§9.5).
 // At once when the path moved to is already validated (a preferred
 // address, a revert); otherwise when that path answers its challenge
-// (handlePathResponse): until then the identifier carries the §9.3.3
-// challenge to the path left, a failed probe falls back there, and it may
-// still be answering stragglers. A retirement still pending from an earlier
+// (handlePathResponse), or, validated before the move, once the path left
+// has no challenge pending (endOldChallengeLocked): until then the
+// identifier carries the §9.3.3 challenge to the path left, a failed probe
+// falls back there, and it may still be answering stragglers. A retirement still pending from an earlier
 // move — a second move before the first validated — would be overwritten
 // and lost for good: never used again, never told to the peer; its path is
 // two moves behind, so it is retired now. Nothing happens when the move
@@ -956,9 +961,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	if via != nil {
 		newPC = via
 	}
-	// A probe from the preferred socket (pathProbe.via, §9.6.2) is about that
-	// socket and says nothing of the path in use.
-	unvalidated := c.amplActive || (c.pathProbe.pending && c.pathProbe.via == nil)
+	unvalidated := c.pathUnprovenLocked()
 	if unvalidated && c.lastValidatedPeer != nil &&
 		sameAddr(to, c.lastValidatedPeer) && newPC == c.lastValidatedPC {
 		// The peer is back on the path this end last validated while the
@@ -999,6 +1002,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	if data, err := randomID(8); err == nil {
 		copy(c.pathProbe.oldData[:], data)
 		c.pathProbe.oldPending, c.pathProbe.oldSentOnce = true, false
+		c.pathProbe.oldSentAt, c.pathProbe.oldRetransmits = now, 0
 		c.pathProbe.oldPeer, c.pathProbe.oldPC, c.pathProbe.oldSeq = c.peer, c.pc, c.currentPeerSeq
 		c.pathProbe.oldValidated = !unvalidated
 		c.sendOldPathChallengeLocked()
@@ -1037,13 +1041,22 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// validated, which the client's next challenge there starts.
 		c.amplActive = false
 		c.dropProbeLocked()
-		c.retireLeftCIDLocked(previous, true)
+		// The path left is still challenged, under its own identifier.
+		c.retireLeftCIDLocked(previous, !c.pathProbe.oldPending)
 		c.kickTimer()
 		return
 	}
 	c.retireLeftCIDLocked(previous, false)
 	c.startPathChallengeLocked(now)
 	c.kickTimer()
+}
+
+// pathUnprovenLocked reports whether the path in use still awaits its
+// validation, the address's or, after a probe cut short, the full size's. A
+// probe from the preferred socket (pathProbe.via, §9.6.2) is about that
+// socket and says nothing of the path in use. Callers hold mu.
+func (c *Conn) pathUnprovenLocked() bool {
+	return c.amplActive || (c.pathProbe.pending && c.pathProbe.via == nil)
 }
 
 // mayFollowLocked is the one rule for sending toward a new peer address,
@@ -2074,25 +2087,26 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		// non-probing packets there are what move the connection back. A
 		// path left unproven is proven by this answer, and from here it is
 		// the one §9.3.2 falls back to.
-		c.pathProbe.oldPending = false
 		c.rxProgress = true
 		if p := &c.pathProbe; !p.oldValidated {
 			p.oldValidated = true
 			c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = p.oldPeer, p.oldPC, p.oldSeq
 		}
+		c.endOldChallengeLocked()
 	}
 	if c.pathProbe.pending && bytes.Equal(f.Data, c.pathProbe.data[:]) {
 		c.rxProgress = true
+		// A probe from the preferred socket answers for the path in use only
+		// when it replaced that path's own: the peer's address is the same.
+		proves := c.pathProbe.via == nil || c.amplActive
 		c.pathProbe.pending = false
 		c.pathProbe.fatal = false
-		c.pathProbe.oldPending = false
 		c.amplActive = false
-		if c.pathProbe.retireOld {
-			// The new path answers: the identifier the old one sent under
-			// has no address left to serve (§5.1.2), and retiring it is
-			// what makes the peer issue the next one.
-			c.pathProbe.retireOld = false
-			c.retirePeerCIDLocked(c.pathProbe.retireSeq)
+		if proves {
+			// The new path answers: the challenge of the old one has served,
+			// and its identifier has no address left to serve (§5.1.2).
+			// Retiring it is what makes the peer issue the next one.
+			c.endOldChallengeLocked()
 		}
 		if c.pathProbe.via != nil {
 			// A server's probe from its preferred socket, answered: §9.6.2's
@@ -2115,6 +2129,18 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		}
 	}
 	c.mu.Unlock()
+}
+
+// endOldChallengeLocked ends the challenge of the path left, answered, given
+// up or of no more use. The identifier that path used is retired with it,
+// unless the path in use is still unproven: a failure returns there
+// (§9.3.2), and the answer or the failure retires it. Callers hold mu.
+func (c *Conn) endOldChallengeLocked() {
+	c.pathProbe.oldPending = false
+	if c.pathProbe.retireOld && !c.pathUnprovenLocked() {
+		c.pathProbe.retireOld = false
+		c.retirePeerCIDLocked(c.pathProbe.retireSeq)
+	}
 }
 
 // dropProbeLocked ends the path probe without judging the path in use. The
@@ -2142,22 +2168,64 @@ func (c *Conn) abandonViaProbeLocked(now time.Time) {
 	}
 }
 
-// pathProbeDeadlineLocked drives the challenge retransmission from the timer
+// pathProbeDeadlineLocked runs the two path challenges that may be pending,
+// the path in use's and the path left's, each on its own deadline, and
+// returns the earlier, zero when neither is armed. Callers hold mu.
+func (c *Conn) pathProbeDeadlineLocked(now time.Time) time.Time {
+	next := c.newPathDeadlineLocked(now)
+	if old := c.oldPathDeadlineLocked(now); next.IsZero() || (!old.IsZero() && old.Before(next)) {
+		next = old
+	}
+	return next
+}
+
+// probeIntervalLocked is how long a PATH_CHALLENGE resent so many times
+// waits for its answer. RFC 9000 §9.4: the timer is RFC 9002 §6.2.1's PTO,
+// max_ack_delay included as in the application space — "MUST NOT be more
+// aggressive" leaves no room to drop the term because a PATH_RESPONSE is
+// not delayed the way an ACK is. Callers hold mu.
+func (c *Conn) probeIntervalLocked(retransmits int) time.Duration {
+	return c.rtt.pto(c.peerMaxAckDelayLocked()) << min(retransmits, 10)
+}
+
+// oldPathDeadlineLocked resends the §9.3.3 challenge of the path left, as
+// often as the path in use's own, then gives it up: "if the path is no
+// longer viable, the validation attempt will time out and fail". The
+// resends toward an unproven address stay within its §8.1 books
+// (pathProbe.oldRecv). Returns the next deadline, zero when none is armed.
+// Callers hold mu.
+func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
+	p := &c.pathProbe
+	if !p.oldPending {
+		return time.Time{}
+	}
+	if deadline := p.oldSentAt.Add(c.probeIntervalLocked(p.oldRetransmits)); now.Before(deadline) {
+		return deadline
+	}
+	if p.oldRetransmits >= pathProbeMaxRetransmits {
+		c.endOldChallengeLocked()
+		return time.Time{}
+	}
+	p.oldRetransmits++
+	p.oldSentAt = now
+	c.sendOldPathChallengeLocked()
+	if !p.oldPending {
+		return time.Time{} // no identifier left for that path
+	}
+	return now.Add(c.probeIntervalLocked(p.oldRetransmits))
+}
+
+// newPathDeadlineLocked drives the challenge retransmission from the timer
 // loop: fires a fresh send on a probe-timeout backoff while the path stays
 // unvalidated, and after [pathProbeMaxRetransmits] unanswered resends stops
 // probing — the limit stays armed and the idle timer owns what happens to a
 // peer that never answers. Returns the next deadline, zero when none is
 // armed. Callers hold mu.
-func (c *Conn) pathProbeDeadlineLocked(now time.Time) time.Time {
+func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 	if !c.pathProbe.pending {
 		return time.Time{}
 	}
-	// RFC 9000 §9.4: the timer is RFC 9002 §6.2.1's PTO, max_ack_delay
-	// included as in the application space — "MUST NOT be more aggressive"
-	// leaves no room to drop the term because a PATH_RESPONSE is not
-	// delayed the way an ACK is.
-	interval := c.rtt.pto(c.peerMaxAckDelayLocked()) << min(c.pathProbe.retransmits, 10)
-	deadline := c.pathProbe.sentAt.Add(interval)
+	deadline := c.pathProbe.sentAt.Add(c.probeIntervalLocked(c.pathProbe.retransmits))
 	if now.Before(deadline) {
 		return deadline
 	}
@@ -2196,8 +2264,5 @@ func (c *Conn) pathProbeDeadlineLocked(now time.Time) time.Time {
 	c.pathProbe.retransmits++
 	c.pathProbe.sentAt = now
 	c.sendPathChallengeLocked()
-	if c.pathProbe.oldPending {
-		c.sendOldPathChallengeLocked()
-	}
-	return now.Add(c.rtt.pto(c.peerMaxAckDelayLocked()) << min(c.pathProbe.retransmits, 10)) // §9.4, as above
+	return now.Add(c.probeIntervalLocked(c.pathProbe.retransmits))
 }
