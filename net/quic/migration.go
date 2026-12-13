@@ -867,10 +867,12 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		c.migrateLocked(c.rxFrom, c.rxVia, now)
 		return
 	}
-	if c.pathProbe.via != c.rxVia && len(c.dcid) > 0 {
-		// No probe went out from this socket, so no identifier is set
-		// aside for it, and sending from it under the one in use would
-		// link the two paths (§9.5). The connection stays where it is.
+	if c.pathProbe.via != c.rxVia && (c.rxVia == c.handshakePC || !c.startPreferredProbeLocked(now)) {
+		// No probe left from this socket, so no identifier is set aside
+		// for it, and sending from it under the one in use would link the
+		// two paths (§9.5). Data on the socket of the handshake starts none:
+		// a server that left it sends "exclusively from its preferred IP
+		// address" (§9.6.2), and what still arrives there is late.
 		return
 	}
 	// The old socket goes on being read after the move. RFC 9000 §9.6.2
@@ -893,6 +895,28 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		c.movePreferredLocked(now)
 		c.retireUnusedPeerCIDsLocked()
 	}
+}
+
+// startPreferredProbeLocked has a server probe its client from the preferred
+// socket on data that arrives there with no probe from it known. A client that
+// sends data there has validated the path, and challenges it no more: the
+// server's "MUST probe on the path toward the client from its preferred
+// address" (§9.6.2) has this packet alone to start from, when the probe the
+// client's challenge drew went unanswered or gave its identifier to another
+// path (reclaimAnsweredLocked). It reports whether a probe left. Without an
+// identifier for it one is asked for, and the client's next packet there
+// tries again: one series of challenges a packet at most, none while one is
+// under way. Callers hold mu.
+func (c *Conn) startPreferredProbeLocked(now time.Time) bool {
+	c.flushControlLocked() // before the probe's size is decided, as in sendPathChallengeLocked
+	probe, dcid := c.preferredPathChallengeLocked(now)
+	if probe == nil {
+		c.reclaimAnsweredLocked()
+		return false
+	}
+	_ = c.sendPacketLocked(spaceApplication, probe, sendOpts{noRetrans: true, via: c.rxVia, dcid: dcid, padTo: 1200})
+	c.kickTimer()
+	return true
 }
 
 // movePreferredLocked moves a server's sends to its preferred-address
@@ -1037,7 +1061,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// preferred socket goes too, answered or not: it ran to the address
 		// left, its resends would take its identifier to a second one (§9.5),
 		// and §9.6.2 wants the path from that socket to this address
-		// validated, which the client's next challenge there starts.
+		// validated, which the client's next packet there starts.
 		c.amplActive, c.pathProbe.owed = false, false
 		c.dropProbeLocked()
 		c.retireUnusedPeerCIDsLocked()
@@ -1644,7 +1668,8 @@ func (c *Conn) countOffPathAnswerLocked() bool {
 // is validating the path the server offered, and the server "MUST probe on
 // the path toward the client from its preferred address". The challenge
 // rides in the same packet as the answer to the client's — the first
-// datagram this end sends from that socket carries both — under a peer
+// datagram this end sends from that socket carries both — or alone when the
+// client's data calls for it (startPreferredProbeLocked), under a peer
 // identifier never used on another path (§9.5: a new local address needs
 // a new identifier). Returns the frame to append and the identifier to
 // send under, both nil when nothing is to be probed: a client, an
@@ -1748,9 +1773,10 @@ func (c *Conn) rememberAnsweredLocked(a answeredPath) {
 // replacement (§5.1.2), and the next attempt finds it. The oldest is the
 // address least likely still in play: one the peer is probing now has had
 // its challenge answered most recently. With no such address, a server's
-// path from its preferred socket goes, once validated: the client has not
-// moved there, no timer ends it, and its next challenge there starts it
-// again (§9.6.2). Callers hold mu.
+// path from its preferred socket goes, once validated: no data of the
+// client's has come there yet, no timer ends it, and the client's next
+// packet there, a challenge or data, starts it again (§9.6.2,
+// startPreferredProbeLocked). Callers hold mu.
 func (c *Conn) reclaimAnsweredLocked() {
 	i := slices.IndexFunc(c.answered, func(a answeredPath) bool { return c.pooledPeerCIDLocked(a.cid) })
 	switch {
@@ -1866,17 +1892,9 @@ func (c *Conn) startPathChallengeDataLocked(data []byte, now time.Time) {
 	// under is recorded.
 	// The two §9.6.2 conditions describe a probe from pathProbe.via, so they
 	// go with it: viaValidated without a socket is a validation that belongs
-	// to no path. Left standing here, they would bring a conformant client
-	// to a panic — it validates the preferred address, then migrates
-	// (§9.3), which comes through here; the next non-probing packet from
-	// its new address arriving on the preferred socket (§9.6.3's own "a
-	// different NAT binding for the server's preferred address") meets the
-	// stale flag, movePreferredLocked moves c.pc to the nil via, and the
-	// next send dereferences it. The guard in maybeMigrate is skipped for a
-	// peer that chose a zero-length connection identifier, which §5.1
-	// allows, so nothing hostile is needed. The invariant the two call
-	// sites of movePreferredLocked rely on is the one kept here:
-	// viaValidated implies via != nil.
+	// to no path, on which movePreferredLocked would move the connection to
+	// a nil socket. The invariant its two call sites rely on is the one kept
+	// here: viaValidated implies via != nil.
 	c.dropProbeLocked()
 	copy(c.pathProbe.data[:], data)
 	c.pathProbe.pending = true

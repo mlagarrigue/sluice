@@ -343,7 +343,7 @@ func assembleConn(pc net.PacketConn, peer net.Addr, dcid, scid []byte, isClient 
 		params.Congestion.SlowStart = SlowStartDefault
 	}
 	c := &Conn{
-		pc: pc, peer: peer, dcid: dcid, scid: scid, isClient: isClient,
+		pc: pc, peer: peer, handshakePC: pc, dcid: dcid, scid: scid, isClient: isClient,
 		params:              params,
 		streams:             make(map[StreamID]*Stream),
 		acceptReady:         make(chan struct{}, 1),

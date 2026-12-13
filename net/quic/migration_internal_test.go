@@ -3205,10 +3205,8 @@ func TestThePathLeftIsChallengedUnderAFreshIDWhenItsOwnIsRetired(t *testing.T) {
 // next send dereferenced it and the server process panicked, through
 // Conn.Close and sendCloseLocked.
 //
-// Nothing hostile is needed: a conformant client reaches it. The guard that
-// would have caught the mismatch (maybeMigrate, "no probe went out from
-// this socket") is skipped for a peer that chose a zero-length connection
-// identifier, which §5.1 allows.
+// Nothing hostile is needed: a conformant client reaches it, one that chose a
+// zero-length connection identifier (§5.1) included.
 func TestPreferredMoveRefusesAStaleValidation(t *testing.T) {
 	main := &recordingPC{addr: fakeFuzzAddr("pref0:self")}
 	pref := &recordingPC{addr: fakeFuzzAddr("pref0:preferred")}
