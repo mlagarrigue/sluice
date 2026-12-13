@@ -18,10 +18,11 @@ import (
 type gestured struct {
 	rule, what string
 	of         func(defects ...string) Report
-	one, two   string
-	alone      bool // the machine has one at most
-	alike      bool // the two bear one name: one for the other is not seen
-	doubt      bool // a file was not read, before and after: what goes is not resolved
+	one, two   string // two is empty for a rule that has no second, beside the first
+	less       string // the first one, better and still a defect
+	alone      bool   // the machine has one at most
+	alike      bool   // the two bear one name: one for the other is not seen
+	doubt      bool   // a file was not read, before and after: what goes is not resolved
 }
 
 // asRead is a report as the next run reads it.
@@ -52,12 +53,13 @@ func compared(t *testing.T, rule string, was, is Report) (causes []string, d Dif
 }
 
 // TestWhatOneGestureChangesIsWhatIsSaid: on one machine, a defect more, one
-// fewer, one for another, and nothing. The gate trips on the first and the third
-// alone, and what stands is never said resolved.
+// fewer, one for another, one better or worse than it was, and nothing. The gate
+// trips on one more, on another and on a worse one alone, and what stands is
+// never said resolved.
 func TestWhatOneGestureChangesIsWhatIsSaid(t *testing.T) {
 	rows := gesturedRules(t)
 	for _, c := range rows {
-		none, one, two := c.of(), c.of(c.one), c.of(c.two)
+		none, one := c.of(), c.of(c.one)
 		check := func(gesture string, was, is Report, trips, gone bool) {
 			t.Helper()
 			causes, d := compared(t, c.rule, was, is)
@@ -85,10 +87,18 @@ func TestWhatOneGestureChangesIsWhatIsSaid(t *testing.T) {
 		check("nothing", one, c.of(c.one), false, false)
 		check("the first one", none, one, true, false)
 		check("the last one gone", one, none, false, true)
-		check("one for another", one, two, !c.alike, !c.alike)
+		if c.less != "" {
+			check("the same, better", one, c.of(c.less), false, false)
+			check("the same, worse", c.of(c.less), one, true, false)
+		}
 		if _, d := compared(t, c.rule, one, none); c.doubt && len(d.NotReadAnyMore)+len(d.Modified) == 0 || !c.doubt && len(d.Resolved) == 0 {
 			t.Errorf("%s, %s: the last one gone is said %+v", c.rule, c.what, d)
 		}
+		if c.two == "" {
+			continue
+		}
+		two := c.of(c.two)
+		check("one for another", one, two, !c.alike, !c.alike)
 		if c.alone {
 			continue
 		}
@@ -291,6 +301,8 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "docker/user", what: "an image", of: docker("FROM scratch AS s-0\nUSER 1\n%s\nFROM s-$TARGETARCH\n"), one: "FROM debian:12 AS s-1", two: "FROM alpine:3 AS s-2"},
 		{rule: "firewall/postgres-exposed", what: "an interface", of: ruleset("DROP"), one: "-A INPUT -i eth0" + port + "ACCEPT", two: "-A INPUT -i eth1" + port + "ACCEPT"},
 		{rule: "firewall/postgres-exposed", what: "an interface not known", of: ruleset("DROP"), one: "-A INPUT -i eth0" + marked + port + "ACCEPT", two: "-A INPUT -i eth1" + marked + port + "ACCEPT"},
+		{rule: portExposed, what: "every interface", of: ruleset("DROP"), one: "-A INPUT" + port + "ACCEPT", less: "-A INPUT -i eth0" + port + "ACCEPT"},
+		{rule: portExposed, what: "every interface but one", of: ruleset("DROP"), one: "-A INPUT -i eth1" + port + "DROP\n-A INPUT" + port + "ACCEPT", less: "-A INPUT -i eth0" + port + "ACCEPT"},
 		{rule: "linux/oom-kill", what: "a process", of: file(func(s *Spec, path string) { s.KernelLog = path }, "kern.log", "\n", "booted\n%s\n"), one: "Out of memory: Killed process 42 (app) total-vm:1kB", two: "Out of memory: Killed process 43 (java) total-vm:1kB"},
 		{rule: "postgres/hba-trust", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 trust", two: "host all b 0.0.0.0/0 trust"},
 		{rule: "postgres/hba-trust", what: "a record of the socket", of: hba("host all all all scram-sha-256\n%s\n"), one: "local all a trust", two: "local all b trust"},
@@ -445,6 +457,13 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		}
 		return strings.Join(more, ",")
 	}
+	marked := func(policy string, rules ...string) Spec {
+		return ruleset(policy, append(rules, "-A INPUT -i eth9 -m mark --mark 0x1"+port+"DROP")...)
+	}
+	nft := func(rules ...string) Spec {
+		return Spec{Firewall: seedFile(t, "rules", nftInput("drop", append([]string{`iif "lo" accept`}, rules...)...))}
+	}
+	const eth0, eth1, accepted = `iifname "eth0" tcp dport 5432 drop`, `iifname "eth1" tcp dport 5432 drop`, "meta nfproto ipv4 tcp dport 5432 accept"
 	const buffered, streamed = "location %s { proxy_pass http://a; } ", "location %s { proxy_pass http://a; proxy_buffering off; } "
 	deep := strings.Repeat("/a-long-path", 100)
 	for _, c := range []struct {
@@ -476,6 +495,17 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		{"refused on one interface more, the others by the policy", portExposed, byPolicy("eth0"), byPolicy("eth0", "eth1"), false},
 		{"refused on one interface fewer, the others by the policy", portExposed, byPolicy("eth0", "eth1"), byPolicy("eth0"), true},
 		{"refused on another interface, the others by the policy", portExposed, byPolicy("eth0"), byPolicy("eth1"), true},
+		{"accepted on one interface, of all but another", portExposed, refused("eth1"), ruleset("DROP", "-A INPUT -i eth0"+port+"ACCEPT"), false},
+		{"accepted on the one interface refused", portExposed, refused("eth1"), ruleset("DROP", "-A INPUT -i eth1"+port+"ACCEPT"), true},
+		{"let in whole by a rule as by the policy", portExposed, byPolicy("eth0"), ruleset("ACCEPT", "-A INPUT -i eth0"+port+"DROP", "-A INPUT -i eth1 -j ACCEPT"), false},
+		{"refused on one interface fewer, another not known", portExposed, marked("ACCEPT", "-A INPUT -i eth0"+port+"DROP"), marked("ACCEPT"), true},
+		{"refused on one interface more, another not known", portExposed, marked("ACCEPT"), marked("ACCEPT", "-A INPUT -i eth0"+port+"DROP"), false},
+		{"refused on one interface, then not known on any", portExposed, byPolicy("eth0"), ruleset("DROP", "-A INPUT -m mark --mark 0x1"+port+"ACCEPT"), true},
+		{"accepted on a family of interfaces, one of it refused before", portExposed, refused("br-1"), ruleset("DROP", "-A INPUT -i br-+"+port+"ACCEPT"), true},
+		{"accepted on one of a family refused before", portExposed, refused("br-+"), ruleset("DROP", "-A INPUT -i br-1"+port+"ACCEPT"), true},
+		{"accepted out of a family refused before", portExposed, refused("br-+"), ruleset("DROP", "-A INPUT -i eth0"+port+"ACCEPT"), false},
+		{"refused on one interface more, over IPv4", portExposed, nft(eth0, accepted), nft(eth0, eth1, accepted), false},
+		{"refused on one interface fewer, over IPv4", portExposed, nft(eth0, eth1, accepted), nft(eth0, accepted), true},
 	} {
 		was, is := reportOf(t, hostTarget(t, c.was), nil), reportOf(t, hostTarget(t, c.is), nil)
 		causes, d := compared(t, c.rule, was, is)

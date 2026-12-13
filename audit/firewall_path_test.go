@@ -77,7 +77,11 @@ func TestAnInterfaceNotKnownIsSaid(t *testing.T) {
 		{"a policy that accepts, a country", iptablesInput("ACCEPT", "-A INPUT -i eth0 -p tcp -m tcp --dport 5432 -m geoip ! --source-country FR -j DROP"), "by eth0, refused behind", true},
 		{
 			"the port accepted, a mark", iptablesInput("DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"),
-			"through every interface but eth1: \nnot known: by eth1, refused behind", false,
+			"through every interface (not known: eth1): \nnot known: by eth1, refused behind", false,
+		},
+		{
+			"the port accepted, one refused, a mark", iptablesInput("DROP", "-A INPUT -i eth0 -j DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"),
+			"through every interface but eth0 (not known: eth1): \nnot known: by eth1, refused behind", false,
 		},
 		{
 			"a family of interfaces and one of its own", iptablesInput("DROP", "-A INPUT -i br-1 -j DROP", "-A INPUT -i br-+ -p tcp -m tcp --dport 5432 -j ACCEPT"),

@@ -506,21 +506,35 @@ func (a *fwAsk) family(family string, names []string) fwExposure {
 		doubted = append(doubted, otherNames)
 	}
 	if other.answer == fwYes {
-		not := append(closed, unknown...)
+		not, every := slices.Concat(closed, unknown), "every interface"
+		if len(closed) > 0 {
+			every += " but " + listed(closed, names)
+		}
+		if len(unknown) > 0 {
+			every += " (not known: " + listed(unknown, names) + ")"
+		}
 		switch {
 		case len(not) == 0:
 			return fwExposure{how: "from any address: " + other.by, through: []string{anyInterface}}
 		case other.named && len(refused) == 0:
 			return fwExposure{
-				how: "through every interface but " + listed(not, names) + ": " + other.by, through: []string{allBut + strings.Join(distinct(not), ", ")},
+				how: "through " + every + ": " + other.by, through: []string{allBut + strings.Join(distinct(not), ", ")},
 				doubts: doubts, of: unknown,
 			}
 		case len(closed) > 0:
 			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
-			doubted = append(doubted, otherNames, allBut+strings.Join(distinct(closed), ", "))
 		default:
 			doubts = append(doubts, "on the other interfaces, "+other.by)
-			doubted = append(doubted, otherNames)
+		}
+		doubted = append(doubted, otherNames)
+	}
+	if slices.Contains(doubted, otherNames) {
+		// What is refused, or that nothing is: an interface that no longer is adds
+		// a name.
+		if len(closed) > 0 {
+			doubted = append(doubted, allBut+strings.Join(distinct(closed), ", "))
+		} else {
+			doubted = append(doubted, anyInterface)
 		}
 	}
 	if len(whole) > 0 {
@@ -542,7 +556,9 @@ const (
 )
 
 // held leaves out of the names a finding gained those that a wider one it had
-// held: a port closed on one interface more is open on none that it was not.
+// held: a port closed on one interface more is open on none that it was not,
+// and one open on all but eth1 is open on eth0. A name br-* is that of every
+// such interface: what is refused on one of them is not held.
 func held(gained, was []string) []string {
 	parts := func(name string) (family, through string) {
 		for _, f := range []string{"ip", "ip6"} {
@@ -560,10 +576,22 @@ func held(gained, was []string) []string {
 		}
 		whole[family] = whole[family] || through == anyInterface
 	}
+	of := func(name, interfaces string) bool {
+		prefix, star := strings.CutSuffix(interfaces, "*")
+		return name == interfaces || star && strings.HasPrefix(name, prefix)
+	}
 	return slices.DeleteFunc(gained, func(name string) bool {
 		family, through := parts(name)
 		but, some := strings.CutPrefix(through, allBut)
-		return whole[family] || some && shut[family] != nil && len(beyond(shut[family], strings.Split(but, ", "), strings.Compare)) == 0
+		switch {
+		case whole[family]:
+			return true
+		case shut[family] == nil, through == anyInterface, through == otherNames, strings.HasPrefix(name, "the port"):
+			return false
+		case some:
+			return len(beyond(shut[family], strings.Split(but, ", "), strings.Compare)) == 0
+		}
+		return !slices.ContainsFunc(shut[family], func(refused string) bool { return of(through, refused) || of(refused, through) })
 	})
 }
 
