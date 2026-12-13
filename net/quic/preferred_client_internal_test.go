@@ -2,8 +2,10 @@ package quic
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,7 +24,7 @@ func arrivedClient(t *testing.T) (c *Conn, pc *recordingPC, server *packetSealer
 	original, preferred = fakeFuzzAddr("arrived:original"), fakeFuzzAddr("arrived:preferred")
 	c = newConn(pc, original, []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
 	t.Cleanup(func() { _ = c.Close() })
-	sec, err := initialSecrets([]byte("arrived-keys"))
+	sec, err := initialSecrets([]byte("appkeys0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,14 +59,12 @@ func arrivedClient(t *testing.T) (c *Conn, pc *recordingPC, server *packetSealer
 // §9.6.2: "The server MUST send non-probing packets from its original
 // address until it receives a non-probing packet from the client at its
 // preferred address and until the server has validated the new path." A
-// client that has moved reads them, and sends nothing back there (§9.6.1):
-// neither the acknowledgement nor the answer to a challenge. Nothing that
-// comes from there moves it.
+// client that has moved reads them, and acknowledges them from the path it is
+// on (§9.6.1). Nothing that comes from there moves it.
 func TestAClientThatMovedStillReadsTheHandshakesAddress(t *testing.T) {
 	for name, payload := range map[string][]byte{
-		"data":        {framePing, 0, 0, 0},
-		"a challenge": append(varint.Append([]byte{framePing}, framePathChallenge), 1, 2, 3, 4, 5, 6, 7, 8),
-		"a response":  append([]byte{framePing}, pathResponse([8]byte{8, 7, 6, 5, 4, 3, 2, 1})...),
+		"data":       {framePing, 0, 0, 0},
+		"a response": append([]byte{framePing}, pathResponse([8]byte{8, 7, 6, 5, 4, 3, 2, 1})...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, pc, server, original, preferred := arrivedClient(t)
@@ -98,6 +98,139 @@ func TestAClientThatMovedStillReadsTheHandshakesAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// challengeFrom is a PATH_CHALLENGE the client reads from addr beside data,
+// naming the identifier of its own that the path in use does.
+func challengeFrom(t *testing.T, c *Conn, server *packetSealer, addr net.Addr, pn uint64) {
+	t.Helper()
+	payload := append(varint.Append([]byte{framePing}, framePathChallenge), byte(pn), 2, 3, 4, 5, 6, 7, 8)
+	if err := c.receive(shortPacket(t, server, 0, []byte("selfcid0"), pn, payload), addr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// RFC 9000 §8.2.2: "an endpoint MUST respond", and the answer "MUST be sent
+// on the network path where the PATH_CHALLENGE frame was received". A client
+// that moved answers the address of the handshake there and sends it nothing
+// else, under an identifier no other address was sent (§9.5): a challenge
+// that names the identifier in use is no rebinding of the server's. A repeat
+// takes no second one, and nothing moves.
+func TestAClientThatMovedAnswersAChallengeFromTheHandshakesAddress(t *testing.T) {
+	c, pc, server, original, preferred := arrivedClient(t)
+	n := len(pc.recorded())
+	challengeFrom(t, c, server, original, 1)
+	challengeFrom(t, c, server, original, 2)
+	answers := writesTo(pc.recorded()[n:], original)
+	if len(answers) != 2 {
+		t.Fatalf("%d datagrams went to the address of the handshake, want an answer to each of the 2 challenges", len(answers))
+	}
+	for i, w := range answers {
+		if got := string(w.data[1:9]); got != "peercid2" || len(w.data) != 1200 {
+			t.Errorf("answer %d: %d bytes under %q, want 1200 under peercid2", i+1, len(w.data), got)
+		}
+		if f := openShort(t, w.data, 8); len(f) != 1 || f[0].Type != framePathResponse {
+			t.Errorf("answer %d carries %d frames, want the PATH_RESPONSE alone", i+1, len(f))
+		}
+	}
+	for _, w := range writesTo(pc.recorded()[n:], preferred) {
+		if got := string(w.data[1:9]); got != "peercid1" {
+			t.Errorf("a datagram went to the preferred address under %q, want peercid1", got)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !sameAddr(c.peer, preferred) || string(c.dcid) != "peercid1" || c.migrations != 1 || c.pathUnprovenLocked() {
+		t.Errorf("toward %v under %q, %d migrations: the challenge moved the client", c.peer, c.dcid, c.migrations)
+	}
+}
+
+// With no identifier left that went nowhere else, the challenge goes
+// unanswered (RFC 9000 §9.5).
+func TestAClientThatMovedAnswersNothingUnderTheIdentifierInUse(t *testing.T) {
+	c, pc, server, original, _ := arrivedClient(t)
+	c.mu.Lock()
+	c.peerCIDs = slices.DeleteFunc(c.peerCIDs, func(e peerCID) bool { return e.seq != c.currentPeerSeq })
+	c.mu.Unlock()
+	n := len(pc.recorded())
+	challengeFrom(t, c, server, original, 1)
+	for _, w := range writesTo(pc.recorded()[n:], original) {
+		t.Errorf("%d bytes went to the address of the handshake under %q, want silence", len(w.data), w.data[1:9])
+	}
+}
+
+// A client that rebinds while the preferred address is unproven probes it
+// beside the original (§9.6.3): it answers a challenge from there under the
+// identifier that probe went under, and spends no other on the address.
+func TestAChallengeFromThePreferredCandidateIsAnsweredUnderItsIdentifier(t *testing.T) {
+	first, second := &recordingPC{addr: fakeFuzzAddr("cand:first")}, &recordingPC{addr: fakeFuzzAddr("cand:second")}
+	c := newConn(first, fakeFuzzAddr("cand:peer"), []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+	defer c.Close()
+	installAppSealer(t, c)
+	preferred := fakeFuzzAddr("cand:preferred")
+	c.mu.Lock()
+	c.handshakeConfirmed = true
+	for i := uint64(1); i <= 3; i++ {
+		c.peerCIDs = append(c.peerCIDs, peerCID{seq: i, cid: fmt.Appendf(nil, "peercid%d", i)})
+	}
+	c.preferred = preferred
+	c.probePreferredAddressLocked(time.Now())
+	c.mu.Unlock()
+	if err := c.Rebind(second); err != nil {
+		t.Fatal(err)
+	}
+	probeFrom(t, c, preferred, 0)
+	sent := writesTo(second.recorded(), preferred)
+	if len(sent) != 2 {
+		t.Fatalf("%d datagrams went to the preferred address, want the probe and the answer", len(sent))
+	}
+	if probe, answer := sent[0].data[1:9], sent[1].data[1:9]; string(probe) != string(answer) || string(probe) != "peercid3" {
+		t.Errorf("the probe left under %q and the answer under %q, want both under peercid3", probe, answer)
+	}
+}
+
+// The identifier an answer took comes back: to the Rebind that finds no other,
+// whose caller tries again once the server has replaced it, and with any
+// Rebind, since no identifier serves two local addresses (RFC 9000 §9.5), a
+// new address behind the same socket included.
+func TestARebindTakesBackTheIdentifierOfAnAnswer(t *testing.T) {
+	t.Run("refused without it", func(t *testing.T) {
+		c, _, server, original, _ := arrivedClient(t)
+		c.mu.Lock()
+		c.peerCIDs = slices.DeleteFunc(c.peerCIDs, func(e peerCID) bool { return e.seq > 2 })
+		c.mu.Unlock()
+		challengeFrom(t, c, server, original, 1)
+		fresh := &recordingPC{addr: fakeFuzzAddr("arrived:new")}
+		if err := c.Rebind(fresh); !errors.Is(err, ErrNoFreshConnectionID) {
+			t.Fatalf("Rebind with the last identifier held by an answer: %v, want ErrNoFreshConnectionID", err)
+		}
+		if got := retiredSeqs(t, c); !slices.Contains(got, 2) {
+			t.Fatalf("identifiers %v retired, want 2 among them, for the server to replace", got)
+		}
+		issueCIDs(t, c, 0, time.Now(), 4)
+		if err := c.Rebind(fresh); err != nil {
+			t.Errorf("Rebind with the replacement issued: %v", err)
+		}
+	})
+	t.Run("on the same socket", func(t *testing.T) {
+		c, pc, server, original, _ := arrivedClient(t)
+		issueCIDs(t, c, 0, time.Now(), 4)
+		challengeFrom(t, c, server, original, 1)
+		if err := c.Rebind(pc); err != nil {
+			t.Fatal(err)
+		}
+		n := len(pc.recorded())
+		challengeFrom(t, c, server, original, 2)
+		answers := writesTo(pc.recorded()[n:], original)
+		if len(answers) != 1 || string(answers[0].data[1:9]) != "cli-cid4" {
+			t.Errorf("%d answers from the new local address, want one, under cli-cid4", len(answers))
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !retired(c, 2) {
+			t.Error("the identifier of the answer sent from the address left was not retired")
+		}
+	})
 }
 
 // A datagram that does not authenticate changes nothing from the address of

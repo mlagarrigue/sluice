@@ -101,8 +101,9 @@ type Conn struct {
 	// the handshake used, which a server's preferred address takes over from
 	// (RFC 9000 §9.6). The server sends from the first until it has moved,
 	// and probes from any other its client writes to (maybeMigrate). The
-	// client, once moved, sends nothing to the second and still reads what
-	// comes from it (admitSource), for as long as the connection lasts.
+	// client, once moved, still reads what comes from the second
+	// (admitSource), for as long as the connection lasts, and sends nothing
+	// there but the answer to a challenge (answerPathChallengesLocked).
 	handshakePC   net.PacketConn
 	handshakePeer net.Addr
 	// peerSeen is peer as RemoteAddr reads it, without mu: an HTTP/3

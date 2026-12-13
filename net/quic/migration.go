@@ -1291,10 +1291,11 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 // Congestion and round-trip state restart from their initial
 // values (§9.4), and sending moves to a connection identifier never used on
 // any other path (§9.5): without one, Rebind is refused with
-// [ErrNoFreshConnectionID] and nothing changes — the caller waits for the
-// server's next NEW_CONNECTION_ID and retries. Once the new path is
-// validated, the identifier the old path sent under is retired (§5.1.2),
-// which is what makes the server issue a replacement for the next Rebind.
+// [ErrNoFreshConnectionID] and the connection stays where it is — the
+// caller waits for the server's next NEW_CONNECTION_ID and retries. Once the
+// new path is validated, the identifier the old path sent under is retired
+// (§5.1.2), which is what makes the server issue a replacement for the next
+// Rebind.
 //
 // The old socket stays the caller's, to close once Rebind has returned.
 // Rebind wakes the connection's read loop out of it and does not wait for
@@ -1360,6 +1361,10 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	// new socket under an identifier the old path has already used.
 	fresh := c.pickPeerCIDLocked(true)
 	if fresh < 0 {
+		// An address answered may hold the last one: it gives it back, so that
+		// the server issues the one the caller's next attempt needs.
+		c.reclaimAnsweredLocked()
+		c.flushControlLocked()
 		return ErrNoFreshConnectionID
 	}
 	if !c.pathUnprovenLocked() {
@@ -1390,6 +1395,8 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	// that replaces them (§5.1.2): the preferred address is probed again, if
 	// at all, under a fresh one (§9.5).
 	c.preferredCandidate = preferredCandidate{}
+	// So are those the addresses answered from the old local address took.
+	c.answered = c.answered[:0]
 	c.startPathChallengeLocked(now)
 	c.pathProbe.fatal = c.pathProbe.pending
 	if preferred {
@@ -1524,14 +1531,6 @@ func (c *Conn) fullProbeFitsLocked() bool {
 // fewer than maxOffPathAnswers off-path packets wait for their
 // acknowledgement (countOffPathAnswerLocked).
 func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
-	if c.isClient && c.rxFrom != nil && !sameAddr(c.rxFrom, c.peer) && sameAddr(c.rxFrom, c.handshakePeer) {
-		// Moved to the preferred address, this client still reads the one
-		// of the handshake and sends nothing there (§9.6.1: "discontinue use
-		// of the old server address"): the answer would have to go "on the
-		// network path where the PATH_CHALLENGE frame was received"
-		// (§8.2.2).
-		return
-	}
 	c.flushControlLocked()
 	padTo := 1200
 	onPath := c.rxFrom == nil || sameAddr(c.rxFrom, c.peer)
@@ -1730,21 +1729,26 @@ func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) 
 // on any path, remembered so that a repeat of the challenge, and the
 // migration that follows, use the same one. The section's exception is the
 // NAT rebinding: on the socket in use, the challenge named the identifier
-// the path in use already does, and the current identifier may serve. A
-// client probing the server's preferred address answers under the
-// identifier set aside for it (§9.6.2). With none of these — the peer issued nothing beyond the
-// identifiers already used — ok is false and the challenge goes
-// unanswered, the rule mayFollowLocked states: §8.2.2's MUST respond meets
-// §9.5's MUST NOT reuse, and §9.5 itself says such an endpoint "cannot
-// ... respond to probes". The oldest address answered then gives its
-// identifier back (reclaimAnsweredLocked), so that the peer, at its limit,
-// can issue the one a repeat of the challenge needs. cid is nil for "the
-// one in use". Callers hold mu.
+// the path in use already does, and the current identifier may serve. That
+// is a server's: the two addresses of a server are no rebinding, and a client
+// that moved to the preferred one answers the handshake's (§8.2.2) under
+// another identifier. One probing the server's preferred address answers it
+// under the identifier set aside for it (§9.6.2). With none of these — the
+// peer issued nothing beyond the identifiers already used — ok is false and
+// the challenge goes unanswered, the rule mayFollowLocked states: §8.2.2's
+// MUST respond meets §9.5's MUST NOT reuse, and §9.5 itself says such an
+// endpoint "cannot ... respond to probes". The oldest address answered then
+// gives its identifier back (reclaimAnsweredLocked), so that the peer, at its
+// limit, can issue the one a repeat of the challenge needs. cid is nil for
+// "the one in use". Callers hold mu.
 func (c *Conn) newPathCIDLocked() (cid []byte, ok bool) {
 	if c.pathProbe.target != nil && sameAddr(c.rxFrom, c.pathProbe.target) {
 		return c.pathProbe.targetCID, true
 	}
-	if c.rxLocalCIDSeq == c.pathLocalSeq && (c.rxVia == nil || c.rxVia == c.pc) {
+	if p := &c.preferredCandidate; p.pending && sameAddr(c.rxFrom, p.to) {
+		return p.cid, true
+	}
+	if !c.isClient && c.rxLocalCIDSeq == c.pathLocalSeq && (c.rxVia == nil || c.rxVia == c.pc) {
 		return nil, true // on the socket in use only, as mayFollowLocked grants it
 	}
 	if cid, ok := c.answeredCIDLocked(c.rxFrom, c.rxVia); ok {
@@ -1777,14 +1781,14 @@ func (c *Conn) rememberAnsweredLocked(a answeredPath) {
 }
 
 // reclaimAnsweredLocked forgets the oldest address answered that holds an
-// identifier, when a probe, a migration or a return to the validated path
-// finds none left to send under. The attempt at hand still goes without
-// (mayFollowLocked, returnCIDLocked), but the retirement asks the peer for a
-// replacement (§5.1.2), and the next attempt finds it. The oldest is the
-// address least likely still in play: one the peer is probing now has had
-// its challenge answered most recently. With no such address, a server's
-// path from its preferred socket goes, once validated: no data of the
-// client's has come there yet, no timer ends it, and the client's next
+// identifier, when a probe, a migration, a client's Rebind or a return to
+// the validated path finds none left to send under. The attempt at hand still
+// goes without (mayFollowLocked, returnCIDLocked), but the retirement asks
+// the peer for a replacement (§5.1.2), and the next attempt finds it. The
+// oldest is the address least likely still in play: one the peer is probing
+// now has had its challenge answered most recently. With no such address, a
+// server's path from its preferred socket goes, once validated: no data of
+// the client's has come there yet, no timer ends it, and the client's next
 // packet there, a challenge or data, starts it again (§9.6.2,
 // startPreferredProbeLocked). Callers hold mu.
 func (c *Conn) reclaimAnsweredLocked() {
