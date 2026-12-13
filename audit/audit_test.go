@@ -212,6 +212,37 @@ func TestSelectionRefusesWhatWouldSelectNothing(t *testing.T) {
 	}
 }
 
+// TestAnAnswerTheQuestionDoesNotAdmitIsRefused: a rule compares an answer
+// with the one it looks for, so a typo would read as the other choice.
+func TestAnAnswerTheQuestionDoesNotAdmitIsRefused(t *testing.T) {
+	for _, c := range []struct{ key, value, want string }{
+		{"exposure", "internett", "want internet, private"},
+		{"exposure", "", "want internet, private"},
+		{"exposure", "unknown", "want internet, private"},
+		{"role", "Server", "want server, workstation, build"},
+		{"pools", "sixty", "whole number, or unknown"},
+		{"pools", "-1", "whole number, or unknown"},
+		{"requests", "1.5e6", "whole number, or unknown"},
+		{"colour", "blue", `no question is named "colour"`},
+		{"exposure", "internet", ""},
+		{"role", "build", ""},
+		{"pools", "60", ""},
+		{"pools", "unknown", ""},
+		{"requests", "0", ""},
+		{"licenses", "MIT,ISC", ""},
+	} {
+		_, err := Run(Selection{}, Answers{c.key: c.value}, &Target{})
+		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s=%s: err = %v, want %q", c.key, c.value, err, c.want)
+		}
+	}
+	for _, q := range Questions {
+		if err := (Answers{q.Key: q.Default}).Validate(); err != nil {
+			t.Errorf("the default of %s is refused: %v", q.Key, err)
+		}
+	}
+}
+
 // TestAnswersFallBackOnTheDefault: a run that answers nothing is the run
 // in CI, and it must still have an answer to read.
 func TestAnswersFallBackOnTheDefault(t *testing.T) {

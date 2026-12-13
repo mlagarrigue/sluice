@@ -64,7 +64,8 @@ ANSSI-FT-082 R4 advise against in production.
 Two questions have no answer in anything readable — what the machine does,
 and whether it is reachable from the internet. Each has a default, so a
 run in CI answers nothing and still gets a report; `-answer role=build`
-sets one.
+sets one. An answer its question does not admit ends the run with the
+choices: a rule would read a typo as the other one.
 
 ## What it reads today
 

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -140,20 +141,35 @@ func (s Selection) Covers(needs Selection) bool {
 
 // A Question is what reading cannot settle: the role of the machine, how
 // exposed it is. Every question has a default, so a run in CI answers
-// nothing and still gets a report; the interactive form asks.
+// nothing and still gets a report.
 type Question struct {
 	Key     string
 	Ask     string
 	Default string
-	Choices []string // nil for a free answer, such as a number
+	Choices []string // nil for a free answer
+	Number  bool     // a free answer that is a whole number, or "unknown"
+}
+
+// check says why a value answers nothing: a rule compares an answer with
+// the choice it looks for, and would read any other value as the opposite.
+func (q *Question) check(value string) error {
+	switch {
+	case len(q.Choices) > 0 && !slices.Contains(q.Choices, value):
+		return fmt.Errorf("answer %s=%q: want %s", q.Key, value, strings.Join(q.Choices, ", "))
+	case q.Number && value != "unknown":
+		if n, err := strconv.ParseInt(value, 10, 64); err != nil || n < 0 {
+			return fmt.Errorf("answer %s=%q: want a whole number, or unknown", q.Key, value)
+		}
+	}
+	return nil
 }
 
 // Questions are the ones the rules may read.
 var Questions = []Question{
 	{Key: "role", Ask: "what does this machine do?", Default: "server", Choices: []string{"server", "workstation", "build"}},
 	{Key: "exposure", Ask: "is it reachable from the internet?", Default: "private", Choices: []string{"internet", "private"}},
-	{Key: "pools", Ask: "how many connections can every client's pool open at most, all processes together?", Default: "unknown"},
-	{Key: "requests", Ask: "how many requests did the load step serve, between the two counter readings?", Default: "unknown"},
+	{Key: "pools", Ask: "how many connections can every client's pool open at most, all processes together?", Default: "unknown", Number: true},
+	{Key: "requests", Ask: "how many requests did the load step serve, between the two counter readings?", Default: "unknown", Number: true},
 	{
 		Key: "licenses", Ask: "which licences may the binary's modules carry (SPDX identifiers, comma-separated)?",
 		Default: "MIT,Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC",
@@ -161,8 +177,23 @@ var Questions = []Question{
 }
 
 // Answers holds what was answered; a key left out is the question's
-// default, so a zero Answers is the non-interactive run.
+// default, so a zero Answers is the run that answers nothing.
 type Answers map[string]string
+
+// Validate refuses an answer to no question, and one its question does not
+// admit. [Run] calls it, whatever gave the answers.
+func (a Answers) Validate() error {
+	for _, key := range slices.Sorted(maps.Keys(a)) {
+		i := slices.IndexFunc(Questions, func(q Question) bool { return q.Key == key })
+		if i < 0 {
+			return fmt.Errorf("answer %s=%q: no question is named %q", key, a[key], key)
+		}
+		if err := Questions[i].check(a[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Get returns the answer, or the question's default. An unknown key is a
 // programming fault and says so rather than returning an empty string
@@ -309,6 +340,9 @@ func validate(rules []Rule) error {
 // and a rule whose source is not selected does not run.
 func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 	if err := sel.Validate(); err != nil {
+		return nil, err
+	}
+	if err := answers.Validate(); err != nil {
 		return nil, err
 	}
 	if err := ValidateRules(); err != nil {

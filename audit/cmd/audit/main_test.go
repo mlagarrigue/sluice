@@ -159,3 +159,20 @@ func TestAnInputMissingIsOneLineOfTheReport(t *testing.T) {
 		t.Errorf("the host's files are not among the inputs missing:\n%s", last)
 	}
 }
+
+// TestAnAnswerIsCheckedWhereItIsGiven: a typo in -answer ends the run with
+// the choices, before anything is read.
+func TestAnAnswerIsCheckedWhereItIsGiven(t *testing.T) {
+	for answer, want := range map[string]string{
+		"exposure=internett": "want internet, private",
+		"pools=sixty":        "want a whole number, or unknown",
+		"colour=blue":        "no question is named",
+		"exposure":           "want key=value",
+		"exposure=internet":  "name what to read",
+		"pools=unknown":      "name what to read",
+	} {
+		if _, err := runTo(t, "-answer", answer); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("-answer %s: err = %v, want %q", answer, err, want)
+		}
+	}
+}

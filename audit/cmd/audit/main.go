@@ -83,7 +83,7 @@ func run(args []string, out *os.File) error {
 	pgLog := fs.String("pg-log", "", "a PostgreSQL server's log")
 	pgRoles := fs.String("pg-roles", "", "a file holding the roles as CSV: psql -X --csv -c 'SELECT rolname, rolsuper, rolcanlogin FROM pg_roles'")
 	firewall := fs.String("firewall", "", "a file holding the packet filter's rules: nft list ruleset, or iptables-save")
-	proxyConfig := fs.String("proxy-config", "", "a reverse proxy's configuration: nginx.conf, or haproxy.cfg")
+	proxyConfig := fs.String("proxy-config", "", "a reverse proxy's configuration: nginx.conf, what nginx -T printed, haproxy.cfg, Caddy's JSON (caddy adapt) or Envoy's bootstrap in JSON")
 	proxyVersion := fs.String("proxy-version", "", "what nginx -v or haproxy -v printed, for the advisories")
 	netstatBefore := fs.String("netstat-before", "", "the kernel's network counters before a load: a copy of /proc/net/netstat, or nstat -az")
 	netstatAfter := fs.String("netstat-after", "", "the same counters after the load")
@@ -355,15 +355,11 @@ func (a *answerFlag) Set(v string) error {
 	if !ok || key == "" {
 		return fmt.Errorf("-answer %q: want key=value", v)
 	}
+	if err := (audit.Answers{key: value}).Validate(); err != nil {
+		return err
+	}
 	if *a == nil {
 		*a = answerFlag{}
-	}
-	known := false
-	for _, q := range audit.Questions {
-		known = known || q.Key == key
-	}
-	if !known {
-		return fmt.Errorf("-answer %q: no question named %q", v, key)
 	}
 	(*a)[key] = value
 	return nil
