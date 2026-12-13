@@ -1,0 +1,547 @@
+package audit
+
+import (
+	"cmp"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The packet's way, hook by hook: through prerouting, where a translation
+// may send it elsewhere, then to the host or on to another machine, then
+// its answer's way back. And the question, asked for each address family,
+// for each interface the rules name, and for one they do not.
+
+// A fwNetwork is one the host translates the addresses of on their way out:
+// a network behind it, as a container engine's. out is the interface it is
+// behind, noInterface when the rules do not tell.
+type fwNetwork struct {
+	netip.Prefix
+	out string
+}
+
+// fwAsk is the question, for one port.
+type fwAsk struct {
+	fw       *Firewall
+	port     int
+	steps    int // what is left of fwMaxSteps
+	networks []fwNetwork
+	// elsewhere are the other ports that a translation may send on to port.
+	elsewhere []int
+}
+
+func (fw *Firewall) ask(port int) *fwAsk {
+	a := &fwAsk{fw: fw, port: port, steps: fwMaxSteps}
+	a.networks = fw.networks()
+	a.elsewhere = fw.published(port)
+	return a
+}
+
+// reached are the rules of the chains that those on hook lead to.
+func (fw *Firewall) reached(hook string) []*fwRule {
+	var out []*fwRule
+	chains := slices.Clone(fw.Hooks[hook])
+	seen := map[*fwChain]bool{}
+	for len(chains) > 0 {
+		c := chains[0]
+		chains = chains[1:]
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c.Rules...)
+		for _, r := range c.Rules {
+			if next := fw.Chains[r.Target]; next != nil {
+				chains = append(chains, next)
+			}
+		}
+	}
+	return out
+}
+
+// networks are the ones a rule of postrouting names as a source: their
+// addresses are written another way on their way out, so another machine
+// does not reach the host at one of them.
+func (fw *Firewall) networks() []fwNetwork {
+	var out []fwNetwork
+	for _, r := range fw.reached(hookPostrouting) {
+		n := fwNetwork{out: noInterface}
+		for _, m := range r.Matches {
+			if len(m.Any) != 1 || len(m.Any[0]) != 1 {
+				continue
+			}
+			switch c := m.Any[0][0]; {
+			case c.Key == keySaddr && !m.Not:
+				n.Prefix, _ = netip.ParsePrefix(c.Value)
+			case c.Key == keyOif && m.Not: // "-s 172.17.0.0/16 ! -o docker0"
+				n.out = c.Value
+			}
+		}
+		if n.IsValid() && n.Bits() > 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// behind is the network behind the host that addr is of.
+func (a *fwAsk) behind(addr netip.Addr) (n fwNetwork, ok bool) {
+	for _, n := range a.networks {
+		if n.Contains(addr) {
+			return n, true
+		}
+	}
+	return fwNetwork{out: noInterface}, false
+}
+
+// published are the ports that a rule of prerouting may send on to port: a
+// server's 5432 published as 15432. A rule not read may send any there. One
+// that names a range, or no port, is asked with each port the rules name,
+// and one they do not.
+func (fw *Firewall) published(port int) []int {
+	var out, all []int
+	every := false
+	for _, r := range fw.reached(hookPrerouting) {
+		ports, whole := r.ports()
+		all = append(all, ports...)
+		if (r.Verdict == fwNAT && (!r.To.read || r.To.port == port)) || r.Verdict == fwUnread {
+			out = append(out, ports...)
+			every = every || !whole
+		}
+	}
+	slices.Sort(all)
+	all = slices.Compact(all)
+	if every {
+		out = append(all, unnamedPort(all, port))
+	}
+	slices.Sort(out)
+	return slices.DeleteFunc(slices.Compact(out), func(p int) bool { return p == port })
+}
+
+// ports are the ports the rule names, the first of each range, and whole
+// says whether they are all it holds for.
+func (r *fwRule) ports() (out []int, whole bool) {
+	whole = r.names()
+	for _, m := range r.Matches {
+		for _, all := range m.Any {
+			for _, c := range all {
+				if c.Key != keyDport {
+					continue
+				}
+				lo, hi, ok := numberRange(c.Value)
+				if ok {
+					out = append(out, lo)
+				}
+				whole = whole && ok && lo == hi && !m.Not
+			}
+		}
+	}
+	return out, whole
+}
+
+// unnamedPort is a port that is none of list, nor port.
+func unnamedPort(list []int, port int) int {
+	for p := 1; ; p++ {
+		if p != port && !slices.Contains(list, p) {
+			return p
+		}
+	}
+}
+
+// reach says how a packet to port of the host, come in by iif, gets to the
+// server.
+func (a *fwAsk) reach(family, iif string, port int) fwReach {
+	p := newConnection(family, iif, port, a.networks)
+	early := p
+	early.untracked = true
+	return a.cross(hookEarly, early, func(fwPacket) fwReach {
+		return a.cross(hookPrerouting, p, func(p fwPacket) fwReach { return a.deliver(p) })
+	})
+}
+
+// cross walks p through the chains of a hook: each must let it through, and
+// each translation that may take it makes another way, from there on.
+func (a *fwAsk) cross(hook string, p fwPacket, next func(fwPacket) fwReach) fwReach {
+	return a.chains(a.fw.Hooks[hook], p, next)
+}
+
+func (a *fwAsk) chains(chains []*fwChain, p fwPacket, next func(fwPacket) fwReach) fwReach {
+	for i, c := range chains {
+		if !c.sees(&p) {
+			continue
+		}
+		seen := p
+		seen.untracked = p.untracked || ((c.Hook == hookPrerouting || c.Hook == hookOutput) && c.Priority <= conntrackPriority)
+		out, ends := a.through(c, &seen)
+		if c.Hook != hookInput && !out.named {
+			out.by = "" // the policy that answers is the one of what comes to the host
+		}
+		if ends.unread { // it may be another packet from here on
+			return out
+		}
+		p.untracked = p.untracked || ends.untracks
+		rest := func(p fwPacket) fwReach { return a.chains(chains[i+1:], p, next) }
+		if ends.to == nil && ends.at == nil {
+			if out.answer == fwNo {
+				return out
+			}
+			return out.and(rest(p))
+		}
+		to := ends.to
+		if p.untracked { // a packet of no connection is not translated
+			to = append(slices.Clone(to), ends.at...)
+			ends.at = nil
+		}
+		var ways []fwReach
+		if ends.accept || ends.drop || p.untracked {
+			if out.answer != fwNo {
+				out = out.and(rest(p))
+			}
+			ways = append(ways, out)
+		}
+		for _, r := range to {
+			ways = append(ways, a.sentOn(r, p, rest))
+		}
+		got := oneOf(ways, ends.maybe)
+		for _, r := range ends.at {
+			got = got.or(a.sentOn(r, p, rest))
+		}
+		return got
+	}
+	return next(p)
+}
+
+// or is the answer of two ways in, each for some packets: one is enough.
+func (r fwReach) or(other fwReach) fwReach {
+	if other.answer > r.answer {
+		r, other = other, r
+	}
+	r.doubts = append(slices.Clone(r.doubts), other.doubts...)
+	return r
+}
+
+// and is the answer of two steps of one way: a rule on the port says more
+// of it than a policy.
+func (r fwReach) and(next fwReach) fwReach {
+	out := fwReach{answer: min(r.answer, next.answer), doubts: append(slices.Clone(r.doubts), next.doubts...)}
+	if out.answer == fwNo {
+		return fwReach{}
+	}
+	out.published = next.published
+	switch {
+	case next.named == r.named:
+		out.by, out.named = strings.Join(slices.DeleteFunc([]string{r.by, next.by}, func(s string) bool { return s == "" }), "; "), r.named
+	case next.named:
+		out.by, out.named = next.by, true
+	default:
+		out.by, out.named = r.by, true
+	}
+	return out
+}
+
+// oneOf is the answer of a packet that goes one of several ways; doubts are
+// what leaves it not known which.
+func oneOf(ways []fwReach, doubts []string) fwReach {
+	if len(ways) == 0 {
+		return fwReach{}
+	}
+	out := ways[len(ways)-1]
+	for _, w := range ways[:len(ways)-1] {
+		if w.answer != out.answer {
+			out.answer = fwUnknown
+		}
+		doubts = append(doubts, w.doubts...)
+	}
+	if out.answer == fwUnknown {
+		out.doubts = append(doubts, out.doubts...)
+		if len(out.doubts) == 0 {
+			out.doubts = []string{"one of several ways, " + out.by}
+		}
+	}
+	return out
+}
+
+// sentOn is the way of a packet that r translates.
+func (a *fwAsk) sentOn(r *fwRule, p fwPacket, rest func(fwPacket) fwReach) fwReach {
+	kind := "a DNAT, "
+	if r.To.read && !r.To.addr.IsValid() {
+		kind = "a redirection, "
+	}
+	by := kind + a.fw.where(r)
+	out := fwReach{answer: fwUnknown, named: true, published: r, by: "published by " + by}
+	port := cmp.Or(r.To.port, p.dport)
+	switch {
+	case !r.To.read:
+		out.doubts = []string{"a translation whose destination is not read, " + a.fw.where(r)}
+		return out
+	case p.dport != a.port && port != a.port:
+		return fwReach{} // another server's
+	case port != a.port: // where the server may listen too, or a pooler before it
+		out.doubts = []string{"sent on to port " + strconv.Itoa(port) + ", " + a.fw.where(r)}
+		return out
+	case r.To.port == 0 && r.To.addr.IsValid() && !r.names():
+		out.doubts = []string{"everything is sent on to " + r.To.addr.String() + ", " + a.fw.where(r)}
+		return out
+	}
+	p.translated = fwUnknown
+	if port != p.dport {
+		p.translated = fwYes
+	}
+	p.dport = port
+	p.dst.addr = r.To.addr
+	if r.To.addr.IsValid() {
+		p.dst.host = false
+	}
+	got := rest(p)
+	got.by, got.named, got.published = out.by, true, r
+	if got.answer == fwUnknown {
+		for i := range got.doubts {
+			got.doubts[i] = "sent on by " + by + ", and " + got.doubts[i]
+		}
+	}
+	return got
+}
+
+// deliver takes a packet past prerouting to the host, or to the machine a
+// translation sent it to. An address of no network known to be behind the
+// host may be the host's own: both are asked.
+func (a *fwAsk) deliver(p fwPacket) fwReach {
+	addr := p.dst.addr
+	if !addr.IsValid() {
+		if p.dport != a.port {
+			return fwReach{}
+		}
+		return a.arrive(p)
+	}
+	network, behind := a.behind(addr)
+	onward := p
+	onward.translated = fwYes
+	here := p
+	here.dst.host = true
+	switch {
+	case behind:
+		return a.forward(onward, network.out)
+	case addr.IsLoopback():
+		return a.arrive(here).and(fwReach{answer: fwUnknown, doubts: []string{"the kernel drops it unless route_localnet is set"}})
+	}
+	there, own := a.forward(onward, noInterface), a.arrive(here)
+	if there.answer == own.answer {
+		return there
+	}
+	doubts := append(slices.Clone(there.doubts), own.doubts...)
+	return fwReach{answer: fwUnknown, doubts: append(doubts, "the rules do not tell whether "+addr.String()+" is the host's own address, which they filter another way")}
+}
+
+// arrive takes the packet to a program of the host, and its answer back.
+func (a *fwAsk) arrive(p fwPacket) fwReach {
+	if !a.fw.filters(hookInput, &p) { // or the part of the ruleset that does was not saved
+		return fwReach{answer: fwUnknown, doubts: []string{"no chain of " + a.fw.Path + " filters what comes to the host" + overFamily(p.family)}}
+	}
+	return a.cross(hookInput, p, func(p fwPacket) fwReach {
+		return a.back(p.answer(noInterface), hookOutput, hookPostrouting, hookLate)
+	})
+}
+
+// forward takes the packet on to another machine, by the interface out, and
+// its answer back.
+func (a *fwAsk) forward(p fwPacket, out string) fwReach {
+	if a.fw.Format != "nft" && !a.fw.filters(hookForward, &p) {
+		return fwReach{answer: fwUnknown, doubts: []string{"the filter table, which says what is forwarded, is not in " + a.fw.Path}}
+	}
+	p.oif = out
+	r := a.back(p, hookForward, hookPostrouting, hookLate)
+	if r.answer == fwNo {
+		return r
+	}
+	return r.and(a.back(p.answer(out), hookEarly, hookPrerouting, hookForward, hookPostrouting, hookLate))
+}
+
+// back walks p through hooks that translate no destination, where a policy
+// or a rule that lets everything through says nothing of the port.
+func (a *fwAsk) back(p fwPacket, hooks ...string) fwReach {
+	out := fwReach{answer: fwYes}
+	for _, hook := range hooks {
+		r := a.cross(hook, p, func(fwPacket) fwReach { return fwReach{answer: fwYes} })
+		r.by, r.named = "", false
+		if out = out.and(r); out.answer == fwNo {
+			break
+		}
+	}
+	return out
+}
+
+// filters says whether the ruleset has a chain that filters a packet at
+// hook: iptables-save prints the filter table's chains whenever it prints
+// the table, so without them the table was left out.
+func (fw *Firewall) filters(hook string, p *fwPacket) bool {
+	return slices.ContainsFunc(fw.Hooks[hook], func(c *fwChain) bool {
+		return !c.NAT && c.sees(p) && (fw.Format == "nft" || c.Priority == 0)
+	})
+}
+
+// interfaces are the ones the rules name, for what comes in or goes out, the
+// loopback aside: no other machine comes in by it.
+func (fw *Firewall) interfaces() []string {
+	var out []string
+	seen := map[string]bool{"lo": true, "*": true}
+	for _, r := range fw.Rules {
+		for _, m := range r.Matches {
+			for _, all := range m.Any {
+				for _, c := range all {
+					if (c.Key == keyIif || c.Key == keyOif) && !seen[c.Value] {
+						seen[c.Value] = true
+						out = append(out, c.Value)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func overFamily(family string) string {
+	switch family {
+	case "ip":
+		return " over IPv4"
+	case "ip6":
+		return " over IPv6"
+	}
+	return ""
+}
+
+// by is the packet's way in by one interface: the port itself, or another
+// that is sent on to it.
+func (a *fwAsk) by(family, iif string) fwReach {
+	out := a.reach(family, iif, a.port)
+	for _, port := range a.elsewhere {
+		if out.answer == fwYes {
+			break
+		}
+		out = out.or(a.reach(family, iif, port))
+	}
+	if out.answer == fwYes {
+		out.doubts = nil
+	}
+	return out
+}
+
+// family asks the question over one family, for each interface the rules
+// name and for one they do not, and says what the answers make together.
+// how is empty when the port is not shown open, and doubts when nothing is
+// left unknown. Which network is behind an interface is not in the ruleset,
+// so a port open on some interfaces alone is never said open to any
+// address, and one let in whole is a doubt.
+func (a *fwAsk) family(family string, names []string) (how string, doubts []string) {
+	other := a.by(family, "")
+	var open, whole, closed, unknown, refused []string
+	var by, wholeBy string
+	doubts = slices.Clone(other.doubts)
+	for _, name := range names {
+		r := a.by(family, name)
+		switch {
+		case r.answer == fwNo:
+			closed = append(closed, name)
+			if other.published != nil && other.published.takes(name) {
+				refused = append(refused, name)
+			}
+		case r.answer == fwUnknown:
+			unknown = append(unknown, name)
+			for _, d := range r.doubts {
+				if !slices.Contains(other.doubts, d) {
+					doubts = append(doubts, "by "+name+", "+d)
+				}
+			}
+		case r.named:
+			open, by = append(open, name), cmp.Or(by, r.by)
+		default:
+			whole, wholeBy = append(whole, name), cmp.Or(wholeBy, r.by)
+		}
+	}
+	if other.answer == fwYes {
+		not := append(closed, unknown...)
+		switch {
+		case len(not) == 0:
+			return "from any address: " + other.by, nil
+		case other.named && len(refused) == 0:
+			return "through every interface but " + listed(not, names) + ": " + other.by, doubts
+		case len(closed) > 0:
+			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
+		default:
+			doubts = append(doubts, "on the other interfaces, "+other.by)
+		}
+	}
+	if len(whole) > 0 {
+		doubts = append(doubts, "everything that comes in by "+listed(whole, names)+" is let through: "+wholeBy)
+	}
+	if len(open) > 0 {
+		return "through " + listed(open, names) + ": " + by, doubts
+	}
+	return "", doubts
+}
+
+// listed joins the interfaces of list; a family of them, br-*, is told from
+// those of its members that the rules name and list leaves out.
+func listed(list, names []string) string {
+	out := slices.Clone(list)
+	for i, name := range list {
+		prefix, star := strings.CutSuffix(name, "*")
+		var but []string
+		for _, n := range names {
+			if star && n != name && strings.HasPrefix(n, prefix) && !slices.Contains(list, n) {
+				but = append(but, n)
+			}
+		}
+		if but != nil {
+			out[i] += " other than " + strings.Join(but, " and ")
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// takes says whether the conditions r has on the interface admit name.
+func (r *fwRule) takes(name string) bool {
+	p := fwPacket{iif: name}
+	return !slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return m.only(keyIif) && m.holds(&p) == fwNo })
+}
+
+// exposed says how a new connection from another machine reaches port,
+// empty when none is shown to, and what is left not known, empty when all
+// is answered. IPv4 and IPv6 are asked apart, and each is named when the
+// two do not say the same.
+func (fw *Firewall) exposed(port int) (how string, unknown []string) {
+	if len(fw.Unread) > 0 {
+		return "", fw.Unread
+	}
+	a := fw.ask(port)
+	names := fw.interfaces()
+	type told struct {
+		how    string
+		doubts []string
+	}
+	var all []told
+	same := true
+	for _, family := range fw.Families {
+		h, doubts := a.family(family, names)
+		slices.Sort(doubts)
+		all = append(all, told{h, slices.Compact(doubts)})
+		same = same && h == all[0].how && slices.Equal(all[0].doubts, all[len(all)-1].doubts)
+	}
+	if same {
+		if len(all) == 0 {
+			return "", []string{fw.Path + " holds no table"}
+		}
+		return all[0].how, all[0].doubts
+	}
+	var hows []string
+	for i, t := range all {
+		over := strings.TrimPrefix(overFamily(fw.Families[i]), " ") + ", "
+		if t.how != "" {
+			hows = append(hows, over+t.how)
+		}
+		for _, d := range t.doubts {
+			unknown = append(unknown, over+d)
+		}
+	}
+	return strings.Join(hows, "; and "), unknown
+}

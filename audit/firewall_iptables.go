@@ -1,78 +1,157 @@
 package audit
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 // iptables-save, read into the rules the walk judges: "*table",
 // ":CHAIN POLICY [n:m]" ("-" for a chain of the user's), then
-// "-A CHAIN matches -j TARGET its options".
+// "-A CHAIN matches -j TARGET its options". ip6tables-save prints the same
+// text under another heading, and the two may be given one after the other.
 
-// iptablesHooks are the chains a packet to the host crosses and that can
-// refuse it, by table and name.
-var iptablesHooks = map[string]string{
-	"raw/PREROUTING": "prerouting", "mangle/PREROUTING": "prerouting",
-	"mangle/INPUT": "input", "filter/INPUT": "input", "security/INPUT": "input",
+// iptablesHooks are the chains the kernel hands packets to, with the
+// priorities of the tables they are of.
+var iptablesHooks = map[string]fwChain{
+	"raw/PREROUTING":     {Hook: hookPrerouting, Priority: -300},
+	"mangle/PREROUTING":  {Hook: hookPrerouting, Priority: -150},
+	"nat/PREROUTING":     {Hook: hookPrerouting, Priority: -100, NAT: true},
+	"mangle/INPUT":       {Hook: hookInput, Priority: -150},
+	"filter/INPUT":       {Hook: hookInput},
+	"security/INPUT":     {Hook: hookInput, Priority: 50},
+	"nat/INPUT":          {Hook: hookInput, Priority: 100, NAT: true},
+	"mangle/FORWARD":     {Hook: hookForward, Priority: -150},
+	"filter/FORWARD":     {Hook: hookForward},
+	"security/FORWARD":   {Hook: hookForward, Priority: 50},
+	"raw/OUTPUT":         {Hook: hookOutput, Priority: -300},
+	"mangle/OUTPUT":      {Hook: hookOutput, Priority: -150},
+	"nat/OUTPUT":         {Hook: hookOutput, Priority: -100, NAT: true},
+	"filter/OUTPUT":      {Hook: hookOutput},
+	"security/OUTPUT":    {Hook: hookOutput, Priority: 50},
+	"mangle/POSTROUTING": {Hook: hookPostrouting, Priority: -150},
+	"nat/POSTROUTING":    {Hook: hookPostrouting, Priority: 100, NAT: true},
 }
 
-// iptablesTargets are the targets that are no chain, and what each does
-// with the packet: "" lets it go on to the next rule. A target of no chain
-// and not here has an outcome the audit does not know.
-var iptablesTargets = map[string]string{
-	"ACCEPT": fwAccept, "DROP": fwDrop, "REJECT": fwDrop, "RETURN": fwReturn, "DNAT": fwDNAT,
-	"AUDIT": "", "CHECKSUM": "", "CLASSIFY": "", "CONNMARK": "", "CONNSECMARK": "", "CT": "", "DSCP": "", "ECN": "",
-	"HL": "", "HMARK": "", "IDLETIMER": "", "LED": "", "LOG": "", "MARK": "", "NFLOG": "", "NOTRACK": "", "RATEEST": "",
-	"SECMARK": "", "SET": "", "TCPMSS": "", "TCPOPTSTRIP": "", "TEE": "", "TOS": "", "TRACE": "", "TTL": "", "ULOG": "",
-	// Translations of the nat table the audit does not follow: the packet
-	// stays the host's, and the filter judges it.
-	"MASQUERADE": "", "NETMAP": "", "REDIRECT": "", "SNAT": "",
+// iptablesTargets are the targets known that are no chain, and what each
+// does with the packet: one of no verdict lets it go on to the next rule.
+var iptablesTargets = map[string]struct {
+	verdict  string
+	untracks bool
+}{
+	"ACCEPT": {verdict: fwAccept}, "DROP": {verdict: fwDrop}, "REJECT": {verdict: fwDrop}, "RETURN": {verdict: fwReturn},
+	"DNAT": {verdict: fwNAT}, "REDIRECT": {verdict: fwNAT},
+	// The source written another way: the packet goes where it went.
+	"SNAT": {verdict: fwAccept}, "MASQUERADE": {verdict: fwAccept},
+	// CT may tell the kernel to look no connection up, as NOTRACK does.
+	"CT": {untracks: true}, "NOTRACK": {untracks: true},
+	"AUDIT": {}, "CHECKSUM": {}, "CLASSIFY": {}, "CONNMARK": {}, "CONNSECMARK": {}, "DSCP": {}, "LOG": {}, "MARK": {},
+	"NFLOG": {}, "SET": {}, "TCPMSS": {}, "TOS": {}, "TRACE": {}, "ULOG": {},
 }
 
-// iptablesCounters are the packets and bytes iptables-save -c puts before a
-// rule.
-var iptablesCounters = regexp.MustCompile(`^\[\d+:\d+\]\s+`)
+// iptablesModules are the matches that ask nothing by themselves: their
+// options do. Any other, as -m socket, is a condition of its own.
+var iptablesModules = []string{
+	"addrtype", "comment", "conntrack", "connlimit", "connmark", "hashlimit", "hl", "icmp", "icmp6", "iprange", "length",
+	"limit", "mac", "mark", "multiport", "owner", "pkttype", "set", "state", "statistic", "tcp", "ttl", "udp",
+}
+
+// iptablesKeys are the options judged, each with one value; iptablesFlags
+// those that take none and ask nothing the answer depends on.
+var (
+	iptablesKeys = map[string]string{
+		"-p":      keyProto,
+		"--dport": keyDport, "--dports": keyDport, "--sport": keySport, "--sports": keySport,
+		"-s": keySaddr, "--src-range": keySaddr, "-d": keyDaddr, "--dst-range": keyDaddr,
+		"-i": keyIif, "-o": keyOif,
+		"--state": keyState, "--ctstate": keyState, "--ctdir": keyDirection,
+		"--dst-type": keyDstType, "--src-type": keySrcType, "--pkt-type": keyPktType,
+	}
+	iptablesFlags = []string{"--limit-iface-in", "--loose", "--validmark", "--accept-local"}
+)
+
+// iptablesHeader is the line each of the two programs opens a table's text
+// with; iptablesWarning those that say the text is not all of the rules.
+var (
+	iptablesHeader  = regexp.MustCompile(`^# Generated by (ip6?)tables\S*save `)
+	iptablesWarning = regexp.MustCompile(`^# .*(is incompatible, use 'nft' tool|legacy tables present)`)
+	// iptablesCounters are the packets and bytes iptables-save -c puts
+	// before a rule.
+	iptablesCounters = regexp.MustCompile(`^\[\d+:\d+\]\s+`)
+)
+
+// iptablesReader is where the reading is: a table of a family.
+type iptablesReader struct {
+	fw            *Firewall
+	family, table string
+	chains        []*fwChain
+	tables        map[*fwRule]string // the table a rule is of, as in Firewall.Chains
+}
+
+// prefix is what the key of a chain starts with.
+func (p *iptablesReader) prefix() string { return p.family + " " + p.table + "/" }
 
 func parseIptablesSave(text string) *Firewall {
-	fw := &Firewall{Format: "iptables-save", Chains: map[string]*fwChain{}}
-	table := ""
-	tables := map[*fwRule]string{}
+	p := &iptablesReader{fw: newFirewall("iptables-save"), tables: map[*fwRule]string{}}
+	seen := map[string]bool{}
 	for n, line := range strings.Split(text, "\n") {
 		line = iptablesCounters.ReplaceAllString(strings.TrimSpace(line), "")
 		f := iptablesWords(line)
+		header := iptablesHeader.FindStringSubmatch(line)
 		switch {
-		case strings.HasPrefix(line, "*"):
-			table = line[1:]
-		case strings.HasPrefix(line, ":") && len(f) >= 2:
-			name := table + "/" + f[0][1:]
-			fw.add(name, &fwChain{Name: f[0][1:], Hook: iptablesHooks[name], Accept: f[1] != "DROP"})
-		case strings.HasPrefix(line, "-A ") && len(f) >= 2:
+		case header != nil:
+			p.family = header[1]
+		case iptablesWarning.MatchString(line):
+			p.fw.unread(n+1, line)
+		case line == "", line[0] == '#', line == "COMMIT":
+		case line[0] == '*':
+			p.table = line[1:]
+			if seen[p.prefix()] { // two families in one text, and no heading says which
+				p.fw.unread(n+1, line)
+			}
+			seen[p.prefix()] = true
+			if !slices.Contains(p.fw.Families, p.family) {
+				p.fw.Families = append(p.fw.Families, p.family)
+			}
+		case line[0] == ':' && len(f) >= 2 && (f[1] == "ACCEPT" || f[1] == "DROP" || f[1] == "-"):
+			c := iptablesHooks[p.table+"/"+f[0][1:]]
+			c.Key, c.Name, c.Family, c.Accept = p.prefix()+f[0][1:], f[0][1:], p.family, f[1] != "DROP"
+			p.fw.Chains[c.Key] = &c
+			p.chains = append(p.chains, &c)
+		case f[0] == "-A" && len(f) >= 2 && p.fw.Chains[p.prefix()+f[1]] != nil:
 			r := iptablesRule(f[2:])
 			r.Line, r.Text = n+1, line
-			fw.Rules = append(fw.Rules, r)
-			tables[r] = table
-			if c, ok := fw.Chains[table+"/"+f[1]]; ok {
-				c.Rules = append(c.Rules, r)
-			}
+			p.fw.Rules = append(p.fw.Rules, r)
+			p.tables[r] = p.prefix()
+			c := p.fw.Chains[p.prefix()+f[1]]
+			c.Rules = append(c.Rules, r)
+		default:
+			p.fw.unread(n+1, line)
 		}
 	}
-	// What a target is — a chain or a verdict — is settled once every chain
-	// is declared. A target that is neither stays a jump to a chain the
-	// ruleset does not hold, which the walk says it cannot follow.
-	for _, r := range fw.Rules {
+	p.settle()
+	p.fw.hook(p.chains)
+	return p.fw
+}
+
+// settle says what each target is — a chain or a verdict — once every chain
+// is declared. A target that is neither stays a jump to a chain the ruleset
+// does not hold, which the walk says it cannot follow.
+func (p *iptablesReader) settle() {
+	for _, r := range p.fw.Rules {
 		if r.Target == "" {
 			continue
 		}
-		key := tables[r] + "/" + r.Target
-		verdict, isTarget := iptablesTargets[r.Target]
-		if _, isChain := fw.Chains[key]; isTarget && !isChain {
-			r.Verdict, r.Target = verdict, ""
+		key := p.tables[r] + r.Target
+		t, known := iptablesTargets[r.Target]
+		if _, isChain := p.fw.Chains[key]; known && !isChain {
+			r.Verdict, r.Untracks, r.Target = t.verdict, t.untracks, ""
 			continue
 		}
-		r.Target = key
+		r.Target, r.To = key, fwDestination{}
 	}
-	return fw
 }
 
 // iptablesWords cuts a line into words, a quoted stretch being one with its
@@ -107,97 +186,148 @@ func iptablesWords(line string) []string {
 	return out
 }
 
-// iptablesKeys are the options that match on something the walk reads, each
-// with one value.
-var iptablesKeys = map[string]string{
-	"-p": keyProto, "--protocol": keyProto,
-	"--dport": keyDport, "--destination-port": keyDport, "--dports": keyDport, "--destination-ports": keyDport,
-	"--sport": keySport, "--source-port": keySport, "--sports": keySport, "--source-ports": keySport,
-	"--state": keyState, "--ctstate": keyState, "--ctstatus": keyStatus, "--ctdir": keyDirection,
-	"-s": keySaddr, "--source": keySaddr, "--src-range": keySaddr,
-	"-d": keyDaddr, "--destination": keyDaddr, "--dst-range": keyDaddr,
-	"-i": keyIif, "--in-interface": keyIif, "-o": keyOif, "--out-interface": keyOif,
-	"--dst-type": keyDstType, "--src-type": keySrcType, "--pkt-type": keyPktType,
-}
-
-// rpfilterOptions are read with -m rpfilter.
-var rpfilterOptions = map[string]bool{"--invert": true, "--loose": true, "--validmark": true, "--accept-local": true}
-
+// iptablesRule reads a rule: its conditions, then -j or -g, what is behind
+// it being the target's. An option the lists do not hold is a condition
+// whose outcome is not known, with the values that follow it.
 func iptablesRule(f []string) *fwRule {
 	r := &fwRule{}
 	negate := false
 	for i := 0; i < len(f); i++ {
-		arg := ""
-		if i+1 < len(f) {
-			arg = f[i+1]
-		}
-		key, read := iptablesKeys[f[i]]
+		arg := wordAt(f, i+1)
+		key, judged := iptablesKeys[f[i]]
+		m := unknownMatch()
 		switch opt := f[i]; {
 		case opt == "!":
 			negate = true
 			continue
-		case read:
-			r.Matches = append(r.Matches, fwMatch{key, negate, strings.Split(iptablesValue(key, arg), ",")})
+		case opt == "-j" || opt == "-g":
+			r.Verdict, r.Target = map[string]string{"-j": fwJump, "-g": fwGoto}[opt], arg
+			r.iptablesTarget(f[min(i+2, len(f)):])
+			return r
+		case judged:
+			m = iptablesMatch(key, arg)
 			i++
-		case opt == "--tcp-flags":
-			m := fwMatch{Key: keyFlags, Not: negate}
-			if i+2 < len(f) {
-				m.Values = f[i+1 : i+3]
-			}
-			r.Matches = append(r.Matches, m)
+		case opt == "--tcp-flags" && i+2 < len(f):
+			m = iptablesTCPFlags(arg, f[i+2])
 			i += 2
 		case opt == "--syn":
-			r.Matches = append(r.Matches, fwMatch{keyFlags, negate, []string{"FIN,SYN,RST,ACK", "SYN"}})
-		case opt == "--match-set" && i+2 < len(f):
-			// A set of sources is a list of addresses, as -s is; a set looked
-			// up by anything else is not read.
-			m := fwMatch{}
-			if f[i+2] == "src" {
-				m = fwMatch{keySaddr, negate, []string{"@" + arg}}
-			}
-			r.Matches = append(r.Matches, m)
+			m = iptablesTCPFlags("FIN,SYN,RST,ACK", "SYN")
+		case opt == "--match-set" && wordAt(f, i+2) == "src":
+			// A set of sources is a list of machines: ipset keeps no network
+			// of prefix size zero, the one that would be all of them.
+			m = is(keyNever, arg)
 			i += 2
-		case opt == "-m" || opt == "--match":
-			// A module matches nothing by itself, its options do; but for this
-			// one, a packet whose source has a route back.
-			if arg == "rpfilter" {
-				r.Matches = append(r.Matches, fwMatch{keyRoute, slices.Contains(f, "--invert"), []string{"exists"}})
-			}
+		case opt == "-m" && arg == "rpfilter":
+			// A packet whose source has a route back.
+			m = is(keyRoute, "exists")
+			m.Not = slices.Contains(f, "--invert")
 			i++
-		case rpfilterOptions[opt]: // read with the module
-
-		case opt == "--comment":
+		case opt == "-m" && arg == "rt":
+			m = is(keyNever, arg) // IPv6's routing header, which ufw drops
 			i++
-		case opt == "-j" || opt == "--jump":
-			r.Verdict, r.Target = fwJump, arg
+		case opt == "-m" && slices.Contains(iptablesModules, arg), opt == "--comment":
 			i++
-		case opt == "-g" || opt == "--goto":
-			r.Verdict, r.Target = fwGoto, arg
-			i++
-		case opt == "--to-destination":
-			r.ToPort = natPort(arg)
-			i++
+			continue
+		case slices.Contains(iptablesFlags, opt), opt == "--invert" && slices.Contains(f, "rpfilter"):
+			continue
 		default:
-			// An option after the target is the target's: --reject-with,
-			// --log-prefix. One before it is a condition the audit does not
-			// read. Its values go with it.
-			if r.Verdict == "" {
-				r.Matches = append(r.Matches, fwMatch{})
-			}
 			for i+1 < len(f) && !strings.HasPrefix(f[i+1], "-") && f[i+1] != "!" {
 				i++
 			}
 		}
+		m.Not = m.Not != negate
 		negate = false
+		r.Matches = append(r.Matches, m)
 	}
 	return r
 }
 
-// iptablesValue writes an interface's "any suffix" the way nft does, with a
-// star for the plus.
-func iptablesValue(key, v string) string {
-	if name, plus := strings.CutSuffix(v, "+"); plus && (key == keyIif || key == keyOif) {
-		return name + "*"
+// iptablesMatch is the condition that key takes one of the values of arg.
+func iptablesMatch(key, arg string) fwMatch {
+	switch {
+	case key == keyState:
+		return iptablesStates(arg)
+	case key == keyProto && (arg == "all" || arg == "0"):
+		return is(keyProto, "tcp")
+	case key == keyIif || key == keyOif:
+		// Any suffix is a plus here, and a star in nft.
+		if name, plus := strings.CutSuffix(arg, "+"); plus {
+			arg = name + "*"
+		}
+		return is(key, arg)
+	case arg == "":
+		return unknownMatch()
 	}
-	return v
+	return is(key, strings.Split(arg, ",")...)
+}
+
+// iptablesStates reads --ctstate: one of the states of the connection, DNAT
+// being that of one translated.
+func iptablesStates(arg string) fwMatch {
+	m := fwMatch{}
+	for s := range strings.SplitSeq(arg, ",") {
+		c := fwCond{}
+		if bit, known := ctStates[strings.ToLower(s)]; known {
+			c = fwCond{Key: keyState, Mask: bit, Want: bit}
+		} else if s == "DNAT" {
+			c = fwCond{Key: keyStatus, Mask: ctTranslated, Want: ctTranslated}
+		}
+		m.Any = append(m.Any, []fwCond{c})
+	}
+	return m
+}
+
+// iptablesTCPFlags reads the flags looked at and those of them that are set.
+func iptablesTCPFlags(mask, want string) fwMatch {
+	c := fwCond{Key: keyFlags}
+	for i, list := range []string{mask, want} {
+		var bits uint64
+		for f := range strings.SplitSeq(strings.ToLower(list), ",") {
+			bit, known := tcpFlags[f]
+			switch {
+			case f == "all":
+				bit = 0x3f
+			case !known && f != "none":
+				return unknownMatch()
+			}
+			bits |= bit
+		}
+		if i == 0 {
+			c.Mask = bits
+		} else {
+			c.Want = bits
+		}
+	}
+	return fwMatch{Any: [][]fwCond{{c}}}
+}
+
+// iptablesTarget reads the options of the rule's target: where DNAT and
+// REDIRECT send the packet. The others' say how a packet is logged, marked
+// or answered; a chain and a verdict have none.
+func (r *fwRule) iptablesTarget(f []string) {
+	switch r.Target {
+	case "DNAT":
+		if wordAt(f, 0) == "--to-destination" && !slices.Contains(f[1:], "--to-destination") {
+			r.To = natDestination(wordAt(f, 1))
+		}
+	case "REDIRECT":
+		r.To = fwDestination{read: len(f) == 0}
+		if wordAt(f, 0) == "--to-ports" {
+			port, err := strconv.Atoi(wordAt(f, 1))
+			r.To = fwDestination{port: port, read: err == nil}
+		}
+	case "ACCEPT", "DROP", "RETURN":
+		if len(f) > 0 {
+			r.Verdict, r.Target = fwUnread, ""
+		}
+	default:
+		if _, known := iptablesTargets[r.Target]; !known && len(f) > 0 {
+			r.Verdict, r.Target = fwUnread, ""
+		}
+	}
+}
+
+// unread notes a line of the ruleset that no reader knows.
+func (fw *Firewall) unread(line int, text string) {
+	fw.Unread = append(fw.Unread, fmt.Sprintf("a line not read, line %d: %s", line, text))
 }

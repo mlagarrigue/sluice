@@ -2,18 +2,38 @@ package audit
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
-// nft list ruleset, read into the rules the walk judges: tables, chains in
-// braces, a hooked chain's "type … hook …; policy …;" line, then its rules.
-// What a rule matches on is read expression by expression — "tcp dport",
-// an operator, a value or a set of them — and an expression not known here
-// becomes a condition not read. nft -n, -a and -S print the same rules with
-// numbers for names, a handle behind a "#", and names for port numbers.
+// nft list ruleset, read block by block: tables, what they declare, chains
+// in braces, a hooked chain's "type … hook …; policy …;" line, then its
+// rules, which firewall_nft_rule.go reads.
+
+// nftHooks are the hooks known, by the family of the table, and where each
+// puts its chain. An arp table holds no packet of the question's.
+var nftHooks = map[string]map[string]string{
+	"ip": nftRouted, "ip6": nftRouted, "inet": nftRouted,
+	"netdev": {"ingress": hookEarly, "egress": hookLate},
+	// What a bridge forwards goes from one of its ports to another.
+	"bridge": {"prerouting": hookEarly, "input": hookEarly, "forward": "", "output": hookLate, "postrouting": hookLate},
+}
+
+var nftRouted = map[string]string{
+	"ingress": hookEarly, "prerouting": hookPrerouting, "input": hookInput, "forward": hookForward,
+	"output": hookOutput, "postrouting": hookPostrouting, "egress": hookLate,
+}
+
+// nftPriorities are the names nft gives the kernel's own priorities.
+var nftPriorities = map[string]int{"raw": -300, "mangle": -150, "dstnat": -100, "filter": 0, "security": 50, "srcnat": 100, "out": 100}
+
+// nftTableFlags are the flags of a table that change nothing to its rules.
+// A dormant one has none in force.
+var nftTableFlags = []string{"owner", "persist", ","}
 
 // A nftWord is one word of a ruleset: a name, a value, a quoted string with
-// its quotes, or one of { } , ; ( ) and the end of a line.
+// its quotes, one of { } , ; ( ) and the end of a line, or a comment inside
+// a rule, where some versions of nft write what they cannot translate.
 type nftWord struct {
 	text     string
 	line     int
@@ -31,11 +51,14 @@ func nftWords(text string) []nftWord {
 		case ' ', '\t', '\r':
 			i++
 			continue
-		case '#': // a comment, where -a writes a rule's handle
+		case '#':
 			for i < len(text) && text[i] != '\n' {
 				i++
 			}
-			continue
+			alone := len(out) == 0 || out[len(out)-1].text == nftEndOfLine
+			if alone || nftNote(text[start:i]) {
+				continue
+			}
 		case '"':
 			i++
 			for i < len(text) && text[i] != '"' && text[i] != '\n' {
@@ -59,24 +82,42 @@ func nftWords(text string) []nftWord {
 	return out
 }
 
+// nftNote says whether a comment is one nft writes beside a whole rule or a
+// block: -a's handle, the program that owns a table.
+func nftNote(comment string) bool {
+	return strings.HasPrefix(comment, "# handle ") || strings.HasPrefix(comment, "# progname ")
+}
+
 // nftReader walks the words of a ruleset, block by block.
 type nftReader struct {
 	text  string
 	words []nftWord
 	fw    *Firewall
+	// sets are the elements of the sets and maps of the table read, in
+	// their braces: nft prints them before the chains.
+	sets map[string][]string
 }
 
 func parseNft(text string) *Firewall {
-	p := &nftReader{text: text, words: nftWords(text), fw: &Firewall{Format: "nft", Chains: map[string]*fwChain{}}}
+	p := &nftReader{text: text, words: nftWords(text), fw: newFirewall("nft")}
+	// What a ruleset has no table for is not filtered: both families are
+	// asked, whatever it holds.
+	p.fw.Families = []string{"ip", "ip6"}
+	var chains []*fwChain
 	for len(p.words) > 0 {
+		line := p.words[0].line
 		head, opens := p.head()
 		switch {
-		case opens && len(head) >= 3 && head[0] == "table":
-			p.table(head[1], head[2])
+		case opens && len(head) == 3 && head[0] == "table":
+			chains = append(chains, p.table(line, head[1], head[2])...)
 		case opens:
+			p.fw.unread(line, strings.Join(head, " "))
 			p.skipBlock()
+		case len(head) > 0 && !slices.Equal(head, []string{"flush", "ruleset"}):
+			p.fw.unread(line, strings.Join(head, " "))
 		}
 	}
+	p.fw.hook(chains)
 	return p.fw
 }
 
@@ -115,15 +156,51 @@ func (p *nftReader) skipBlock() {
 	}
 }
 
-func (p *nftReader) table(family, name string) {
+func (p *nftReader) table(line int, family, name string) []*fwChain {
+	var chains []*fwChain
+	dormant := false
+	p.sets = map[string][]string{}
+	unread := len(p.fw.Unread)
 	for len(p.words) > 0 && p.words[0].text != "}" {
+		line := p.words[0].line
 		head, opens := p.head()
 		switch {
-		case !opens:
-		case len(head) >= 2 && head[0] == "chain":
-			p.chain(family, family+" "+name, head[1])
-		default:
-			p.skipBlock() // a set, a map, a flow table: not read
+		case len(head) == 0 && !opens, !opens && head[0] == "comment":
+		case len(head) == 2 && opens && head[0] == "chain":
+			chains = append(chains, p.chain(family, family+" "+name, head[1]))
+		case len(head) == 2 && opens && (head[0] == "set" || head[0] == "map"):
+			p.set(head[1])
+		case opens:
+			p.skipBlock() // an object a rule may name: it does nothing alone
+		case head[0] == "flags" && slices.Contains(head, "dormant"):
+			dormant = true
+		case head[0] != "flags" || slices.ContainsFunc(head[1:], func(f string) bool { return !slices.Contains(nftTableFlags, f) }):
+			p.fw.unread(line, strings.Join(head, " "))
+		}
+	}
+	if len(p.words) > 0 {
+		p.words = p.words[1:]
+	}
+	if dormant || nftHooks[family] == nil {
+		p.fw.Unread = p.fw.Unread[:unread]
+		return nil
+	}
+	for _, c := range chains {
+		if p.fw.Chains[c.Key] != nil { // a file that nft would put together
+			p.fw.unread(line, "table "+family+" "+name+" and its chain "+c.Name+", a second time")
+		}
+		p.fw.Chains[c.Key] = c
+		p.fw.Rules = append(p.fw.Rules, c.Rules...)
+	}
+	return chains
+}
+
+// set keeps the elements of a set or a map.
+func (p *nftReader) set(name string) {
+	p.sets[name] = []string{"{", "}"}
+	for len(p.words) > 0 && p.words[0].text != "}" {
+		if s := nftTexts(p.statement()); len(s) > 2 && s[0] == "elements" && s[1] == "=" {
+			p.sets[name] = s[2:]
 		}
 	}
 	if len(p.words) > 0 {
@@ -131,37 +208,83 @@ func (p *nftReader) table(family, name string) {
 	}
 }
 
-func (p *nftReader) chain(family, table, name string) {
-	c := &fwChain{Name: name, Family: family, Accept: true}
-	// arp, bridge and netdev tables do not hold the question's packets: one
-	// to the host crosses the ip, ip6 and inet ones.
-	kept := family == "ip" || family == "ip6" || family == "inet"
+func (p *nftReader) chain(family, table, name string) *fwChain {
+	c := &fwChain{Key: table + "/" + name, Name: name, Family: family, Accept: true}
+	if family != "ip" && family != "ip6" {
+		c.Family = "inet" // it sees both
+	}
 	for len(p.words) > 0 && p.words[0].text != "}" {
 		s := p.statement()
-		switch {
-		case len(s) == 0:
-		case s[0].text == "type":
-			c.Hook = nftHook(nftTexts(s))
-		case s[0].text == "policy" && len(s) > 1:
-			c.Accept = s[1].text != "drop"
-		default:
-			text := strings.Join(strings.Split(p.text[s[0].from:s[len(s)-1].to], "\n"), " ")
-			for _, r := range nftRule(nftTexts(s)) {
-				r.Line, r.Text, r.Family = s[0].line, text, family
+		if len(s) == 0 {
+			continue
+		}
+		words := nftTexts(s)
+		text := strings.Join(strings.Split(p.text[s[0].from:s[len(s)-1].to], "\n"), " ")
+		add := func(rules ...*fwRule) {
+			for _, r := range rules {
+				r.Line, r.Text = s[0].line, text
 				if r.Target != "" {
 					r.Target = table + "/" + r.Target
 				}
 				c.Rules = append(c.Rules, r)
 			}
 		}
+		switch {
+		case words[0] == "type":
+			if !c.onHook(family, words) {
+				c.Hook = hookEarly + hookLate
+				add(&fwRule{Verdict: fwUnread})
+			}
+		case words[0] == "policy" && len(words) == 2 && (words[1] == "accept" || words[1] == "drop"):
+			c.Accept = words[1] == "accept"
+		case words[0] == "comment", slices.Equal(words, []string{"flags", "offload"}):
+		default:
+			add(p.rule(words)...)
+		}
 	}
 	if len(p.words) > 0 {
 		p.words = p.words[1:]
 	}
-	if kept {
-		p.fw.add(table+"/"+name, c)
-		p.fw.Rules = append(p.fw.Rules, c.Rules...)
+	return c
+}
+
+// onHook reads "type filter hook input priority filter + 10", and says
+// whether it knows every word of it. A chain next to a device names it
+// between the hook and the priority.
+func (c *fwChain) onHook(family string, s []string) bool {
+	at := slices.Index(s, "priority")
+	if at < 4 || s[2] != "hook" || !slices.Contains([]string{"filter", "nat", "route"}, s[1]) {
+		return false
 	}
+	hook, known := nftHooks[family][s[3]]
+	if !known || (at > 4 && s[4] != "device" && s[4] != "devices") {
+		return false
+	}
+	priority, ok := nftPriority(s[at+1:])
+	c.Hook, c.NAT, c.Priority = hook, s[1] == "nat", priority
+	return ok
+}
+
+// nftPriority reads "-150", "filter" and "filter + 10".
+func nftPriority(s []string) (int, bool) {
+	if len(s) != 1 && len(s) != 3 {
+		return 0, false
+	}
+	n, named := nftPriorities[s[0]]
+	if !named {
+		var err error
+		if n, err = strconv.Atoi(s[0]); err != nil {
+			return 0, false
+		}
+	}
+	if len(s) == 1 {
+		return n, true
+	}
+	by, err := strconv.Atoi(s[2])
+	if s[1] == "-" {
+		by = -by
+	}
+	return n + by, err == nil && (s[1] == "+" || s[1] == "-")
 }
 
 // statement reads one statement of a chain: to the end of its line or its
@@ -197,146 +320,6 @@ func nftTexts(s []nftWord) []string {
 		out[i] = w.text
 	}
 	return out
-}
-
-// nftHook reads "type filter hook input priority filter": a translation
-// chain (type nat) refuses nothing, and is not one the packet is judged by.
-func nftHook(s []string) string {
-	i := slices.Index(s, "hook")
-	if i < 0 || i+1 >= len(s) || s[1] == "nat" || (s[i+1] != "input" && s[i+1] != "prerouting") {
-		return ""
-	}
-	return s[i+1]
-}
-
-// nftRule reads a rule. A verdict map gives one rule per entry, the key an
-// added condition: its keys exclude one another, so reading them one after
-// the other says what the map does.
-func nftRule(w []string) []*fwRule {
-	r := &fwRule{}
-	for len(w) > 0 {
-		next := ""
-		if len(w) > 1 {
-			next = nftUnquote(w[1])
-		}
-		switch w[0] {
-		case "accept", "drop", "reject", "return", "jump", "goto", "queue":
-			r.Verdict, r.Target = nftVerdict(w)
-			if with := wordAt(w, 2); with == "icmp" || with == "icmpv6" {
-				// An ICMP code answers its own family alone: in an inet table,
-				// nft adds the family to the rule and does not print it.
-				family := map[string]string{"icmp": "ip", "icmpv6": "ip6"}[with]
-				r.Matches = append(r.Matches, fwMatch{Key: keyFamily, Values: []string{family}})
-			}
-			return []*fwRule{r}
-		case "dnat":
-			r.Verdict, r.ToPort = fwDNAT, nftDNATPort(w[1:])
-			return []*fwRule{r}
-		case "snat", "masquerade", "redirect", "continue":
-			return []*fwRule{r}
-		case "xt":
-			// A match or a target of iptables that nft cannot translate: the
-			// name alone is there, its options are not.
-			name := ""
-			if len(w) > 2 {
-				name = nftUnquote(w[2])
-			}
-			switch next {
-			case "target":
-				verdict, known := iptablesTargets[name]
-				if !known {
-					verdict = fwUnread
-				}
-				r.Verdict, r.ToPort = verdict, unreadPort
-				if verdict != "" {
-					return []*fwRule{r}
-				}
-			case "match":
-				r.Matches = append(r.Matches, fwMatch{})
-			}
-			w = w[min(3, len(w)):]
-		case "comment":
-			w = w[min(2, len(w)):]
-		case "counter":
-			w = nftSkipPairs(w[1:], "packets", "bytes", "name")
-		case "log":
-			w = nftSkipPairs(w[1:], "prefix", "group", "snaplen", "queue-threshold", "level", "flags")
-		case "notrack":
-			w = w[1:]
-		default:
-			e := nftMatch(w)
-			r.Matches = append(r.Matches, e.matches...)
-			if e.verdicts != nil {
-				return nftMapRules(r, e)
-			}
-			w = w[e.used:]
-		}
-	}
-	return []*fwRule{r}
-}
-
-func nftSkipPairs(w []string, names ...string) []string {
-	for len(w) > 1 && slices.Contains(names, w[0]) {
-		w = w[2:]
-	}
-	return w
-}
-
-// nftVerdict reads a verdict and the chain it names.
-func nftVerdict(w []string) (verdict, target string) {
-	switch w[0] {
-	case "accept", "drop", "return":
-		return w[0], ""
-	case "reject": // "with …" is the answer sent back
-		return fwDrop, ""
-	case "jump", "goto":
-		if len(w) > 1 {
-			return w[0], w[1]
-		}
-	case "continue":
-		return "", ""
-	}
-	return fwUnread, "" // queue: a program decides
-}
-
-// nftMapRules writes the rules a verdict map stands for.
-func nftMapRules(r *fwRule, e nftExpr) []*fwRule {
-	var out []*fwRule
-	for _, v := range e.verdicts {
-		one := &fwRule{Matches: slices.Clone(r.Matches)}
-		key, verdict, ok := cutWords(v, ":")
-		switch {
-		case !ok || len(verdict) == 0:
-			one.Verdict = fwUnread // a map named, or one not written as nft prints it
-		case len(key) == 1 && key[0] == "*":
-			one.Verdict, one.Target = nftVerdict(verdict)
-		default:
-			m := fwMatch{Key: e.key, Values: []string{nftUnquote(strings.Join(key, " "))}}
-			one.Matches = append(one.Matches, m)
-			one.Verdict, one.Target = nftVerdict(verdict)
-		}
-		out = append(out, one)
-	}
-	// "*" stands for every key the others do not name.
-	slices.SortStableFunc(out, func(a, b *fwRule) int { return len(b.Matches) - len(a.Matches) })
-	return out
-}
-
-func cutWords(w []string, sep string) (before, after []string, found bool) {
-	i := slices.Index(w, sep)
-	if i < 0 {
-		return w, nil, false
-	}
-	return w[:i], w[i+1:], true
-}
-
-// nftDNATPort reads the port of "to 172.17.0.2:5432", "ip to 172.17.0.2".
-func nftDNATPort(w []string) int {
-	_, to, ok := cutWords(w, "to")
-	if !ok || len(to) == 0 || slices.Contains(to, "map") {
-		return unreadPort
-	}
-	return natPort(to[0])
 }
 
 func nftUnquote(s string) string { return strings.Trim(s, `"`) }

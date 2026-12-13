@@ -4,13 +4,15 @@ import (
 	"cmp"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // What is known of the packet the question is about — the first of a new
-// TCP connection, sent by another machine to the host's port — and the
-// answer to each condition a rule may put on it: yes, no, or not known.
+// TCP connection, sent by another machine to a port of the host, then its
+// answer — and what each condition a rule may put on it comes to: yes, no,
+// or not known.
 
 // A fwAnswer is yes, no, or not known; ordered, so that "and" is the least
 // of two and "or" the greatest.
@@ -24,21 +26,69 @@ const (
 
 func (a fwAnswer) not() fwAnswer { return fwYes - a }
 
-// A fwPacket is what the question fixes of the packet. The rest of it —
-// its source address, its source port — is the sender's to choose, so a
-// rule that names one sender does not match "another machine".
-type fwPacket struct {
-	port   int
-	family string // "ip", "ip6", or "" when the ruleset is of either
-	// iif is the interface it comes in by: one the ruleset names, a star
-	// at the end standing for any suffix, or "" for one no rule names.
-	iif string
-	// published: the address a DNAT names is the one it publishes at, not a
-	// condition on the host's.
-	published bool
+// yesNo is the answer to a question read whole.
+func yesNo(yes bool) fwAnswer {
+	if yes {
+		return fwYes
+	}
+	return fwNo
 }
 
-// The keys of fwMatch.
+// A fwPacket is what the question fixes of the packet. The rest of it —
+// the sender's address, its port — is the sender's to choose, so a rule
+// that names one sender does not match "another machine".
+type fwPacket struct {
+	family   string // "ip", "ip6", or "" when the ruleset does not say which
+	iif, oif string // the interfaces it comes in and leaves by: see fwPacket.by
+	src, dst fwPlace
+	// sport and dport are 0 for the sender's own port.
+	sport, dport int
+	state        uint64 // its connection's, a bit of ctStates
+	reply        bool   // the answer to the first packet, not the packet
+	flags        uint64 // bits of tcpFlags
+	// translated says whether a rule sent it on to another address or port.
+	translated fwAnswer
+	// untracked: no connection is known for it, or it may have none, so a
+	// condition on one is not known. That is so before the kernel looks the
+	// connection up, and past a rule that tells it not to.
+	untracked bool
+}
+
+// noInterface is the interface a packet is not known to cross: it has none
+// at that hook, or the ruleset does not tell which. The empty name is an
+// interface that no rule names.
+const noInterface = "?"
+
+// A fwPlace is an end of the connection: a machine the question leaves
+// open (the zero value), the host, or an address a rule sent the packet to.
+type fwPlace struct {
+	host bool
+	addr netip.Addr
+	// behind are the networks behind the host, whose addresses are not the
+	// ones another machine reaches it at.
+	behind []fwNetwork
+}
+
+// newConnection is the packet the question starts from.
+func newConnection(family, iif string, port int, behind []fwNetwork) fwPacket {
+	return fwPacket{
+		family: family, iif: iif, oif: noInterface, dport: port,
+		dst: fwPlace{host: true, behind: behind}, state: ctStates["new"], flags: tcpFlags["syn"],
+	}
+}
+
+// answer is the packet the host sends back to p. out is the interface p
+// left by, when it was sent on to another machine.
+func (p fwPacket) answer(out string) fwPacket {
+	p.iif, p.oif = out, p.iif
+	p.src, p.dst = p.dst, p.src
+	p.sport, p.dport = p.dport, p.sport
+	p.state, p.reply, p.flags = ctStates["established"], true, tcpFlags["syn"]|tcpFlags["ack"]
+	return p
+}
+
+// The keys of a fwCond. One of "" is a condition whose words are read and
+// whose outcome is not known: a mark, a rate, the length of the packet.
 const (
 	keyFamily    = "family"
 	keyProto     = "proto"
@@ -56,28 +106,78 @@ const (
 	keyPktType   = "pkttype"
 	keyFlags     = "flags"
 	keyRoute     = "route"
+	// keyNever never holds: a header the packet does not carry, a list of
+	// machines the sender is on.
+	keyNever = "never"
 )
+
+// A fwMatch is one condition of a rule: one of the alternatives holds, or
+// none does when it is negated. An alternative is whole: each of its parts
+// holds. A port is one part, "10.0.0.1 . 5432" is two.
+type fwMatch struct {
+	Not bool
+	Any [][]fwCond
+}
+
+// A fwCond is one thing looked at and the value it takes. For a set of
+// bits, the bits under Mask are exactly Want.
+type fwCond struct {
+	Key, Value string
+	Mask, Want uint64
+}
+
+// unknownMatch is a condition whose outcome the audit does not know.
+func unknownMatch() fwMatch { return fwMatch{Any: [][]fwCond{{{}}}} }
+
+// is is the condition that key takes one of values.
+func is(key string, values ...string) fwMatch {
+	m := fwMatch{}
+	for _, v := range values {
+		m.Any = append(m.Any, []fwCond{{Key: key, Value: v}})
+	}
+	return m
+}
 
 // holds judges the rule: every condition must hold.
 func (r *fwRule) holds(p *fwPacket) fwAnswer {
 	out := fwYes
 	for i := range r.Matches {
-		out = min(out, r.Matches[i].holds(p))
+		if out = min(out, r.Matches[i].holds(p)); out == fwNo {
+			break
+		}
 	}
 	return out
 }
 
-// holds judges one condition: one of its values must hold.
+// publishesAt says whether the rule translates what is sent to an address
+// it names, and asks nothing else that is not known: the port is open at
+// that address, whatever becomes of the packets sent to the others.
+func (r *fwRule) publishesAt(p *fwPacket) bool {
+	return r.Verdict == fwNAT && !slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return !m.namesHost() && m.holds(p) != fwYes })
+}
+
+// only says whether the condition is on key alone.
+func (m *fwMatch) only(key string) bool {
+	return !slices.ContainsFunc(m.Any, func(all []fwCond) bool { return len(all) != 1 || all[0].Key != key })
+}
+
+// namesHost says whether the condition is on the destination's address
+// alone, each of its values read.
+func (m *fwMatch) namesHost() bool {
+	return m.only(keyDaddr) && !slices.ContainsFunc(m.Any, func(all []fwCond) bool {
+		_, _, ok := addressRange(all[0].Value)
+		return !ok
+	})
+}
+
 func (m *fwMatch) holds(p *fwPacket) fwAnswer {
-	out := fwUnknown
-	switch {
-	case m.Key == keyFlags:
-		out = synFlags(m.Values)
-	case m.Key != "" && len(m.Values) > 0:
-		out = fwNo
-		for _, v := range m.Values {
-			out = max(out, p.has(m.Key, v))
+	out := fwNo
+	for _, all := range m.Any {
+		whole := fwYes
+		for _, c := range all {
+			whole = min(whole, p.has(c))
 		}
+		out = max(out, whole)
 	}
 	if m.Not {
 		out = out.not()
@@ -85,120 +185,162 @@ func (m *fwMatch) holds(p *fwPacket) fwAnswer {
 	return out
 }
 
-// yesNo is the answer to a question read whole.
-func yesNo(yes bool) fwAnswer {
-	if yes {
-		return fwYes
-	}
-	return fwNo
-}
-
-// has judges one value of a condition. Names are the ones nft and iptables
+// has judges one part of a condition. Names are the ones nft and iptables
 // print, numbers the ones nft -n prints for them.
-func (p *fwPacket) has(key, v string) fwAnswer {
-	low := strings.ToLower(v)
-	switch key {
-	case keySaddr:
-		return hasSource(v)
-	case keyDaddr:
-		out := hasHostAddress(v)
-		if out == fwUnknown && p.published && !strings.HasPrefix(v, "@") {
-			return fwYes
-		}
-		return out
-	}
-	if strings.HasPrefix(v, "@") || v == "" {
-		return fwUnknown // a named set, whose elements are not read
-	}
-	switch key {
+func (p *fwPacket) has(c fwCond) fwAnswer {
+	v := strings.ToLower(c.Value)
+	switch c.Key {
+	case keyNever:
+		return fwNo
 	case keyFamily:
-		return p.inFamily(low)
+		return p.inFamily(v)
 	case keyProto:
-		return yesNo(low == "tcp" || low == "6" || low == "all" || low == "0")
+		return numbered(v, 6, "tcp")
 	case keyDport:
-		return hasPort(low, p.port)
-	case keySport:
-		if lo, hi, ok := portRange(low); ok && lo <= 1024 && hi == 65535 {
-			return fwYes // the ports a client takes by itself
+		if _, hi, ok := numberRange(v); ok && p.dport == 0 && hi < 1024 {
+			return fwNo // the answer goes to a port the client took by itself
 		}
-		return fwUnknown
+		return hasPort(v, p.dport)
+	case keySport:
+		return hasPort(v, p.sport)
+	case keySaddr:
+		return p.src.in(c.Value)
+	case keyDaddr:
+		return p.dst.in(c.Value)
 	case keyIif:
-		return yesNo(v == p.iif || (strings.HasSuffix(v, "*") && strings.HasPrefix(p.iif, v[:len(v)-1])))
+		return by(p.iif, c.Value)
 	case keyOif:
-		return fwUnknown // a packet to the host leaves by none
-	case keyState:
-		return hasBit(low, "new", 8)
-	case keyStatus: // a new connection has none yet
-		return yesNo(low == "none")
-	case keyDirection:
-		return yesNo(low == "original" || low == "0")
+		return by(p.oif, c.Value)
 	case keyDstType:
-		return yesNo(low == "local" || low == "2")
+		return p.dst.kind(v)
 	case keySrcType:
-		return yesNo(low == "unicast" || low == "1")
+		return p.src.kind(v)
+	case keyFlags:
+		return yesNo(p.flags&c.Mask == c.Want)
 	case keyPktType:
-		return yesNo(low == "host" || low == "unicast" || low == "0")
+		if !p.reply {
+			if v == "unicast" { // iptables' name
+				return fwYes
+			}
+			return numbered(v, 0, "host")
+		}
 	case keyRoute:
-		switch low {
-		case "exists", "1":
-			return fwYes // its answer has to find the way back
-		case "missing", "0":
-			return fwNo
+		if !p.reply && (v == "exists" || v == "missing") {
+			return yesNo(v == "exists") // its answer has to find the way back
+		}
+	case keyState, keyStatus, keyDirection:
+		if !p.untracked {
+			return p.ofConnection(c.Key, v, c)
 		}
 	}
 	return fwUnknown
 }
 
-func (p *fwPacket) inFamily(v string) fwAnswer {
-	var family string
-	switch v {
-	case "ip", "ipv4", "2", "0x0800":
-		family = "ip"
-	case "ip6", "ipv6", "10", "0x86dd":
-		family = "ip6"
-	default:
+// ofConnection judges a condition on the connection the kernel keeps.
+func (p *fwPacket) ofConnection(key, v string, c fwCond) fwAnswer {
+	switch key {
+	case keyState:
+		return yesNo(p.state&c.Mask == c.Want)
+	case keyDirection:
+		if p.reply {
+			return numbered(v, 1, "reply")
+		}
+		return numbered(v, 0, "original")
+	}
+	// Of its status, the question tells the one bit that a translation sets.
+	if c.Mask != ctTranslated {
 		return fwUnknown
 	}
+	if c.Want == 0 {
+		return p.translated.not()
+	}
+	return p.translated
+}
+
+// ctStates and ctTranslated are the bits of "ct state" and the one of "ct
+// status" that the walk judges (include/uapi/linux/netfilter/
+// nf_conntrack_common.h); tcpFlags those of a TCP header.
+var ctStates = map[string]uint64{"invalid": 0x1, "established": 0x2, "related": 0x4, "new": 0x8, "untracked": 0x40}
+
+const ctTranslated = 0x20
+
+var ctStatuses = map[string]uint64{
+	"expected": 0x1, "seen-reply": 0x2, "assured": 0x4, "confirmed": 0x8, "snat": 0x10, "dnat": ctTranslated, "dying": 0x200,
+}
+
+var tcpFlags = map[string]uint64{"fin": 0x1, "syn": 0x2, "rst": 0x4, "psh": 0x8, "ack": 0x10, "urg": 0x20, "ecn": 0x40, "cwr": 0x80}
+
+// by judges an interface's name against the one the packet crosses, a star
+// at the end of either standing for any suffix.
+func by(name, v string) fwAnswer {
+	if name == noInterface {
+		return fwUnknown
+	}
+	prefix, star := strings.CutSuffix(v, "*")
+	return yesNo(v == name || (star && strings.HasPrefix(name, prefix)))
+}
+
+func (p *fwPacket) inFamily(v string) fwAnswer {
 	if p.family == "" {
 		return fwUnknown
 	}
-	return yesNo(family == p.family)
+	for _, f := range []struct {
+		family, name, ethertype string
+		n                       int
+	}{{"ip", "ipv4", "0x0800", 2}, {"ip6", "ipv6", "0x86dd", 10}} {
+		if v == f.family || v == f.ethertype {
+			return yesNo(p.family == f.family)
+		}
+		if p.family == f.family {
+			return numbered(v, f.n, f.name)
+		}
+	}
+	return fwUnknown
 }
 
-// hasBit reads a name, or the number that holds its bit.
-func hasBit(v, name string, bit uint64) fwAnswer {
-	if v == name {
-		return fwYes
+// numbered judges a value that is n, a number with a name: the two, a
+// range of numbers, or the name of another number.
+func numbered(v string, n int, name string) fwAnswer {
+	if lo, hi, ok := numberRange(v); ok {
+		return yesNo(lo <= n && n <= hi)
 	}
-	n, err := strconv.ParseUint(v, 0, 64)
-	return yesNo(err == nil && n&bit != 0)
+	if v != name && !numberName.MatchString(v) {
+		return fwUnknown
+	}
+	return yesNo(v == name)
 }
 
 // postgresPort is the port IANA registers under the name postgresql.
 const postgresPort = 5432
 
-// hasPort judges a port, a range or a service's name. The audit knows one
-// name, postgresql: any other is a port other than 5432, and nothing more.
+// hasPort judges a port, a range or a service's name; port 0 is the
+// sender's own, which the question leaves open. The audit knows one name,
+// postgresql: any other is a port other than 5432, and nothing more.
 func hasPort(v string, port int) fwAnswer {
-	if lo, hi, ok := portRange(v); ok {
-		return yesNo(lo <= port && port <= hi)
-	}
+	lo, hi, isRange := numberRange(v)
 	switch {
+	case isRange && port == 0 && lo <= 1024 && hi == 65535:
+		return fwYes // the ports a client takes by itself
+	case port == 0:
+		return fwUnknown
+	case isRange:
+		return yesNo(lo <= port && port <= hi)
 	case v == "postgresql":
 		return yesNo(port == postgresPort)
-	case port == postgresPort && serviceName.MatchString(v):
+	case port == postgresPort && numberName.MatchString(v):
 		return fwNo
 	}
 	return fwUnknown
 }
 
-// serviceName is a service's name, a dash being one of its letters
-// (http-alt): nft writes a range in numbers whatever its options.
-var serviceName = regexp.MustCompile(`^[a-z][a-z0-9_.+-]*$`)
+// numberName is the name of a number — a service's, a protocol's — a dash
+// being one of its letters (http-alt): nft writes a range in numbers
+// whatever its options.
+var numberName = regexp.MustCompile(`^[a-z][a-z0-9_.+-]*$`)
 
-// portRange reads "5432", "5000-6000" as nft writes it or "5000:6000" as
+// numberRange reads "5432", "5000-6000" as nft writes it or "5000:6000" as
 // iptables does, an end left out being the last port on its side.
-func portRange(v string) (lo, hi int, ok bool) {
+func numberRange(v string) (lo, hi int, ok bool) {
 	a, b, isRange := strings.Cut(strings.Replace(v, ":", "-", 1), "-")
 	if !isRange {
 		b = a
@@ -210,35 +352,49 @@ func portRange(v string) (lo, hi int, ok bool) {
 	return lo, hi, err1 == nil && err2 == nil
 }
 
-// hasSource: a list of sources, whatever it holds, is not any machine,
-// unless it holds every address.
-func hasSource(v string) fwAnswer {
-	if a, err := netip.ParsePrefix(v); err == nil {
-		return yesNo(a.Bits() == 0)
+// in judges an address, a network or a range of addresses.
+func (e fwPlace) in(v string) fwAnswer {
+	lo, hi, ok := addressRange(v)
+	switch {
+	case !ok:
+		return fwUnknown
+	case e.addr.IsValid():
+		return yesNo(lo.BitLen() == e.addr.BitLen() && lo.Compare(e.addr) <= 0 && e.addr.Compare(hi) <= 0)
+	case !e.host:
+		return hasSender(lo, hi)
 	}
-	if strings.Contains(v, "/0") {
+	return e.hasHost(lo, hi)
+}
+
+// hasSender: a list of sources is not any machine, unless it holds every
+// address. A part of the internet too large to be one's own networks — more
+// than a /8, or than IPv6's fc00::/7 — is neither.
+func hasSender(lo, hi netip.Addr) fwAnswer {
+	bits := netip.PrefixFrom(lo, commonBits(lo, hi)).Bits()
+	switch {
+	case !lo.Prev().IsValid() && !hi.Next().IsValid():
+		return fwYes
+	case lo.Is4() && bits < 8, lo.Is6() && bits < 7:
 		return fwUnknown
 	}
 	return fwNo
 }
 
-// hasHostAddress judges the packet's destination. It is an address of the
-// host that another machine can reach: not the loopback, not a group's, not
-// one of the link alone. Which address it is, the question leaves open.
-func hasHostAddress(v string) fwAnswer {
-	p, err := netip.ParsePrefix(v)
-	if err != nil {
-		a, err := netip.ParseAddr(v)
-		if err != nil {
-			return fwUnknown
-		}
-		p = netip.PrefixFrom(a, a.BitLen())
-	}
-	if p.Bits() == 0 {
+// hasHost judges the packet's destination. It is an address of the host
+// that another machine can reach: not the loopback, not a group's, not one
+// of the link alone, not one of a network behind the host. Which address it
+// is, the question leaves open.
+func (e fwPlace) hasHost(lo, hi netip.Addr) fwAnswer {
+	if !lo.Prev().IsValid() && !hi.Next().IsValid() {
 		return fwYes
 	}
 	for _, never := range neverReached {
-		if never.Contains(p.Addr()) && p.Bits() >= never.Bits() {
+		if never.Contains(lo) && never.Contains(hi) {
+			return fwNo
+		}
+	}
+	for _, n := range e.behind {
+		if n.Contains(lo) && n.Contains(hi) {
 			return fwNo
 		}
 	}
@@ -252,61 +408,50 @@ var neverReached = []netip.Prefix{
 	netip.MustParsePrefix("255.255.255.255/32"),
 }
 
+// kind judges what an address is to the host's routes ("fib … type",
+// --dst-type): its own, another machine's, or neither, as a broadcast is.
+func (e fwPlace) kind(v string) fwAnswer {
+	if e.host {
+		return numbered(v, 2, "local")
+	}
+	return numbered(v, 1, "unicast")
+}
+
+// addressRange reads an address, a network or "10.0.0.1-10.0.0.9".
+func addressRange(v string) (lo, hi netip.Addr, ok bool) {
+	if a, b, isRange := strings.Cut(v, "-"); isRange {
+		lo, err1 := netip.ParseAddr(a)
+		hi, err2 := netip.ParseAddr(b)
+		return lo, hi, err1 == nil && err2 == nil && lo.BitLen() == hi.BitLen()
+	}
+	if a, err := netip.ParseAddr(v); err == nil {
+		return a, a, true
+	}
+	p, err := netip.ParsePrefix(v)
+	if err != nil {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	last := p.Masked().Addr().AsSlice()
+	for i := p.Bits(); i < len(last)*8; i++ {
+		last[i/8] |= 0x80 >> (i % 8)
+	}
+	hi, _ = netip.AddrFromSlice(last)
+	return p.Masked().Addr(), hi, true
+}
+
+// commonBits is how many leading bits two addresses share.
+func commonBits(a, b netip.Addr) int {
+	n := 0
+	for n < a.BitLen() && netip.PrefixFrom(a, n+1).Masked().Contains(b) {
+		n++
+	}
+	return n
+}
+
 // loopbackAddress says whether an address, written alone, is the host's own
 // loopback.
 func loopbackAddress(s string) bool {
 	return strings.HasPrefix(s, "127.") || s == "::1" || s == "::1/128"
-}
-
-// tcpFlags are the names of the flags, as nft prints them.
-var tcpFlags = map[string]bool{"fin": true, "syn": true, "rst": true, "psh": true, "ack": true, "urg": true, "ecn": true, "cwr": true}
-
-// synFlags judges a mask and the flags wanted under it on a connection's
-// first packet, which carries SYN alone.
-func synFlags(values []string) fwAnswer {
-	if len(values) != 2 {
-		return fwUnknown
-	}
-	var sets [2]map[string]bool
-	for i, v := range values {
-		sets[i] = map[string]bool{}
-		for f := range strings.SplitSeq(strings.ToLower(v), ",") {
-			switch {
-			case f == "all":
-				for name := range tcpFlags {
-					sets[i][name] = true
-				}
-			case f == "none":
-			case tcpFlags[f]:
-				sets[i][f] = true
-			default:
-				return fwUnknown
-			}
-		}
-	}
-	mask, want := sets[0], sets[1]
-	return yesNo(mask["syn"] == want["syn"] && (len(want) == 0 || (len(want) == 1 && want["syn"])))
-}
-
-// natPort reads the port of a DNAT's destination, "172.17.0.2:5432" or
-// "[fd00::2]:5432": zero when it names none and the packet keeps its own,
-// unreadPort for a range or anything else.
-func natPort(s string) int {
-	host, port := s, ""
-	if i := strings.LastIndexByte(s, ':'); i >= 0 && (strings.Count(s, ":") == 1 || s[i-1] == ']') {
-		host, port = s[:i], s[i+1:]
-	}
-	if port == "" {
-		if strings.HasPrefix(host, "@") {
-			return unreadPort
-		}
-		return 0
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil {
-		return unreadPort
-	}
-	return n
 }
 
 // hostPort reads the port of "172.17.0.2:5432", zero when there is none.

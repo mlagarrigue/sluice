@@ -1,0 +1,202 @@
+package audit
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// TestAFamilyNotGivenIsSaid: nft prints both families together, so one it
+// prints no table for is not filtered; iptables-save prints IPv4 alone, and
+// the report says what was not read.
+func TestAFamilyNotGivenIsSaid(t *testing.T) {
+	checkFirewall(t, []firewallCase{
+		{"nft, IPv4 alone and closed", strings.Replace(nftInput("drop", "tcp dport 22 accept"), "inet", "ip", 1), "over IPv6, no chain", true},
+		{"nft, IPv4 alone and open", strings.Replace(nftInput("drop", "tcp dport 5432 accept"), "inet", "ip", 1), "not known: over IPv6, no chain", false},
+	})
+	ufw, ufw6 := savedRuleset(t, "ufw.txt"), savedRuleset(t, "ufw6.txt")
+	for _, c := range []struct{ name, ruleset, says string }{
+		{"iptables-save", ufw, "IPv6 was not read"},
+		{"ip6tables-save", ufw6, "IPv4 was not read"},
+		{"no heading", iptablesInput("DROP"), "one address family was read"},
+		{"both", ufw + ufw6, ""},
+	} {
+		var said []string
+		for _, f := range allFirewallFindings(t, c.ruleset, "") {
+			if f.Unread && f.Verdict == VerdictUndetermined {
+				said = append(said, f.Current)
+			}
+		}
+		if (c.says == "") != (len(said) == 0) || !strings.Contains(strings.Join(said, ""), c.says) {
+			t.Errorf("%s: %q, want %q", c.name, said, c.says)
+		}
+	}
+	checkFirewall(t, []firewallCase{
+		{"the two joined", ufw + ufw6, "over IPv4, from any address", false},
+		{"the two joined, no heading between them", iptablesInput("DROP") + iptablesInput("DROP"), "not known", true},
+	})
+}
+
+// TestARulesetOrdinaryToolsWriteIsAnswered: what ufw, firewalld and Docker
+// write, whole: an answer, or what is not known beside it.
+func TestARulesetOrdinaryToolsWriteIsAnswered(t *testing.T) {
+	ufw := savedRuleset(t, "ufw_nft.txt")
+	docker := savedRuleset(t, "docker.txt")
+	redirect := savedRuleset(t, "firewalld_redirect.txt")
+	const publishes = "-A DOCKER ! -i docker0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 172.18.0.2:5432\n"
+	ipv4, ipv6, _ := strings.Cut(ufw, "table ip6")
+	behindDrop := strings.NewReplacer(":INPUT ACCEPT", ":INPUT DROP", ":FORWARD ACCEPT", ":FORWARD DROP").Replace(docker)
+	checkFirewall(t, []firewallCase{
+		{"ufw, both families open", ufw, "over IPv6, from any address: accepted", false},
+		{"ufw, closed", strings.ReplaceAll(ufw, "\t\ttcp dport 5432 counter packets 0 bytes 0 accept\n", ""), "", false},
+		{
+			"ufw, open over IPv4 alone", ipv4 + "table ip6" + strings.ReplaceAll(ipv6, "tcp dport 5432", "tcp dport 22"),
+			"reachable over IPv4, from any address", false,
+		},
+		{"Docker, published", docker, "from any address: published by a DNAT", false},
+		{"Docker, published behind closed chains", behindDrop, "over IPv4, through every interface but docker0: published by a DNAT", false},
+		{"Docker, on the loopback alone", without(t, behindDrop, publishes), "", false},
+		{"Docker, a rule of one's own in DOCKER-USER", savedRuleset(t, "docker_user.txt"), "refused on eth0 and nowhere else: published by a DNAT", true},
+		{"Docker as nft prints it", savedRuleset(t, "docker_nft.txt"), "a translation whose destination is not read", true},
+		{"firewalld, 15432 sent on to 5432", redirect, "over IPv4, from any address: published by a redirection", false},
+		{"firewalld, 15432 sent on to another port", strings.ReplaceAll(redirect, "redirect to :5432", "redirect to :80"), "", false},
+	})
+	if got := firewallFindings(t, ufw, "")[0].Current; strings.Contains(got, "not known") {
+		t.Errorf("ufw leaves something not known: %q", got)
+	}
+}
+
+// TestAnInterfaceNotKnownIsSaid: an interface whose answer is not known is
+// told beside the ones that are open, and "any address" is for all of them.
+func TestAnInterfaceNotKnownIsSaid(t *testing.T) {
+	checkFirewall(t, []firewallCase{
+		{"a policy that accepts, a set not read", nftInput("accept", `iifname { "pub0", "vpn0" } tcp dport @closed drop`), "by pub0, refused behind", true},
+		{"a policy that accepts, a country", iptablesInput("ACCEPT", "-A INPUT -i eth0 -p tcp -m tcp --dport 5432 -m geoip ! --source-country FR -j DROP"), "by eth0, refused behind", true},
+		{
+			"the port accepted, a mark", iptablesInput("DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"),
+			"through every interface but eth1: ", false,
+		},
+		{
+			"and what is not known is said", iptablesInput("DROP", "-A INPUT -i eth1 -m mark --mark 0x1 -j DROP", "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"),
+			"not known: by eth1, refused behind", false,
+		},
+		{
+			"a family of interfaces and one of its own", iptablesInput("DROP", "-A INPUT -i br-1 -j DROP", "-A INPUT -i br-+ -p tcp -m tcp --dport 5432 -j ACCEPT"),
+			"through br-* other than br-1: ", false,
+		},
+	})
+}
+
+// TestOnlyRulesInForceAreJudged: a table asleep, a connection the kernel is
+// told not to follow, a chain next to the device, a word about a table that
+// the audit does not know.
+func TestOnlyRulesInForceAreJudged(t *testing.T) {
+	closed := nftInput("drop", "ct state established,related accept")
+	other := strings.Replace(closed, "inet filter", "inet other", 1)
+	flags := func(f string) string {
+		return strings.Replace(closed, "\tchain input", "\tflags "+f+"\n\tchain input", 1)
+	}
+	raw := func(rule string) string {
+		return "table inet raw {\n\tchain pre {\n\t\ttype filter hook prerouting priority raw; policy accept;\n\t\t" + rule + "\n\t}\n}\n"
+	}
+	untracked := nftInput("drop", "ct state established,related,untracked accept")
+	device := func(family, rule string) string {
+		return "table " + family + " dev {\n\tchain ing {\n\t\ttype filter hook ingress device \"eth0\" priority filter; policy accept;\n\t\t" + rule + "\n\t}\n}\n" + nftInput("accept")
+	}
+	checkFirewall(t, []firewallCase{
+		{"dormant", flags("dormant"), "filters what comes to the host", true},
+		{"owned by a program", flags("owner,persist"), "", false},
+		{"a flag not known", flags("frobnicate"), "a line not read", true},
+		{"notrack", raw("tcp dport 5432 notrack") + untracked, "not known", true},
+		{"notrack on another port", raw("tcp dport 53 notrack") + untracked, "", false},
+		{"iptables, CT --notrack", "*raw\n:PREROUTING ACCEPT [0:0]\n-A PREROUTING -p tcp -m tcp --dport 5432 -j CT --notrack\nCOMMIT\n" +
+			iptablesInput("DROP", "-A INPUT -m conntrack --ctstate UNTRACKED -j ACCEPT"), "not known", true},
+		{"ingress, refused", device("inet", "tcp dport 5432 drop"), "next to the device", true},
+		{"ingress of a device, refused", device("netdev", "tcp dport 5432 drop"), "next to the device", true},
+		{"ingress, another port refused", device("netdev", "tcp dport 80 drop"), "from any address", false},
+		{"a bridge that refuses", strings.Replace(closed, "inet", "bridge", 1) + nftInput("accept"), "not known", true},
+		{"a hook not known", strings.Replace(other, "hook input", "hook frobnicate", 1) + nftInput("accept"), "a rule not read whole", true},
+		{"a priority not known", strings.Replace(other, "priority filter", "priority frobnicate", 1) + nftInput("accept"), "a rule not read whole", true},
+		{"a table in two parts", closed + nftInput("accept"), "a line not read", true},
+		{"a file included", "include \"/etc/nftables.d/*.nft\"\n" + closed, "a line not read", true},
+		{"iptables, a line that is no rule", strings.Replace(iptablesInput("DROP"), "COMMIT", "-I INPUT -j ACCEPT\nCOMMIT", 1), "a line not read", true},
+		{"iptables, rules it could not print", "# Table `filter' is incompatible, use 'nft' tool.\n" + iptablesInput("DROP"), "a line not read", true},
+	})
+}
+
+// TestATranslationIsJudgedWhereItApplies: only a rule that prerouting leads
+// to translates what another machine sends, and what is sent on is filtered
+// by the chains of what is forwarded.
+func TestATranslationIsJudgedWhereItApplies(t *testing.T) {
+	closed := nftInput("drop", "ct state established,related accept")
+	output := "table ip nat {\n\tchain out {\n\t\ttype nat hook output priority dstnat; policy accept;\n\t\tip daddr 10.1.1.1 tcp dport 5432 dnat to 10.2.2.2:5432\n\t}\n}\n"
+	ipt := func(forward, rule string, rules ...string) string {
+		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n-A PREROUTING " + rule + "\n-A POSTROUTING -s 10.0.0.0/24 ! -o br0 -j MASQUERADE\nCOMMIT\n" +
+			"*filter\n:INPUT DROP [0:0]\n:FORWARD " + forward + " [0:0]\n" + strings.Join(rules, "\n") + "\nCOMMIT\n"
+	}
+	const published = "-p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"
+	inet := func(rule string) string {
+		return "table inet nat {\n\tchain pre {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n\t\t" + rule + "\n\t}\n" +
+			"\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 10.0.0.0/24 oifname != \"br0\" masquerade\n\t}\n}\n"
+	}
+	// A translation chain is handed the packets of tracked connections alone,
+	// and the ruleset does not say whether the others are.
+	refuses := "table inet nat {\n\tchain pre {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n\t\ttcp dport 5432 drop\n\t}\n}\n"
+	checkFirewall(t, []firewallCase{
+		{"a refusal among the translations", refuses + nftInput("accept"), "refused by translation chain pre", true},
+		{"their policy", strings.Replace(strings.Replace(refuses, "policy accept", "policy drop", 1), "5432 drop", "80 accept", 1) + nftInput("accept"), "refused by translation chain pre", true},
+		{"a refusal among the translations, for nothing", refuses + closed, "", false},
+		{"of what the host sends", output + closed, "", false},
+		{"of a chain nothing leads to", strings.Replace(ipt("ACCEPT", "-j ACCEPT"), "-A PREROUTING", ":alone - [0:0]\n-A alone "+published+"\n-A PREROUTING", 1), "", false},
+		{"sent on", ipt("ACCEPT", published), "published by a DNAT", false},
+		{"sent on and refused", ipt("DROP", published), "", false},
+		{"sent on to its interface", ipt("DROP", published, "-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT", "-A FORWARD -o br0 -j ACCEPT"), "published by a DNAT", false},
+		{"sent on to a source", ipt("DROP", published, "-A FORWARD -s 192.168.0.0/16 -j ACCEPT"), "", false},
+		{"its answer refused", ipt("DROP", published, "-A FORWARD -d 10.0.0.5/32 -j ACCEPT"), "", false},
+		{"sent on behind a mark", ipt("ACCEPT", published, "-A FORWARD -m mark --mark 0x1 -j DROP"), "sent on by a DNAT", true},
+		{"an address that may be the host's", strings.ReplaceAll(ipt("ACCEPT", published), "10.0.0.5", "192.0.2.7"), "whether 192.0.2.7 is the host's own address", true},
+		{"the loopback", strings.ReplaceAll(strings.Replace(ipt("ACCEPT", published), ":INPUT DROP", ":INPUT ACCEPT", 1), "10.0.0.5", "127.0.0.1"), "route_localnet", true},
+		{"no filter table saved", strings.Split(ipt("ACCEPT", published), "*filter")[0], "the filter table", true},
+		{"IPv4 alone in an inet table", inet("tcp dport 5432 dnat ip to 10.0.0.5:5432") + nftInput("drop", "ct status dnat accept"), "reachable over IPv4, from any address: published", false},
+		{"the host's other port", inet("tcp dport 15432 redirect to :5432") + nftInput("drop", "ct status dnat accept"), "published by a redirection", false},
+		{"the host's other port, refused", inet("tcp dport 15432 redirect to :5432") + closed, "", false},
+		{"the port sent to another", inet("tcp dport 5432 redirect to :6432") + nftInput("drop", "tcp dport 5432 accept"), "sent on to port 6432", true},
+		{"iptables, REDIRECT", strings.Replace(ipt("ACCEPT", "-p tcp -m tcp --dport 15432 -j REDIRECT --to-ports 5432"), "*filter\n:INPUT DROP", "*filter\n:INPUT ACCEPT", 1), "from any address: ", false},
+	})
+}
+
+// TestAHugeRulesetIsAnswered: thousands of interfaces, a million chains one
+// in another: an answer, or "not known", and the process stands.
+func TestAHugeRulesetIsAnswered(t *testing.T) {
+	var interfaces, deep strings.Builder
+	interfaces.WriteString("*filter\n:INPUT DROP [0:0]\n")
+	for i := range 20_000 {
+		fmt.Fprintf(&interfaces, "-A INPUT -i veth%d -p tcp --dport 22 -j ACCEPT\n", i)
+	}
+	deep.WriteString("*filter\n:INPUT DROP [0:0]\n-A INPUT -j c0\n")
+	const chains = 100_000
+	for i := range chains {
+		fmt.Fprintf(&deep, ":c%d - [0:0]\n", i)
+	}
+	for i := range chains - 1 {
+		fmt.Fprintf(&deep, "-A c%d -j c%d\n", i, i+1)
+	}
+	for _, c := range []struct{ name, ruleset, says string }{
+		{"interfaces", interfaces.String(), "more rules than the audit follows"},
+		{"chains", deep.String(), "chains one in another"},
+	} {
+		fw, err := parseFirewall(c.ruleset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := fw.ask(5432)
+		a.steps = min(a.steps, 1_000_000) // the bound, sooner
+		how, doubts := a.family("", fw.interfaces())
+		if how != "" || !strings.Contains(strings.Join(doubts, "\n"), c.says) {
+			t.Errorf("%s: %q, %.200q, want %q", c.name, how, doubts, c.says)
+		}
+		if a.steps > 0 && c.name == "interfaces" {
+			t.Errorf("%s: %d steps left", c.name, a.steps)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package audit
 import (
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,14 +58,22 @@ COMMIT
 // Docker's -p 5432:5432: a DNAT in nat, which INPUT never sees.
 const iptablesDocker = `*nat
 :PREROUTING ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:DOCKER - [0:0]
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE
 -A DOCKER ! -i docker0 -p tcp -m tcp --dport 15432 -j DNAT --to-destination 172.17.0.2:5432
 COMMIT
 *filter
 :INPUT DROP [0:0]
+:FORWARD ACCEPT [0:0]
 COMMIT
 `
 
 const iptablesDockerLoopback = `*nat
+:PREROUTING ACCEPT [0:0]
+:DOCKER - [0:0]
+-A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
 -A DOCKER -d 127.0.0.1/32 ! -i docker0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 172.17.0.2:5432
 COMMIT
 *filter
@@ -73,7 +82,14 @@ COMMIT
 COMMIT
 `
 
+// firewallFindings is what is said of the port; the line on an address
+// family that was not given is TestAFamilyNotGivenIsSaid's.
 func firewallFindings(t *testing.T, ruleset, settings string) []Finding {
+	t.Helper()
+	return slices.DeleteFunc(allFirewallFindings(t, ruleset, settings), func(f Finding) bool { return f.Unread })
+}
+
+func allFirewallFindings(t *testing.T, ruleset, settings string) []Finding {
 	t.Helper()
 	spec := Spec{Firewall: seedFile(t, "ruleset", ruleset)}
 	if settings != "" {
@@ -212,6 +228,9 @@ func nftInput(policy string, rules ...string) string {
 		strings.Join(rules, "\n\t\t") + "\n\t}\n}\n"
 }
 
+// closedIPv6 is an IPv6 table that lets nothing in.
+const closedIPv6 = "table ip6 filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n}\n"
+
 // iptablesInput is a filter table whose INPUT has one policy.
 func iptablesInput(policy string, rules ...string) string {
 	return "*filter\n:INPUT " + policy + " [0:0]\n" + strings.Join(rules, "\n") + "\nCOMMIT\n"
@@ -250,7 +269,7 @@ func TestARejectIsARefusal(t *testing.T) {
 		{"nft, tcp reset", nftInput("accept", "tcp dport 5432 reject with tcp reset"), "", false},
 		{"nft, alone", nftInput("accept", "tcp dport 5432 reject"), "", false},
 		{"nft, icmpx", nftInput("accept", "reject with icmpx admin-prohibited"), "", false},
-		{"nft, icmp in an ip table", strings.Replace(nftInput("accept", "reject with icmp host-prohibited"), "inet", "ip", 1), "", false},
+		{"nft, icmp in an ip table", strings.Replace(nftInput("accept", "reject with icmp host-prohibited"), "inet", "ip", 1) + closedIPv6, "", false},
 		{"nft, icmp in an inet table answers IPv4 alone", nftInput("accept", "reject with icmp host-prohibited"), "over IPv6", false},
 		{"iptables, a log prefix after the target", iptablesInput("DROP", `-A INPUT -j LOG --log-prefix "-j ACCEPT "`), "", false},
 	})
@@ -316,7 +335,11 @@ func TestTheFormsNftPrintsAreRead(t *testing.T) {
 		{"a map named, its entries elsewhere", nftInput("drop", "tcp dport vmap @ports"), "not known", true},
 		{"a set named, its elements elsewhere", nftInput("drop", "tcp dport @ports accept"), "not known", true},
 		{"a SYN is not a packet without SYN", nftInput("accept", "tcp flags & (fin | syn | rst | ack) != syn ct state new drop"), "policy", false},
-		{"a list of sources named", nftInput("drop", "ip saddr @office tcp dport 5432 accept"), "", false},
+		{"a list of sources named", strings.Replace(nftInput("drop", "ip saddr @office tcp dport 5432 accept"), "\tchain",
+			"\tset office {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 10.0.0.1, 192.168.0.0/16 timeout 1d expires 3h }\n\t}\n\n\tchain", 1), "", false},
+		{"a list of every source", strings.Replace(nftInput("drop", "ip saddr @all tcp dport 5432 accept"), "\tchain",
+			"\tset all {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 0.0.0.0/0 }\n\t}\n\n\tchain", 1), "over IPv4, from any address", false},
+		{"a list of sources its table does not hold", nftInput("drop", "ip saddr @office tcp dport 5432 accept"), "not known", true},
 		{"sources and ports together", nftInput("drop", "ip saddr . tcp dport { 10.0.0.0/8 . 5432 } accept"), "", false},
 		{"UDP from port 53", nftInput("drop", "udp sport 53 accept"), "", false},
 		{"a set declared before the chain", strings.Replace(nftInput("drop", "tcp dport 22 accept"), "\tchain",
@@ -333,10 +356,10 @@ func TestAConditionNotReadLeavesTheAnswerOpen(t *testing.T) {
 		return strings.Replace(iptablesInput(policy, rules...), "[0:0]\n", "[0:0]\n"+user, 1)
 	}
 	checkFirewall(t, []firewallCase{
-		{"accept under drop", iptablesInput("DROP", "-A INPUT -m mark --mark 0x1 -j ACCEPT"), "accepted behind a condition not read", true},
+		{"accept under drop", iptablesInput("DROP", "-A INPUT -m mark --mark 0x1 -j ACCEPT"), "accepted behind a condition whose outcome is not known", true},
 		{"accept under accept", iptablesInput("ACCEPT", "-A INPUT -m mark --mark 0x1 -j ACCEPT"), "policy of chain INPUT", false},
-		{"drop under accept", iptablesInput("ACCEPT", "-A INPUT -m mark --mark 0x1 -j DROP"), "refused behind a condition not read", true},
-		{"reject under accept", nftInput("accept", "meta mark 0x1 reject with tcp reset"), "refused behind a condition not read", true},
+		{"drop under accept", iptablesInput("ACCEPT", "-A INPUT -m mark --mark 0x1 -j DROP"), "refused behind a condition whose outcome is not known", true},
+		{"reject under accept", nftInput("accept", "meta mark 0x1 reject with tcp reset"), "refused behind a condition whose outcome is not known", true},
 		{"drop under drop", iptablesInput("DROP", "-A INPUT -m mark --mark 0x1 -j DROP"), "", false},
 		{"drop, then the port accepted", nftInput("drop", "limit rate over 10/second drop", "tcp dport 5432 accept"), "refused behind", true},
 		{"return before a drop", ipt("ACCEPT", "-A INPUT -j pg", "-A pg -m mark --mark 0x1 -j RETURN", "-A pg -j DROP"), "returned behind", true},
@@ -389,24 +412,32 @@ func TestAnInterfaceIsNamedNeverCalledAnywhere(t *testing.T) {
 // nft print it: closed on the loopback, published elsewhere, and said not
 // known when the destination or a condition is not in the text.
 func TestADNATIsReadInEveryForm(t *testing.T) {
-	const closed = "table ip filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n}\n"
+	const closed = "table ip filter {\n\tchain INPUT {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n}\n" + closedIPv6
 	nft := func(rule string) string {
-		return "table ip nat {\n\tchain DOCKER {\n\t\t" + rule + "\n\t}\n}\n" + closed
+		return "table ip nat {\n\tchain DOCKER {\n\t\t" + rule + "\n\t}\n" +
+			"\tchain PREROUTING {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n\t\tjump DOCKER\n\t}\n" +
+			"\tchain POSTROUTING {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n" +
+			"\t\tip saddr 172.17.0.0/16 oifname != \"docker0\" masquerade\n\t}\n}\n" + closed
 	}
-	ipt := func(rule string) string { return "*nat\n" + rule + "\nCOMMIT\n" + iptablesInput("DROP") }
+	ipt := func(rule string) string {
+		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n-A POSTROUTING -s 10.0.0.0/24 -j MASQUERADE\n" + rule +
+			"\nCOMMIT\n*filter\n:INPUT DROP [0:0]\n:FORWARD ACCEPT [0:0]\nCOMMIT\n"
+	}
 	checkFirewall(t, []firewallCase{
 		{"nft, on 127.0.0.1", nft(`iifname != "docker0" ip daddr 127.0.0.1 tcp dport 5432 counter packets 0 bytes 0 dnat to 172.17.0.2:5432`), "", false},
 		{"nft, on every address", nft(`iifname != "docker0" tcp dport 15432 counter packets 0 bytes 0 dnat to 172.17.0.2:5432`), "published by a DNAT", false},
 		{"nft, on one address", nft(`ip daddr 203.0.113.5 tcp dport 5432 dnat to 172.17.0.2:5432`), "published by a DNAT", false},
 		{"nft, behind fib", nft(`fib daddr type local tcp dport 5432 dnat to 172.17.0.2:5432`), "published by a DNAT", false},
-		{"nft, behind a condition not read", nft(`meta mark 0x1 tcp dport 5432 dnat to 172.17.0.2:5432`), "DNAT not read whole", true},
-		{"nft, an iptables target on 5432", nft(`iifname != "docker0" tcp dport 5432 counter packets 0 bytes 0 xt target "DNAT"`), "published by a DNAT", false},
-		{"nft, an iptables target on another port", nft(`iifname != "docker0" tcp dport 5433 counter packets 0 bytes 0 xt target "DNAT"`), "DNAT not read whole", true},
+		{"nft, behind a condition whose outcome is not known", nft(`meta mark 0x1 tcp dport 5432 dnat to 172.17.0.2:5432`), "behind a condition", true},
+		{"nft, an iptables target on 5432", nft(`iifname != "docker0" tcp dport 5432 counter packets 0 bytes 0 xt target "DNAT"`), "destination is not read", true},
+		{"nft, an iptables target on another port", nft(`iifname != "docker0" tcp dport 5433 counter packets 0 bytes 0 xt target "DNAT"`), "translation", true},
 		{"nft, an iptables target on 127.0.0.1", nft(`ip daddr 127.0.0.1 tcp dport 5433 xt target "DNAT"`), "", false},
-		{"nft, a map of destinations", nft(`dnat to tcp dport map { 5432 : 172.17.0.2 }`), "DNAT not read whole", true},
+		{"nft, a map of destinations", nft(`dnat to tcp dport map { 5432 : 172.17.0.2 }`), "translation", true},
 		{"nft, another port to another server", nft(`tcp dport 8080 dnat to 172.17.0.2:80`), "", false},
 		{"iptables, behind --dst-type LOCAL", ipt("-A PREROUTING -p tcp -m addrtype --dst-type LOCAL -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "published by a DNAT", false},
-		{"iptables, behind a condition not read", ipt("-A PREROUTING -p tcp -m mark --mark 0x1 -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "DNAT not read whole", true},
+		{"iptables, behind a condition whose outcome is not known", ipt("-A PREROUTING -p tcp -m mark --mark 0x1 -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "behind a condition", true},
+		{"nft, to another port of another server", nft(`tcp dport 5432 dnat to 172.17.0.2:6432`), "sent on to port 6432", true},
+		{"nft, everything", nft(`dnat to 172.17.0.2`), "everything is sent on", true},
 		{"iptables, on one interface", ipt("-A PREROUTING -i eth0 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "through eth0: published by a DNAT", false},
 		{"iptables, a source named", ipt("-A PREROUTING -s 10.0.0.0/8 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.0.0.5:5432"), "", false},
 		{"ip6tables, a destination without a port", ipt("-A PREROUTING -p tcp -m tcp --dport 22 -j DNAT --to-destination fd00::5432"), "", false},

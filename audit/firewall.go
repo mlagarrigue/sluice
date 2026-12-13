@@ -1,8 +1,10 @@
 package audit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,11 +15,15 @@ import (
 // connection from another machine reach this port of the host.
 //
 // Each format has its reader (firewall_iptables.go, firewall_nft.go), which
-// says what a rule matches on and what it does, and judges nothing. The
-// walk (firewall_eval.go) answers with three values — admitted, refused,
-// not known — and is the one place where a condition is judged: a verdict
-// behind a condition the audit does not read may or may not happen, so
-// where it could turn the answer round, the answer is "not known".
+// says what a rule matches on and what it does, and judges nothing. What a
+// reader knows is a closed list, in tables at the top of its file: a rule
+// with a word outside of it is fwUnread, a rule that may do anything, and
+// so are a hook, a flag and a target the lists do not hold.
+//
+// The walk (firewall_walk.go) judges with three values — admitted, refused,
+// not known — and firewall_path.go takes the packet from hook to hook: a
+// verdict behind a condition the audit does not know may or may not happen,
+// so where it could turn the answer round, the answer is "not known".
 
 // Firewall is a saved ruleset.
 type Firewall struct {
@@ -25,39 +31,65 @@ type Firewall struct {
 	Format string // "nft" or "iptables-save"
 	// Chains are every chain read, keyed by table and name.
 	Chains map[string]*fwChain
-	// Inputs are the keys of the chains a packet to the host crosses before
-	// a program gets it, in file order: those hooked on prerouting and on
-	// input, the translation tables (nat) aside.
-	Inputs []string
-	// Families are the address families the ruleset has a table for, "ip"
-	// and "ip6" (an inet table is both); iptables-save and ip6tables-save
-	// print the same text, so their one family is "".
+	// Hooks are the chains the kernel hands the packets to, by hook, in the
+	// order it does.
+	Hooks map[string][]*fwChain
+	// Families are the address families the ruleset is of: "ip", "ip6", or
+	// "" for an iptables-save without the line that says which.
 	Families []string
 	// Rules are every rule read, in file order.
 	Rules []*fwRule
+	// Unread are the lines no reader knows, each of which may change any
+	// answer.
+	Unread []string
 }
 
 type fwChain struct {
-	Name   string
-	Family string // its table's: "ip", "ip6", "inet", or "" when not known
-	Hook   string // "input", "prerouting", or "" for a chain of the user's
-	Accept bool   // a hooked chain's policy
-	Rules  []*fwRule
+	Key      string // its table and name, as in Firewall.Chains
+	Name     string
+	Family   string // its table's: "ip", "ip6", "inet", "" for any
+	Hook     string // one of the hook… below, or "" for a chain of the user's
+	NAT      bool   // a translation chain, which sees a connection's first packet alone
+	Priority int
+	Accept   bool // a hooked chain's policy
+	Rules    []*fwRule
 }
 
-// serves says whether the chain sees the packets of family.
-func (c *fwChain) serves(family string) bool {
-	return c.Family == family || c.Family == "inet" || c.Family == "" || family == ""
+// The hooks, in the order packets cross them. hookEarly and hookLate are
+// those next to the device and those of a bridge, whose packets may not be
+// the host's: a refusal there is never sure. A chain whose hook is not read
+// is on both.
+const (
+	hookEarly       = "early"
+	hookPrerouting  = "prerouting"
+	hookInput       = "input"
+	hookForward     = "forward"
+	hookOutput      = "output"
+	hookPostrouting = "postrouting"
+	hookLate        = "late"
+)
+
+// conntrackPriority is where the kernel looks the connection up in the
+// prerouting and output hooks: a chain at or before it knows none.
+const conntrackPriority = -200
+
+// sees says whether the chain is handed p.
+func (c *fwChain) sees(p *fwPacket) bool {
+	if c.NAT && (p.reply || (c.Hook == hookPrerouting && p.translated != fwNo)) {
+		return false
+	}
+	return c.Family == p.family || c.Family == "inet" || c.Family == "" || p.family == ""
 }
 
 type fwRule struct {
 	Line    int
 	Text    string
-	Family  string    // its table's, as fwChain.Family
 	Matches []fwMatch // every one must hold
 	Verdict string    // one of the fw… verdicts below, or "" when the packet goes on
-	Target  string    // the chain a jump or a goto names, table-qualified
-	ToPort  int       // a DNAT's destination port, 0 when it keeps the packet's, unreadPort
+	Target  string    // the chain a jump or a goto names, as in Firewall.Chains
+	To      fwDestination
+	// Untracks: a packet it matches may have no connection from there on.
+	Untracks bool
 }
 
 // What a rule does with the packet it matches.
@@ -67,24 +99,26 @@ const (
 	fwReturn = "return"
 	fwJump   = "jump"
 	fwGoto   = "goto"
-	fwDNAT   = "dnat"
-	fwUnread = "unread" // a target, a queue or a map whose outcome is not in the text read
+	fwNAT    = "nat"    // sent on to fwRule.To
+	fwUnread = "unread" // a rule the reader does not know whole: it may do anything
 )
 
-// unreadPort is the port of a DNAT whose destination the text does not give.
-const unreadPort = -1
-
-// A fwMatch is one condition of a rule, as its reader found it: what it
-// looks at and the values it takes, judged by the walk alone.
-type fwMatch struct {
-	Key    string // one of the keys fwMatch.holds reads, or "" for a condition not read
-	Not    bool
-	Values []string
+// A fwDestination is where a translation sends a packet: an address, or
+// the host itself when it has none, and a port, 0 when the packet keeps its
+// own.
+type fwDestination struct {
+	addr netip.Addr
+	port int
+	read bool // false when the text does not give it
 }
 
 // names says whether the rule names a destination port.
 func (r *fwRule) names() bool {
-	return slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return m.Key == keyDport })
+	return slices.ContainsFunc(r.Matches, func(m fwMatch) bool {
+		return slices.ContainsFunc(m.Any, func(all []fwCond) bool {
+			return slices.ContainsFunc(all, func(c fwCond) bool { return c.Key == keyDport })
+		})
+	})
 }
 
 // iptablesTable is the line that opens a table in iptables-save's output.
@@ -100,20 +134,24 @@ func parseFirewall(text string) (*Firewall, error) {
 	return nil, errors.New("neither nft list ruleset nor iptables-save output")
 }
 
-// add puts a chain in the ruleset.
-func (fw *Firewall) add(key string, c *fwChain) {
-	fw.Chains[key] = c
-	if c.Hook != "" {
-		fw.Inputs = append(fw.Inputs, key)
-	}
-	families := []string{c.Family}
-	if c.Family == "inet" {
-		families = []string{"ip", "ip6"}
-	}
-	for _, f := range families {
-		if !slices.Contains(fw.Families, f) {
-			fw.Families = append(fw.Families, f)
+func newFirewall(format string) *Firewall {
+	return &Firewall{Format: format, Chains: map[string]*fwChain{}, Hooks: map[string][]*fwChain{}}
+}
+
+// hook puts the chains on their hooks, once every one is read.
+func (fw *Firewall) hook(chains []*fwChain) {
+	for _, c := range chains {
+		switch c.Hook {
+		case "":
+		case hookEarly + hookLate:
+			fw.Hooks[hookEarly] = append(fw.Hooks[hookEarly], c)
+			fw.Hooks[hookLate] = append(fw.Hooks[hookLate], c)
+		default:
+			fw.Hooks[c.Hook] = append(fw.Hooks[c.Hook], c)
 		}
+	}
+	for _, hooked := range fw.Hooks {
+		slices.SortStableFunc(hooked, func(a, b *fwChain) int { return cmp.Compare(a.Priority, b.Priority) })
 	}
 }
 
@@ -157,26 +195,54 @@ func init() {
 				port = int(n)
 			}
 			how, unknown := t.Firewall.exposed(port)
-			proposed := "accept the port from the application's network alone (a source address on the rule), or publish it on 127.0.0.1"
 			why := "a database port open to every address is tried by every scanner on the " +
 				"network; pg_hba.conf then stands alone between them and the data, and a " +
 				"trust or md5 line there becomes the whole defence"
+			var out []Finding
 			switch {
 			case how != "":
-				return []Finding{{
-					Current:  fmt.Sprintf("PostgreSQL's port %d reachable %s", port, how),
-					Proposed: proposed,
+				current := fmt.Sprintf("PostgreSQL's port %d reachable %s", port, how)
+				if len(unknown) > 0 {
+					current += "; not known: " + atMost(5, unknown)
+				}
+				out = append(out, Finding{
+					Current:  current,
+					Proposed: "accept the port from the application's network alone (a source address on the rule), or publish it on 127.0.0.1",
 					Why:      why,
-				}}
+				})
 			case len(unknown) > 0:
-				return []Finding{{
+				out = append(out, Finding{
 					Current:  fmt.Sprintf("whether PostgreSQL's port %d is reachable from another machine is not known: %s", port, atMost(5, unknown)),
 					Proposed: "check the rules and the interfaces named by hand; save the ruleset whole (nft list ruleset, iptables-save without a table named), and with iptables-save where nft prints xt match or xt target",
 					Verdict:  VerdictUndetermined,
 					Why:      "a rule the audit does not read whole, or an interface it cannot tell the network of, may open the port: " + why,
-				}}
+				})
 			}
-			return nil
+			if family := t.Firewall.familyNotRead(); family != "" {
+				out = append(out, Finding{
+					Current:  family,
+					Proposed: "give both: iptables-save > ruleset.txt; ip6tables-save >> ruleset.txt",
+					Verdict:  VerdictUndetermined,
+					Unread:   true,
+					Why:      "the kernel filters IPv4 and IPv6 by rules of their own, and a port closed over one may be open over the other",
+				})
+			}
+			return out
 		},
 	})
+}
+
+// familyNotRead names the address family that a ruleset of iptables is not
+// of, empty when both are there: nft prints the two together.
+func (fw *Firewall) familyNotRead() string {
+	if fw.Format == "nft" || len(fw.Families) != 1 {
+		return ""
+	}
+	switch fw.Families[0] {
+	case "ip":
+		return "IPv6 was not read: " + fw.Path + " holds what iptables-save prints, not ip6tables-save"
+	case "ip6":
+		return "IPv4 was not read: " + fw.Path + " holds what ip6tables-save prints, not iptables-save"
+	}
+	return "one address family was read: " + fw.Path + " holds the rules of IPv4 or of IPv6, and not the heading that says which"
 }

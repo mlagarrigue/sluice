@@ -82,7 +82,7 @@ func run(args []string, out *os.File) error {
 	pgHBA := fs.String("pg-hba", "", "a PostgreSQL server's pg_hba.conf; what its include directives name goes after it, comma-separated: each file, or the directory of an include_dir")
 	pgLog := fs.String("pg-log", "", "a PostgreSQL server's log")
 	pgRoles := fs.String("pg-roles", "", "a file holding the roles as CSV: psql -X --csv -c 'SELECT rolname, rolsuper, rolcanlogin FROM pg_roles'")
-	firewall := fs.String("firewall", "", "a file holding the packet filter's rules: nft list ruleset, or iptables-save")
+	firewall := fs.String("firewall", "", "a file holding the packet filter's rules: nft list ruleset, or iptables-save then ip6tables-save")
 	proxyConfig := fs.String("proxy-config", "", "a reverse proxy's configuration: nginx.conf, what nginx -T printed, haproxy.cfg, Caddy's JSON (caddy adapt) or Envoy's bootstrap in JSON")
 	proxyVersion := fs.String("proxy-version", "", "what nginx -v or haproxy -v printed, for the advisories")
 	netstatBefore := fs.String("netstat-before", "", "the kernel's network counters before a load: a copy of /proc/net/netstat, or nstat -az")
