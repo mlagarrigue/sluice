@@ -7,25 +7,40 @@ import (
 	"testing"
 )
 
-// verdicts returns what a run says of each advisory on one configuration.
+// reached is an advisory that what was read of a configuration reaches.
+const reached = "reached"
+
+// verdicts returns what a run says of each advisory on one configuration:
+// reached, undetermined or absent. One finding has all that are no absence,
+// and is never said to apply: a release does not tell what its package
+// corrected.
 func verdicts(t *testing.T, config, release string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
+	said := false
 	findings := proxyFindings(t, config, "nginx/"+release, Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"yes"}})
 	for i := range findings {
 		f := &findings[i]
 		if f.Rule != "proxy/cve" {
 			continue
 		}
-		text := f.Current
 		if f.Verdict == VerdictAbsent {
-			text = f.Why
-		}
-		for _, id := range advisoryID.FindAllString(text, -1) {
-			if out[id] != "" {
-				t.Errorf("nginx %s: %s said twice", release, id)
+			for _, id := range advisoryID.FindAllString(f.Why, -1) {
+				out[id] = f.Verdict
 			}
-			out[id] = f.Verdict
+			continue
+		}
+		if f.Verdict != VerdictUndetermined || said || len(f.Advisories) == 0 {
+			t.Errorf("nginx %s: %+v, want one finding, undetermined", release, f)
+		}
+		said = true
+		for _, a := range f.Advisories {
+			if out[a.ID] != "" || !strings.Contains(f.Why, a.ID) {
+				t.Errorf("nginx %s: %s said twice, or without what reaches it", release, a.ID)
+			}
+			if out[a.ID] = f.Verdict; a.Reached {
+				out[a.ID] = reached
+			}
 		}
 	}
 	return out
@@ -39,7 +54,7 @@ func TestEachAdvisoryIsJudgedOnWhatReachesIt(t *testing.T) {
 	stream := func(body string) string { return "stream { server { " + body + " } }\n" }
 	mail := func(body string) string { return "mail { server { " + body + " } }\n" }
 	const (
-		applies = VerdictApplies
+		applies = reached
 		doubt   = VerdictUndetermined
 		mp4     = "location /v/ { mp4; }"
 		quic    = "listen 443 quic;"
@@ -182,7 +197,7 @@ func TestTheAdvisoriesAreWritten(t *testing.T) {
 func TestWhatReachesAFlawIsInEffectTogether(t *testing.T) {
 	const id, release = "CVE-2026-56434", "1.30.3" // ssi, proxy_pass and proxy_buffering off
 	for name, c := range map[string]struct{ config, want string }{
-		"each at its level":         {"http { ssi on; server { proxy_buffering off; location / { proxy_pass http://a; } } }\n", VerdictApplies},
+		"each at its level":         {"http { ssi on; server { proxy_buffering off; location / { proxy_pass http://a; } } }\n", reached},
 		"taken back nearer":         {"http { ssi on; server { proxy_buffering off; location / { ssi off; proxy_pass http://a; } } }\n", VerdictUndetermined},
 		"in two servers":            {"http { server { ssi on; } server { proxy_buffering off; proxy_pass http://a; } }\n", VerdictUndetermined},
 		"one set to off":            {"http { ssi off; server { proxy_buffering off; proxy_pass http://a; } }\n", VerdictAbsent},
@@ -198,7 +213,7 @@ func TestWhatReachesAFlawIsInEffectTogether(t *testing.T) {
 	for name, c := range map[string]struct{ config, release, id, want string }{
 		"TLS 1.2 alone":               {"http { server { listen 443 ssl; ssl_protocols TLSv1.2; } }\n", "1.31.10", "CVE-2026-141128", VerdictAbsent},
 		"TLS 1.3 left to 1.23.3":      {"http { server { listen 443 ssl; } }\n", "1.23.3", "CVE-2026-141128", VerdictAbsent},
-		"TLS 1.3 left to 1.23.4":      {"http { server { listen 443 ssl; } }\n", "1.23.4", "CVE-2026-141128", VerdictApplies},
+		"TLS 1.3 left to 1.23.4":      {"http { server { listen 443 ssl; } }\n", "1.23.4", "CVE-2026-141128", reached},
 		"a ticket key given":          {"http { ssl_session_cache shared:a:1m; ssl_session_ticket_key k; }\n", "1.30.5", "CVE-2026-97629", VerdictUndetermined},
 		"a ticket key in an include":  {"http { ssl_session_cache shared:a:1m; include tls.conf; }\n", "1.30.5", "CVE-2026-97629", VerdictUndetermined},
 		"a server of a stream's file": {"upstream a { server b:1; } server { listen 1 ssl; proxy_pass a; }\n", "1.31.10", "CVE-2026-141128", VerdictAbsent},
@@ -206,6 +221,67 @@ func TestWhatReachesAFlawIsInEffectTogether(t *testing.T) {
 		if got := verdicts(t, c.config, c.release)[c.id]; got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// TestTheAdvisoriesOfAReleaseAreOneFinding: Debian 12 ships an nginx 1.22.1
+// that has the fixes of later ones. The report names what reaches each flaw
+// and where the package's own fixes are told, and the gates see each one.
+func TestTheAdvisoriesOfAReleaseAreOneFinding(t *testing.T) {
+	sel := Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"yes"}}
+	report := func(config, release string) Report {
+		target, err := Open(Spec{ProxyConfig: seedFile(t, "nginx.conf", config), ProxyVersion: release})
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.Proxy.Path = "nginx.conf"
+		findings, err := Run(sel, nil, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Report{Findings: findings, NotRead: NotRead(sel, nil, target), Rules: Selected(sel)}
+	}
+	const video = "http { server { listen 80; location /v/ { mp4; } } }\n"
+	debian := report(video, "nginx/1.22.1")
+	f := debian.Findings[0]
+	if len(f.Advisories) < 2 || !strings.Contains(f.Why, "CVE-2024-7347 (a crafted mp4 file") || !strings.Contains(f.Why, "by mp4, line 1") ||
+		!strings.Contains(f.Proposed, "security-tracker.debian.org") || strings.Contains(f.Current, "CVE-") {
+		t.Errorf("%+v", f)
+	}
+	plain := report("http { server { listen 80; } }\n", "nginx/1.22.1")
+	for name, c := range map[string]struct {
+		was, is Report
+		trips   string // of the gates new, cve and security
+	}{
+		"the first report":          {Report{}, debian, "new cve security"},
+		"the same one":              {debian, debian, ""},
+		"none reached for sure":     {Report{}, plain, "new security"},
+		"a directive added":         {plain, debian, "new cve security"},
+		"a directive taken away":    {debian, plain, ""},
+		"a release with fewer":      {debian, report(video, "nginx/1.26.2"), ""},
+		"a release with none":       {debian, report(video, "nginx/1.31.11"), ""},
+		"the release not given now": {debian, report("http { server { listen 80; } }\n", ""), "new security"},
+	} {
+		d := Compare(c.was, c.is)
+		var tripped []string
+		for _, gate := range Gates {
+			got, err := Gate([]string{gate}, c.is.Findings, &d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) > 0 {
+				tripped = append(tripped, gate)
+			}
+			if gate == "cve" && len(got) > 0 && (!strings.Contains(got[0], " CVE-2024-7347") || strings.Contains(got[0], "CVE-2026-42533")) {
+				t.Errorf("%s: the gate names %q, want the advisories reached alone", name, got)
+			}
+		}
+		if got := strings.Join(tripped, " "); got != c.trips {
+			t.Errorf("%s: trips %q, want %q: %+v", name, got, c.trips, d)
+		}
+	}
+	if d := Compare(debian, report(video, "nginx/1.31.11")); len(d.Resolved) == 0 || len(d.NotReadAnyMore) != 0 {
+		t.Errorf("a release with none: %+v, want the finding resolved", d)
 	}
 }
 

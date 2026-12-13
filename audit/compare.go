@@ -62,11 +62,21 @@ var (
 
 // identity is what a finding is called from one report to the next: its
 // rule, its documentation, and its text with every number but an
-// advisory's identifier set aside.
+// advisory's identifier set aside. Those it gathers ([Finding.Advisories])
+// may change, and it is the same.
 func identity(f *Finding) string {
 	ids := advisoryID.FindAllString(f.Current, -1)
 	text := numbers.ReplaceAllString(advisoryID.ReplaceAllString(f.Current, "\x01"), "#")
 	return f.Rule + "\x00" + f.Doc + "\x00" + text + "\x00" + strings.Join(ids, ",")
+}
+
+// advisories are the identifiers a finding is about.
+func (f *Finding) advisories() []string {
+	ids := advisoryID.FindAllString(f.Current, -1)
+	for _, a := range f.Advisories {
+		ids = append(ids, a.ID)
+	}
+	return ids
 }
 
 // Compare says what changed from was to is.
@@ -87,7 +97,9 @@ func Compare(was, is Report) Diff {
 		}
 		// The same text first, so that a finding repeated with two values
 		// pairs each value with itself.
-		i := slices.IndexFunc(olds, func(o Finding) bool { return o.Current == f.Current && o.Verdict == f.Verdict })
+		i := slices.IndexFunc(olds, func(o Finding) bool {
+			return o.Current == f.Current && o.Verdict == f.Verdict && slices.Equal(o.Advisories, f.Advisories)
+		})
 		if i >= 0 {
 			d.Unchanged++
 		} else {
@@ -133,7 +145,7 @@ func (r *Report) blind(fresh []Finding) blindness {
 	}
 	for i := range fresh {
 		f := &fresh[i]
-		ids := advisoryID.FindAllString(f.Current, -1)
+		ids := f.advisories()
 		switch {
 		case f.Unread || f.Unjudged, f.Verdict == VerdictUndetermined && len(ids) == 0:
 			b.rules[f.Rule] = true
@@ -151,7 +163,7 @@ func (b *blindness) hides(r *Report, f *Finding) bool {
 	if b.rules[f.Rule] || r.Rules != nil && !slices.Contains(r.Rules, f.Rule) {
 		return true
 	}
-	return slices.ContainsFunc(advisoryID.FindAllString(f.Current, -1), func(id string) bool { return b.advisories[f.Rule+"\x00"+id] })
+	return slices.ContainsFunc(f.advisories(), func(id string) bool { return b.advisories[f.Rule+"\x00"+id] })
 }
 
 // noLine is the value of a line that one report lacks: what it would read
@@ -190,9 +202,10 @@ var Gates = []string{"new", "cve", "security"}
 // Gate returns why a run fails under gates, one line per finding that
 // trips one, empty when it passes. With a diff, only what is new trips
 // it — a finding that appeared, an advisory whose verdict became
-// "applies", or a finding whose count of events grew ([Finding.Count]; a
-// report written without counts trips nothing) — and no other number of its
-// text; without one, every finding of the report counts as new. A
+// "applies", a finding whose count of events grew ([Finding.Count]; a
+// report written without counts trips nothing) or that gathers one advisory
+// more ([Finding.Advisories]) — and no other number of its text; without
+// one, every finding of the report counts as new. A
 // file that could not be read ([Finding.Unread]) trips none: it is in the
 // report, and says nothing of what was audited.
 func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
@@ -207,22 +220,32 @@ func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 		for i := range d.Modified {
 			m := &d.Modified[i]
 			applies := m.Is.Verdict == VerdictApplies && m.Was.Verdict != VerdictApplies
-			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count {
-				fresh = append(fresh, m.Is)
+			f := m.Is
+			f.Advisories = slices.DeleteFunc(slices.Clone(f.Advisories), func(a Advisory) bool {
+				return slices.Contains(m.Was.Advisories, a) || slices.Contains(m.Was.Advisories, Advisory{a.ID, true})
+			})
+			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count || len(f.Advisories) > 0 {
+				fresh = append(fresh, f)
 			}
 		}
 	}
 	var out []string
 	for i := range fresh {
 		f := &fresh[i]
+		all, reached := []string{f.Rule + ": " + f.Current}, []string{f.Rule + ": " + f.Current}
+		for _, a := range f.Advisories {
+			if all = append(all, a.ID); a.Reached {
+				reached = append(reached, a.ID)
+			}
+		}
 		switch {
 		case f.Unread: // trips none
 		case slices.Contains(gates, "new"):
-			out = append(out, "new: "+f.Rule+": "+f.Current)
-		case slices.Contains(gates, "cve") && f.Verdict == VerdictApplies:
-			out = append(out, "cve: "+f.Rule+": "+f.Current)
+			out = append(out, "new: "+strings.Join(all, " "))
+		case slices.Contains(gates, "cve") && (f.Verdict == VerdictApplies || len(reached) > 1):
+			out = append(out, "cve: "+strings.Join(reached, " "))
 		case slices.Contains(gates, "security") && f.Goal == "security":
-			out = append(out, "security: "+f.Rule+": "+f.Current)
+			out = append(out, "security: "+strings.Join(all, " "))
 		}
 	}
 	return out, nil

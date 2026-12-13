@@ -241,6 +241,10 @@ type Finding struct {
 	// that grew is a new event, and the gate trips on it ([Gate]).
 	Count int64 `json:"count,omitempty"`
 
+	// Advisories are those the finding gathers, for a rule that says in one
+	// what a release alone leaves in doubt. Each is new on its own ([Gate]).
+	Advisories []Advisory `json:"advisories,omitempty"`
+
 	Why string `json:"why"`
 	Doc string `json:"doc"`
 
@@ -253,6 +257,14 @@ type Finding struct {
 	// Refs is the benchmark items the rule answers for, its rule's
 	// (references.go); empty for a rule no benchmark carries.
 	Refs []Reference `json:"refs,omitempty"`
+}
+
+// An Advisory is one of those a finding gathers.
+type Advisory struct {
+	ID string `json:"id"`
+	// Reached: what was read holds all the flaw needs, the release given
+	// being in its range. The gate on advisories trips on it.
+	Reached bool `json:"reached"`
 }
 
 // A Rule reads a target and says what it would change. Needs are the axis

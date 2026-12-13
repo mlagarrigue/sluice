@@ -17,8 +17,8 @@ type ngxAdvisory struct {
 	// offers it.
 	Reach []string
 	// When is what the flaw needs besides and the audit does not read: of the
-	// platform, of a page, of how the directives combine. The advisory is
-	// then undetermined at most.
+	// platform, of a page, of how the directives combine. The flaw is then
+	// never said to be reached.
 	When string
 	// Unless is a directive, written as in Reach, that closes the flaw where
 	// it is in effect.

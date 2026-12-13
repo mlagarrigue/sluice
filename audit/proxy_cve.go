@@ -39,12 +39,7 @@ func (adv *ngxAdvisory) affected(v [3]int) bool {
 	if !in {
 		return false
 	}
-	var highest [3]int
-	for f := range strings.SplitSeq(adv.Fixed, ", ") {
-		if x, _ := semver(f); cmpVersion(x, highest) > 0 {
-			highest = x
-		}
-	}
+	highest := adv.fixedBy([3]int{})
 	for f := range strings.SplitSeq(adv.Fixed, ", ") {
 		x, _ := semver(f)
 		sameBranch := x[0] == v[0] && x[1] == v[1]
@@ -72,59 +67,66 @@ func init() {
 	})
 }
 
-// advisories judges each advisory of a release: one finding for each that
-// the configuration reaches or may reach, one for all that hang on files not
-// read, one for all that it does not reach.
+// advisories judges the advisories of a release: one finding for all those
+// the configuration reaches or may reach, one for those it does not. The
+// release says that nginx.org's own version is affected, never that a
+// distribution's package is, which carries the fix under the number it had
+// (Debian 12 ships a corrected 1.22.1): the first is undetermined at most.
 func (p *Proxy) advisories(v [3]int) []Finding {
-	var out []Finding
-	var absent, unseen, ids, upgrades []string
+	var reached []Advisory
+	var sure, doubtful, unseen, absent []string
+	var last, lastAbsent [3]int // the release that fixes them all
 	index := newNgxIndex(p)
 	for i := range ngxAdvisories {
 		adv := &ngxAdvisories[i]
 		if !adv.affected(v) {
 			continue
 		}
-		f := Finding{
-			Current: adv.ID + " on nginx " + p.Version + ": " + adv.Summary,
-			Proposed: "nginx " + strings.ReplaceAll(adv.Fixed, ", ", " or ") + ", or a later release of either branch; " +
-				"or a distribution's package that carries the fix, which nginx -v does not tell",
-		}
-		switch where, doubt := index.reach(adv); {
-		case where == "" && doubt == "":
+		where, doubt := index.reach(adv)
+		if where == "" && doubt == "" {
 			absent = append(absent, adv.ID)
-			upgrades = slices.AppendSeq(upgrades, strings.SplitSeq(adv.Fixed, ", "))
+			lastAbsent = adv.fixedBy(lastAbsent)
 			continue
+		}
+		last = adv.fixedBy(last)
+		reached = append(reached, Advisory{ID: adv.ID, Reached: doubt == ""})
+		switch said := adv.ID + " (" + adv.Summary + "), by " + where; {
 		case where == "":
 			unseen = append(unseen, adv.ID+", "+doubt)
-			ids = append(ids, adv.ID)
-			continue
 		case doubt != "":
-			f.Verdict = VerdictUndetermined
-			f.Why = "the release is affected and " + p.Path + " has " + where + "; the flaw is reached " + doubt
+			doubtful = append(doubtful, said+", "+doubt)
 		default:
-			f.Verdict = VerdictApplies
-			f.Why = "the release is affected and " + p.Path + " reaches the flaw: " + where
+			sure = append(sure, said)
+		}
+	}
+	var out []Finding
+	if len(reached) > 0 {
+		f := Finding{
+			Current: fmt.Sprintf("nginx %s, in the range of %d advisories that %s reaches, or may reach", p.Version, len(reached), p.Path),
+			Proposed: "look these advisories up in the security tracker of the distribution nginx was installed from " +
+				"(https://security-tracker.debian.org/tracker/source-package/nginx, https://ubuntu.com/security/cves?package=nginx, " +
+				"https://access.redhat.com/security/security-updates/): its package may carry the fixes under an older number, which nginx -v " +
+				"does not tell; for nginx.org's own packages, " + releaseName(last) + " or later, or the last release of a branch still maintained",
+			Verdict:    VerdictUndetermined,
+			Advisories: reached,
+			Why:        "nginx.org says the release is affected",
+		}
+		if len(sure) > 0 {
+			f.Why += "; the configuration reaches " + strings.Join(sure, "; ")
+		}
+		if len(doubtful) > 0 {
+			f.Why += "; it may reach " + strings.Join(doubtful, "; ")
+		}
+		if len(unseen) > 0 {
+			f.Proposed += "; and give the audit the whole configuration (nginx -T prints it with every include)"
+			f.Why += "; what the audit did not read (" + strings.Join(p.Unread, ", ") + ") may hold a directive that reaches " + strings.Join(unseen, "; ")
 		}
 		out = append(out, f)
 	}
-	if len(unseen) > 0 {
-		out = append(out, Finding{
-			Current:  "nginx " + p.Version + ", affected by advisories that " + p.Path + " may reach, " + "without what the audit did not read (" + strings.Join(p.Unread, ", ") + "): " + strings.Join(ids, ", "),
-			Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",
-			Verdict:  VerdictUndetermined,
-			Why: "the release is affected, and a directive that reaches the flaw may stand in a file not read: " +
-				strings.Join(unseen, "; "),
-		})
-	}
 	if len(absent) > 0 {
-		slices.SortFunc(upgrades, func(a, b string) int {
-			x, _ := semver(a)
-			y, _ := semver(b)
-			return cmpVersion(x, y)
-		})
 		out = append(out, Finding{
 			Current:  fmt.Sprintf("nginx %s, affected by %d advisories that %s does not reach", p.Version, len(absent), p.Path),
-			Proposed: "nginx " + upgrades[len(upgrades)-1] + " or later, or the last release of a branch still maintained",
+			Proposed: "nginx " + releaseName(lastAbsent) + " or later, or the last release of a branch still maintained",
 			Verdict:  VerdictAbsent,
 			Why: "the release is affected, but no directive of the configuration reaches these flaws; one added later " +
 				"would, so the upgrade stays due: " + strings.Join(absent, ", "),
@@ -132,6 +134,19 @@ func (p *Proxy) advisories(v [3]int) []Finding {
 	}
 	return out
 }
+
+// fixedBy is the release, after or no earlier than v, from which every later
+// one has the fix.
+func (adv *ngxAdvisory) fixedBy(v [3]int) [3]int {
+	for f := range strings.SplitSeq(adv.Fixed, ", ") {
+		if x, _ := semver(f); cmpVersion(x, v) > 0 {
+			v = x
+		}
+	}
+	return v
+}
+
+func releaseName(v [3]int) string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }
 
 // advisoriesOfNoRelease names, for a configuration that came without its
 // release, the advisories it reaches or may reach on the releases they

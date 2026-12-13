@@ -133,16 +133,22 @@ affected configurations included, and is judged on what was saved —
 flaw, **does not apply** when nothing in it does (the upgrade stays due),
 **undetermined** when the part it needs was not given. A fixed release
 says nothing. Today the list holds one, CVE-2021-23214, reached through
-`cert` authentication or `trust` with `clientcert`. nginx's are judged the
-same way, on the release `-proxy-version` gives and the directives that
-reach the flaw, in effect together: CVE-2026-32647 needs `mp4`,
-CVE-2026-42926 `proxy_http_version 2` and `proxy_set_body`. The list is
-nginx.org's as of 2026-12-13, its flaws of nginx on Windows aside. One
-whose flaw needs more than a configuration says — a 32-bit platform, the
-captures of a `rewrite` — is **undetermined**, and the report says what it
-needs. `nginx -v` does not tell a distribution's package that carries a fix
-under an older number: its changelog does. Those the configuration does not
-reach are one line of the report.
+`cert` authentication or `trust` with `clientcert`. A distribution's package
+follows PostgreSQL's minor releases, so the release says what is fixed.
+
+**nginx's advisories are one finding, and never said to apply.** A
+distribution carries a fix under the number its package had — Debian 12
+ships a corrected 1.22.1 — and `nginx -v` does not tell it: the finding is
+**undetermined**, and says where to look the advisories up. It gathers those
+the release `-proxy-version` gives is in the range of, and for each the
+directives that reach the flaw, in effect together: CVE-2026-32647 needs
+`mp4`, CVE-2026-42926 `proxy_http_version 2` and `proxy_set_body`. One whose
+flaw needs more than a configuration says — a 32-bit platform, the captures
+of a `rewrite` — comes with what it needs. The list is nginx.org's as of
+2026-12-13, its flaws of nginx on Windows aside. Those the configuration
+does not reach are one line of the report. In JSON, `advisories` names the
+ones gathered, with `reached` true when the configuration holds all the flaw
+needs.
 
 **The firewall is asked one question, the kernel's way.** Would a new TCP
 connection from another machine reach the server's port, and its answer
@@ -253,7 +259,8 @@ whole, so two CVEs of one rule stay two findings.
 `-fail-on` turns the run into a gate: `new` trips on any finding that
 appeared, `cve` on an advisory that appeared with the verdict *applies* —
 or whose verdict became *applies* — and `security` on a new finding of
-that goal. A finding that counts events (processes killed for memory,
+that goal. An advisory more in a finding that gathers several is new as a
+finding is, and trips `cve` when the configuration reaches it. A finding that counts events (processes killed for memory,
 connections refused, lines of a log) carries their number in `count`, and is
 new again when it grew; no other number that moved is, nor a count the
 earlier report did not write. The run then exits with **2**, one line per

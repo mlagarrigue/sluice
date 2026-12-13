@@ -101,7 +101,7 @@ func run(args []string, out *os.File) error {
 	imds := fs.String("imds", "", "a file holding Azure's metadata: curl -H Metadata:true 'http://169.254.169.254/metadata/instance?api-version=2025-04-07'")
 	appArgs := fs.String("app-args", "", "a file holding how the comparison's server was started: NAME=value lines (env), then its command line")
 	compare := fs.String("compare", "", "an earlier JSON report (-output json) of the same target: report what appeared, went and changed since")
-	failOn := fs.String("fail-on", "", "comma-separated: new (any new finding), cve (a new advisory that applies), security (a new security finding); exit 2 when one trips")
+	failOn := fs.String("fail-on", "", "comma-separated: new (any new finding), cve (a new advisory that applies, or that an nginx configuration reaches), security (a new security finding); exit 2 when one trips")
 	propose := fs.String("propose", "", "a directory to write the fixes in: a sysctl.d file, ALTER SYSTEM statements; written, never applied")
 	sbom := fs.Bool("sbom", false, "print the binary's bill of materials instead of the findings")
 	axesOnly := fs.Bool("axes", false, "print the axes and their values, and stop")

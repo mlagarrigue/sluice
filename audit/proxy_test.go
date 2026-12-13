@@ -168,8 +168,8 @@ func TestCVE20247347IsJudgedOnTheReleaseAndTheDirective(t *testing.T) {
 	for _, c := range []struct {
 		name, config, version, verdict string
 	}{
-		{"1.26.1 with mp4", withMP4, "nginx version: nginx/1.26.1", VerdictApplies},
-		{"1.25.5 with mp4", withMP4, "nginx/1.25.5", VerdictApplies},
+		{"1.26.1 with mp4", withMP4, "nginx version: nginx/1.26.1", VerdictUndetermined},
+		{"1.25.5 with mp4", withMP4, "nginx/1.25.5", VerdictUndetermined},
 		{"1.26.1 without mp4", nginxTuned, "nginx/1.26.1", VerdictAbsent},
 		{"no release, mp4", withMP4, "", VerdictUndetermined},
 		{"no release, no mp4", nginxTuned, "", ""},
@@ -432,9 +432,7 @@ http {
 			[]string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for"},
 		},
 	} {
-		// this one is undetermined whatever was read
-		got := slices.DeleteFunc(proxyFindings(t, c.config, c.version, Selection{Components: {"proxy"}}),
-			func(f Finding) bool { return strings.HasPrefix(f.Current, "CVE-2026-42533 on ") })
+		got := proxyFindings(t, c.config, c.version, Selection{Components: {"proxy"}})
 		if names := ruleNames(got); !slices.Equal(names, c.rules) {
 			t.Errorf("%s: %v, want %v", name, names, c.rules)
 		}
@@ -451,7 +449,8 @@ http {
 	set = strings.Replace(set, "include /etc/nginx/upstreams.conf;", "upstream app { server 127.0.0.1:1; keepalive 8; }", 1)
 	firm := map[string]bool{}
 	for _, f := range proxyFindings(t, set, "nginx version: nginx/1.22.1", Selection{Components: {"proxy"}}) {
-		firm[f.Rule] = firm[f.Rule] || f.Verdict != VerdictUndetermined
+		firm[f.Rule] = firm[f.Rule] || f.Verdict != VerdictUndetermined ||
+			slices.ContainsFunc(f.Advisories, func(a Advisory) bool { return a.Reached && a.ID == "CVE-2024-7347" })
 	}
 	for rule, want := range map[string]bool{"proxy/upstream-keepalive": true, "proxy/buffering": true, "proxy/cve": true, "proxy/forwarded-for": false} {
 		if firm[rule] != want {
