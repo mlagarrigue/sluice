@@ -51,6 +51,18 @@ func hbaDir(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+// hbaGiven writes the files, and returns pg_hba.conf followed by those given
+// with it, as -pg-hba takes them.
+func hbaGiven(t *testing.T, files map[string]string, given ...string) string {
+	t.Helper()
+	dir := hbaDir(t, files)
+	paths := []string{filepath.Join(dir, "pg_hba.conf")}
+	for _, name := range given {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	return strings.Join(paths, ",")
+}
+
 // TestAnIncludeOfPgHBANotGivenIsSaid: a file that was not read may hold a
 // trust record, so no rule stays silent over it.
 func TestAnIncludeOfPgHBANotGivenIsSaid(t *testing.T) {
@@ -184,5 +196,101 @@ hostssl all all 0.0.0.0/0 cert
 	}
 	if got := hbaSaid(t, seedFile(t, "pg_hba.conf", "hostssl all @admins 10.0.0.0/8 scram-sha-256\n"))["postgres/hba-trust"]; got != "" {
 		t.Errorf("a sound record with a file of names said %q", got)
+	}
+}
+
+// TestATrustIsNotHiddenByAListNotRead: a word @file stands for names the
+// audit does not have. "all" may not match them, one of them being
+// "replication", and the same word names another file in another directory.
+func TestATrustIsNotHiddenByAListNotRead(t *testing.T) {
+	const sound, trust = " 0.0.0.0/0 scram-sha-256\n", " 0.0.0.0/0 trust\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		given []string
+		said  bool
+	}{
+		"all before @dbs":    {map[string]string{"pg_hba.conf": "host all all" + sound + "host @dbs all" + trust}, nil, true},
+		"all before a name":  {map[string]string{"pg_hba.conf": "host all all" + sound + "host app all" + trust}, nil, false},
+		"all before @users":  {map[string]string{"pg_hba.conf": "host all all" + sound + "host all @users" + trust}, nil, false},
+		"a name in quotes":   {map[string]string{"pg_hba.conf": "host all all" + sound + `host "@dbs" all` + trust}, nil, false},
+		"one list, one file": {map[string]string{"pg_hba.conf": "host @dbs @users" + sound + "host @dbs @users" + trust}, nil, false},
+		"a file beside it": {
+			map[string]string{"pg_hba.conf": "host all @users" + sound + "include a.conf\n", "a.conf": "host all @users" + trust},
+			[]string{"a.conf"},
+			false,
+		},
+		"two directories": {
+			map[string]string{"pg_hba.conf": "host all @users" + sound + "include_dir conf.d\n", "conf.d/a.conf": "host all @users" + trust},
+			[]string{"conf.d"},
+			true,
+		},
+		"two directories, saved in one": {
+			map[string]string{"pg_hba.conf": "host all @users" + sound + "include conf.d/a.conf\n", "a.conf": "host all @users" + trust},
+			[]string{"a.conf"},
+			true,
+		},
+	} {
+		if got := hbaSaid(t, hbaGiven(t, c.files, c.given...))["postgres/hba-trust"]; (got != "") != c.said {
+			t.Errorf("%s: postgres/hba-trust said %q, want it to speak: %v", name, got, c.said)
+		}
+	}
+}
+
+// TestAFileGivenStandsForOneInclude: a copy saved elsewhere is known by its
+// name only when no other include may be the one it is a copy of.
+func TestAFileGivenStandsForOneInclude(t *testing.T) {
+	const sound, trust = "host all all 0.0.0.0/0 scram-sha-256\n", "host all all 0.0.0.0/0 trust\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		given []string
+		want  string
+	}{
+		"two includes of one name": {
+			map[string]string{"pg_hba.conf": "include a/x.conf\ninclude b/x.conf\n", "a/x.conf": trust, "b/x.conf": sound},
+			[]string{"b/x.conf"},
+			"include a/x.conf (line 1)",
+		},
+		"two include_dir of one name": {
+			map[string]string{"pg_hba.conf": "include_dir a\ninclude_dir b/a\n", "a/x.conf": trust, "b/a/y.conf": sound},
+			[]string{"b/a"},
+			"include_dir a (line 1)",
+		},
+		"a file of the other include_dir": {
+			map[string]string{"pg_hba.conf": "include_dir a\ninclude_dir b/a\n", "a/x.conf": trust, "b/a/y.conf": sound},
+			[]string{"b/a/y.conf"},
+			"include_dir a (line 1); include_dir b/a (line 2), given only y.conf",
+		},
+		"a file of an include_dir": {
+			map[string]string{"pg_hba.conf": "include a/x.conf\ninclude_dir b\n", "a/x.conf": trust, "b/x.conf": sound},
+			[]string{"b/x.conf"},
+			"include a/x.conf (line 1); include_dir b (line 2), given only x.conf",
+		},
+		"two copies of one name": {
+			map[string]string{"pg_hba.conf": "include a/x.conf\ninclude_dir b\n", "c/x.conf": sound, "d/x.conf": sound, "b/y.conf": sound},
+			[]string{"b", "c/x.conf", "d/x.conf"},
+			"",
+		},
+		"a copy of the only one": {
+			map[string]string{"pg_hba.conf": "include a/x.conf\n", "c/x.conf": trust},
+			[]string{"c/x.conf"},
+			"line 1 of ",
+		},
+		"an include of an included file": {
+			map[string]string{"pg_hba.conf": "include c/y.conf\ninclude x.conf\n", "y.conf": "include x.conf\n", "x.conf": sound},
+			[]string{"y.conf", "x.conf"},
+			"include x.conf (line 1 of ",
+		},
+	} {
+		paths := hbaGiven(t, c.files, c.given...)
+		if c.want == "" {
+			if _, err := Open(Spec{PGHBA: paths}); err == nil || !strings.Contains(err.Error(), "x.conf: no include") {
+				t.Errorf("%s: err = %v, want the file refused", name, err)
+			}
+			continue
+		}
+		got := hbaSaid(t, paths)["postgres/hba-trust"]
+		if !strings.Contains(got, c.want) || strings.HasPrefix(got, VerdictUndetermined) != strings.HasPrefix(c.want, "include") {
+			t.Errorf("%s: postgres/hba-trust said %q, want it to name %q", name, got, c.want)
+		}
 	}
 }

@@ -27,6 +27,7 @@ type HBALine struct {
 	Options []string // what follows the method: clientcert=verify-full, map=…
 
 	databases, users []hbaToken
+	dir              string // the directory PostgreSQL has the file in
 	// reach is the connections an earlier record does not decide first. A
 	// record left with none is never used.
 	reach hbaConns
@@ -37,6 +38,9 @@ type hbaToken struct {
 	text   string
 	quoted bool
 }
+
+// list says whether the word stands for the names a file holds.
+func (t hbaToken) list() bool { return !t.quoted && strings.HasPrefix(t.text, "@") }
 
 // hbaConns is a set of ways a client connects.
 type hbaConns uint8
@@ -85,11 +89,12 @@ type hbaReader struct {
 	files   []*hbaFile
 	dirs    []string // the directories given
 	usedDir []string // those an include_dir names
-	named   []string // the base names the include directives give
-	inDirs  int      // the include_dir directives
-	reads   int
-	records []HBALine
-	unread  []string
+	// The base names the include directives give, and the include_dir, one
+	// for each directive.
+	named, namedDirs []string
+	reads            int
+	records          []HBALine
+	unread           []string
 }
 
 // readHBA reads pg_hba.conf, the first of paths, comma-separated, and the
@@ -124,12 +129,12 @@ func readHBA(paths string) (records []HBALine, main string, unread []string, err
 		}
 	}
 	main = r.files[0].path
-	if err := r.read(r.files[0], 0); err != nil {
+	if err := r.read(r.files[0], main, 0); err != nil {
 		return nil, "", nil, fmt.Errorf("%s: %w", main, err)
 	}
 	for _, f := range r.files {
 		if !f.used && f.dir == "" {
-			return nil, "", nil, fmt.Errorf("%s: no include of %s names it", f.path, main)
+			return nil, "", nil, fmt.Errorf("%s: no include of %s names it, or several may", f.path, main)
 		}
 	}
 	for _, dir := range r.dirs {
@@ -174,7 +179,7 @@ func (r *hbaReader) load(path, dir string) error {
 		switch directive, name := hbaInclude(fields); directive {
 		case "":
 		case "include_dir":
-			r.inDirs++
+			r.namedDirs = append(r.namedDirs, filepath.Base(name))
 		default:
 			r.named = append(r.named, filepath.Base(name))
 		}
@@ -246,8 +251,10 @@ func hbaInclude(fields [][]hbaToken) (directive, name string) {
 	return "", ""
 }
 
-// read adds the records of a file, and of those it includes, in order.
-func (r *hbaReader) read(f *hbaFile, depth int) error {
+// read adds the records of a file, and of those it includes, in order. at is
+// the path PostgreSQL has the file under, which a copy saved elsewhere has
+// not: what the file names is taken from there.
+func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 	f.used = true
 	r.reads++
 	if depth > maxHBADepth || r.reads > maxHBAReads {
@@ -258,20 +265,23 @@ func (r *hbaReader) read(f *hbaFile, depth int) error {
 		file = ""
 	}
 	for _, l := range f.lines {
-		at := hbaPlace(file, l.line)
+		place := hbaPlace(file, l.line)
 		directive, name := hbaInclude(l.fields)
 		if directive == "" {
 			if record, ok := hbaRecord(l.fields); ok {
-				record.File, record.Line = file, l.line
+				record.File, record.Line, record.dir = file, l.line, filepath.Dir(at)
 				r.records = append(r.records, record)
 			} else {
-				r.unread = append(r.unread, "line "+at+", which is no record PostgreSQL knows")
+				r.unread = append(r.unread, "line "+place+", which is no record PostgreSQL knows")
 			}
 			continue
 		}
-		included, whole := r.included(directive, name, f)
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(filepath.Dir(at), name)
+		}
+		included, whole := r.included(directive, filepath.Clean(name))
 		if !whole {
-			missing := directive + " " + name + " (line " + at + ")"
+			missing := directive + " " + l.fields[1][0].text + " (line " + place + ")"
 			if len(included) > 0 {
 				var given []string
 				for _, g := range included {
@@ -282,7 +292,11 @@ func (r *hbaReader) read(f *hbaFile, depth int) error {
 			r.unread = append(r.unread, missing)
 		}
 		for _, g := range included {
-			if err := r.read(g, depth+1); err != nil {
+			inner := name
+			if directive == "include_dir" {
+				inner = filepath.Join(name, filepath.Base(g.path))
+			}
+			if err := r.read(g, inner, depth+1); err != nil {
 				return err
 			}
 		}
@@ -290,50 +304,53 @@ func (r *hbaReader) read(f *hbaFile, depth int) error {
 	return nil
 }
 
-// included returns the files given that a directive of f names, and whether
-// they are all it names. A name is taken from f's directory; a copy saved
-// elsewhere is known by its own name, when one alone bears it. The files of
-// an include_dir are all given when the directory is; one given alone is its
-// own when its directory bears the name, or when nothing else can include
-// it.
-func (r *hbaReader) included(directive, name string, f *hbaFile) (files []*hbaFile, whole bool) {
-	at := name
-	if !filepath.IsAbs(at) {
-		at = filepath.Join(filepath.Dir(f.path), name)
-	}
+// included returns the files given that a directive naming the path at
+// includes, and whether they are all it includes. A copy saved elsewhere is
+// known by its own name, when one alone bears it and no other directive may
+// include it. The files of an include_dir are all given when the directory
+// is; one given alone is its own when its directory is the one named, or
+// when nothing else can include it.
+func (r *hbaReader) included(directive, at string) (files []*hbaFile, whole bool) {
+	base := filepath.Base(at)
 	if directive != "include_dir" {
 		for _, g := range r.files[1:] {
-			if filepath.Clean(g.path) == filepath.Clean(at) {
+			if filepath.Clean(g.path) == at {
 				return []*hbaFile{g}, true
 			}
-			if g.dir == "" && filepath.Base(g.path) == filepath.Base(at) {
+			if g.dir == "" && filepath.Base(g.path) == base && !slices.Contains(r.namedDirs, filepath.Base(filepath.Dir(g.path))) {
 				files = append(files, g)
 			}
 		}
-		if len(files) != 1 {
+		if len(files) != 1 || !once(r.named, base) {
 			return nil, false
 		}
 		return files, true
 	}
-	same := func(dir string) bool { return filepath.Clean(dir) == filepath.Clean(at) }
+	same := func(dir string) bool { return filepath.Clean(dir) == at }
 	i := slices.IndexFunc(r.dirs, same)
-	if i < 0 {
-		same = func(dir string) bool { return filepath.Base(dir) == filepath.Base(at) }
+	if i < 0 && once(r.namedDirs, base) {
+		same = func(dir string) bool { return filepath.Base(dir) == base }
 		i = slices.IndexFunc(r.dirs, same)
 	}
 	if i >= 0 {
 		r.usedDir = append(r.usedDir, r.dirs[i])
 	}
 	for _, g := range r.files[1:] {
-		base := filepath.Base(g.path)
-		alone := i < 0 && g.dir == "" && hbaIncludable(base) &&
-			(same(filepath.Dir(g.path)) || r.inDirs == 1 && !slices.Contains(r.named, base))
+		name := filepath.Base(g.path)
+		alone := i < 0 && g.dir == "" && hbaIncludable(name) &&
+			(same(filepath.Dir(g.path)) || len(r.namedDirs) == 1 && !slices.Contains(r.named, name))
 		if i >= 0 && g.dir == r.dirs[i] || alone {
 			files = append(files, g)
 		}
 	}
 	slices.SortStableFunc(files, func(a, b *hbaFile) int { return strings.Compare(filepath.Base(a.path), filepath.Base(b.path)) })
 	return files, i >= 0
+}
+
+// once says whether a name is that of one directive alone.
+func once(names []string, name string) bool {
+	i := slices.Index(names, name)
+	return i >= 0 && !slices.Contains(names[i+1:], name)
 }
 
 // hbaRecord reads a record from its fields; false for what PostgreSQL would
@@ -384,12 +401,17 @@ func hbaRange(ip, mask netip.Addr) string {
 }
 
 // covers says whether every connection l matches by its database, its user
-// and its address is one b matches too, for the types they share.
+// and its address is one b matches too, for the types they share. A word
+// @file stands for names not read, those of a file beside the record's own.
 func (b *HBALine) covers(l *HBALine) bool {
 	keyword := func(field []hbaToken, word string) bool { return slices.Contains(field, hbaToken{text: word}) }
-	databases := slices.Equal(b.databases, l.databases) ||
-		keyword(b.databases, "all") && !keyword(l.databases, "replication") // which "all" does not match
-	users := slices.Equal(b.users, l.users) || keyword(b.users, "all")
+	equal := func(outer, inner []hbaToken) bool {
+		return slices.Equal(outer, inner) && (b.dir == l.dir || !slices.ContainsFunc(inner, hbaToken.list))
+	}
+	// "all" does not match replication, which a file may name as well.
+	replication := keyword(l.databases, "replication") || slices.ContainsFunc(l.databases, hbaToken.list)
+	databases := equal(b.databases, l.databases) || keyword(b.databases, "all") && !replication
+	users := equal(b.users, l.users) || keyword(b.users, "all")
 	return databases && users && hbaHolds(b.Address, l.Address)
 }
 
@@ -427,7 +449,7 @@ func hbaPlace(file string, line int) string {
 func (b *HBALine) place() string {
 	var lists []string
 	for _, t := range slices.Concat(b.databases, b.users) {
-		if !t.quoted && strings.HasPrefix(t.text, "@") {
+		if t.list() {
 			lists = append(lists, t.text)
 		}
 	}
