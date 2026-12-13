@@ -99,6 +99,32 @@ func TestAnIncludeOfPgHBANotGivenIsSaid(t *testing.T) {
 	}
 }
 
+// TestAWordFromAFileLeavesItsLineUnread: PostgreSQL reads @file in any column,
+// and only a list of names may stand for more than it says.
+func TestAWordFromAFileLeavesItsLineUnread(t *testing.T) {
+	for line, unread := range map[string]bool{
+		"host all all 0.0.0.0/0 @m":                 true,
+		"host all all @ad scram-sha-256":            true,
+		"host all all 10.0.0.0 @mask scram-sha-256": true,
+		"@type all all 0.0.0.0/0 scram-sha-256":     true,
+		"local all all @m":                          true,
+		`host all all "@ad" scram-sha-256`:          false,
+		"host @dbs @users 0.0.0.0/0 scram-sha-256":  false,
+	} {
+		got := hbaSaid(t, seedFile(t, "pg_hba.conf", "local all all peer\n"+line+"\n"))["postgres/hba-trust"]
+		if is := strings.HasPrefix(got, VerdictUndetermined) && strings.Contains(got, "line 2, "); is != unread || !unread && got != "" {
+			t.Errorf("%s: postgres/hba-trust said %q, want line 2 not read: %v", line, got, unread)
+		}
+	}
+	got := hbaSaid(t, hbaGiven(t, map[string]string{
+		"pg_hba.conf":   "host all all @ad scram-sha-256\ninclude_dir conf.d\n",
+		"conf.d/a.conf": "host all all @ad trust\n",
+	}, "conf.d"))["postgres/hba-trust"]
+	if !strings.HasPrefix(got, VerdictUndetermined) || !strings.Contains(got, "line 1, ") || !strings.Contains(got, "line 1 of ") {
+		t.Errorf("addresses of two files: postgres/hba-trust said %q, want both lines not read", got)
+	}
+}
+
 // TestAnIncludeOfPgHBAGivenIsReadInItsPlace: the included records stand
 // where the directive does, the first that matches deciding.
 func TestAnIncludeOfPgHBAGivenIsReadInItsPlace(t *testing.T) {

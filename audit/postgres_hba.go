@@ -284,7 +284,9 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		place := hbaPlace(file, l.line)
 		directive, name := hbaInclude(l.fields)
 		if directive == "" {
-			if record, ok := hbaRecord(l.fields); ok {
+			if hbaFromFile(l.fields) {
+				r.unread = append(r.unread, "line "+place+", which takes more than names from a file")
+			} else if record, ok := hbaRecord(l.fields); ok {
 				record.File, record.Line, record.dir = file, l.line, filepath.Dir(at)
 				r.records = append(r.records, record)
 			} else {
@@ -367,6 +369,17 @@ func (r *hbaReader) included(directive, at string) (files []*hbaFile, whole bool
 func once(names []string, name string) bool {
 	i := slices.Index(names, name)
 	return i >= 0 && !slices.Contains(names[i+1:], name)
+}
+
+// hbaFromFile says whether a record has a word @file outside its databases and
+// its users: what it admits is then in that file.
+func hbaFromFile(f [][]hbaToken) bool {
+	for i, field := range f {
+		if i != 1 && i != 2 && slices.ContainsFunc(field, hbaToken.list) {
+			return true
+		}
+	}
+	return false
 }
 
 // hbaRecord reads a record from its fields; false for what PostgreSQL would
