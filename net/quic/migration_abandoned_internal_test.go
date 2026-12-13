@@ -141,3 +141,23 @@ func TestAMoveRetiresTheOtherProbedAddresses(t *testing.T) {
 		t.Fatalf("after moving to B, RETIRE_CONNECTION_ID for %v, want [2] (C's)", got)
 	}
 }
+
+// A NAT rebinding is answered under the identifier in use (RFC 9000 §9.5)
+// and holds none to give back: the oldest address that holds one gives its
+// own, or the peer, at its limit, could replace nothing.
+func TestARebindingAnsweredIsNotTheOneToGiveAnIdentifierBack(t *testing.T) {
+	c, _ := limited(t, "skip", 3)
+	probeFrom(t, c, "skip:V", 0) // names the identifier the path in use does
+	probeFrom(t, c, "skip:X", 1)
+	probeFrom(t, c, "skip:Y", 2)
+	if moveFrom(t, c, "skip:Z", 3) {
+		t.Fatal("setup: a move was followed with no unused identifier")
+	}
+	if got := retiredSeqs(t, c); !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("RETIRE_CONNECTION_ID for %v, want [1], X's", got)
+	}
+	issueCIDs(t, c, 0, time.Now(), 3)
+	if !moveFrom(t, c, "skip:Z", 3) {
+		t.Error("with the replacement issued, the move is still not followed")
+	}
+}
