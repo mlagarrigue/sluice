@@ -1,0 +1,192 @@
+package quic
+
+import (
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/mlagarrigue/sluice/internal/varint"
+)
+
+// What keeps an identifier of the peer, and what retires it: RFC 9000
+// §5.1.2 has it retired once no path uses it, §9.3.2 has a failed migration
+// return to the last validated path, which takes that path's identifier.
+
+// challengeOnPreferred has the client's PATH_CHALLENGE arrive on the socket
+// pref from the address the server sends to, and returns the data of the
+// server's own probe from there (RFC 9000 §9.6.2).
+func challengeOnPreferred(t *testing.T, c *Conn, pref *recordingPC, now time.Time) [8]byte {
+	t.Helper()
+	c.mu.Lock()
+	c.rxFrom, c.rxVia, c.rxDatagramLen, c.rxHighest = c.peer, pref, 1200, true
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pathProbe.pending || c.pathProbe.via != pref {
+		t.Fatal("setup: no probe from the preferred socket")
+	}
+	return c.pathProbe.data
+}
+
+// RFC 9000 §9.3.2: "an endpoint MUST revert to using the last validated
+// peer address when validation of a new peer address fails". Packets of a
+// client that never left A, copied and forwarded from several addresses
+// ahead of the genuine ones, leave the identifier A was reached under
+// alone, however many: the client's next packet brings the server back.
+func TestPacketsCopiedFromSeveralAddressesDoNotEndTheConnection(t *testing.T) {
+	for n := 1; n <= 3; n++ {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			c, _ := newMigratableServer(t, "copied")
+			issueCIDs(t, c, 0, time.Now(), 1, 2, 3)
+			for _, v := range []fakeFuzzAddr{"copied:V1", "copied:V2", "copied:V3"}[:n] {
+				if !moveFrom(t, c, v, 0) {
+					t.Fatalf("setup: the server did not follow the copy from %v", v)
+				}
+			}
+			back := moveFrom(t, c, "copied:peerA", 0)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.closeErr != nil || !back || string(c.dcid) != "peercid0" {
+				t.Fatalf("after the client's own packet: on %v under %q, ended with %v; want copied:peerA under peercid0", c.peer, c.dcid, c.closeErr)
+			}
+			if s := stranded(c); len(s) != 0 {
+				t.Errorf("identifiers %v serve no path and were never retired", s)
+			}
+		})
+	}
+}
+
+// A moves to B, then a NAT rebinding without a spare takes B's identifier to
+// C. B answers its challenge and becomes the path to return to, so the
+// identifier of A serves nothing: it is retired, the client replaces it, and
+// its next move finds an identifier to be followed under. Kept, it held one
+// of the two places of the client's limit for good.
+func TestAPathProvenAfterwardsReleasesTheIdentifierOfTheOneBefore(t *testing.T) {
+	c, _ := newMigratableServer(t, "shared")
+	now := time.Now()
+	c.mu.Lock()
+	c.params.ActiveConnIDLimit = 2
+	c.mu.Unlock()
+	issueCIDs(t, c, 0, now, 1)
+	if !moveFrom(t, c, "shared:B", 1) || !moveFrom(t, c, "shared:C", 1) {
+		t.Fatal("setup: the server did not follow its client to B, then C")
+	}
+	c.mu.Lock()
+	old, shared := c.pathProbe.oldData, c.currentPeerSeq == 1 && c.pathProbe.oldSeq == 1
+	c.mu.Unlock()
+	if !shared {
+		t.Fatal("setup: B and C do not share their identifier")
+	}
+	if err := c.frames(spaceApplication, pathResponse(old), now); err != nil {
+		t.Fatal(err)
+	}
+	now = runProbeTimers(c, now)
+	c.mu.Lock()
+	peer, current, closeErr := c.peer, c.currentPeerSeq, c.closeErr
+	if !retired(c, 0) {
+		t.Errorf("identifiers %v serve no path and were never retired", stranded(c))
+	}
+	c.mu.Unlock()
+	if !sameAddr(peer, fakeFuzzAddr("shared:B")) || current != 1 || closeErr != nil {
+		t.Fatalf("after C never answered, on %v under identifier %d, ended with %v; want B under 1", peer, current, closeErr)
+	}
+	issueCIDs(t, c, 0, now, 2) // the replacement
+	if !moveFrom(t, c, "shared:D", 2) {
+		t.Error("with the replacement issued, the server does not follow its client to D")
+	}
+}
+
+// RFC 9000 §9.5: "an endpoint MUST NOT reuse a connection ID when sending
+// to more than one destination address". A move to the preferred socket
+// leaves the path the connection came from still challenged (§9.3.3), and
+// that challenge its identifier: retired, each resend took a fresh one.
+func TestAMoveToThePreferredSocketKeepsTheIdentifierOfTheChallengedPath(t *testing.T) {
+	c, pc := newMigratableServer(t, "pref-old")
+	now := time.Now()
+	a, _ := leaveForValidated(t, c, "pref-old", now)
+	pref := &recordingPC{addr: "pref-old:preferred"}
+	data := challengeOnPreferred(t, c, pref, now)
+	if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+		t.Fatal(err)
+	}
+	c.maybeMigrate([]Frame{{Type: framePing}}, now)
+	c.mu.Lock()
+	moved, pending := c.pc == pref, c.pathProbe.oldPending
+	c.mu.Unlock()
+	if !moved || !pending {
+		t.Fatalf("setup: on the preferred socket %v, A challenged %v; want both", moved, pending)
+	}
+	runProbeTimers(c, now)
+	toA := append(writesTo(pc.recorded(), a), writesTo(pref.recorded(), a)...)
+	if len(toA) != 1+pathProbeMaxRetransmits {
+		t.Errorf("%d challenges to the address left, want %d", len(toA), 1+pathProbeMaxRetransmits)
+	}
+	for _, w := range toA {
+		if got := string(w.data[1:9]); got != "peercid0" {
+			t.Errorf("a challenge to the address left went under %q, want peercid0, its own", got)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := stranded(c); len(s) != 0 {
+		t.Errorf("after the last resend, identifiers %v serve no path and were never retired", s)
+	}
+}
+
+// RFC 9000 §8.2.1: an answer to a challenge cut short by the amplification
+// limit validates the address, not the path MTU, and a second validation at
+// full size follows. Until it ends the path is unproven: its failure
+// returns to the last validated path, whose identifier is still there.
+func TestAnAnswerToAShortChallengeKeepsTheIdentifierOfTheFallback(t *testing.T) {
+	c, _ := newMigratableServer(t, "short")
+	now := time.Now()
+	issueCIDs(t, c, 0, now, 1)
+	moveTo(t, c, fakeFuzzAddr("short:peerB"), 40, now)
+	c.mu.Lock()
+	data, full := c.pathProbe.data, c.pathProbe.full
+	c.mu.Unlock()
+	if full {
+		t.Fatal("setup: the first challenge left at full size")
+	}
+	if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	if retired(c, 0) {
+		t.Error("the identifier of the validated path was retired while the new one is unproven")
+	}
+	c.mu.Unlock()
+	runProbeTimers(c, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a := fakeFuzzAddr("short:peerA"); c.closeErr != nil || !sameAddr(c.peer, a) || string(c.dcid) != "peercid0" {
+		t.Errorf("after the full-size validation failed: on %v under %q, ended with %v; want %v under peercid0", c.peer, c.dcid, c.closeErr, a)
+	}
+	if s := stranded(c); len(s) != 0 {
+		t.Errorf("identifiers %v serve no path and were never retired", s)
+	}
+}
+
+// A retirement the bound on the control queue's refuses (queueRetireLocked)
+// is not lost: the next path that ends retires the identifier.
+func TestARetirementRefusedByTheBoundIsMadeLater(t *testing.T) {
+	c := abandonedSetup(t, "refused")
+	probeFrom(t, c, "refused:B", 1)
+	probeFrom(t, c, "refused:C", 2)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.controlRetires = []uint64{90, 91, 92, 93, 94, 95, 96, 97}
+	c.reclaimAnsweredLocked()
+	if s := stranded(c); !slices.Equal(s, []uint64{1, 2}) {
+		t.Fatalf("setup: identifiers %v kept past the bound, want [1 2]", s)
+	}
+	c.controlRetires = nil
+	c.reclaimAnsweredLocked()
+	if !retired(c, 1) || !retired(c, 2) {
+		t.Errorf("identifiers %v still pooled once the queue drained", stranded(c))
+	}
+}

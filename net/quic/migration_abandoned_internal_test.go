@@ -136,7 +136,7 @@ func TestAMoveRetiresTheOtherProbedAddresses(t *testing.T) {
 	}
 	// C is forgotten with the move: its identifier goes back to the peer.
 	// The one left behind (0) waits for the new path's validation
-	// (retireLeftCIDLocked).
+	// (peerCIDNeededLocked).
 	if got := retiredSeqs(t, c); !slices.Equal(got, []uint64{2}) {
 		t.Fatalf("after moving to B, RETIRE_CONNECTION_ID for %v, want [2] (C's)", got)
 	}

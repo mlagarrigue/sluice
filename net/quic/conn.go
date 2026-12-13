@@ -618,7 +618,9 @@ type Conn struct {
 	// lastValidated* is the path a server last proved — address, socket,
 	// and the peer identifier sequence used on it — recorded when a
 	// migration leaves it: where §9.3.2 sends a migration that never
-	// validates back to. lastValidatedPeer nil means none is known.
+	// validates back to. lastValidatedPeer nil means none is known. A
+	// client's Rebind has nowhere to return to and records the sequence
+	// alone, which it retires once the new path validates.
 	lastValidatedPeer net.Addr
 	lastValidatedPC   net.PacketConn
 	lastValidatedSeq  uint64

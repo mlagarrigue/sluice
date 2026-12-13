@@ -2912,6 +2912,7 @@ func TestRebindNeedsAFreshConnectionID(t *testing.T) {
 func TestRebindRetiresTheOldPathIdentifierOnceValidated(t *testing.T) {
 	c := newConn(&recordingPC{addr: fakeFuzzAddr("retire:first")}, fakeFuzzAddr("retire:peer"), []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
 	defer c.Close()
+	c.pinPeerSCID([]byte("peercid0")) // sequence 0 enters the pool, as at the server's first packet
 	installAppSealer(t, c)
 	c.mu.Lock()
 	c.handshakeConfirmed = true
@@ -3623,13 +3624,11 @@ func TestRetransmittedNewConnectionIDOfARetiredSequence(t *testing.T) {
 	}
 }
 
-// A Rebind queues the retirement of the identifier the path it left was
-// sending under, and holds it until the new path validates — the old path is
-// §9.3.2's fallback until then. A second Rebind before that validation
-// overwrote the pending sequence, so the first one was never retired and
-// never used again: it sat in the pool marked used, where no Rebind picks
-// it, and the peer was never told. It is retired now instead, its path being
-// two Rebinds behind.
+// A Rebind holds the identifier of the path it left until the new one
+// validates: what left the old socket may still be on its way. A second
+// Rebind before that validation loses neither identifier: the one of the
+// path proven goes on waiting, the one of the path that never was is retired
+// at once, and the validation retires what is left (RFC 9000 §5.1.2).
 func TestASecondRebindDoesNotLoseThePendingRetirement(t *testing.T) {
 	params := DefaultConfig()
 	c := newConn(&recordingPC{addr: fakeFuzzAddr("rb07:first")}, fakeFuzzAddr("rb07:peer"),
@@ -3669,32 +3668,30 @@ func TestASecondRebindDoesNotLoseThePendingRetirement(t *testing.T) {
 		t.Fatalf("the identifier in use (sequence %d) is not pooled; the sequence under test was not reached", pending)
 	}
 
-	// Two more Rebinds, neither validated: the second used to overwrite the
-	// first one's pending retirement.
+	// Two more Rebinds, neither validated. The identifier of the last path
+	// proven waits for the one in use to be; that of the path between them,
+	// left unproven, serves nothing.
 	if err := c.Rebind(&recordingPC{addr: fakeFuzzAddr("rb07:third")}); err != nil {
 		t.Fatalf("second Rebind: %v", err)
 	}
 	c.mu.Lock()
-	armed, armedSeq := c.pathProbe.retireOld, c.pathProbe.retireSeq
+	between := c.currentPeerSeq
 	c.mu.Unlock()
-	if !armed || armedSeq != pending {
-		t.Fatalf("after the second Rebind retireOld=%v retireSeq=%d, want true and %d; the sequence under test was not reached",
-			armed, armedSeq, pending)
-	}
 	if err := c.Rebind(&recordingPC{addr: fakeFuzzAddr("rb07:fourth")}); err != nil {
 		t.Fatalf("third Rebind: %v", err)
 	}
-
 	c.mu.Lock()
-	stillPooled := slices.ContainsFunc(c.peerCIDs, func(e peerCID) bool { return e.seq == pending })
-	armedSeq = c.pathProbe.retireSeq
-	c.mu.Unlock()
-	if armedSeq == pending {
-		t.Fatalf("the third Rebind left sequence %d pending; the sequence under test was not reached", pending)
+	if retired(c, pending) || !retired(c, between) {
+		t.Errorf("before the path in use validates: the proven path's identifier %d retired %v, the unproven one's %d retired %v; want only the second",
+			pending, retired(c, pending), between, retired(c, between))
 	}
-	if stillPooled {
-		t.Errorf("sequence %d is still pooled after a later Rebind overwrote its pending retirement: this end never uses it again and the peer is never told",
-			pending)
+	data = c.pathProbe.data
+	c.mu.Unlock()
+	c.handlePathResponse(Frame{Type: framePathResponse, Data: data[:]}, time.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := stranded(c); len(s) != 0 {
+		t.Errorf("identifiers %v serve no path and were never retired: this end never uses them again and the peer is never told", s)
 	}
 }
 
@@ -3899,6 +3896,7 @@ func TestPassiveMigrationRetiresTheIdentifierItLeaves(t *testing.T) {
 func TestPreferredAddressMoveRetiresTheHandshakeIdentifier(t *testing.T) {
 	c := newConn(&recordingPC{addr: fakeFuzzAddr("retirepa:self")}, fakeFuzzAddr("retirepa:peer"), []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
 	defer c.Close()
+	c.pinPeerSCID([]byte("peercid0")) // sequence 0 enters the pool, as at the server's first packet
 	installAppSealer(t, c)
 	c.mu.Lock()
 	defer c.mu.Unlock()

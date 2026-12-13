@@ -171,16 +171,6 @@ type pathProbe struct {
 	// nothing to fall back to. A server's probe of a migrated client is
 	// never fatal — the idle timer owns that silence.
 	fatal bool
-	// retireOld, with retireSeq, marks a probe of a move — a [Conn.Rebind],
-	// a server following its client — whose success retires the peer
-	// identifier the old path sent under (§5.1.2: retire
-	// what is no longer used on the address it was used on). Retired on
-	// validation rather than at once: a probe that fails ends the
-	// connection, and until then the old identifier may still be answering
-	// stragglers. The retirement is what makes the peer issue a fresh
-	// identifier for the next Rebind, which §9.5 requires (ErrNoFreshConnectionID).
-	retireOld bool
-	retireSeq uint64
 	// target and targetCID are set while a client probes the server's
 	// preferred address (§9.6.2): the challenge goes there, under that
 	// identifier, while everything else stays on the path in use. A
@@ -663,8 +653,8 @@ func (c *Conn) adoptPeerCIDAtLocked(i int) {
 // control queue's bound on retirements is the peer's budget, counted
 // against what its Retire Prior To forces; a retirement of this end's own
 // that would cross it is not queued, and the identifier stays pooled as
-// used — a Rebind never picks it, and the peer keeps one identifier more
-// than it would. Callers hold mu.
+// used — a Rebind never picks it — until the next path that ends retires it
+// (retireUnusedPeerCIDsLocked). Callers hold mu.
 func (c *Conn) retirePeerCIDLocked(seq uint64) {
 	if seq == c.currentPeerSeq {
 		return
@@ -684,54 +674,38 @@ func (c *Conn) retirePeerCIDLocked(seq uint64) {
 	c.noteRetiredSelfLocked(seq)
 }
 
-// retireProbeCIDLocked retires the peer identifier a probe given up went
-// under — RFC 9000 §5.1.2: an identifier "no longer used" is retired, and
-// a peer that sees nothing retired has no reason to issue the replacement
-// a later move needs (§5.1.1). Marked used, the identifier was out of every
-// pick (pickPeerCIDLocked) for the life of the connection, and a server
-// that issued only it and the one in use left Rebind with
-// ErrNoFreshConnectionID for good. Nothing for an identifier gone from the
-// pool, the one in use, or the one of a path left that the new one has not
-// replaced yet (pathProbe.retireSeq): a Retire Prior To can make a path in
-// use share its probe's, and the path left still needs it
-// (retireLeftCIDLocked). Callers hold mu.
-func (c *Conn) retireProbeCIDLocked(cid []byte) {
-	if len(cid) == 0 {
-		return
-	}
-	for _, e := range c.peerCIDs {
-		if bytes.Equal(e.cid, cid) && (!c.pathProbe.retireOld || e.seq != c.pathProbe.retireSeq) {
+// retireUnusedPeerCIDsLocked retires every peer identifier this end has sent
+// under that no path needs any more (peerCIDNeededLocked). RFC 9000 §5.1.2:
+// "Endpoints SHOULD retire connection IDs when they are no longer actively
+// using either the local or destination address for which the connection ID
+// was used" — and a peer at its limit issues the replacement the next move
+// needs (§9.5) only for one retired. It is called wherever a path, or the
+// probe of one, stops living, once the state says what remains: what is kept
+// is computed from that state, never carried from one move to the next.
+// Callers hold mu.
+func (c *Conn) retireUnusedPeerCIDsLocked() {
+	for _, e := range slices.Clone(c.peerCIDs) { // each retirement edits the pool
+		if e.used && !c.peerCIDNeededLocked(e) {
 			c.retirePeerCIDLocked(e.seq)
-			return
 		}
 	}
 }
 
-// retireLeftCIDLocked retires the peer identifier previous once a move away
-// from it leaves it serving no address (§5.1.2) — what makes a peer that
-// keeps its pool full issue the replacement the next move needs (§9.5).
-// At once when the path moved to is already validated (a preferred
-// address, a revert); otherwise when that path answers its challenge
-// (handlePathResponse), or, validated before the move, once the path left
-// has no challenge pending (endOldChallengeLocked): until then the
-// identifier carries the §9.3.3 challenge to the path left, a failed probe
-// falls back there, and it may still be answering stragglers. A retirement still pending from an earlier
-// move — a second move before the first validated — would be overwritten
-// and lost for good: never used again, never told to the peer; its path is
-// two moves behind, so it is retired now. Nothing happens when the move
-// kept the identifier (a peer with one zero-length identifier, §5.1).
-// Callers hold mu.
-func (c *Conn) retireLeftCIDLocked(previous uint64, validated bool) {
-	if previous == c.currentPeerSeq {
-		return
-	}
-	if c.pathProbe.retireOld && c.pathProbe.retireSeq != previous {
-		c.retirePeerCIDLocked(c.pathProbe.retireSeq)
-	}
-	c.pathProbe.retireOld, c.pathProbe.retireSeq = !validated, previous
-	if validated {
-		c.retirePeerCIDLocked(previous)
-	}
+// peerCIDNeededLocked reports whether something may still be sent under the
+// peer identifier e: it is the one in use; or that of the last path proven,
+// which a move that never validates returns to (§9.3.2), for as long as the
+// path in use is unproven; or that of the path left, while that path is
+// challenged (§9.3.3); or one set aside for a path being probed — the
+// preferred address's, from either end, or an address answered
+// (Conn.answered). Callers hold mu.
+func (c *Conn) peerCIDNeededLocked(e peerCID) bool {
+	p := &c.pathProbe
+	return e.seq == c.currentPeerSeq ||
+		(c.pathUnprovenLocked() && e.seq == c.lastValidatedSeq) ||
+		(p.oldPending && e.seq == p.oldSeq) ||
+		bytes.Equal(e.cid, p.targetCID) ||
+		bytes.Equal(e.cid, c.preferredCandidate.cid) ||
+		slices.ContainsFunc(c.answered, func(a answeredPath) bool { return bytes.Equal(e.cid, a.cid) })
 }
 
 // maxRetiredSelf bounds peerRetiredSelf. Every entry is one identifier this
@@ -908,9 +882,8 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 func (c *Conn) movePreferredLocked(now time.Time) {
 	c.pc = c.pathProbe.via
 	c.pathLocalSeq = c.pathProbe.viaLocalSeq
-	previous := c.currentPeerSeq
 	c.adoptProbedCIDLocked()
-	c.retireLeftCIDLocked(previous, true)
+	c.retireUnusedPeerCIDsLocked()
 	c.migrations++
 	c.resetPathStateLocked(now)
 }
@@ -951,11 +924,10 @@ func (c *Conn) resetPathStateLocked(now time.Time) {
 // address's challenge was answered under, if the peer probed first, else to
 // a never-used one if the peer issued any (§9.5), else it stays: a NAT
 // rebinding, the one move mayFollowLocked lets through without a spare.
-// An identifier left is retired once the new path answers
-// (retireLeftCIDLocked) — until then it carries the challenge to the path
-// left, and a failed probe falls back there. via, when non-nil, is the
-// local socket the move also lands on (the listener's preferred-address
-// one, §9.6). Callers hold mu.
+// The identifier left stays for as long as it carries the challenge to the
+// path left or a failed probe may fall back there (peerCIDNeededLocked).
+// via, when non-nil, is the local socket the move also lands on (the
+// listener's preferred-address one, §9.6). Callers hold mu.
 func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	newPC := c.pc
 	if via != nil {
@@ -1021,7 +993,6 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	c.amplRecv = int64(c.rxDatagramLen)
 	c.amplSent = 0
 	c.resetPathStateLocked(now)
-	previous := c.currentPeerSeq
 	if cid, ok := c.answeredCIDLocked(to, newPC); !ok || !c.adoptPeerCIDLocked(cid) {
 		// One never used on any path; without one, mayFollowLocked let
 		// only a NAT rebinding through, and the current identifier serves.
@@ -1029,7 +1000,6 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 			c.adoptPeerCIDAtLocked(i)
 		}
 	}
-	c.forgetAnsweredLocked(c.answered...)
 	c.answered = c.answered[:0]
 	if prevalidated {
 		// Nothing is left to prove on this path, and the probe pending is
@@ -1041,22 +1011,22 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// validated, which the client's next challenge there starts.
 		c.amplActive = false
 		c.dropProbeLocked()
-		// The path left is still challenged, under its own identifier.
-		c.retireLeftCIDLocked(previous, !c.pathProbe.oldPending)
+		c.retireUnusedPeerCIDsLocked()
 		c.kickTimer()
 		return
 	}
-	c.retireLeftCIDLocked(previous, false)
 	c.startPathChallengeLocked(now)
 	c.kickTimer()
 }
 
 // pathUnprovenLocked reports whether the path in use still awaits its
 // validation, the address's or, after a probe cut short, the full size's. A
-// probe from the preferred socket (pathProbe.via, §9.6.2) is about that
-// socket and says nothing of the path in use. Callers hold mu.
+// probe from the preferred socket (pathProbe.via, §9.6.2) or toward the
+// preferred address (pathProbe.target) is about that path and says nothing
+// of the one in use. Callers hold mu.
 func (c *Conn) pathUnprovenLocked() bool {
-	return c.amplActive || (c.pathProbe.pending && c.pathProbe.via == nil)
+	p := &c.pathProbe
+	return c.amplActive || (p.pending && p.via == nil && p.target == nil)
 }
 
 // mayFollowLocked is the one rule for sending toward a new peer address,
@@ -1131,7 +1101,6 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 // offered identifier, with the path state reset (§9.4). Callers hold mu.
 func (c *Conn) adoptPreferredPathLocked(now time.Time) {
 	target := c.pathProbe.target
-	previous := c.currentPeerSeq
 	moved := c.adoptPeerCIDLocked(c.pathProbe.targetCID)
 	c.pathProbe.target, c.pathProbe.targetCID = nil, nil
 	if !moved {
@@ -1142,7 +1111,7 @@ func (c *Conn) adoptPreferredPathLocked(now time.Time) {
 		return
 	}
 	c.setPeerLocked(target)
-	c.retireLeftCIDLocked(previous, true)
+	c.retireUnusedPeerCIDsLocked()
 	c.migrations++
 	c.resetPathStateLocked(now)
 	c.kickTimer()
@@ -1223,7 +1192,6 @@ func (c *Conn) sendPreferredCandidateLocked() {
 func (c *Conn) adoptPreferredCandidateLocked(now time.Time) {
 	p := c.preferredCandidate
 	c.preferredCandidate = preferredCandidate{}
-	previous := c.currentPeerSeq
 	if !c.adoptPeerCIDLocked(p.cid) {
 		// Its identifier gone from the pool (reaimProbesLocked): no move
 		// under the one the path in use sends under (§9.5), and the
@@ -1232,7 +1200,7 @@ func (c *Conn) adoptPreferredCandidateLocked(now time.Time) {
 	}
 	c.pathProbe.pending, c.pathProbe.fatal = false, false
 	c.setPeerLocked(p.to)
-	c.retireLeftCIDLocked(previous, true)
+	c.retireUnusedPeerCIDsLocked()
 	c.migrations++
 	c.resetPathStateLocked(now)
 	c.kickTimer()
@@ -1339,6 +1307,12 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	if fresh < 0 {
 		return ErrNoFreshConnectionID
 	}
+	if !c.pathUnprovenLocked() {
+		// There is no socket to fall back to, but what left the old one may
+		// arrive after what leaves the new: the identifier it went under is
+		// retired once the new path answers, not before.
+		c.lastValidatedSeq = c.currentPeerSeq
+	}
 	now := time.Now()
 	old := c.pc
 	c.pc = pc
@@ -1352,17 +1326,14 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	c.migrations++
 	// The old path's measurements say nothing about the new one (§9.4).
 	c.resetPathStateLocked(now)
-	previous := c.currentPeerSeq
 	c.adoptPeerCIDAtLocked(fresh)
 	// The preferred address still unvalidated: its probe from the old
 	// socket, or a candidate of an earlier Rebind's. Either way it is
 	// probed again from this socket, or not at all.
 	preferred := (c.pathProbe.pending && c.pathProbe.target != nil) || c.preferredCandidate.pending
-	// The identifiers those probes went under are retired with them
-	// (§5.1.2), the path probe's by the challenge that replaces it: the
-	// preferred address is probed again, if at all, under a fresh one (§9.5).
-	c.retireLeftCIDLocked(previous, false)
-	c.retireProbeCIDLocked(c.preferredCandidate.cid)
+	// The identifiers those probes went under are retired with the challenge
+	// that replaces them (§5.1.2): the preferred address is probed again, if
+	// at all, under a fresh one (§9.5).
 	c.preferredCandidate = preferredCandidate{}
 	c.startPathChallengeLocked(now)
 	c.pathProbe.fatal = c.pathProbe.pending
@@ -1397,6 +1368,7 @@ func (c *Conn) startPathChallengeLocked(now time.Time) {
 		return
 	}
 	c.startPathChallengeDataLocked(data, now)
+	c.retireUnusedPeerCIDsLocked()
 	c.sendPathChallengeLocked()
 }
 
@@ -1654,6 +1626,7 @@ func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) 
 	c.startPathChallengeDataLocked(data, now)
 	c.pathProbe.via, c.pathProbe.targetCID = c.rxVia, cid
 	c.pathProbe.sent, c.pathProbe.full = true, true
+	c.retireUnusedPeerCIDsLocked()
 	return append(varint.Append(nil, framePathChallenge), data...), cid
 }
 
@@ -1701,34 +1674,14 @@ func (c *Conn) newPathCIDLocked() (cid []byte, ok bool) {
 }
 
 // rememberAnsweredLocked records a new address answered, past
-// maxAnsweredPaths forgetting the oldest. Callers hold mu.
+// maxAnsweredPaths forgetting the oldest, whose identifier is retired: a
+// later challenge from that address takes a fresh one. Callers hold mu.
 func (c *Conn) rememberAnsweredLocked(a answeredPath) {
 	if len(c.answered) == maxAnsweredPaths {
-		c.forgetAnsweredLocked(c.answered[0])
-		c.answered = c.answered[1:]
+		c.answered = slices.Delete(c.answered, 0, 1)
 	}
 	c.answered = append(c.answered, a)
-}
-
-// forgetAnsweredLocked retires the peer identifiers that answered addresses
-// were given, as those addresses leave c.answered: nothing sends under them
-// again — a later challenge from the same address takes a fresh one — and
-// §5.1.2 has an endpoint "retire connection IDs when they are no longer
-// actively using either the local or destination address for which the
-// connection ID was used". Kept pooled as used, each was one identifier
-// less for good: three probes the peer never moved to took the default
-// limit's whole reserve, and the peer, at its limit, could issue no other.
-// The identifier a migration adopted is in use, and retirePeerCIDLocked
-// leaves it. Callers hold mu.
-func (c *Conn) forgetAnsweredLocked(forgotten ...answeredPath) {
-	for _, a := range forgotten {
-		if a.cid == nil {
-			continue
-		}
-		if i := slices.IndexFunc(c.peerCIDs, func(e peerCID) bool { return bytes.Equal(e.cid, a.cid) }); i >= 0 {
-			c.retirePeerCIDLocked(c.peerCIDs[i].seq)
-		}
-	}
+	c.retireUnusedPeerCIDsLocked()
 }
 
 // reclaimAnsweredLocked forgets the oldest address answered, when a probe
@@ -1742,8 +1695,8 @@ func (c *Conn) reclaimAnsweredLocked() {
 	if len(c.answered) == 0 {
 		return
 	}
-	c.forgetAnsweredLocked(c.answered[0])
 	c.answered = slices.Delete(c.answered, 0, 1)
+	c.retireUnusedPeerCIDsLocked()
 }
 
 // candidateChallengeLocked is a server's own PATH_CHALLENGE toward the new
@@ -1845,8 +1798,9 @@ func (c *Conn) socketLocked(via net.PacketConn) net.PacketConn {
 // anything: the caller is putting the challenge in a packet of its own.
 // Callers hold mu.
 func (c *Conn) startPathChallengeDataLocked(data []byte, now time.Time) {
-	// The probe this one replaces goes first, its identifier retired: §5.1.2,
-	// "An endpoint MUST NOT forget a connection ID without retiring it".
+	// The probe this one replaces goes first. Its identifier is the caller's
+	// to retire (retireUnusedPeerCIDsLocked), once the one the new probe goes
+	// under is recorded.
 	// The two §9.6.2 conditions describe a probe from pathProbe.via, so they
 	// go with it: viaValidated without a socket is a validation that belongs
 	// to no path. Left standing here, they would bring a conformant client
@@ -1915,17 +1869,17 @@ func (c *Conn) adoptPeerCIDLocked(cid []byte) bool {
 }
 
 // sendOldPathChallengeLocked sends the §9.3.3 challenge to the path the
-// connection left, under the identifier that path used — or, when the peer
-// has retired it since (Retire Prior To), under one never used on any path,
-// which links nothing (§9.5 forbids reusing an identifier across paths, not
-// taking a fresh one) and becomes the old path's for the resends; with no
-// fresh one in the pool the challenge is given up, since any other
+// connection left, under the identifier that path used — kept while the
+// challenge is pending (peerCIDNeededLocked) — or, when a Retire Prior To
+// has taken it since, under one never used on any path, which links nothing
+// (§9.5 forbids reusing an identifier across paths, not taking a fresh one)
+// and becomes the old path's for the resends; with no fresh one in the pool
+// the challenge is given up, since any other
 // identifier would tie the two paths. A peer that chose a zero-length
 // identifier (§5.1) has one empty entry in the pool: found, and the
 // challenge leaves under it, as §9.3.3 requires of every apparent
-// migration. Expanded to 1200: a validated address is under no budget, and
-// an unproven one left behind got its 1200-byte probe already. Callers
-// hold mu.
+// migration. Expanded to 1200 bytes, or toward an unproven address as far
+// as its own §8.1 books allow (pathProbe.oldRecv). Callers hold mu.
 func (c *Conn) sendOldPathChallengeLocked() {
 	var dcid []byte
 	found := false
@@ -1969,11 +1923,11 @@ func (c *Conn) sendOldPathChallengeLocked() {
 }
 
 // replaceOldSeqLocked makes seq, taken for the path left in place of an
-// identifier the peer had retired, that path's in every record of it: the
-// one a return there goes under, when it is the last validated path
-// (§9.3.2), and the one retired once the new path answers (§5.1.2). Another
-// address that shared the identifier gone — a NAT rebinding keeps it — does
-// not share this one (§9.5). Callers hold mu.
+// identifier the peer had retired, that path's in both records of it: the
+// one its challenge goes under and, when it is the last validated path, the
+// one a return there does (§9.3.2). Another address that shared the
+// identifier gone — a NAT rebinding keeps it — does not share this one
+// (§9.5). Callers hold mu.
 func (c *Conn) replaceOldSeqLocked(seq uint64) {
 	p := &c.pathProbe
 	gone := p.oldSeq
@@ -1982,10 +1936,6 @@ func (c *Conn) replaceOldSeqLocked(seq uint64) {
 		c.lastValidatedPeer != nil && sameAddr(c.lastValidatedPeer, p.oldPeer) {
 		c.lastValidatedSeq = seq
 	}
-	if p.retireOld && p.retireSeq == gone {
-		p.retireOld = false // the peer's Retire Prior To retired it
-	}
-	c.retireLeftCIDLocked(seq, false)
 }
 
 // takeFreshPeerCIDLocked marks a pooled peer identifier never used on any
@@ -2032,7 +1982,6 @@ func (c *Conn) revertToValidatedLocked(now time.Time) {
 		c.endSilentlyLocked(fmt.Errorf("%w: the migrated path never validated and no validated path remains", ErrQUIC))
 		return
 	}
-	failed := c.currentPeerSeq
 	restored := false
 	for i := range c.peerCIDs {
 		if e := &c.peerCIDs[i]; e.seq == c.lastValidatedSeq {
@@ -2055,8 +2004,7 @@ func (c *Conn) revertToValidatedLocked(now time.Time) {
 	}
 	c.setPeerLocked(c.lastValidatedPeer)
 	c.pc = c.lastValidatedPC
-	// The path given up is not coming back: its identifier is retired now.
-	c.retireLeftCIDLocked(failed, true)
+	c.retireUnusedPeerCIDsLocked()
 	c.resetPathStateLocked(now)
 	c.kickTimer()
 }
@@ -2093,7 +2041,8 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 			p.oldValidated = true
 			c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = p.oldPeer, p.oldPC, p.oldSeq
 		}
-		c.endOldChallengeLocked()
+		c.pathProbe.oldPending = false
+		c.retireUnusedPeerCIDsLocked()
 	}
 	if c.pathProbe.pending && bytes.Equal(f.Data, c.pathProbe.data[:]) {
 		c.rxProgress = true
@@ -2104,10 +2053,8 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		c.pathProbe.fatal = false
 		c.amplActive = false
 		if proves {
-			// The new path answers: the challenge of the old one has served,
-			// and its identifier has no address left to serve (§5.1.2).
-			// Retiring it is what makes the peer issue the next one.
-			c.endOldChallengeLocked()
+			// The new path answers: the challenge of the old one has served.
+			c.pathProbe.oldPending = false
 		}
 		if c.pathProbe.via != nil {
 			// A server's probe from its preferred socket, answered: §9.6.2's
@@ -2130,6 +2077,9 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		case c.preferredCandidate.pending:
 			c.promotePreferredCandidateLocked(now)
 		}
+		// Last: an address answered at less than full size has its second
+		// validation under way by now, and keeps its fallback until that ends.
+		c.retireUnusedPeerCIDsLocked()
 	}
 	c.mu.Unlock()
 }
@@ -2149,24 +2099,12 @@ func (c *Conn) promotePreferredCandidateLocked(now time.Time) {
 	c.kickTimer()
 }
 
-// endOldChallengeLocked ends the challenge of the path left, answered, given
-// up or of no more use. The identifier that path used is retired with it,
-// unless the path in use is still unproven: a failure returns there
-// (§9.3.2), and the answer or the failure retires it. Callers hold mu.
-func (c *Conn) endOldChallengeLocked() {
-	c.pathProbe.oldPending = false
-	if c.pathProbe.retireOld && !c.pathUnprovenLocked() {
-		c.pathProbe.retireOld = false
-		c.retirePeerCIDLocked(c.pathProbe.retireSeq)
-	}
-}
-
 // dropProbeLocked ends the path probe without judging the path in use. The
 // identifier set aside for a probe of the preferred address, or from the
-// preferred socket, is retired with it. Callers hold mu.
+// preferred socket, is no path's from here: the caller retires it with
+// whatever else ended (retireUnusedPeerCIDsLocked). Callers hold mu.
 func (c *Conn) dropProbeLocked() {
 	c.pathProbe.pending = false
-	c.retireProbeCIDLocked(c.pathProbe.targetCID)
 	c.pathProbe.target, c.pathProbe.targetCID, c.pathProbe.via = nil, nil, nil
 	c.pathProbe.viaValidated, c.pathProbe.viaNonProbing = false, false
 }
@@ -2183,7 +2121,9 @@ func (c *Conn) abandonViaProbeLocked(now time.Time) {
 	c.dropProbeLocked()
 	if c.amplActive {
 		c.revertToValidatedLocked(now)
+		return
 	}
+	c.retireUnusedPeerCIDsLocked()
 }
 
 // pathProbeDeadlineLocked runs the two path challenges that may be pending,
@@ -2221,7 +2161,8 @@ func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
 		return deadline
 	}
 	if p.oldRetransmits >= pathProbeMaxRetransmits {
-		c.endOldChallengeLocked()
+		p.oldPending = false
+		c.retireUnusedPeerCIDsLocked()
 		return time.Time{}
 	}
 	p.oldRetransmits++
@@ -2269,6 +2210,7 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 		// allows the client to ignore the offer), and nothing is wrong.
 		// The identifier the probe went under serves nothing any more.
 		c.dropProbeLocked()
+		c.retireUnusedPeerCIDsLocked()
 		if c.pathProbe.fatal {
 			// A client's Rebind whose new path the server never answered
 			// on. The old socket is the caller's and probably closed by
