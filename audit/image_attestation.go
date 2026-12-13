@@ -29,10 +29,11 @@ const (
 	// a Sigstore bundle: a statement that says nothing but "signed".
 	cosignSignature = "https://sigstore.dev/cosign/sign/v1"
 
-	// maxAttestationReads bounds the manifests and blobs read beside one
-	// image: an index holds one attestation manifest per platform, each a
-	// few attestations, and a registry is not trusted to stop.
-	maxAttestationReads = 64
+	// maxAttestations bounds the attestations looked at beside one image,
+	// and the manifests that list them, each of which takes a request at
+	// most: an index holds one such manifest per platform, each a few
+	// attestations, and a registry is not trusted to stop.
+	maxAttestations = 64
 )
 
 // Attestation is a statement stored beside an image.
@@ -60,10 +61,12 @@ func readLayers(body []byte) (m layers, ok bool) {
 
 // attestationReader reads the attestations beside one image.
 type attestationReader struct {
-	reg   *registry
-	repo  string
-	reads int
-	chain *ImageChain
+	reg    *registry
+	repo   string
+	chain  *ImageChain
+	proven bool // a provenance is known
+	seen   int  // what counts towards maxAttestations
+	rest   int  // where chain.Attestations says what the bound left out, from 1
 }
 
 // add records an attestation, as a signature when it is one.
@@ -72,14 +75,28 @@ func (r *attestationReader) add(a *Attestation) {
 		r.chain.Signatures = append(r.chain.Signatures, a.Found+" ("+a.Predicate+")")
 		return
 	}
+	r.proven = r.proven || a.provenance()
 	r.chain.Attestations = append(r.chain.Attestations, *a)
 }
 
-// settled says whether one more attestation would change nothing: a
-// provenance is known, and it is no signature that is looked for.
-func (r *attestationReader) settled(bundle bool) bool {
-	return slices.ContainsFunc(r.chain.Attestations, func(a Attestation) bool { return a.provenance() }) &&
-		(!bundle || len(r.chain.Signatures) > 0)
+// ends says whether one more attestation, or manifest of some, is left
+// alone: it would change nothing, a provenance being known and no signature
+// looked for, or it is past the bound, which is then said once.
+func (r *attestationReader) ends(bundle bool) bool {
+	if r.proven && (!bundle || len(r.chain.Signatures) > 0) {
+		return true
+	}
+	if r.seen < maxAttestations {
+		r.seen++
+		return false
+	}
+	if r.rest == 0 {
+		r.add(&Attestation{Found: "the others", Unread: fmt.Sprintf("the audit reads %d attestations, and manifests of them, at most", maxAttestations)})
+		r.rest = len(r.chain.Attestations)
+	}
+	rest := &r.chain.Attestations[r.rest-1]
+	rest.bundle = rest.bundle || bundle
+	return true
 }
 
 // descriptorDigest is the form of a digest (OCI image-spec, descriptor.md),
@@ -91,10 +108,6 @@ var descriptorDigest = regexp.MustCompile(`^[a-z0-9]+(?:[+._-][a-z0-9]+)*:[a-zA-
 func (r *attestationReader) fetch(kind, digest string) (body []byte, unread string, err error) {
 	if !descriptorDigest.MatchString(digest) {
 		return nil, fmt.Sprintf("its digest is %q", digest), nil
-	}
-	r.reads++
-	if r.reads > maxAttestationReads {
-		return nil, fmt.Sprintf("the audit reads %d manifests and blobs of attestations at most", maxAttestationReads), nil
 	}
 	accept := manifestTypes
 	if kind == "blobs" {
@@ -109,7 +122,7 @@ func (r *attestationReader) fetch(kind, digest string) (body []byte, unread stri
 
 // read records the attestations of the manifest a descriptor names.
 func (r *attestationReader) read(found string, d *descriptor, bundle bool) error {
-	if r.settled(bundle) {
+	if r.ends(bundle) {
 		return nil
 	}
 	if bundle {
@@ -137,7 +150,7 @@ func (r *attestationReader) manifest(found string, body []byte, bundle bool) err
 		return nil
 	}
 	for i := range m.Layers {
-		if r.settled(bundle) {
+		if r.ends(bundle) {
 			return nil
 		}
 		a := Attestation{Found: found, bundle: bundle}

@@ -96,14 +96,14 @@ func TestAnAttestationIsReadForItsPredicate(t *testing.T) {
 func TestAttestationsAreReadWithinABound(t *testing.T) {
 	var index []string
 	served := map[string]string{}
-	for i := range 2 * maxAttestationReads {
+	for i := range 2 * maxAttestations {
 		digest := fmt.Sprintf("sha256:%02x", i)
 		index = append(index, `{"digest": "`+digest+`", "annotations": {"vnd.docker.reference.type": "attestation-manifest"}}`)
 		served["/v2/demo/app/manifests/"+digest] = strings.Replace(slsaLayer, "slsa.dev/provenance/v0.2", "spdx.dev/Document", 1)
 	}
 	manifest := `{"manifests": [` + strings.Join(index, ",") + `]}`
 	ref, _ := fakeRegistry(t, manifest, nil, served)
-	if f := imageSaid(t, ref)["docker/image-provenance"]; f.Verdict != VerdictUndetermined || !strings.Contains(f.Current, "64 manifests and blobs") {
+	if f := imageSaid(t, ref)["docker/image-provenance"]; f.Verdict != VerdictUndetermined || !strings.Contains(f.Current, "64 attestations, and manifests of them, at most") {
 		t.Errorf("more attestations than the bound: %q %q", f.Verdict, f.Current)
 	}
 	served = maps.Clone(served)
@@ -134,4 +134,40 @@ func imageSaid(t *testing.T, ref string) map[string]Finding {
 		out[findings[i].Rule] = findings[i]
 	}
 	return out
+}
+
+// TestAttestationsAreCountedOneByOne: what a registry lists costs nothing to
+// list, so the attestations and the manifests that list them are counted,
+// read or not, and what is left out is said of each question it may answer.
+func TestAttestationsAreCountedOneByOne(t *testing.T) {
+	const signatureBundle = `{"digest": "sha256:aa", "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json", "annotations": {"dev.sigstore.bundle.content": "message-signature"}}`
+	listed := func(one string, n int) string { return strings.TrimSuffix(strings.Repeat(one+",", n), ",") }
+	for name, c := range map[string]struct {
+		referrers, att string
+		signature      string
+	}{
+		"empty layers":                     {`{"manifests": []}`, `{"layers": [` + listed("{}", 100_000) + `]}`, "has no signature"},
+		"referrers not served":             {`{"manifests": [` + listed(`{"digest": "sha256:0f", "artifactType": "application/vnd.in-toto+json"}`, 1000) + `]}`, "", "has no signature"},
+		"a signature's bundle behind them": {`{"manifests": [` + listed(`{"digest": "", "artifactType": "application/vnd.in-toto+json"}`, 1000) + `,` + signatureBundle + `]}`, "", "is not known"},
+	} {
+		beside := map[string]string{}
+		if c.att != "" {
+			beside["/v2/demo/app/manifests/DIGEST.att"] = c.att
+		}
+		ref, _ := fakeRegistry(t, `{"schemaVersion": 2, "layers": []}`, &c.referrers, beside)
+		target, err := Open(Spec{Image: ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(target.Image.Attestations); got > maxAttestations+1 {
+			t.Errorf("%s: %d attestations kept, want %d at most", name, got, maxAttestations+1)
+		}
+		said := imageSaid(t, ref)
+		if f := said["docker/image-provenance"]; f.Verdict != VerdictUndetermined {
+			t.Errorf("%s: the provenance is %q: %s", name, f.Verdict, f.Current)
+		}
+		if f := said["docker/image-signature"]; !strings.Contains(f.Current, c.signature) {
+			t.Errorf("%s: the signature: %s, want it to say %q", name, f.Current, c.signature)
+		}
+	}
 }
