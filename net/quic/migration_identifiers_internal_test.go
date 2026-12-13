@@ -247,6 +247,16 @@ func TestAfterARevertTheAddressGivenUpIsAnsweredUnderItsOwnIdentifier(t *testing
 					t.Errorf("the address given up was answered under %q, want %q, sent to no address", got, tc.fresh)
 				}
 			}
+			if tc.provesB {
+				// Nor is A's, two moves behind, a rebinding of B.
+				issueCIDs(t, c, 0, now, 4)
+				a := fakeFuzzAddr("revert-id:peerA")
+				n := len(writesTo(pc.recorded(), a))
+				probeFrom(t, c, a, 0)
+				if w := writesTo(pc.recorded(), a)[n:]; len(w) != 1 || string(w[0].data[1:9]) != "cli-cid4" {
+					t.Errorf("A's challenge drew %d answers, want one under cli-cid4, sent to no address", len(w))
+				}
+			}
 		})
 	}
 }
@@ -304,6 +314,119 @@ func TestReplacingEveryIdentifierDoesNotEndAnUnprovenMigration(t *testing.T) {
 	}
 	if s := stranded(c); len(s) != 0 {
 		t.Errorf("identifiers %v serve no path and were never retired", s)
+	}
+}
+
+// The same replacement on a path proven: the probe of the preferred socket
+// ends for want of an identifier, and the path in use has nothing to prove.
+func TestReplacingEveryIdentifierLeavesAProvenPathAlone(t *testing.T) {
+	c, pc := newMigratableServer(t, "replace-proven")
+	now := time.Now()
+	probeFromPreferred(t, c, "replace-proven", now)
+	issueCIDs(t, c, 4, now, 4)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pathProbe.pending || c.pathProbe.via != nil || string(c.dcid) != "cli-cid4" {
+		t.Errorf("after the replacement: a probe pending %v, under %q; want none, under cli-cid4", c.pathProbe.pending, c.dcid)
+	}
+	if n := challengesTo(t, pc, c.peer); n != 0 {
+		t.Errorf("%d challenges to a path in use already proven", n)
+	}
+}
+
+// Past the addresses a server remembers answering (maxAnsweredPaths), the
+// oldest one's identifier is retired: nothing is sent under it again.
+func TestTheOldestAddressAnsweredGivesItsIdentifierBack(t *testing.T) {
+	c, _ := newMigratableServer(t, "oldest")
+	c.mu.Lock()
+	c.params.ActiveConnIDLimit = maxAnsweredPaths + 2
+	c.mu.Unlock()
+	for seq := uint64(1); seq <= maxAnsweredPaths+1; seq++ {
+		issuePeerCID(t, c, seq)
+		if got := retiredSeqs(t, c); len(got) != 0 {
+			t.Fatalf("identifiers %v retired with %d addresses answered, want none", got, seq-1)
+		}
+		probeFrom(t, c, fakeFuzzAddr("oldest:"+strconv.FormatUint(seq, 10)), seq)
+	}
+	if got := retiredSeqs(t, c); !slices.Equal(got, []uint64{1}) {
+		t.Errorf("identifiers %v retired once one address more was answered, want [1]", got)
+	}
+}
+
+// A client that Rebinds while it probes the server's preferred address holds
+// four identifiers: the one of the path left, until the new one is proven,
+// the new path's, the preferred address's, and one answering the server's
+// own challenge from there. The preferred address answering ends the first
+// two at once (RFC 9000 §9.6.3).
+func TestARebindHoldsTheIdentifierOfEachPathStillProbed(t *testing.T) {
+	c := newConn(&recordingPC{addr: "hold:first"}, fakeFuzzAddr("hold:peer"), []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+	defer c.Close()
+	c.pinPeerSCID([]byte("peercid0"))
+	installAppSealer(t, c)
+	c.mu.Lock()
+	c.handshakeConfirmed = true
+	c.params.ActiveConnIDLimit = 5
+	c.mu.Unlock()
+	now := time.Now()
+	issueCIDs(t, c, 1, now, 2, 1, 3, 4, 5) // sequence 0 gone: the path in use goes under 2
+	preferred := fakeFuzzAddr("hold:preferred")
+	c.mu.Lock()
+	c.preferred = preferred
+	c.probePreferredAddressLocked(now)
+	c.mu.Unlock()
+	if err := c.Rebind(&recordingPC{addr: "hold:second"}); err != nil {
+		t.Fatal(err)
+	}
+	probeFrom(t, c, preferred, 7)
+	c.mu.Lock()
+	data, gone := c.preferredCandidate.data, slices.Clone(c.peerRetiredSelf)
+	c.mu.Unlock()
+	if !slices.Equal(gone, []uint64{1}) {
+		t.Fatalf("after the Rebind, identifiers %v retired, want [1], the one of the probe from the old socket", gone)
+	}
+	if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !sameAddr(c.peer, preferred) || c.currentPeerSeq != 4 || !retired(c, 2) || !retired(c, 3) || retired(c, 5) {
+		t.Errorf("after the preferred address answered: on %v under identifier %d, pool %v; want %v under 4, with 5 alone beside it", c.peer, c.currentPeerSeq, c.peerCIDs, preferred)
+	}
+}
+
+// A move to the preferred socket waits for its probe's answer and for the
+// client's data there (RFC 9000 §9.6.2), in either order. Whichever comes
+// last retires the identifier of the socket left.
+func TestAMoveToThePreferredSocketRetiresTheIdentifierLeftInEitherOrder(t *testing.T) {
+	for _, answerFirst := range []bool{true, false} {
+		t.Run("answer first "+strconv.FormatBool(answerFirst), func(t *testing.T) {
+			c, _ := newMigratableServer(t, "pref-order")
+			now := time.Now()
+			pref := &recordingPC{addr: "pref-order:preferred"}
+			issueCIDs(t, c, 0, now, 1, 2)
+			data := challengeOnPreferred(t, c, pref, now)
+			answer := func() {
+				if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move := func() { c.maybeMigrate([]Frame{{Type: framePing}}, now) }
+			first, last := move, answer
+			if answerFirst {
+				first, last = answer, move
+			}
+			first()
+			if got := retiredSeqs(t, c); len(got) != 0 {
+				t.Fatalf("identifiers %v retired before the move, want none", got)
+			}
+			last()
+			c.mu.Lock()
+			moved := c.pc == pref
+			c.mu.Unlock()
+			if got := retiredSeqs(t, c); !moved || !slices.Equal(got, []uint64{0}) {
+				t.Errorf("moved %v, identifiers %v retired; want the move and [0], the one of the socket left", moved, got)
+			}
+		})
 	}
 }
 
