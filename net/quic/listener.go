@@ -1994,12 +1994,25 @@ func (l *Listener) maybeSendStatelessReset(datagram, dcid []byte, from net.Addr,
 // whole address, not on MaxConnsPerIP's prefix: it bounds what a forged
 // source reflects to one victim, and a victim is an address.
 func sourceIP(from net.Addr) string {
-	if ua, ok := from.(*net.UDPAddr); ok {
-		if ip, ok := netip.AddrFromSlice(ua.IP); ok {
-			return string(ip.Unmap().AsSlice())
-		}
+	if ip, ok := addrIP(from); ok {
+		return string(ip.Unmap().AsSlice())
 	}
 	return from.String()
+}
+
+// addrIP is the IP address of a datagram's source, and whether it has one. A
+// PacketConn may report any net.Addr: one that is not a *net.UDPAddr is read
+// from its text, "IP:port" or the IP alone.
+func addrIP(from net.Addr) (netip.Addr, bool) {
+	if ua, ok := from.(*net.UDPAddr); ok {
+		return netip.AddrFromSlice(ua.IP)
+	}
+	text := from.String()
+	if ap, err := netip.ParseAddrPort(text); err == nil {
+		return ap.Addr(), true
+	}
+	ip, err := netip.ParseAddr(text)
+	return ip, err == nil
 }
 
 // connKey is the key MaxConnsPerIP counts from under: its address's prefix
@@ -2007,10 +2020,8 @@ func sourceIP(from net.Addr) string {
 // listener has the same length per family, so the masked address alone —
 // 4 or 16 bytes — tells two prefixes apart.
 func (l *Listener) connKey(from net.Addr) string {
-	if ua, ok := from.(*net.UDPAddr); ok {
-		if ip, ok := netip.AddrFromSlice(ua.IP); ok {
-			return string(ipkey.Of(ip, l.lcfg.Advanced.IPv4PrefixBits, l.lcfg.Advanced.IPv6PrefixBits).Addr().AsSlice())
-		}
+	if ip, ok := addrIP(from); ok {
+		return string(ipkey.Of(ip, l.lcfg.Advanced.IPv4PrefixBits, l.lcfg.Advanced.IPv6PrefixBits).Addr().AsSlice())
 	}
 	return from.String()
 }

@@ -1425,6 +1425,51 @@ func TestMaxConnsPerIPCountsBySourcePrefix(t *testing.T) {
 	}
 }
 
+// textAddr is the address a PacketConn of the caller's own may read from: any
+// net.Addr, not only a *net.UDPAddr.
+type textAddr string
+
+func (textAddr) Network() string  { return "custom" }
+func (a textAddr) String() string { return string(a) }
+
+// An IP address counts the same whatever net.Addr carries it, for
+// MaxConnsPerIP and for the stateless reset budget: an address that was not a
+// *net.UDPAddr was counted by its whole text, port included, so a peer had
+// a fresh count at each port. What is not an IP address keeps its text.
+func TestAnAddressCountsTheSameInAnyNetAddr(t *testing.T) {
+	lcfg, err := ListenerConfig{}.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &Listener{lcfg: lcfg}
+	for _, tc := range []struct {
+		text string
+		udp  *net.UDPAddr
+	}{
+		{"192.0.2.1:1000", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1}},
+		{"192.0.2.1:2000", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1}},
+		{"[::ffff:192.0.2.1]:1000", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1}},
+		{"[2001:db8:0:1::1]:1000", &net.UDPAddr{IP: net.ParseIP("2001:db8:0:1::1"), Port: 1}},
+		{"[fe80::1%eth0]:1000", &net.UDPAddr{IP: net.ParseIP("fe80::1"), Zone: "eth0", Port: 1}},
+		{"192.0.2.1", &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1}},
+	} {
+		if got, want := l.connKey(textAddr(tc.text)), l.connKey(tc.udp); got != want {
+			t.Errorf("connKey(%s) = %q, want the *net.UDPAddr's %q", tc.text, got, want)
+		}
+		if got, want := sourceIP(textAddr(tc.text)), sourceIP(tc.udp); got != want {
+			t.Errorf("sourceIP(%s) = %q, want the *net.UDPAddr's %q", tc.text, got, want)
+		}
+	}
+	if a, b := l.connKey(textAddr("[2001:db8:0:1::1]:1000")), l.connKey(textAddr("[2001:db8:0:1:ffff::1]:1000")); a != b {
+		t.Errorf("two addresses of one /64 key apart: %q vs %q", a, b)
+	}
+	for _, text := range []string{"pipe:7", "host.example:1000", ""} {
+		if got, src := l.connKey(textAddr(text)), sourceIP(textAddr(text)); got != text || src != text {
+			t.Errorf("%q, no IP address, keys as %q and %q, want its text", text, got, src)
+		}
+	}
+}
+
 // On a dual-stack socket 127.0.0.1 arrives IPv4-mapped and ::1 as IPv6: the
 // two are different peers and each gets its own MaxConnsPerIP, while a
 // second connection from 127.0.0.1 is still refused.
