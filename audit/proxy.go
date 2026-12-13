@@ -718,13 +718,20 @@ func init() {
 				s := &p.HAProxy[i]
 				for j, l := range s.Lines {
 					// on a bind line, or in ssl-default-bind-options
-					if k := slices.Index(l, "ssl-min-ver"); k >= 0 && k+1 < len(l) && old(l[k+1]) {
-						on := []string{l[0]}
-						if l[0] == "bind" {
-							on = strings.Split(l[1], ",")
+					after := func(word string) string {
+						if k := slices.Index(l, word); k >= 0 && k+1 < len(l) {
+							return l[k+1]
 						}
+						return ""
+					}
+					on := []string{l[0]}
+					if l[0] == "bind" && len(l) > 1 {
+						on = strings.Split(l[1], ",")
+					}
+					text := s.label() + ": " + strings.Join(l, " ")
+					for _, version := range admitted([]string{"SSLv3", "TLSv1.0", "TLSv1.1"}, after("ssl-min-ver"), after("ssl-max-ver")) {
 						for _, at := range on {
-							bad.add(statement{s.label() + ": " + strings.Join(l, " "), [2]int{i, j}, s.label() + " " + at + " " + l[k+1]})
+							bad.add(statement{text, [2]int{i, j}, s.label() + " " + at + " " + version})
 						}
 					}
 				}
@@ -783,6 +790,24 @@ func init() {
 			}
 			return []Finding{f}
 		})
+}
+
+// admitted are the versions of old, the oldest first, that a minimum and a
+// maximum let in, each named so that raising the minimum is a name fewer: none
+// when the minimum is not one of them. A maximum that is none of them, or that
+// is under the minimum, leaves none out.
+func admitted(old []string, least, most string) []string {
+	at := func(version string) int {
+		return slices.IndexFunc(old, func(v string) bool { return strings.EqualFold(v, version) || strings.EqualFold(v, version+".0") })
+	}
+	first, last := at(least), at(most)
+	if first < 0 {
+		return nil
+	}
+	if last < first {
+		last = len(old) - 1
+	}
+	return old[first : last+1]
 }
 
 // nginxTLS12 is the release from which nginx offers TLS 1.2 and 1.3 alone

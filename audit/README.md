@@ -271,13 +271,21 @@ found.
 the JSON report say it: `case`, which of the rule's defects this is, in words
 that never change, and `names`, what it is about — a role, an interface with
 IPv4 or IPv6, an image without its tag, a record of `pg_hba.conf` for one
-database and one user, a server by its first name with its location, a module,
-an include or a line that was not read, without its number. With the rule, its
-documentation and the advisories it cites, they make the finding; the text,
-which holds paths, lines and dates, is only shown. So a port closed on `eth1`
-and opened on `eth0` is new for `eth0`, and a user taken out of a record, an
-alias added to a server, a log under another date, a comment added above a
-line, or roles listed in another order are not. A finding is paired with the same one, then with one of the same names, then
+database, one user and one transport, a server by its first name with its
+location, a module, an include or a line that was not read, without its number.
+With the rule, its documentation and the advisories it cites, they make the
+finding; the text, which holds paths, lines and dates, is only shown. So a port
+closed on `eth1` and opened on `eth0` is new for `eth0`, and a user taken out
+of a record, an alias added to a server, a log under another date, a comment
+added above a line, or roles listed in another order are not.
+
+A name says what is let in, so that less of it is a name fewer: a record is
+named over each of TCP in clear, TLS and GSSAPI that its type admits and no
+earlier record decides, and a minimum of TLS 1.0 by 1.0 and by 1.1. What an
+improvement renames, a record for `all` become one for `alice` or a narrower
+address, is new once under its new name, and resolved under the old one.
+
+A finding is paired with the same one, then with one of the same names, then
 with one that shares a name, the nearest text first. Two defects of one name
 are two, the second written `x (2)`: one `new Pool()` more in a file is new.
 Two files of one role, `s1/server.js` and `s2/server.js`, have no name to tell

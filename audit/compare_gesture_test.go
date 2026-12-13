@@ -304,9 +304,10 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: portExposed, what: "every interface", of: ruleset("DROP"), one: "-A INPUT" + port + "ACCEPT", less: "-A INPUT -i eth0" + port + "ACCEPT"},
 		{rule: portExposed, what: "every interface but one", of: ruleset("DROP"), one: "-A INPUT -i eth1" + port + "DROP\n-A INPUT" + port + "ACCEPT", less: "-A INPUT -i eth0" + port + "ACCEPT"},
 		{rule: "linux/oom-kill", what: "a process", of: file(func(s *Spec, path string) { s.KernelLog = path }, "kern.log", "\n", "booted\n%s\n"), one: "Out of memory: Killed process 42 (app) total-vm:1kB", two: "Out of memory: Killed process 43 (java) total-vm:1kB"},
-		{rule: "postgres/hba-trust", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 trust", two: "host all b 0.0.0.0/0 trust"},
+		{rule: "postgres/hba-trust", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 trust", less: "hostssl all a 0.0.0.0/0 trust", two: "host all b 0.0.0.0/0 trust"},
 		{rule: "postgres/hba-trust", what: "a record of the socket", of: hba("host all all all scram-sha-256\n%s\n"), one: "local all a trust", two: "local all b trust"},
-		{rule: "postgres/hba-md5", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 md5", two: "host all b 0.0.0.0/0 password"},
+		{rule: "postgres/hba-md5", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 md5", less: "hostssl all a 0.0.0.0/0 md5", two: "host all b 0.0.0.0/0 password"},
+		{rule: "postgres/hba-trust", what: "a record after one that takes TLS from it", of: hba("%s\n"), one: "host all a 0.0.0.0/0 trust", less: "hostssl all all 0.0.0.0/0 scram-sha-256\nhost all a 0.0.0.0/0 trust"},
 		{rule: "postgres/superusers", what: "a role", of: file(func(s *Spec, path string) { s.PGRoles = path }, "roles.csv", "\n", role), one: "a,t,t", two: "b,t,t"},
 		{rule: "proxy/buffering", what: "a location", of: nginx("server { listen 80; %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
 		{rule: "proxy/buffering", what: "a server of one name", of: nginx("%s"), one: location("a", ""), two: location("a", "proxy_redirect off; "), alike: true},
@@ -321,8 +322,12 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "proxy/tls-protocols", what: "a server of one name", of: nginx("%s"), one: serverTLS("a", "443"), two: serverTLS("a", "8443"), alike: true},
 		{rule: "proxy/tls-protocols", what: "a server left to the release", of: nginx("%s"), one: "server { listen 443 ssl; server_name a; }", two: "server { listen 443 ssl; server_name b; }"},
 		{rule: "proxy/tls-protocols", what: "a bind", of: proxy("", "frontend a\n  timeout client 5s\n%s"), one: "  bind :443 ssl ssl-min-ver TLSv1.1\n", two: "  bind :8443 ssl ssl-min-ver TLSv1.1\n"},
-		{rule: "proxy/tls-protocols", what: "Caddy's policy", of: proxy(",", caddyTLS), one: `{"protocol_min":"tls1.0"}`, two: `{"protocol_min":"tls1.0","x":1}`, alike: true},
-		{rule: "proxy/tls-protocols", what: "Envoy's filter chain", of: proxy(",", policy), one: oldTLS, two: `{"x":1,` + oldTLS[1:], alike: true},
+		{rule: "proxy/tls-protocols", what: "a server's versions", of: nginx("server { server_name a; %s }"), one: "ssl_protocols TLSv1 TLSv1.1 TLSv1.2;", less: "ssl_protocols TLSv1.1 TLSv1.2;"},
+		{rule: "proxy/tls-protocols", what: "a bind's minimum", of: proxy("", "frontend a\n  timeout client 5s\n%s"), one: "  bind :443 ssl ssl-min-ver SSLv3\n", less: "  bind :443 ssl ssl-min-ver TLSv1.0\n"},
+		{rule: "proxy/tls-protocols", what: "a bind's maximum", of: proxy("", "frontend a\n  timeout client 5s\n%s"), one: "  bind :443 ssl ssl-min-ver TLSv1.0\n", less: "  bind :443 ssl ssl-min-ver TLSv1.0 ssl-max-ver TLSv1.0\n"},
+		{rule: "proxy/tls-protocols", what: "Caddy's policy", of: proxy(",", caddyTLS), one: `{"protocol_min":"tls1.0"}`, less: `{"protocol_min":"tls1.1"}`, two: `{"protocol_min":"tls1.0","x":1}`, alike: true},
+		{rule: "proxy/tls-protocols", what: "Envoy's filter chain", of: proxy(",", policy), one: oldTLS, less: strings.Replace(oldTLS, "1_0", "1_1", 1), two: `{"x":1,` + oldTLS[1:], alike: true},
+		{rule: "proxy/tls-protocols", what: "Envoy's maximum", of: proxy(",", policy), one: oldTLS, less: strings.Replace(oldTLS, `"}`, `","tls_maximum_protocol_version":"TLSv1_0"}`, 1)},
 		{rule: "proxy/upstream-keepalive", what: "a host", of: nginx("%s"), one: "server { location / { proxy_pass http://app1:80; } }", two: "server { location / { proxy_pass http://app2:80; } }"},
 		{rule: "proxy/upstream-keepalive", what: "a location to one host", of: nginx("server { %s }"), one: "location /a { proxy_pass http://app:80; }", two: "location /b { proxy_pass http://app:80; }", alike: true},
 		{rule: "proxy/upstream-keepalive", what: "a location", of: nginx(upstream + "server { %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
@@ -359,7 +364,7 @@ func TestWhatIsSaidTwiceIsOneThing(t *testing.T) {
 		"a base that two stages start from":        {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:12 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
 		"a setting given twice":                    {"go/godebug", Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, "tlsrsakex=1,", "x509sha1=1,", 1))}, []string{"the container x509sha1=1"}},
 		"a process killed twice, which is counted": {"linux/oom-kill", Spec{KernelLog: seedFile(t, "k.log", strings.Repeat("Killed process 42 (app) total-vm:1kB\n", 2))}, []string{"app"}},
-		"a user that two records admit alike":      {"postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "host all a 10.0.0.0/8 trust\nhost all b,a 10.0.0.0/8 trust\n")}, []string{"host all a 10.0.0.0/8 trust", "host all b 10.0.0.0/8 trust"}},
+		"a user that two records admit alike":      {"postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "hostssl all a 10.0.0.0/8 trust\nhostssl all b,a 10.0.0.0/8 trust\n")}, []string{"all a 10.0.0.0/8 trust over TLS", "all b 10.0.0.0/8 trust over TLS"}},
 	} {
 		r := reportOf(t, hostTarget(t, c.spec), nil)
 		i := slices.IndexFunc(r.Findings, func(f Finding) bool { return f.Rule == c.rule })
@@ -451,6 +456,9 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 	refused := func(interfaces ...string) Spec { return refusedOn("DROP", interfaces, "-A INPUT"+port+"ACCEPT") }
 	// Nothing says which network the policy lets in: a doubt.
 	byPolicy := func(interfaces ...string) Spec { return refusedOn("ACCEPT", interfaces) }
+	over := func(kind, database string) Spec {
+		return Spec{PGHBA: seedFile(t, "hba.conf", kind+" "+database+" all 0.0.0.0/0 trust\n")}
+	}
 	many := func(n int, more ...string) string {
 		for i := range n {
 			more = append(more, fmt.Sprintf("app%03d", i))
@@ -481,6 +489,12 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		},
 		{"a user fewer", "postgres/hba-trust", hba("alice,bob"), hba("alice"), false},
 		{"a user more", "postgres/hba-trust", hba("alice"), hba("alice,bob"), true},
+		{"a user of a hundred fewer", "postgres/hba-trust", hba(many(100)), hba(many(99)), false},
+		{"a long list over TLS alone", "postgres/hba-trust", over("host", many(maxHBANames+1)), over("hostssl", many(maxHBANames+1)), false},
+		{"TCP over TLS, then in clear too", "postgres/hba-trust", over("hostssl", "all"), over("hostnogssenc", "all"), true},
+		{"TCP in clear, then over TLS", "postgres/hba-trust", over("hostnossl", "all"), over("hostnogssenc", "all"), true},
+		{"TCP but GSSAPI, then all", "postgres/hba-trust", over("hostnogssenc", "all"), over("host", "all"), true},
+		{"all TCP, then GSSAPI alone", "postgres/hba-trust", over("host", "all"), over("hostgssenc", "all"), false},
 		{"the users of a long list in another order", "postgres/hba-trust", hba(many(maxHBANames + 1)), hba(many(maxHBANames, fmt.Sprintf("app%03d", maxHBANames))), false},
 		{"another user of a long list", "postgres/hba-trust", hba(many(300, "alice")), hba(many(300, "bob")), true},
 		{"an address fewer", "proxy/tls-protocols", bind(":443,:8443"), bind(":443"), false},

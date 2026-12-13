@@ -719,7 +719,12 @@ func TestTheNamesOfAFindingAreASet(t *testing.T) {
 		t.Errorf("a USER without a variable names %q", got)
 	}
 	if got := names("postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "host b,\"all\",a z,y 10.0.0.5 255.0.0.0 trust\n")}); !slices.Equal(got, []string{
-		`host "all" y 10.0.0.5/8 trust`, `host "all" z 10.0.0.5/8 trust`, "host a y 10.0.0.5/8 trust", "host a z 10.0.0.5/8 trust", "host b y 10.0.0.5/8 trust", "host b z 10.0.0.5/8 trust",
+		`"all" y 10.0.0.5/8 trust in clear`, `"all" y 10.0.0.5/8 trust over GSSAPI`, `"all" y 10.0.0.5/8 trust over TLS`,
+		`"all" z 10.0.0.5/8 trust in clear`, `"all" z 10.0.0.5/8 trust over GSSAPI`, `"all" z 10.0.0.5/8 trust over TLS`,
+		"a y 10.0.0.5/8 trust in clear", "a y 10.0.0.5/8 trust over GSSAPI", "a y 10.0.0.5/8 trust over TLS",
+		"a z 10.0.0.5/8 trust in clear", "a z 10.0.0.5/8 trust over GSSAPI", "a z 10.0.0.5/8 trust over TLS",
+		"b y 10.0.0.5/8 trust in clear", "b y 10.0.0.5/8 trust over GSSAPI", "b y 10.0.0.5/8 trust over TLS",
+		"b z 10.0.0.5/8 trust in clear", "b z 10.0.0.5/8 trust over GSSAPI", "b z 10.0.0.5/8 trust over TLS",
 	}) {
 		t.Errorf("a record names %q", got)
 	}

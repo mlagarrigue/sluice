@@ -3,6 +3,7 @@ package audit
 import (
 	"fmt"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -798,5 +799,29 @@ func TestAValueSetAboveAnUnreadIncludeIsUndetermined(t *testing.T) {
 				t.Errorf("%s, include %v: %+v, want the verdict %q on %q", name, config != set, got, verdict, c.want)
 			}
 		}
+	}
+}
+
+// TestABindOfManyAddressesIsReadOnce: each address is a name, and what is
+// written for it follows the length of the line, not its square.
+func TestABindOfManyAddressesIsReadOnce(t *testing.T) {
+	const n = 5000
+	var ports strings.Builder
+	for i := range n {
+		fmt.Fprintf(&ports, ",:%d", i+1)
+	}
+	p, err := parseProxy("frontend a\n  timeout client 5s\n  bind "+ports.String()[1:]+" ssl ssl-min-ver TLSv1.0\n", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	found, err := Run(Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"no"}}, nil, &Target{Proxy: p})
+	runtime.ReadMemStats(&after)
+	if err != nil || len(found) != 1 || len(found[0].Names) != 2*n {
+		t.Fatalf("%d findings, %v, want one of %d names", len(found), err, 2*n)
+	}
+	if wrote := after.TotalAlloc - before.TotalAlloc; wrote > 50<<20 {
+		t.Errorf("%d bytes written for a line of %d", wrote, ports.Len())
 	}
 }

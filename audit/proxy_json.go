@@ -204,11 +204,23 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 	case "tls-protocols":
 		var bad, names []string
 		jwalk(p.JSON, "", func(m map[string]any, in string) {
-			if v, ok := m["protocol_min"].(string); ok && (v == "tls1.0" || v == "tls1.1") {
-				bad, names = append(bad, "protocol_min "+v), append(names, strings.TrimSpace(in+" "+v))
-			}
-			if v, ok := m["tls_minimum_protocol_version"].(string); ok && (v == "TLSv1_0" || v == "TLSv1_1") {
-				bad, names = append(bad, "tls_minimum_protocol_version "+v), append(names, strings.TrimSpace(in+" "+v))
+			for _, p := range []struct {
+				least, most string
+				old         []string
+			}{
+				{"protocol_min", "protocol_max", []string{"tls1.0", "tls1.1"}},
+				{"tls_minimum_protocol_version", "tls_maximum_protocol_version", []string{"TLSv1_0", "TLSv1_1"}},
+			} {
+				least, _ := m[p.least].(string)
+				most, _ := m[p.most].(string)
+				versions := admitted(p.old, least, most)
+				if len(versions) == 0 {
+					continue
+				}
+				bad = append(bad, p.least+" "+least)
+				for _, v := range versions {
+					names = append(names, strings.TrimSpace(in+" "+v))
+				}
 			}
 		})
 		if len(bad) == 0 {

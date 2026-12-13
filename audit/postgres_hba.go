@@ -507,11 +507,17 @@ func (b *HBALine) place() string {
 }
 
 // maxHBANames bounds the names of one record: the databases it lists times the
-// users.
-const maxHBANames = 100
+// users and the three transports of TCP.
+const maxHBANames = 300
 
-// An hbaName is a record as it names itself in a finding, for one database and
-// one user it lists. One that stands for the names of a file is that of the
+// hbaOver is how a name says each transport.
+var hbaOver = []struct {
+	conns hbaConns
+	text  string
+}{{hbaLocal, "on the socket"}, {hbaClear, "in clear"}, {hbaTLS, "over TLS"}, {hbaGSS, "over GSSAPI"}}
+
+// An hbaName is a record as it names itself in a finding, for one database, one
+// user and one transport. One that stands for the names of a file is that of the
 // directory it is in: another's may hold others.
 type hbaName struct{ text, dir string }
 
@@ -527,23 +533,28 @@ func hbaWords(field []hbaToken) []string {
 	return distinct(out)
 }
 
-// names are the record's: its type, a database, a user, its address and its
-// method, wherever it stands and in whatever order its lists are, so that a user
-// fewer is a name fewer. One that lists too many has a single name.
+// names are the record's: a database, a user, its address, its method and a
+// transport it decides, wherever it stands and in whatever order its lists are,
+// so that a user fewer is a name fewer, and hostssl in place of host is two
+// names fewer. One that lists too many has a single name for each transport.
 func (b *HBALine) names() []hbaName {
 	databases, users := hbaWords(b.databases), hbaWords(b.users)
-	if len(databases)*len(users) > maxHBANames {
+	if 3*len(databases)*len(users) > maxHBANames {
 		databases, users = []string{strings.Join(databases, ",")}, []string{strings.Join(users, ",")}
 	}
 	var out []hbaName
 	for _, database := range databases {
 		for _, user := range users {
-			parts := []string{b.Type, database, user, b.Address, b.Method}
-			name := hbaName{text: bounded(strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " "))}
+			dir := ""
 			if strings.Contains(database+","+user, "@") {
-				name.dir = b.dir
+				dir = b.dir
 			}
-			out = append(out, name)
+			for _, over := range hbaOver {
+				if b.reach&over.conns != 0 {
+					parts := []string{database, user, b.Address, b.Method, over.text}
+					out = append(out, hbaName{bounded(strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " ")), dir})
+				}
+			}
 		}
 	}
 	return out
