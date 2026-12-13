@@ -63,6 +63,12 @@ func TestAnAttestationIsReadForItsPredicate(t *testing.T) {
 		{"a bundle annotated as a signature", plain, referrer(bundle, `"dev.sigstore.bundle.predicateType": "`+cosignSignature+`"`), nil, signed, "no cosign .att tag"},
 		{"a bundle of a message's signature", plain, referrer(bundle, ""), beside("sha256:aa", "", `{"mediaType": "x", "messageSignature": {}}`), signed, "no cosign .att tag"},
 		{"a bundle of a provenance", plain, referrer(bundle, ""), beside("sha256:aa", "", `{"verificationMaterial": {"a": [1]}, "dsseEnvelope": `+envelope(slsa)+`}`), unsigned, ""},
+		{
+			"a signature's bundle after a provenance", plain,
+			`{"manifests": [{"digest": "sha256:cc", "artifactType": "` + bundle + `", "annotations": {"dev.sigstore.bundle.predicateType": "` + slsa + `"}},
+				{"digest": "sha256:aa", "artifactType": "` + bundle + `"}]}`,
+			beside("sha256:aa", "", `{"dsseEnvelope": `+envelope(cosignSignature)+`}`), signed, "",
+		},
 		{"a bundle not served", plain, referrer(bundle, ""), nil, unknown, unknown},
 		{"a digest that is a path", plain, strings.Replace(referrer(bundle, ""), "sha256:aa", "../../x", 1), nil, unknown, unknown},
 	} {

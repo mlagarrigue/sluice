@@ -67,7 +67,7 @@ func TestAnIncludeOfPgHBANotGivenIsSaid(t *testing.T) {
 			t.Errorf("%s: postgres/cve said %q, want it to name %s", directive, got, name)
 		}
 	}
-	said := hbaSaid(t, seedFile(t, "pg_hba.conf", sound))
+	said := hbaSaid(t, seedFile(t, "pg_hba.conf", "# TYPE DATABASE USER ADDRESS METHOD\n\n"+sound))
 	for _, rule := range []string{"postgres/hba-trust", "postgres/hba-md5", "postgres/ssl"} {
 		if got := said[rule]; got != "" {
 			t.Errorf("%s said %q of a file read whole", rule, got)
@@ -137,7 +137,7 @@ func TestOnlyARecordThatAdmitsOthersInClearIsSaid(t *testing.T) {
 		{"a reject over all that follows", "host all all all reject\nhost all all 10.0.0.0/8 md5\n", ""},
 		{"a reject of what is in clear", "hostnossl all all all reject\nhost all all 10.0.0.0/8 md5\n", ""},
 		{"a reject of another range", "host all all 10.0.0.0/8 reject\nhost all all 192.168.0.0/16 md5\n", "(line 2)"},
-		{"a reject of a narrower range", "host all all 10.1.0.0/16 reject\nhost all all 10.0.0.0/8 md5\n", "(line 2)"},
+		{"a reject of a narrower range", "host all all 10.0.0.0/16 reject\nhost all all 10.0.0.0/8 md5\n", "(line 2)"},
 		{"a reject of another family", "host all all 0.0.0.0/0 reject\nhost all all ::/0 md5\n", "(line 2)"},
 		{"a reject of one database", "host app all all reject\nhost all all all md5\n", "(line 2)"},
 		{"a reject of one user", "host all app all reject\nhost all all all md5\n", "(line 2)"},
