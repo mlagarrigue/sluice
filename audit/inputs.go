@@ -28,7 +28,7 @@ func given(what string, has func(*Target) bool) input {
 var (
 	inBinary     = given("a Go binary, -binary", func(t *Target) bool { return t.Build != nil })
 	inModule     = given("a module's directory, -module", func(t *Target) bool { return t.ModuleDir != "" })
-	inDockerfile = given("a Dockerfile, -dockerfile", func(t *Target) bool { return t.Dockerfile != "" })
+	inDockerfile = given("a Dockerfile, -dockerfile", func(t *Target) bool { return t.DockerfilePath != "" })
 	inImage      = given("an image's registry, -image", func(t *Target) bool { return t.Image != nil })
 	inContainer  = given("a container's record, -container or -container-json", func(t *Target) bool { return t.Container != nil })
 

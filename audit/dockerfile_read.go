@@ -2,7 +2,9 @@ package audit
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // The Dockerfile's text cut into instructions, as BuildKit's parser cuts it
@@ -15,19 +17,32 @@ import (
 type dockerfile struct {
 	escape       byte
 	instructions []string
+	// stages are the FROM instructions with what is under each, and global
+	// the ARG before the first, which are all a FROM may name.
+	stages []dockerStage
+	global map[string]dockerValue
+	// unread are the places the audit did not understand, each by its line
+	// and never by its text, which may hold a secret. What stands there, and
+	// after a here-document that nothing ends, is in no other field.
+	unread []string
+
+	users map[int][]dockerUser // what usersOf found, by stage
 }
 
 var (
 	// dockerDirective is a comment at the top of the file that the builder
 	// reads; the first line that is none ends them.
 	dockerDirective = regexp.MustCompile(`(?i)^#\s*(syntax|escape|check)\s*=\s*(.+?)\s*$`)
+	// dockerInstruction is every instruction there is, with something after.
+	dockerInstruction = regexp.MustCompile(`(?i)^(?:ONBUILD\s+)?(?:ADD|ARG|CMD|COPY|ENTRYPOINT|ENV|EXPOSE|FROM|HEALTHCHECK|LABEL|MAINTAINER|RUN|SHELL|STOPSIGNAL|USER|VOLUME|WORKDIR)\s+\S`)
+	fromWord          = regexp.MustCompile(`(?i)^FROM\s`)
 	// takesHeredoc are the instructions a here-document may follow.
 	takesHeredoc = regexp.MustCompile(`(?i)^(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s`)
-	heredocWord  = regexp.MustCompile(`^\d*<<(-?)([^<\s]+)$`)
+	heredocWord  = regexp.MustCompile(`^\d*<<(-?)\s*([^<]*)$`)
 )
 
-func readDockerfile(text string) dockerfile {
-	d := dockerfile{escape: '\\'}
+func readDockerfile(text string) *dockerfile {
+	d := &dockerfile{escape: '\\', users: map[int][]dockerUser{}}
 	lines := strings.Split(strings.TrimPrefix(text, "\xef\xbb\xbf"), "\n")
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], "\r")
@@ -44,11 +59,12 @@ func readDockerfile(text string) dockerfile {
 	for i := 0; i < len(lines); {
 		// What an instruction begins with is trimmed; what continues it keeps
 		// its indentation, which is what parts "C\" from the next word.
-		line := strings.TrimLeft(lines[i], " \t")
+		line := strings.TrimLeftFunc(lines[i], unicode.IsSpace)
 		i++
 		if line == "" || line[0] == '#' {
 			continue // a comment continues nothing, whatever it ends with
 		}
+		at := i
 		line, more := d.continued(line)
 		parts := []string{line}
 		for more && i < len(lines) {
@@ -61,20 +77,28 @@ func readDockerfile(text string) dockerfile {
 			parts = append(parts, next)
 		}
 		line = strings.Join(parts, "")
+		if !dockerInstruction.MatchString(line) || (fromWord.MatchString(line) && !fromLine.MatchString(line)) {
+			d.unread = append(d.unread, "line "+strconv.Itoa(at)+", which is no instruction it knows")
+			continue
+		}
 		d.instructions = append(d.instructions, line)
-		for _, end := range d.heredocs(line) {
-			for i < len(lines) {
+		for _, end := range heredocs(line) {
+			ended := false
+			for !ended && i < len(lines) {
 				body := lines[i]
 				i++
 				if end.tabs {
 					body = strings.TrimLeft(body, "\t")
 				}
-				if body == end.word {
-					break
-				}
+				ended = body == end.word
+			}
+			if !ended {
+				d.unread = append(d.unread, "what follows line "+strconv.Itoa(at)+", a here-document that no line ends")
+				break
 			}
 		}
 	}
+	d.cut()
 	return d
 }
 
@@ -97,28 +121,111 @@ type heredoc struct {
 	tabs bool
 }
 
-func (d *dockerfile) heredocs(line string) []heredoc {
+// heredocs are the here-documents a line opens. Their words are a shell's:
+// its backslash escapes there, whatever the file's own escape, and a quote
+// that nothing closes leaves none.
+func heredocs(line string) []heredoc {
 	if !takesHeredoc.MatchString(line) {
 		return nil
 	}
+	words, closed := shellWords(line)
+	if !closed {
+		return nil
+	}
 	var out []heredoc
-	for _, w := range d.words(line) {
+	for _, w := range words {
 		if m := heredocWord.FindStringSubmatch(w); m != nil {
-			out = append(out, heredoc{word: strings.Trim(m[2], `"'`), tabs: m[1] == "-"})
+			if word := unquoted(m[2], '\\'); word != "" {
+				out = append(out, heredoc{word: word, tabs: m[1] == "-"})
+			}
 		}
 	}
 	return out
+}
+
+// shellWords cuts a line at its blanks, those quoted, escaped, or after a
+// "<<" aside; closed is false when a quote is left open.
+func shellWords(s string) (out []string, closed bool) {
+	var quote rune
+	var word []rune
+	escaped := false
+	runes := []rune(s)
+	for i, c := range runes {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case unicode.IsSpace(c):
+			if opens := strings.TrimRightFunc(string(word), unicode.IsSpace); strings.HasSuffix(opens, "<<") && i+1 < len(runes) {
+				break
+			}
+			if len(word) > 0 {
+				out = append(out, string(word))
+			}
+			word = word[:0]
+			continue
+		}
+		word = append(word, c)
+	}
+	if len(word) > 0 {
+		out = append(out, string(word))
+	}
+	return out, quote == 0
+}
+
+// unquoted is a word without its quotes and its escapes, wherever they
+// stand in it: \EOF, E"O"F and 'EOF' are one.
+func unquoted(s string, escape byte) string {
+	return written(s, escape, func(string) (string, int) { return "$", 1 })
+}
+
+// written is a word as a shell would pass it on, its quotes and its escapes
+// taken off. variable is given what begins with a "$" that is neither
+// escaped nor between single quotes, and returns what stands there and the
+// length it replaces.
+func written(s string, escape byte, variable func(string) (string, int)) string {
+	var out strings.Builder
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == escape && quote != '\'' && i+1 < len(s):
+			i++
+			if quote == '"' && s[i] != '"' && s[i] != '$' && s[i] != escape {
+				out.WriteByte(escape) // it escapes nothing else there
+			}
+			out.WriteByte(s[i])
+		case c == escape && quote != '\'': // the last character escapes nothing
+		case c == '$' && quote != '\'':
+			text, n := variable(s[i:])
+			out.WriteString(text)
+			i += n - 1
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		default:
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
 }
 
 // words cuts an instruction at its blanks, a quoted stretch counting as
 // part of its word.
 func (d *dockerfile) words(s string) []string {
 	var out []string
-	var quote byte
-	start := -1
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if quote == 0 && (c == ' ' || c == '\t') {
+	var quote rune
+	start, escaped := -1, false
+	for i, c := range s {
+		if quote == 0 && !escaped && unicode.IsSpace(c) {
 			if start >= 0 {
 				out = append(out, s[start:i])
 			}
@@ -129,8 +236,10 @@ func (d *dockerfile) words(s string) []string {
 			start = i
 		}
 		switch {
-		case c == d.escape && quote != '\'':
-			i++ // the next character stands for itself
+		case escaped: // the character stands for itself
+			escaped = false
+		case c == rune(d.escape) && quote != '\'':
+			escaped = true
 		case quote != 0:
 			if c == quote {
 				quote = 0
@@ -154,42 +263,26 @@ type dockerStage struct {
 
 var fromLine = regexp.MustCompile(`(?i)^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$`)
 
-// stages splits a Dockerfile into its stages. What stands before the first
-// FROM — an ARG, nothing else is allowed there — is in none.
-func stages(text string) []dockerStage {
-	var out []dockerStage
-	for _, line := range readDockerfile(text).instructions {
+// cut parts the instructions into stages, and reads what stands before the
+// first: an ARG, nothing else is allowed there.
+func (d *dockerfile) cut() {
+	before := newDockerScope()
+	for _, line := range d.instructions {
 		if m := fromLine.FindStringSubmatch(line); m != nil {
-			out = append(out, dockerStage{image: m[1], as: m[2]})
+			d.stages = append(d.stages, dockerStage{image: m[1], as: m[2]})
 			continue
 		}
-		if len(out) > 0 {
-			out[len(out)-1].lines = append(out[len(out)-1].lines, line)
+		if len(d.stages) > 0 {
+			last := &d.stages[len(d.stages)-1]
+			last.lines = append(last.lines, line)
+			continue
 		}
+		d.set(before, line)
 	}
-	return out
-}
-
-// parent is the place of the earlier stage that stage i starts from, -1
-// when it starts from an image. Stage names are case-insensitive.
-func parent(ss []dockerStage, i int) int {
-	for j := i - 1; j >= 0; j-- {
-		if ss[j].as != "" && strings.EqualFold(ss[j].as, ss[i].image) {
-			return j
-		}
+	d.global = before.vars
+	if len(d.stages) == 0 {
+		d.unread = append(d.unread, "no line of it is a FROM")
 	}
-	return -1
-}
-
-// lineage is the stage the image is — the last one, which docker build
-// produces when no target is named — then the stages it starts from, down
-// to the one that starts from an image.
-func lineage(ss []dockerStage) []dockerStage {
-	var out []dockerStage
-	for i := len(ss) - 1; i >= 0; i = parent(ss, i) {
-		out = append(out, ss[i])
-	}
-	return out
 }
 
 // A variable is one name an ENV or an ARG sets. Its value is read only to
@@ -197,7 +290,7 @@ func lineage(ss []dockerStage) []dockerStage {
 type variable struct {
 	instruction string // ENV or ARG
 	name        string // empty when it is not written as a name is
-	secret      bool   // it is named as a secret is
+	secret      bool   // it is named as a secret is, and its value may be one
 	hasValue    bool
 }
 
@@ -205,12 +298,56 @@ var (
 	envOrArg     = regexp.MustCompile(`(?i)^(?:ONBUILD\s+)?(ENV|ARG)\s+(.*)$`)
 	secretName   = regexp.MustCompile(`(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential)`)
 	variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// tokenizer is a word that "token" begins and that names no secret.
+	tokenizer = regexp.MustCompile(`(?i)tokeni[sz]`)
+	// secretFile is the name of a variable that gives the file a secret is
+	// in, as the official images read POSTGRES_PASSWORD_FILE.
+	secretFile = regexp.MustCompile(`(?i)_(file|path|dir)$`)
 )
 
+// namedSecret says whether a variable is named as a secret is, value being
+// no path of one.
+func namedSecret(name, value string) bool {
+	if secretFile.MatchString(name) && strings.Contains(value, "/") {
+		return false
+	}
+	return secretName.MatchString(tokenizer.ReplaceAllString(name, ""))
+}
+
+// An assignment is one name an ENV or an ARG sets, its value as written.
+type assignment struct {
+	name, value string
+	set         bool // an ARG may give a name alone
+}
+
+// assignments reads the rest of an ENV or an ARG: "name=value" words, the
+// value quoted or not, and for an ENV the older "name value…" form, where
+// the first word is the name and the rest its value. What --unset takes
+// away is in unset.
+func (d *dockerfile) assignments(instruction, rest string) (out []assignment, unset []string) {
+	words := d.words(rest)
+	if instruction == "ENV" && len(words) > 0 && !strings.Contains(words[0], "=") {
+		if strings.HasPrefix(words[0], "--") {
+			return nil, words[1:]
+		}
+		return []assignment{{name: words[0], value: strings.Join(words[1:], " "), set: len(words) > 1}}, nil
+	}
+	for _, w := range words {
+		name, value, isPair := strings.Cut(w, "=")
+		if instruction == "ENV" && !isPair {
+			// Docker refuses the word; whoever wrote it meant it as the
+			// value of the name before.
+			last := &out[len(out)-1]
+			last.value, last.set = last.value+" "+w, true
+			continue
+		}
+		out = append(out, assignment{name: name, value: value, set: isPair})
+	}
+	return out, nil
+}
+
 // variables reads every ENV and ARG of the file, the ARG before the first
-// FROM included: "name=value" words, the value quoted or not, and for an ENV
-// the older "name value…" form, where the first word is the name and the
-// rest its value.
+// FROM included.
 func (d *dockerfile) variables() []variable {
 	var out []variable
 	for _, line := range d.instructions {
@@ -218,30 +355,14 @@ func (d *dockerfile) variables() []variable {
 		if m == nil {
 			continue
 		}
-		instruction, words := strings.ToUpper(m[1]), d.words(m[2])
-		add := func(name string, hasValue bool) {
-			v := variable{instruction: instruction, secret: secretName.MatchString(name), hasValue: hasValue}
-			if name = strings.Trim(name, `"'`); variableName.MatchString(name) {
+		instruction := strings.ToUpper(m[1])
+		all, _ := d.assignments(instruction, m[2])
+		for _, a := range all {
+			v := variable{instruction: instruction, secret: namedSecret(a.name, a.value), hasValue: strings.Trim(a.value, `"' `) != ""}
+			if name := strings.Trim(a.name, `"'`); variableName.MatchString(name) {
 				v.name = name
 			}
 			out = append(out, v)
-		}
-		if instruction == "ENV" && len(words) > 0 && !strings.Contains(words[0], "=") {
-			if strings.HasPrefix(words[0], "--") {
-				continue // ENV --unset takes names away
-			}
-			add(words[0], len(words) > 1)
-			continue
-		}
-		for i, w := range words {
-			name, value, isPair := strings.Cut(w, "=")
-			if instruction == "ENV" && !isPair && i > 0 {
-				// Docker refuses the word; whoever wrote it meant it as the
-				// value of the name before.
-				out[len(out)-1].hasValue = true
-				continue
-			}
-			add(name, strings.Trim(value, `"'`) != "")
 		}
 	}
 	return out

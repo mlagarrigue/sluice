@@ -209,7 +209,7 @@ func dockerFindingsOf(t *testing.T, body string) []Finding {
 // TestAFromWithAFlagIsAStage: FROM --platform=… names its image after the
 // flag, and the stage is read like any other.
 func TestAFromWithAFlagIsAStage(t *testing.T) {
-	ss := stages("FROM --platform=$BUILDPLATFORM golang AS build\nRUN go build\nFROM scratch\n")
+	ss := readDockerfile("FROM --platform=$BUILDPLATFORM golang AS build\nRUN go build\nFROM scratch\n").stages
 	if len(ss) != 2 || ss[0].image != "golang" || ss[0].as != "build" {
 		t.Fatalf("stages = %+v, want golang AS build, then scratch", ss)
 	}
@@ -293,6 +293,15 @@ func secretsOf(t *testing.T, body string) []string {
 	return out
 }
 
+// userOf is who the image of a file runs as, when there is one answer.
+func userOf(body string) string {
+	d := readDockerfile(body)
+	if users := d.usersOf(len(d.stages) - 1); len(users) == 1 {
+		return users[0].name
+	}
+	return ""
+}
+
 // TestAContinuationIsJoinedAsDockerJoinsIt: the next line keeps its
 // indentation, which parts two words; comments and empty lines between are
 // skipped; and a comment continues nothing, whatever it ends with.
@@ -318,7 +327,7 @@ func TestAContinuationIsJoinedAsDockerJoinsIt(t *testing.T) {
 		"FROM scratch\n# RUN foo \\\nUSER 65532\n":           "65532",
 		"FROM golang:1.26\\\n  AS build\nUSER 1\nFROM build": "1",
 	} {
-		if got := userOf(stages(body)); got != want {
+		if got := userOf(body); got != want {
 			t.Errorf("%q: user %q, want %q", body, got, want)
 		}
 	}
@@ -353,10 +362,9 @@ func TestOnlyInstructionsAreRead(t *testing.T) {
 		"FROM scratch\nUSER 1\nRUN <<EOF\nUSER root\nFROM users\nENV API_TOKEN=x\nEOF\n",
 		"FROM scratch\nUSER 1\nRUN cat <<-'EOF' > x && cat 3<<\"B\"\nUSER root\n\tEOF\nFROM users\nB\n",
 		"FROM scratch\nUSER 1\nCOPY <<a <<b /\nUSER root\na\nFROM users\nb\n",
-		"FROM scratch\nUSER 1\nRUN <<EOF\nUSER root\n",
 	} {
-		ss := stages(body)
-		if len(ss) != 1 || userOf(ss) != "1" || len(secretsOf(t, body)) != 0 {
+		ss := readDockerfile(body).stages
+		if len(ss) != 1 || userOf(body) != "1" || len(secretsOf(t, body)) != 0 {
 			t.Errorf("%q: the script was read as instructions: %+v", body, ss)
 		}
 	}
@@ -365,8 +373,8 @@ func TestOnlyInstructionsAreRead(t *testing.T) {
 		t.Errorf("what follows a here-document: %q", got)
 	}
 	windows := "# syntax=docker/dockerfile:1\n# Escape = `\nFROM scratch\nENV DIR=c:\\temp\\\nUSER app\nENV A=1 `\n  API_TOKEN=hunter2\n"
-	if ss := stages(windows); userOf(ss) != "app" || len(secretsOf(t, windows)) != 1 {
-		t.Errorf("the escape directive: %+v", ss)
+	if user := userOf(windows); user != "app" || len(secretsOf(t, windows)) != 1 {
+		t.Errorf("the escape directive: user %q", user)
 	}
 	late := "# a comment\n# escape=`\nFROM scratch\nENV A=1 \\\n  API_TOKEN=hunter2\n"
 	if got := secretsOf(t, late); len(got) != 1 {

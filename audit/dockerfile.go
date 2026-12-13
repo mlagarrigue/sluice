@@ -3,7 +3,6 @@ package audit
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -13,35 +12,23 @@ import (
 // source with its own rules. Six things are checked, and each of them is
 // something a reader of the file could miss.
 
-var userLine = regexp.MustCompile(`(?i)^USER\s+(\S+)`)
-
 // isUIDZero says whether a USER names uid 0 by number, however it is padded.
 func isUIDZero(s string) bool {
 	n, err := strconv.Atoi(s)
 	return err == nil && n == 0
 }
 
-// userOf is the last USER of the image's stage, or of the nearest stage it
-// starts from that sets one; empty when none does.
-func userOf(ss []dockerStage) string {
-	for _, s := range lineage(ss) {
-		for i := len(s.lines) - 1; i >= 0; i-- {
-			if m := userLine.FindStringSubmatch(s.lines[i]); m != nil {
-				return m[1]
-			}
-		}
+// notWhole is the finding of a rule that the parts of the file not
+// understood may have answered otherwise.
+func (d *dockerfile) notWhole() Finding {
+	return Finding{
+		Current:  "the Dockerfile was not read whole: " + atMost(3, d.unread),
+		Proposed: "docker build --check says what is wrong there; an instruction of another syntax is to be read by hand",
+		Verdict:  VerdictUndetermined,
+		Unjudged: true,
+		Why: "docker build refuses such a file, or a syntax line gives it instructions of its own: what " +
+			"stands there may be a FROM, a USER or a secret, and a report silent about it would read as none",
 	}
-	return ""
-}
-
-// baseOf is the image the runtime stage starts from, through the stages
-// between; empty for a file with no FROM.
-func baseOf(ss []dockerStage) string {
-	l := lineage(ss)
-	if len(l) == 0 {
-		return ""
-	}
-	return l[len(l)-1].image
 }
 
 // init registers the Dockerfile rules, in this order: docker/pinned-base,
@@ -55,11 +42,11 @@ func init() {
 			Sources:    {source},
 		}
 	}
-	read := func(t *Target) ([]dockerStage, bool) {
-		if t.Dockerfile == "" {
+	read := func(t *Target) (*dockerfile, bool) {
+		if t.DockerfilePath == "" {
 			return nil, false
 		}
-		return stages(t.Dockerfile), true
+		return readDockerfile(t.Dockerfile), true
 	}
 
 	Register(Rule{
@@ -67,25 +54,39 @@ func init() {
 		Needs: needs("security", "config"),
 		Doc:   "https://docs.docker.com/build/building/best-practices/#pin-base-image-versions",
 		Check: func(t *Target, _ Answers) []Finding {
-			ss, ok := read(t)
+			d, ok := read(t)
 			if !ok {
 				return nil
 			}
 			var out []Finding
-			for i, s := range ss {
-				if parent(ss, i) >= 0 || strings.EqualFold(s.image, "scratch") {
+			for i, s := range d.stages {
+				image := d.imageOf(i)
+				if len(d.parents(i)) > 0 || strings.EqualFold(image, "scratch") {
 					continue // an earlier stage of this file, or the empty image
 				}
-				if strings.Contains(s.image, "@sha256:") {
+				if strings.Contains(image, "@sha256:") {
 					continue
 				}
-				out = append(out, Finding{
+				f := Finding{
 					Current:  "FROM " + s.image,
 					Proposed: "FROM " + s.image + "@sha256:… (the digest the tag points at today)",
 					Why: "a tag moves: the image built tomorrow from this file is not the one built " +
 						"today, so a build cannot be reproduced and a base that changed under the " +
 						"build is invisible. The digest pins the bytes; a bot moves it",
-				})
+				}
+				switch {
+				case strings.HasSuffix(image, notKnown): // where a digest would be
+					f.Current += ": the file does not say what its variable holds"
+					f.Proposed = "give the ARG a default with a digest (image:tag@sha256:…), and check the one the build passes"
+					f.Verdict = VerdictUndetermined
+				case image != s.image:
+					f.Current += ", which names no digest by default"
+					f.Proposed = "a digest at the end, in the default of its ARG or after it (image:tag@sha256:…)"
+				}
+				out = append(out, f)
+			}
+			if len(d.unread) > 0 {
+				out = append(out, d.notWhole())
 			}
 			return out
 		},
@@ -96,9 +97,12 @@ func init() {
 		Needs: needs("security", "config"),
 		Doc:   "https://docs.docker.com/build/building/multi-stage/",
 		Check: func(t *Target, _ Answers) []Finding {
-			ss, ok := read(t)
-			if !ok || len(ss) >= 2 {
+			d, ok := read(t)
+			switch {
+			case !ok || len(d.stages) >= 2:
 				return nil
+			case len(d.unread) > 0:
+				return []Finding{d.notWhole()}
 			}
 			return []Finding{{
 				Current:  "one stage: the image carries whatever built it",
@@ -115,18 +119,36 @@ func init() {
 		Needs: needs("security", "config"),
 		Doc:   "https://github.com/GoogleContainerTools/distroless#why-should-i-use-distroless-images",
 		Check: func(t *Target, _ Answers) []Finding {
-			ss, ok := read(t)
+			d, ok := read(t)
 			if !ok {
 				return nil
 			}
-			base := baseOf(ss)
-			for _, small := range []string{"scratch", "distroless"} {
-				if strings.Contains(strings.ToLower(base), small) {
-					return nil
+			if len(d.unread) > 0 {
+				return []Finding{d.notWhole()}
+			}
+			var large, unknown []string
+			for _, i := range d.basesOf(len(d.stages) - 1) {
+				switch image := strings.ToLower(d.imageOf(i)); {
+				case strings.Contains(image, "scratch"), strings.Contains(image, "distroless"):
+				case strings.Contains(image, notKnown):
+					unknown = append(unknown, d.stages[i].image)
+				default:
+					large = append(large, d.stages[i].image)
 				}
 			}
+			switch {
+			case len(large) == 0 && len(unknown) == 0:
+				return nil
+			case len(large) == 0:
+				return []Finding{{
+					Current:  "the runtime stage is " + atMost(3, unknown) + ": the file does not say what its variable holds",
+					Proposed: "scratch, or a distroless image, when the binary is static",
+					Verdict:  VerdictUndetermined,
+					Why:      "a shell, a package manager and a libc in the image are what an attacker uses after the first mistake",
+				}}
+			}
 			return []Finding{{
-				Current:  "the runtime stage is " + base,
+				Current:  "the runtime stage is " + atMost(3, large),
 				Proposed: "scratch, or a distroless image, when the binary is static",
 				Why: "a shell, a package manager and a libc in the image are what an attacker uses " +
 					"after the first mistake; a static Go binary needs none of them. The trade is " +
@@ -140,32 +162,49 @@ func init() {
 		Needs: needs("security", "config"),
 		Doc:   "https://docs.docker.com/reference/dockerfile/#user",
 		Check: func(t *Target, _ Answers) []Finding {
-			ss, ok := read(t)
+			d, ok := read(t)
 			if !ok {
 				return nil
 			}
-			user := userOf(ss)
-			switch name, _, _ := strings.Cut(user, ":"); {
-			case user == "":
-				current := "no USER in the runtime stage, so root"
-				if base := baseOf(ss); !strings.EqualFold(base, "scratch") {
-					current = "no USER in the runtime stage: root, unless " + base + " sets another"
-				}
-				return []Finding{{
-					Current:  current,
-					Proposed: "USER nobody, or a numeric uid the filesystem allows",
-					Why: "root in the container is uid 0 on the host: a container escape, a mounted " +
-						"volume or a shared namespace then has the host's root, and nothing the " +
-						"program does needs it",
-				}}
-			case name == "root" || isUIDZero(name):
-				return []Finding{{
-					Current:  "USER " + user,
-					Proposed: "a non-root user",
-					Why:      "the same uid 0 as the host's root, set on purpose rather than by omission",
-				}}
+			if len(d.unread) > 0 {
+				return []Finding{d.notWhole()}
 			}
-			return nil
+			var out []Finding
+			for _, u := range d.usersOf(len(d.stages) - 1) {
+				name, _, _ := strings.Cut(u.name, ":")
+				current := "USER " + u.written
+				switch {
+				case u.written == "":
+					current = "no USER in the runtime stage, so root"
+					if !strings.EqualFold(u.base, "scratch") {
+						current = "no USER in the runtime stage: root, unless " + u.base + " sets another"
+					}
+					out = append(out, Finding{
+						Current:  current,
+						Proposed: "USER nobody, or a numeric uid the filesystem allows",
+						Why: "root in the container is uid 0 on the host: a container escape, a mounted " +
+							"volume or a shared namespace then has the host's root, and nothing the " +
+							"program does needs it",
+					})
+				case strings.Contains(name, notKnown):
+					out = append(out, Finding{
+						Current:  current + ": the file does not say what its variable holds",
+						Proposed: "name the user, or give the ARG a default that is not root",
+						Verdict:  VerdictUndetermined,
+						Why:      "it may be root, the same uid 0 as the host's: docker image inspect says which the image built has",
+					})
+				case name == "", name == "root", isUIDZero(name): // an empty one is none
+					if strings.Contains(u.written, "$") {
+						current += ", root by default"
+					}
+					out = append(out, Finding{
+						Current:  current,
+						Proposed: "a non-root user",
+						Why:      "the same uid 0 as the host's root, set on purpose rather than by omission",
+					})
+				}
+			}
+			return out
 		},
 	})
 
@@ -174,7 +213,7 @@ func init() {
 		Needs: needs("security", "config"),
 		Doc:   "https://docs.docker.com/build/building/secrets/",
 		Check: func(t *Target, _ Answers) []Finding {
-			if t.Dockerfile == "" {
+			if t.DockerfilePath == "" {
 				return nil
 			}
 			d := readDockerfile(t.Dockerfile)
@@ -194,6 +233,9 @@ func init() {
 						"readable by anyone who can pull it, forever — deleting it in a later " +
 						"layer removes nothing",
 				})
+			}
+			if len(d.unread) > 0 {
+				out = append(out, d.notWhole())
 			}
 			return out
 		},
