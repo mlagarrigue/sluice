@@ -178,16 +178,20 @@ to migrate") and §9.3 ("will not be able to send anything on the new path
 until the peer provides one"): an answer under an identifier already used
 would tie the two paths for any observer, which is the harm §9.5 names.
 
-The silence costs the peer only a failed validation, on the path it keeps. A
-client that called `Conn.Rebind` keeps none: from the first resend of its
-challenge, it sends new identifiers along, which let the server follow it
-(§9.5).
-
 The one exception is the section's: a packet from a new address that
 names the identifier of this end the path already uses, on the socket in
 use — a NAT rebinding — is followed under the current identifier. A peer
 that wants to move issues a spare identifier first (§5.1.1); a real one
 found moving without any is the signal to revisit.
+
+The silence costs the peer only a failed validation, on the path it keeps. A
+client that called `Conn.Rebind` keeps none: from the first resend of its
+challenge, it sends new identifiers along, which let the server follow it
+(§9.5). They ask for every earlier one back without waiting for the
+retirements already asked for, against a SHOULD NOT of §5.1.2: those lost
+were on their way to the address left, and waiting for them would leave the
+server with no identifier. Two sets at most stay to come back, the bound the
+same section asks the peer to allow.
 
 ## Rationale
 
