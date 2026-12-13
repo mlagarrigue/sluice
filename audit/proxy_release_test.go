@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+// releaseAsked says whether the report lists nginx's release among what a
+// rule lacks, on a configuration given without it.
+func releaseAsked(t *testing.T, config, rule string) bool {
+	t.Helper()
+	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
+	lacks := ByInput(NotRead(sel, nil, hostTarget(t, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)})))
+	if len(lacks) > 1 {
+		t.Errorf("%+v, want the release named once", lacks)
+	}
+	return len(lacks) == 1 && strings.Contains(lacks[0].Needs, "-proxy-version") && slices.Contains(lacks[0].Rules, rule)
+}
+
 // TestTheReleaseDecidesWhatIsNotSet: nginx 1.29.7 keeps the connections to
 // an upstream block by default, where the releases before it closed each one
 // after its request. Every row is what nginx 1.28.3 and 1.29.7 did with four
@@ -43,14 +55,14 @@ func TestTheReleaseDecidesWhatIsNotSet(t *testing.T) {
 		got := proxyFindings(t, config, "", sel)
 		load := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)}, "10000")
 		switch {
-		case c.before != c.since: // the release decides, and the report says which does what
-			if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "before 1.29.7, kept alive by default from it on") {
-				t.Errorf("%s, no release: %+v, want which release does what", c.name, got)
+		case c.before != c.since: // the release decides, and the report asks for it
+			if len(got) != 0 || !releaseAsked(t, config, "proxy/upstream-keepalive") {
+				t.Errorf("%s, no release: %+v, want the release asked for and nothing found", c.name, got)
 			}
 			if len(load) != 1 || load[0].Verdict != VerdictUndetermined || !strings.Contains(load[0].Current, "if its nginx is older than 1.29.7") {
 				t.Errorf("%s, no release: reconnections %+v, want them undetermined", c.name, load)
 			}
-		case c.before != (len(got) == 1 && got[0].Verdict == "") || !c.before && len(got) != 0:
+		case c.before != (len(got) == 1 && got[0].Verdict == "") || !c.before && len(got) != 0 || releaseAsked(t, config, "proxy/upstream-keepalive"):
 			t.Errorf("%s, no release: %+v, want it said closed: %v", c.name, got, c.before)
 		}
 	}
@@ -66,7 +78,6 @@ func TestTLSLeftToNginxIsJudgedByTheRelease(t *testing.T) {
 	}{
 		"1.27.2":                 {unset, "nginx/1.27.2", "listen of line 1"},
 		"1.27.3":                 {unset, "nginx/1.27.3", ""},
-		"no release":             {unset, "", "a release not given"},
 		"set above":              {"http { ssl_protocols TLSv1.2; server { listen 443 ssl; } }\n", "nginx/1.26.0", ""},
 		"a stream":               {"stream { server { listen 5432 ssl; } }\n", "nginx/1.26.0", "listen of line 1"},
 		"no TLS":                 {"http { server { listen 80; } }\n", "nginx/1.26.0", ""},
@@ -78,6 +89,19 @@ func TestTLSLeftToNginxIsJudgedByTheRelease(t *testing.T) {
 		i := slices.IndexFunc(got, func(f Finding) bool { return f.Verdict == VerdictUndetermined })
 		if c.want == "" && len(got) != 0 || c.want != "" && (i < 0 || !strings.Contains(got[i].Current, c.want)) {
 			t.Errorf("%s: %+v, want %q", name, got, c.want)
+		}
+	}
+	// Without the release, what the file sets is judged and the rest asked.
+	const old = "http { server { listen 443 ssl; } server { listen 8443 ssl; ssl_protocols TLSv1; } }\n"
+	for config, found := range map[string]int{unset: 0, old: 1} {
+		got := proxyFindings(t, config, "", sel)
+		if len(got) != found || found == 1 && got[0].Verdict != "" || !releaseAsked(t, config, "proxy/tls-protocols") {
+			t.Errorf("no release, %s: %+v, want %d found and the release asked for", config, got, found)
+		}
+	}
+	for _, config := range []string{"http { server { listen 443 ssl; ssl_protocols TLSv1.3; } }\n", "http { include a.conf; server { listen 443 ssl; } }\n"} {
+		if releaseAsked(t, config, "proxy/tls-protocols") {
+			t.Errorf("%s: the release is asked for, and does not decide", config)
 		}
 	}
 }

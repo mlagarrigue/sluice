@@ -45,6 +45,11 @@ var (
 	// The audit knows the advisories of no other proxy.
 	inNginx = after(inProxy, given("an nginx configuration, -proxy-config", func(t *Target) bool { return t.Proxy.Kind == "nginx" }))
 
+	// What nginx does when nothing tells it changed with its releases.
+	inRelease = func(leftToIt func(*Proxy) bool) input {
+		return given("nginx's release, what nginx -v printed, -proxy-version", func(t *Target) bool { return !leftToIt(t.Proxy) })
+	}
+
 	inSettings = given("PostgreSQL's settings, -pg-settings", func(t *Target) bool { return t.Postgres != nil && t.Postgres.Settings != nil })
 	inHBA      = given("pg_hba.conf, -pg-hba", func(t *Target) bool { return t.Postgres != nil && t.Postgres.HBAPath != "" })
 	inPGLog    = given("PostgreSQL's log, -pg-log", func(t *Target) bool { return t.Postgres != nil && t.Postgres.LogPath != "" })

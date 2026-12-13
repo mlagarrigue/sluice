@@ -156,7 +156,7 @@ func TestTheFindingsNameTheLines(t *testing.T) {
 // block is not enough, nginx speaks HTTP/1.0 to it unless told otherwise.
 func TestAnUpstreamWithoutHTTP11IsNotKeptAlive(t *testing.T) {
 	config := strings.Replace(nginxTuned, "proxy_http_version 1.1;", "", 1)
-	got := proxyFindings(t, config, "", Selection{Components: {"proxy"}, Goals: {"performance"}})
+	got := proxyFindings(t, config, "nginx/1.28.0", Selection{Components: {"proxy"}, Goals: {"performance"}})
 	if len(got) != 1 || !strings.Contains(got[0].Current, "HTTP/1.0") {
 		t.Errorf("%+v", got)
 	}

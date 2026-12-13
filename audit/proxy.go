@@ -503,17 +503,6 @@ func init() {
 			if len(gaps.maybe) > 0 {
 				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(gaps.maybe, "; "), "http"))
 			}
-			if len(gaps.release) > 0 {
-				out = append(out, Finding{
-					Current: "connections to the application closed after each request by nginx before 1.29.7, kept alive by default from it on, in " +
-						p.Path + ", whose release was not given: " + strings.Join(gaps.release, "; "),
-					Proposed: "the release, what nginx -v printed (-proxy-version); or, sound with every release, " +
-						"keepalive in the upstream block, proxy_http_version 1.1 and proxy_set_header Connection \"\"",
-					Verdict: VerdictUndetermined,
-					Why: "nginx 1.29.7 changed what these directives are when nothing sets them: the same file " +
-						"opens a connection per request with one release and keeps them with the next",
-				})
-			}
 			if len(gaps.bad) == 0 {
 				return out
 			}
@@ -606,7 +595,7 @@ func init() {
 				}
 			}
 			var unset []Finding
-			if lines := nginxTLSDefaults(p); len(lines) > 0 {
+			if lines := nginxTLSDefaults(p); len(lines) > 0 && !p.tlsOnRelease() {
 				unset = append(unset, p.tlsByDefault(lines))
 			}
 			bad := s.set
@@ -691,6 +680,13 @@ func nginxTLSDefaults(p *Proxy) []string {
 	return out
 }
 
+// tlsOnRelease says whether a server leaves its TLS versions to a release
+// that was not given, every file that may set them being read.
+func (p *Proxy) tlsOnRelease() bool {
+	_, known := p.since(nginxTLS12)
+	return !known && len(nginxTLSDefaults(p)) > 0 && len(p.unreadIn("http", "stream", "mail")) == 0
+}
+
 // tlsByDefault is the finding of servers that leave their TLS versions to
 // nginx. The OpenSSL it runs with may refuse the old ones all the same.
 func (p *Proxy) tlsByDefault(lines []string) Finding {
@@ -698,12 +694,8 @@ func (p *Proxy) tlsByDefault(lines []string) Finding {
 	if contexts := []string{"http", "stream", "mail"}; len(p.unreadIn(contexts...)) > 0 {
 		return p.unsure(what, contexts...)
 	}
-	release := "nginx " + p.Version
-	if _, known := p.since(nginxTLS12); !known {
-		release = "a release not given"
-	}
 	return Finding{
-		Current:  what + " in " + p.Path + ", on " + release + ": before 1.27.3 nginx then offers TLS 1.0 and 1.1 too",
+		Current:  what + " in " + p.Path + ", on nginx " + p.Version + ": before 1.27.3 nginx then offers TLS 1.0 and 1.1 too",
 		Proposed: "ssl_protocols TLSv1.2 TLSv1.3, sound with every release",
 		Verdict:  VerdictUndetermined,
 		Why: "whether a client is served over TLS 1.0 then hangs on the release and on the security level of " +

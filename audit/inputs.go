@@ -120,6 +120,15 @@ var inputs = map[string][]input{
 	"tls/resumption-in-comparison": {inReconnect},
 }
 
+// inPart is what a rule lacks to judge a part of what it reads, and only
+// that part: [Run] asks it for the rest, and the report lists it all the
+// same. The release is asked for when the configuration leaves something to
+// it.
+var inPart = map[string]input{
+	"proxy/upstream-keepalive": inRelease(func(p *Proxy) bool { return len(p.keepaliveGaps().release) > 0 }),
+	"proxy/tls-protocols":      inRelease((*Proxy).tlsOnRelease),
+}
+
 // betweenInputs parts the inputs a rule misses in [NotReadRule.Needs].
 const betweenInputs = "; "
 
@@ -141,8 +150,8 @@ func inputOf(name string) func(*Target, Answers) string {
 	}
 }
 
-// A NotReadRule is a rule the selection covers and the target gave nothing
-// to read: it found nothing because it saw nothing.
+// A NotReadRule is a rule the selection covers and the target did not give
+// all it reads: it found nothing in what it did not see.
 type NotReadRule struct {
 	Rule  string `json:"rule"`
 	Needs string `json:"needs"`
@@ -158,7 +167,11 @@ func NotRead(sel Selection, answers Answers, t *Target) []NotReadRule {
 		if !sel.Covers(r.Needs) {
 			continue
 		}
-		if needs := r.Input(t, answers); needs != "" {
+		needs := r.Input(t, answers)
+		if part := inPart[r.Name]; needs == "" && part != nil {
+			needs = part(t, answers)
+		}
+		if needs != "" {
 			out = append(out, NotReadRule{Rule: r.Name, Needs: needs})
 		}
 	}

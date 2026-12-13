@@ -287,6 +287,7 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 	const accepts = "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"
 	stack := func(name, text string) Spec { return Spec{StackConfig: seedFile(t, name, text)} }
 	nginx := func(text string) Spec { return Spec{ProxyConfig: file(text)} }
+	const upstream = "http { upstream a { server b:1; } server { listen 1 ssl; location / { proxy_pass http://a; } } }\n"
 	small, healthy := healthyRoot(), healthyRoot()
 	small["proc/sys/net/core/somaxconn"] = "128\n"
 	for _, c := range []struct {
@@ -338,6 +339,12 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 		{"another stack's file", run{stack("application.properties", "server.port=80\n"), cve, nil}, run{stack("server.js", "s.keepAliveTimeout = 75000\n"), cve, nil}, "", "app/tomcat-threads app/tomcat-threads"},
 		{"a proxy's file not read", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { include conf.d/*.conf; }\n"), cve, nil}, "", "proxy/tls-protocols proxy/cve"},
 		{"a proxy corrected", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { ssl_protocols TLSv1.3; }\n"), cve, nil}, "proxy/tls-protocols", ""},
+		{
+			"nginx's release not given",
+			run{Spec{ProxyConfig: file(upstream), ProxyVersion: "1.26.2"}, Selection{CVEs: {"no"}}, nil},
+			run{nginx(upstream), Selection{CVEs: {"no"}}, nil},
+			"", "proxy/upstream-keepalive proxy/tls-protocols",
+		},
 		{"a firewall not known", run{filter(accepts), cve, nil}, run{filter(strings.Replace(accepts, "-j", "-m mark --mark 0x1 -j", 1)), cve, nil}, "", "firewall/postgres-exposed"},
 		{"a firewall closed, IPv6 given neither time", run{filter(accepts), cve, nil}, run{filter(), cve, nil}, "firewall/postgres-exposed", ""},
 		{
