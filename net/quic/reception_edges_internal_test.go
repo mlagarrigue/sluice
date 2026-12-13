@@ -234,6 +234,41 @@ func TestHeldDeltasAtTheirBound(t *testing.T) {
 	}
 }
 
+// The switch to batch mode is one-way, so a nil callback has no meaning: it
+// panics, and before it changes anything — the deltas held for the first
+// registration are still there for it, and a callback already registered
+// still receives. It took the callback away and left the connection in batch
+// mode, where no stream the peer opened reached anyone.
+func TestANilStreamFramesCallbackPanicsAndChangesNothing(t *testing.T) {
+	registerNil := func(c *Conn) (r any) {
+		defer func() { r = recover() }()
+		c.OnStreamFrames(CreditOnRelease, nil)
+		return nil
+	}
+	c := boundsConn(t, false)
+	in(t, c, streamFrame(nil, 0, 0, "a", false))
+	if registerNil(c) == nil {
+		t.Error("a nil callback on a fresh connection: no panic")
+	}
+	if c.batchMode || c.manualCredit {
+		t.Errorf("after the panic: batch mode %v, credit on release %v, want neither", c.batchMode, c.manualCredit)
+	}
+	var got []byte
+	c.OnStreamFrames(CreditOnDelivery, func(fs []Frame) error {
+		for _, f := range fs {
+			got = append(got, f.Data...)
+		}
+		return nil
+	})
+	if registerNil(c) == nil {
+		t.Error("a nil callback after a registration: no panic")
+	}
+	in(t, c, streamFrame(nil, 4, 0, "b", false))
+	if string(got) != "ab" || c.manualCredit {
+		t.Errorf("the callback received %q, credit on release %v; want \"ab\" and the credit it registered with", got, c.manualCredit)
+	}
+}
+
 // Only bytes below what was delivered mark an Initial CRYPTO frame stale,
 // the delivered edge included.
 func TestStaleCryptoAtTheEdge(t *testing.T) {

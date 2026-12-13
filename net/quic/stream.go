@@ -1353,11 +1353,15 @@ const (
 // back-pressure a caller wants and never a way to wait for something the
 // read loop must deliver.
 //
-// It panics on a credit that is neither of the two: the choice is the
-// caller's code, not data.
+// It panics on a credit that is neither of the two, and on a nil f, before
+// it changes anything: both are the caller's code, not data, and the switch
+// being one-way, nil does not undo it.
 func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 	if credit > CreditOnRelease {
 		panic(fmt.Sprintf("quic: OnStreamFrames credit %d is neither CreditOnDelivery nor CreditOnRelease", credit))
+	}
+	if f == nil {
+		panic("quic: OnStreamFrames needs a callback, and nil is none")
 	}
 	c.deliverMu.Lock()
 	defer c.deliverMu.Unlock()
@@ -1367,9 +1371,6 @@ func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 	c.onFrames = f
 	held, lost := c.pending, c.pendingLost
 	c.pending, c.pendingBytes = nil, 0
-	if f == nil {
-		return
-	}
 	c.mu.Lock()
 	c.batchMode = true
 	streams := make([]*Stream, 0, len(c.streams))
