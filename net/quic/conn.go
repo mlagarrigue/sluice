@@ -252,9 +252,8 @@ type Conn struct {
 	// bytes, but a shorter last that closes it (batchShort) — and leave in
 	// one system call (sendOutLocked). noGSO records that the socket refused segmentation
 	// offload once, so later batches go one write per datagram without
-	// asking again. batchErr is the first write error of the batches
-	// flushed since Stream.write began, which it returns. oobScratch is
-	// the control message. See batchLocked and flushBatchLocked.
+	// asking again. oobScratch is the control message. See batchLocked and
+	// flushBatchLocked.
 	batching   bool
 	batch      []byte
 	batchSeg   int
@@ -262,7 +261,6 @@ type Conn struct {
 	batchShort bool
 	noGSO      bool
 	segmented  int // batches that left in one segmented write, for tests
-	batchErr   error
 	oobScratch []byte
 	// sending, sendQ, sendWaiters and sendCond take the written datagrams
 	// out of mu. A flushed batch, and any datagram sealed while a write is

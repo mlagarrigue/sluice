@@ -1,9 +1,11 @@
 package quic
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice/internal/varint"
@@ -99,5 +101,62 @@ func TestARefusedApplicationCryptoSendSucceeds(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("sendCrypto(Application) = %v (errSentUnwritten: %v)", err, errors.Is(err, errSentUnwritten))
+	}
+}
+
+// Ping, the same: its PING is recorded, and the probe timeout sends another,
+// so Ping goes on waiting for an acknowledgement rather than return the
+// refusal.
+func TestAPingWhoseDatagramIsRefusedKeepsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := refusingStreamConn(t)
+		before := c.Stats().WriteFailures
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		err := c.Ping(ctx)
+		if c.Stats().WriteFailures == before {
+			t.Fatal("the PING never reached the socket: the test proves nothing")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Ping = %v (errSentUnwritten: %v), want its context's error", err, errors.Is(err, errSentUnwritten))
+		}
+	})
+}
+
+// Write, the same, for one datagram and for a batch of them: the stream went
+// on, recovery resends the bytes, and the count returned is all of them.
+func TestAWriteWhoseDatagramsAreRefusedSucceeds(t *testing.T) {
+	for _, size := range []int{3, 8 << 10} {
+		c, s := refusingStreamConn(t)
+		c.mu.Lock()
+		c.connSend.max, s.sendQ.max = 1<<20, 1<<20
+		c.mu.Unlock()
+		before := c.Stats().WriteFailures
+		n, err := s.Write(make([]byte, size))
+		if c.Stats().WriteFailures == before {
+			t.Fatalf("%d bytes: no STREAM frame reached the socket: the test proves nothing", size)
+		}
+		if n != size || err != nil {
+			t.Fatalf("Write of %d bytes = %d, %v for packets recorded for recovery", size, n, err)
+		}
+	}
+}
+
+// A send that recorded nothing is still the caller's to hear of: with the
+// packet numbers spent (RFC 9000 §12.3), no packet is sealed and recovery
+// has nothing to resend.
+func TestASendThatRecordedNothingReturnsItsError(t *testing.T) {
+	for name, send := range map[string]func(*Conn, *Stream) error{
+		"Ping":  func(c *Conn, _ *Stream) error { return c.Ping(context.Background()) },
+		"Write": func(_ *Conn, s *Stream) error { _, err := s.Write([]byte("abc")); return err },
+	} {
+		c, s := refusingStreamConn(t)
+		c.mu.Lock()
+		c.connSend.max, s.sendQ.max = 1<<20, 1<<20
+		c.spaces[spaceApplication].nextPN = 1<<62 - 1
+		c.mu.Unlock()
+		if err := send(c, s); !errors.Is(err, ErrQUIC) {
+			t.Errorf("%s with no packet number left = %v, want the exhaustion", name, err)
+		}
 	}
 }

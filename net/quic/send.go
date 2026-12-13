@@ -1,7 +1,6 @@
 package quic
 
 import (
-	"cmp"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -2387,13 +2386,8 @@ func (c *Conn) waitOnLocked(cond *sync.Cond, deadline time.Time) error {
 		return nil
 	}
 	c.batching = false
-	// The flush's error is this writer's, kept aside while it sleeps: the
-	// writers that take mu meanwhile reset the field as they start and
-	// return it as they end, and would erase it or return it as theirs.
-	batchErr := c.batchErr
-	c.batchErr = nil
 	cond.Wait()
-	c.batching, c.batchErr = batching, batchErr
+	c.batching = batching
 	select {
 	case <-c.closed:
 		return errClosed
@@ -2695,11 +2689,12 @@ func (c *Conn) batchLocked(p *pendingPacket, size int) error {
 // The destination is the peer's current address: batching only takes
 // packets bound for it, and the peer cannot change while the batch is open
 // — that takes mu, which a batching writer releases only with the batch
-// empty (sendOutLocked, waitForCreditLocked). The batch's write errors go
-// to batchErr, which Stream.write returns as it returned WriteTo's before;
-// the packets themselves are recorded, and loss recovery resends them like
-// any lost datagram. Callers hold mu, and the queue then leaves at the
-// writer's next turn or ahead of the next datagram written.
+// empty (sendOutLocked, waitForCreditLocked). A datagram of the batch that
+// the socket then refuses is no error of the write that built it, as for any
+// recorded packet (sentOrRecorded): settleLocked counts it in
+// Stats.WriteFailures, and loss recovery resends its frames. Callers hold
+// mu, and the queue then leaves at the writer's next turn or ahead of the
+// next datagram written.
 func (c *Conn) flushBatchLocked() {
 	if c.batchN == 0 {
 		return
@@ -2710,16 +2705,10 @@ func (c *Conn) flushBatchLocked() {
 	c.batch, c.batchN, c.batchShort = nil, 0, false // batchLocked takes the next
 }
 
-func (c *Conn) keepBatchErr(err error) {
-	if c.batchErr == nil {
-		c.batchErr = err
-	}
-}
-
 // queuedWrite is one entry of sendQ: b holds n datagrams sealed back to
 // back, seg bytes each but a shorter last, bound for to through pc. batch
-// marks a flushed batch, whose errors Stream.write returns (batchErr). The
-// rest is the write's outcome, which settleLocked accounts under mu.
+// marks a flushed batch, whose buffer goes round for the next one. The rest
+// is the write's outcome, which settleLocked accounts under mu.
 type queuedWrite struct {
 	b     []byte
 	seg   int
@@ -2811,11 +2800,6 @@ func (c *Conn) sendOutLocked() bool {
 	released := false
 	batching := c.batching
 	c.batching = false
-	// The caller's batch error is kept aside while mu is released: the
-	// writers that take mu meanwhile reset the field as they start and
-	// as they end. One the queue's writes report meanwhile joins it.
-	batchErr := c.batchErr
-	defer func() { c.batchErr = cmp.Or(batchErr, c.batchErr) }()
 	for c.sending && len(c.sendQ) >= maxQueuedWrites {
 		c.sendWaiters++
 		c.sendCond.Wait()
@@ -2901,10 +2885,7 @@ func (c *Conn) settleLocked(e *queuedWrite) {
 		c.noGSO = true
 	}
 	for _, err := range e.errs {
-		err = c.wroteLocked(err)
-		if e.batch {
-			c.keepBatchErr(err)
-		}
+		_ = c.wroteLocked(err)
 	}
 	if e.batch && len(c.sendFree) < maxSendFree {
 		// A batch's buffer for the next batch (batchBufLocked); a single

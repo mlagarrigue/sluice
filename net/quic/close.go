@@ -304,7 +304,7 @@ func (c *Conn) Ping(ctx context.Context) error {
 	// included, so an acknowledgement at or past it is one of them.
 	first := sp.nextPN
 	// Ungated by the congestion window: see sendOpts.waitCwnd.
-	if err := c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{}); err != nil {
+	if err := sentOrRecorded(c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{})); err != nil {
 		return err
 	}
 	for {

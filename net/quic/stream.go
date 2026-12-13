@@ -448,7 +448,7 @@ func (s *Stream) write(p []byte, fin bool) (int, error) {
 	}
 	// The packets one call builds leave together (batchLocked): a 4 KiB
 	// write is four datagrams, and one system call carries the four.
-	c.batching, c.batchErr = true, nil
+	c.batching = true
 	// What this write seals, about: its bytes and, per packet, a header, a
 	// frame header and the AEAD tag.
 	c.batchHint = len(p) + (len(p)/c.maxStreamChunk()+1)*64
@@ -463,10 +463,6 @@ func (s *Stream) write(p []byte, fin bool) (int, error) {
 	}
 	c.sendOutLocked() // what this write queued leaves, with mu released
 	c.writeEndLocked()
-	if err == nil {
-		err = c.batchErr
-	}
-	c.batchErr = nil
 	return written, err
 }
 
@@ -557,7 +553,7 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 		// A packet the socket refused after it was recorded is sent as far
 		// as the stream goes (errSentUnwritten): recovery resends the frame
 		// at this offset.
-		if err := c.sendPacketLocked(spaceApplication, frame, opts); err != nil && !errors.Is(err, errSentUnwritten) {
+		if err := sentOrRecorded(c.sendPacketLocked(spaceApplication, frame, opts)); err != nil {
 			s.sendQ.sent -= uint64(n)
 			if !s.rejected.Load() {
 				// A refused 0-RTT started the connection's account over
