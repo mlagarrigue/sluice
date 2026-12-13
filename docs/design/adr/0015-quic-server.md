@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-13 (a return without a fresh identifier; the server's original address still read); 23 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-13 (a return without a fresh identifier; the server's original address still read, its challenges answered; new identifiers with an unanswered `Conn.Rebind`); 23 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -149,7 +149,9 @@ The client has `Conn.Rebind` (a new socket, a fatal probe), and moves to a
 server's preferred address on its own after the handshake. Once there, it
 still reads what comes from the address of the handshake, because the server
 sends from it until it has validated the new path and received a packet
-there that is not a probe (§9.6.2).
+there that is not a probe (§9.6.2). It sends nothing there of its own; it
+only answers a PATH_CHALLENGE received from there, on the path it was
+received on (§8.2.2).
 
 The server half is `ListenerConfig.Advanced.PreferredSocket`, a second
 socket the listener reads and announces: it is public because the feature is
@@ -174,9 +176,12 @@ address" and "to more than one destination address", and the second wins,
 as §9.5 itself has it ("cannot … respond to probes or attempts by its peer
 to migrate") and §9.3 ("will not be able to send anything on the new path
 until the peer provides one"): an answer under an identifier already used
-would tie the two paths for any observer, which is the harm §9.5 names,
-while the silence costs the peer only a failed validation, on the path it
-keeps.
+would tie the two paths for any observer, which is the harm §9.5 names.
+
+The silence costs the peer only a failed validation, on the path it keeps. A
+client that called `Conn.Rebind` keeps none: from the first resend of its
+challenge, it sends new identifiers along, which let the server follow it
+(§9.5).
 
 The one exception is the section's: a packet from a new address that
 names the identifier of this end the path already uses, on the socket in
