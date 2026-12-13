@@ -162,12 +162,6 @@ func init() {
 		Name:  "host/steal",
 		Needs: Selection{Components: {"host"}, Goals: {"performance"}, Sources: {"logs"}},
 		Doc:   "https://man7.org/linux/man-pages/man5/proc_stat.5.html",
-		Input: func(t *Target) string {
-			if t.CPUTime == nil {
-				return "two copies of /proc/stat, -stat-before and -stat-after"
-			}
-			return ""
-		},
 		Check: func(t *Target, _ Answers) []Finding {
 			c := t.CPUTime
 			if c == nil {
@@ -199,12 +193,6 @@ func init() {
 		Name:  "host/smt",
 		Needs: Selection{Components: {"host"}, Goals: {"performance"}, Sources: {"config"}, Profile: {"comparative"}},
 		Doc:   "https://docs.kernel.org/admin-guide/hw-vuln/core-scheduling.html",
-		Input: func(t *Target) string {
-			if t.Root == "" {
-				return "the host's files, -root"
-			}
-			return ""
-		},
 		Check: func(t *Target, _ Answers) []Finding {
 			if smt, ok := t.hostFile("sys/devices/system/cpu/smt/active"); !ok || smt != "1" {
 				return nil

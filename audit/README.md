@@ -172,13 +172,13 @@ rule says it could not read it, with the path and the error, as an
 says `absent` for a file that is not there (a path whose parent is no
 directory counts as not there).
 
-**A rule that was given nothing to read is listed, not silent.** At the end
-of the text report, and in the `not_read` field of the JSON one, come the
-rules the selection covers whose input the run did not give — `linux/nofile`
-without `-root` and `-pid`, `host/steal` without the two `/proc/stat`
-copies, `host/smt` without `-root` — each with what it needed. They raise
-no finding, and their silence is no clean bill. The exit code does not
-change.
+**A rule that was given nothing to read is listed, not silent.** Every rule
+names its input, and the report ends on the inputs the run did not give:
+one line each, the flag that gives it, the first rules it silences and how
+many others. The `not_read` field of the JSON report names every rule with
+what it needed. They raise no finding, their silence is no clean bill, and
+no gate trips on them. `-components` and `-sources` shorten the list to
+what the run is about.
 
 The host is read under `-root`, which is `/` on the machine itself and a
 seeded directory in the tests. That is deliberate: the settings worth

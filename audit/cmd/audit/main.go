@@ -281,11 +281,21 @@ func printReport(out *os.File, asJSON bool, current audit.Report, diff *audit.Di
 	}
 	if len(current.NotRead) > 0 {
 		_, _ = fmt.Fprintf(out, "not read, for want of their input — silence from these is no clean bill\n")
-		for _, n := range current.NotRead {
-			_, _ = fmt.Fprintf(out, "  %s: %s\n", n.Rule, n.Needs)
+		for _, m := range audit.ByInput(current.NotRead) {
+			_, _ = fmt.Fprintf(out, "  %s: %s\n", m.Needs, firstFew(m.Rules))
 		}
 	}
 	return nil
+}
+
+// firstFew names the first rules of a list and counts the others: one
+// input missing may silence fifteen, and -output json names them all.
+func firstFew(rules []string) string {
+	const named = 3
+	if len(rules) <= named {
+		return strings.Join(rules, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(rules[:named], ", "), len(rules)-named)
 }
 
 // writeFixes writes the proposed files in dir, refusing to replace one

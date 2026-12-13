@@ -220,15 +220,6 @@ func init() {
 		Name:  "linux/nofile",
 		Needs: Selection{Components: {"linux"}, Goals: {"reliability"}, Sources: {"config"}},
 		Doc:   "https://man7.org/linux/man-pages/man2/getrlimit.2.html",
-		Input: func(t *Target) string {
-			if t.Root == "" || t.PID == 0 {
-				return "a process's limits, -root and -pid"
-			}
-			if _, ok, err := t.hostRead(filepath.Join("proc", strconv.Itoa(t.PID), "limits")); !ok && err == nil {
-				return fmt.Sprintf("/proc/%d/limits under -root, which is not there", t.PID)
-			}
-			return ""
-		},
 		Check: func(t *Target, _ Answers) []Finding {
 			if t.Root == "" || t.PID == 0 {
 				return nil

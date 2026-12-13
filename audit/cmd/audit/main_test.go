@@ -105,16 +105,16 @@ func TestProposeWritesAndNeverReplaces(t *testing.T) {
 
 // TestARuleWithNoInputIsListedAtTheEndOfTheReport: with a root and no
 // process, the nofile rule has nothing to read; the text report ends on the
-// rules in that case and the JSON report carries them in not_read, so that
-// their silence is not read as a clean bill.
+// rules in that case, one line an input, and the JSON report carries each
+// in not_read, so that their silence is not read as a clean bill.
 func TestARuleWithNoInputIsListedAtTheEndOfTheReport(t *testing.T) {
 	root := t.TempDir()
 	text, err := runTo(t, "-root", root, "-components", "linux", "-sources", "config")
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := text[strings.LastIndex(text, "not read, for want of their input"):]
-	if !strings.Contains(text, "not read, for want of their input") || !strings.Contains(last, "linux/nofile: ") {
+	_, last, listed := strings.Cut(text, "not read, for want of their input")
+	if !listed || !strings.Contains(last, "-root and -pid: linux/nofile\n") {
 		t.Errorf("the text report does not list it:\n%s", text)
 	}
 	js, err := runTo(t, "-root", root, "-components", "linux", "-sources", "config", "-output", "json")
@@ -129,5 +129,28 @@ func TestARuleWithNoInputIsListedAtTheEndOfTheReport(t *testing.T) {
 	}
 	if !slices.ContainsFunc(report.NotRead, func(n struct{ Rule, Needs string }) bool { return n.Rule == "linux/nofile" }) {
 		t.Errorf("not_read = %+v", report.NotRead)
+	}
+}
+
+// TestAnInputMissingIsOneLineOfTheReport: a run given a Dockerfile and no
+// selection has most rules not read; the report gives each input missing
+// one line, the first rules it silences and how many others.
+func TestAnInputMissingIsOneLineOfTheReport(t *testing.T) {
+	text, err := runTo(t, "-dockerfile", write(t, "Dockerfile", "FROM scratch\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, last, _ := strings.Cut(text, "no clean bill\n")
+	lines := strings.Split(strings.TrimSpace(last), "\n")
+	inputs := map[string]bool{}
+	for _, line := range lines {
+		what, rules, ok := strings.Cut(line, ": ")
+		if !ok || inputs[what] || strings.Count(rules, "/") > 3 {
+			t.Errorf("not one line an input, naming three rules at most: %q", line)
+		}
+		inputs[what] = true
+	}
+	if !strings.Contains(last, "  the host's files, -root: ") || !strings.Contains(last, " more\n") {
+		t.Errorf("the host's files are not among the inputs missing:\n%s", last)
 	}
 }

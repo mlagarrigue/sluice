@@ -187,13 +187,14 @@ type Finding struct {
 	Proposed string `json:"proposed"`
 	Goal     string `json:"goal"`
 
-	// Verdict is set by the rules that judge an advisory rather than a
-	// setting, and holds one of [VerdictApplies], [VerdictUndetermined]
-	// and [VerdictAbsent]. Empty everywhere else: a setting is not judged,
-	// it is proposed.
+	// Verdict is [VerdictApplies], [VerdictUndetermined] or [VerdictAbsent]
+	// for an advisory, which is judged. A setting is proposed, not judged,
+	// and has none — unless the rule could not conclude from what it read:
+	// it is then [VerdictUndetermined].
 	Verdict string `json:"verdict,omitempty"`
-	Why     string `json:"why"`
-	Doc     string `json:"doc"`
+
+	Why string `json:"why"`
+	Doc string `json:"doc"`
 
 	// Fix is the setting that would remove the finding, when the value to
 	// set is sure without asking: [Propose] writes it to a file for a
@@ -215,10 +216,10 @@ type Rule struct {
 	Doc   string // the official documentation; a rule without it is refused
 	Check func(*Target, Answers) []Finding
 
-	// Input, when set, names what the rule reads that the target was not
-	// given — "-root and -pid" — and is empty when it was: the rule then
-	// has nothing to say, which [NotRead] lists rather than let it read as
-	// nothing found.
+	// Input names what the rule reads that the target was not given —
+	// "-root and -pid" — and is empty when it was: the rule then has
+	// nothing to say, which [NotRead] lists rather than let it read as
+	// nothing found. Register sets it from the table of inputs.go.
 	Input func(*Target) string
 
 	// Refs is the benchmark items the rule answers for, set by Register
@@ -232,9 +233,11 @@ var rules []Rule
 
 // Register adds a rule. It is called from the init of each family's file.
 // The rule's references and its value on the referentials axis come from
-// references.go, never from the rule's own declaration.
+// references.go, and its input from inputs.go, never from the rule's own
+// declaration.
 func Register(r Rule) {
 	r.Refs = references[r.Name]
+	r.Input = inputOf(r.Name)
 	r.Needs = maps.Clone(r.Needs)
 	if r.Needs == nil {
 		r.Needs = Selection{}
@@ -247,8 +250,8 @@ func Register(r Rule) {
 func Rules() []Rule { return slices.Clone(rules) }
 
 // ValidateRules checks what no reviewer should have to: that every rule
-// names a goal, declares needs the axes know, and links to the
-// documentation a reader would check it against.
+// names a goal, declares needs the axes know, says what it reads, and links
+// to the documentation a reader would check it against.
 func ValidateRules() error { return validate(rules) }
 
 func validate(rules []Rule) error {
@@ -270,6 +273,9 @@ func validate(rules []Rule) error {
 		}
 		if r.Check == nil {
 			errs = append(errs, fmt.Errorf("rule %q checks nothing", r.Name))
+		}
+		if r.Input == nil {
+			errs = append(errs, fmt.Errorf("rule %q does not say what it reads", r.Name))
 		}
 		if err := r.Needs.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("rule %q: %w", r.Name, err))
@@ -329,27 +335,4 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 		}
 	}
 	return out, nil
-}
-
-// A NotReadRule is a rule the selection covers and the target gave nothing
-// to read: it found nothing because it saw nothing.
-type NotReadRule struct {
-	Rule  string `json:"rule"`
-	Needs string `json:"needs"`
-}
-
-// NotRead lists the rules a selection covers whose input the target was
-// not given, in registration order. A run that says only what it found
-// would let each read as a clean bill.
-func NotRead(sel Selection, t *Target) []NotReadRule {
-	var out []NotReadRule
-	for _, r := range rules {
-		if r.Input == nil || !sel.Covers(r.Needs) {
-			continue
-		}
-		if needs := r.Input(t); needs != "" {
-			out = append(out, NotReadRule{Rule: r.Name, Needs: needs})
-		}
-	}
-	return out
 }

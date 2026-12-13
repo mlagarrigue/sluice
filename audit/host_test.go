@@ -200,7 +200,11 @@ func TestAnUnreadableHostFileIsNotAnAbsence(t *testing.T) {
 func TestARuleWhoseInputWasNotGivenIsListed(t *testing.T) {
 	sel := Selection{Components: {"host", "linux"}}
 	got := map[string]string{}
-	for _, n := range NotRead(sel, hostTarget(t, Spec{})) {
+	none := hostTarget(t, Spec{})
+	if found := hostRules(t, none, sel); len(found) != 0 {
+		t.Errorf("given nothing to read, the rules found %v", found)
+	}
+	for _, n := range NotRead(sel, none) {
 		got[n.Rule] = n.Needs
 	}
 	for rule, want := range map[string]string{
@@ -217,8 +221,17 @@ func TestARuleWhoseInputWasNotGivenIsListed(t *testing.T) {
 		StatBefore: seedFile(t, "b", stat("1000", "5000", "100")), StatAfter: seedFile(t, "a", stat("1300", "5695", "105")),
 	})
 	for _, n := range NotRead(sel, given) {
-		if n.Rule == "host/steal" || n.Rule == "linux/nofile" {
+		if n.Rule == "host/steal" || n.Rule == "linux/nofile" || n.Rule == "host/smt" {
 			t.Errorf("%s was listed with its input given: %+v", n.Rule, n)
+		}
+	}
+	// A root is not a process, and a process that is gone has no limits.
+	for pid, want := range map[int]string{0: "-root and -pid", 7: "/proc/7/limits under -root, which is not there"} {
+		target := hostTarget(t, Spec{Root: seedRoot(t, healthyRoot()), PID: pid})
+		if !slices.ContainsFunc(NotRead(sel, target), func(n NotReadRule) bool {
+			return n.Rule == "linux/nofile" && strings.Contains(n.Needs, want)
+		}) {
+			t.Errorf("PID %d: linux/nofile is not listed as lacking %q: %+v", pid, want, NotRead(sel, target))
 		}
 	}
 	if got := NotRead(Selection{Components: {"gobuild"}}, hostTarget(t, Spec{})); slices.ContainsFunc(got, func(n NotReadRule) bool { return n.Rule == "host/steal" }) {
