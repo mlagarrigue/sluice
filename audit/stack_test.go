@@ -334,3 +334,34 @@ func TestASettingNotReadIsNotSaidMissing(t *testing.T) {
 		t.Errorf("virtual threads set by a placeholder: %+v", got)
 	}
 }
+
+// TestEachPoolOfANodeServerIsJudged: a max given to one pool says nothing of
+// the others, and each is named by its line.
+func TestEachPoolOfANodeServerIsJudged(t *testing.T) {
+	const tail = "server.keepAliveTimeout = 75000;\n"
+	const sized, bare, given = "new pg.Pool({ max: 16 });\n", "new pg.Pool({ host });\n", "new pg.Pool(options);\n"
+	for name, c := range map[string]struct {
+		source string
+		want   map[string]string // the lines said, by verdict
+	}{
+		"one of two without max":  {sized + bare, map[string]string{"": "(line 2)"}},
+		"the first one without":   {bare + sized, map[string]string{"": "(line 1)"}},
+		"one of two not read":     {sized + given, map[string]string{VerdictUndetermined: "(line 2)"}},
+		"one of each":             {sized + given + bare, map[string]string{"": "(line 3)", VerdictUndetermined: "(line 2)"}},
+		"two without max":         {bare + sized + bare, map[string]string{"": "(line 1, 3)"}},
+		"all with max":            {sized + sized, map[string]string{}},
+		"a comment is no pool":    {"// new Pool()\n" + sized, map[string]string{}},
+		"a comment keeps a line":  {"/* a\n b */\n" + bare, map[string]string{"": "(line 3)"}},
+		"two on one line, no max": {"a = new Pool(); b = new Pool();\n", map[string]string{"": "(line 1)"}},
+	} {
+		got := stackFindings(t, Spec{StackConfig: seedFile(t, "server.js", c.source+tail)})["app/node-defaults"]
+		if len(got) != len(c.want) {
+			t.Errorf("%s: %+v, want %d findings", name, got, len(c.want))
+		}
+		for i := range got {
+			if want, ok := c.want[got[i].Verdict]; !ok || !strings.Contains(got[i].Current, want) {
+				t.Errorf("%s: %+v, want %q", name, got[i], c.want)
+			}
+		}
+	}
+}

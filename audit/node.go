@@ -21,7 +21,14 @@ type nodeConfig struct {
 	// sets the default of headersTimeout, "the minimum between
 	// server.requestTimeout or 60000".
 	requestOption bool
-	pools         []string // every pg Pool built, by what is known of its max
+	pools         []pgPool // every pg Pool built
+}
+
+// pgPool is one pg Pool: the line that builds it, and what is known of its
+// max.
+type pgPool struct {
+	line int
+	max  string // poolMax, poolNoMax or poolUnread
 }
 
 // What a pg Pool is given: its max, none, or an argument that may hold one —
@@ -115,8 +122,11 @@ func parseNode(path, text string) *nodeConfig {
 	n.keepAlive, _ = nodeTimeout(text, "keepAliveTimeout", nodeKeepAliveDefault)
 	n.headers, _ = nodeTimeout(text, "headersTimeout", nodeHeadersDefault)
 	n.request, n.requestOption = nodeTimeout(text, "requestTimeout", nodeRequestDefault)
+	line, read := 1, 0
 	for _, m := range nodePool.FindAllStringIndex(text, -1) {
-		n.pools = append(n.pools, poolArgument(text[m[1]:]))
+		line += strings.Count(text[read:m[0]], "\n")
+		read = m[0]
+		n.pools = append(n.pools, pgPool{line, poolArgument(text[m[1]:])})
 	}
 	return n
 }
@@ -199,18 +209,26 @@ func (n *nodeConfig) defaults() []Finding {
 				"sends its next request on a closed one and pays a new handshake, or a reset",
 		})
 	}
-	if len(n.pools) > 0 && !slices.Contains(n.pools, poolMax) {
-		f := Finding{
-			Current:  "a pg Pool without max, node-postgres's 10, in " + n.Path,
-			Proposed: "max set from the database's cores and max_connections",
-			Why: "ten connections serve the queries ten at a time: the others wait in the pool " +
-				"while the database has cores to spare (https://node-postgres.com/apis/pool)",
+	lines := map[string][]string{} // of the pools, by what is known of their max
+	for _, p := range n.pools {
+		if l := strconv.Itoa(p.line); !slices.Contains(lines[p.max], l) {
+			lines[p.max] = append(lines[p.max], l)
 		}
-		if !slices.Contains(n.pools, poolNoMax) {
-			f.Verdict = VerdictUndetermined
-			f.Current = "a pg Pool given an argument the audit does not evaluate, so its max is not read, in " + n.Path
-		}
-		out = append(out, f)
+	}
+	pool := Finding{
+		Proposed: "max set from the database's cores and max_connections",
+		Why: "ten connections serve the queries ten at a time: the others wait in the pool " +
+			"while the database has cores to spare (https://node-postgres.com/apis/pool)",
+	}
+	if bare := lines[poolNoMax]; len(bare) > 0 {
+		pool.Current = "a pg Pool without max, node-postgres's 10, in " + n.Path + " (line " + strings.Join(bare, ", ") + ")"
+		out = append(out, pool)
+	}
+	if unread := lines[poolUnread]; len(unread) > 0 {
+		pool.Verdict = VerdictUndetermined
+		pool.Current = "a pg Pool given an argument the audit does not evaluate, so its max is not read, in " +
+			n.Path + " (line " + strings.Join(unread, ", ") + ")"
+		out = append(out, pool)
 	}
 	return out
 }
