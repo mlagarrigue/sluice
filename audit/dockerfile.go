@@ -168,7 +168,7 @@ func init() {
 			if len(large) > 0 {
 				out = append(out, Finding{
 					Case:     "a runtime image with a shell",
-					Names:    imageNames(large...),
+					Names:    distinct(imageNames(large...)),
 					Current:  "the runtime stage is " + atMost(3, large),
 					Proposed: "scratch, or a distroless image, when the binary is static",
 					Why: "a shell, a package manager and a libc in the image are what an attacker uses " +
@@ -179,7 +179,7 @@ func init() {
 			if len(unknown) > 0 {
 				out = append(out, Finding{
 					Case:     "a runtime image not known",
-					Names:    imageNames(unknown...),
+					Names:    distinct(imageNames(unknown...)),
 					Current:  "the runtime stage is " + atMost(3, unknown) + ": the file does not say what its variable holds",
 					Proposed: "scratch, or a distroless image, when the binary is static",
 					Verdict:  VerdictUndetermined,

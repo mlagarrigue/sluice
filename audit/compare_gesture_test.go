@@ -359,15 +359,17 @@ func TestWhatIsSaidTwiceIsOneThing(t *testing.T) {
 		spec Spec
 		want []string
 	}{
-		"a location that closes by two settings":   {"proxy/upstream-keepalive", proxy(around + "proxy_http_version 1.0; proxy_set_header Connection close; } } }\n"), []string{"server 80 location /"}},
-		"an upstream that two locations pass to":   {"proxy/upstream-keepalive", proxy("http { upstream a { server b:1; } proxy_http_version 1.1; proxy_set_header Connection ''; server { location /a { proxy_pass http://a; } location /b { proxy_pass http://a; } } }\n"), []string{"a"}},
-		"a section that closes by two options":     {"proxy/upstream-keepalive", proxy("backend a\n  option httpclose\n  http-reuse never\n"), []string{"backend a"}},
-		"a cluster that closes by two settings":    {"proxy/upstream-keepalive", proxy(`{"static_resources":{"clusters":[{"name":"a","max_requests_per_connection":9,"common_http_protocol_options":{"max_requests_per_connection":9}}]}}`), []string{"a"}},
-		"a version given twice":                    {"proxy/tls-protocols", proxy("http { ssl_protocols TLSv1 TLSv1 TLSv1.2; }\n"), []string{"http TLSv1"}},
-		"a base that two stages start from":        {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:12 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
-		"a setting given twice":                    {"go/godebug", Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, "tlsrsakex=1,", "x509sha1=1,", 1))}, []string{"the container x509sha1=1"}},
-		"a process killed twice, which is counted": {"linux/oom-kill", Spec{KernelLog: seedFile(t, "k.log", strings.Repeat("Killed process 42 (app) total-vm:1kB\n", 2))}, []string{"app"}},
-		"a user that two records admit alike":      {"postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "hostssl all a 10.0.0.0/8 trust\nhostssl all b,a 10.0.0.0/8 trust\n")}, []string{"all a 10.0.0.0/8 trust over TLS", "all b 10.0.0.0/8 trust over TLS"}},
+		"a location that closes by two settings":                     {"proxy/upstream-keepalive", proxy(around + "proxy_http_version 1.0; proxy_set_header Connection close; } } }\n"), []string{"server 80 location /"}},
+		"an upstream that two locations pass to":                     {"proxy/upstream-keepalive", proxy("http { upstream a { server b:1; } proxy_http_version 1.1; proxy_set_header Connection ''; server { location /a { proxy_pass http://a; } location /b { proxy_pass http://a; } } }\n"), []string{"a"}},
+		"a section that closes by two options":                       {"proxy/upstream-keepalive", proxy("backend a\n  option httpclose\n  http-reuse never\n"), []string{"backend a"}},
+		"a cluster that closes by two settings":                      {"proxy/upstream-keepalive", proxy(`{"static_resources":{"clusters":[{"name":"a","max_requests_per_connection":9,"common_http_protocol_options":{"max_requests_per_connection":9}}]}}`), []string{"a"}},
+		"a version given twice":                                      {"proxy/tls-protocols", proxy("http { ssl_protocols TLSv1 TLSv1 TLSv1.2; }\n"), []string{"http TLSv1"}},
+		"a base that two stages start from":                          {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:12 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
+		"a base that two stages start from under two tags":           {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:13 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
+		"a base that two stages start from under two tags not known": {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:$A AS s-1\nFROM debian:$B AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
+		"a setting given twice":                                      {"go/godebug", Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, "tlsrsakex=1,", "x509sha1=1,", 1))}, []string{"the container x509sha1=1"}},
+		"a process killed twice, which is counted":                   {"linux/oom-kill", Spec{KernelLog: seedFile(t, "k.log", strings.Repeat("Killed process 42 (app) total-vm:1kB\n", 2))}, []string{"app"}},
+		"a user that two records admit alike":                        {"postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "hostssl all a 10.0.0.0/8 trust\nhostssl all b,a 10.0.0.0/8 trust\n")}, []string{"all a 10.0.0.0/8 trust over TLS", "all b 10.0.0.0/8 trust over TLS"}},
 	} {
 		r := reportOf(t, hostTarget(t, c.spec), nil)
 		i := slices.IndexFunc(r.Findings, func(f Finding) bool { return f.Rule == c.rule })
