@@ -75,13 +75,18 @@ func TestAnUnsignedImageIsFound(t *testing.T) {
 	}
 }
 
+// slsaLayer is a manifest whose one layer is annotated as BuildKit does.
+const slsaLayer = `{"layers": [{"mediaType": "application/vnd.in-toto+json", "digest": "sha256:ff",
+	"annotations": {"in-toto.io/predicate-type": "https://slsa.dev/provenance/v0.2"}}]}`
+
 // TestSignaturesAndProvenanceAreFoundEachWay: a Sigstore bundle and an
 // in-toto statement as referrers; cosign's tags with a BuildKit
 // attestation in the index; a Notation signature under the referrers tag
 // schema of a registry without the API. Each is enough.
 func TestSignaturesAndProvenanceAreFoundEachWay(t *testing.T) {
 	referred := `{"schemaVersion": 2, "manifests": [
-		{"digest": "sha256:aa", "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"},
+		{"digest": "sha256:aa", "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+		 "annotations": {"dev.sigstore.bundle.content": "message-signature"}},
 		{"digest": "sha256:bb", "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json",
 		 "annotations": {"dev.sigstore.bundle.predicateType": "https://slsa.dev/provenance/v1"}}]}`
 	ref, _ := fakeRegistry(t, `{"schemaVersion": 2, "layers": []}`, &referred, nil)
@@ -91,7 +96,9 @@ func TestSignaturesAndProvenanceAreFoundEachWay(t *testing.T) {
 
 	index := `{"schemaVersion": 2, "manifests": [{"digest": "sha256:cc"},
 		{"digest": "sha256:dd", "annotations": {"vnd.docker.reference.type": "attestation-manifest"}}]}`
-	ref, _ = fakeRegistry(t, index, nil, map[string]string{"/v2/demo/app/manifests/DIGEST.sig": "{}"})
+	ref, _ = fakeRegistry(t, index, nil, map[string]string{
+		"/v2/demo/app/manifests/DIGEST.sig": "{}", "/v2/demo/app/manifests/sha256:dd": slsaLayer,
+	})
 	if got := imageRules(t, ref); len(got) != 0 {
 		t.Errorf("a cosign tag and a BuildKit attestation: %v", got)
 	}

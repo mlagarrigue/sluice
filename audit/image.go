@@ -21,16 +21,18 @@ import (
 // (/v2/<name>/referrers/<digest>) or, on a registry without it, the
 // referrers tag schema (sha256-<hex>), and cosign's own tags,
 // sha256-<hex>.sig and .att — plus BuildKit's attestation manifests,
-// carried inside the image index itself. The audit says whether there is
-// a signature, not whether it verifies: a key, a certificate identity and
-// a transparency log are a policy the reader holds, not a setting.
+// carried inside the image index itself. What an attestation states is read
+// from its predicate type (image_attestation.go). The audit says whether
+// there is a signature, not whether it verifies: a key, a certificate
+// identity and a transparency log are a policy the reader holds, not a
+// setting.
 
 // ImageChain is what a registry says of an image's supply chain.
 type ImageChain struct {
-	Ref        string
-	Digest     string
-	Signatures []string // how each signature was found
-	Provenance []string // how each attestation was found
+	Ref          string
+	Digest       string
+	Signatures   []string // how each signature was found
+	Attestations []Attestation
 }
 
 // imageRef is an image reference cut into the registry's host, the
@@ -378,9 +380,12 @@ func openImage(ref string) (*ImageChain, error) {
 	if err := json.Unmarshal(body, &top); err != nil {
 		return nil, fmt.Errorf("%s: the manifest: %w", ref, err)
 	}
-	for _, m := range top.Manifests {
-		if m.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
-			c.Provenance = append(c.Provenance, "BuildKit attestation manifest "+m.Digest)
+	read := &attestationReader{reg: reg, repo: r.repo, chain: c}
+	for i := range top.Manifests {
+		if m := &top.Manifests[i]; m.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
+			if err := read.read("BuildKit attestation manifest "+m.Digest, m, false); err != nil {
+				return nil, fmt.Errorf("%s: %w", ref, err)
+			}
 		}
 	}
 
@@ -389,57 +394,64 @@ func openImage(ref string) (*ImageChain, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ref, err)
 	}
-	for _, m := range refs {
-		kind, found := classifyReferrer(m.ArtifactType, m.Annotations)
-		switch kind {
+	for i := range refs {
+		m := &refs[i]
+		found := how + " " + m.ArtifactType + " " + m.Digest
+		switch classifyReferrer(m.ArtifactType) {
 		case "signature":
-			c.Signatures = append(c.Signatures, how+" "+found)
-		case "provenance":
-			c.Provenance = append(c.Provenance, how+" "+found)
+			c.Signatures = append(c.Signatures, found)
+		case "attestation":
+			err = read.read(found, m, false)
+		case "bundle":
+			err = read.read(found, m, true)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ref, err)
 		}
 	}
 
 	// cosign's tags, which every cosign release still writes by default. Every
 	// manifest type is asked for, so only a 404 says a tag is not there.
-	for _, t := range []struct {
-		suffix string
-		list   *[]string
-	}{{".sig", &c.Signatures}, {".att", &c.Provenance}} {
-		status, _, _, err := reg.get(http.MethodHead, "/v2/"+r.repo+"/manifests/"+tagged+t.suffix, manifestTypes...)
+	for _, t := range []struct{ method, suffix string }{{http.MethodHead, ".sig"}, {http.MethodGet, ".att"}} {
+		status, _, body, err := reg.get(t.method, "/v2/"+r.repo+"/manifests/"+tagged+t.suffix, manifestTypes...)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ref, err)
 		}
-		switch status {
-		case http.StatusOK:
-			*t.list = append(*t.list, "cosign tag "+tagged+t.suffix)
-		case http.StatusNotFound:
-		default:
+		found := "cosign tag " + tagged + t.suffix
+		switch {
+		case status == http.StatusNotFound:
+		case status != http.StatusOK:
 			return nil, fmt.Errorf("%s: the registry answered %d for the tag %s%s", ref, status, tagged, t.suffix)
+		case t.suffix == ".sig":
+			c.Signatures = append(c.Signatures, found)
+		default:
+			if err := read.manifest(found, body, false); err != nil {
+				return nil, fmt.Errorf("%s: %w", ref, err)
+			}
 		}
 	}
 	return c, nil
 }
 
 // classifyReferrer says what an artifact pointing at the image is, by its
-// artifactType: a signature (cosign, Notation, a Sigstore bundle holding
-// one), an attestation (in-toto, DSSE, a Sigstore bundle holding a
-// predicate), or neither.
-func classifyReferrer(artifactType string, annotations map[string]string) (kind, what string) {
+// artifactType: a signature (cosign, Notation), an attestation (in-toto,
+// DSSE), a Sigstore bundle, which holds one or the other, or none of them.
+// The type says nothing of the attestation's predicate, not even the
+// in-toto one that names it (in-toto's envelope.md).
+func classifyReferrer(artifactType string) string {
 	switch {
 	case strings.HasPrefix(artifactType, "application/vnd.dev.sigstore.bundle"):
-		if p := annotations["dev.sigstore.bundle.predicateType"]; p != "" {
-			return "provenance", artifactType + " (" + p + ")"
-		}
-		return "signature", artifactType
+		return "bundle"
 	case artifactType == "application/vnd.dev.cosign.artifact.sig.v1+json",
 		artifactType == "application/vnd.cncf.notary.signature":
-		return "signature", artifactType
+		return "signature"
 	case strings.HasPrefix(artifactType, "application/vnd.in-toto"),
 		artifactType == "application/vnd.dsse.envelope.v1+json",
+		artifactType == "application/vnd.docker.attestation.manifest.v1+json",
 		artifactType == "application/vnd.dev.cosign.artifact.att.v1+json":
-		return "provenance", artifactType
+		return "attestation"
 	}
-	return "", ""
+	return ""
 }
 
 func init() {
@@ -451,6 +463,15 @@ func init() {
 			c := t.Image
 			if c == nil || len(c.Signatures) > 0 {
 				return nil
+			}
+			if unread := c.unread(true); len(unread) > 0 {
+				return []Finding{{
+					Current:  fmt.Sprintf("whether %s (%s) is signed is not known: %s", c.Ref, c.Digest, atMost(5, unread)),
+					Proposed: "cosign tree " + c.Ref + ", or cosign verify with the identity expected",
+					Verdict:  VerdictUndetermined,
+					Why: "a Sigstore bundle holds a signature or an attestation, and what this one holds was not read: " +
+						"a report that said \"no signature\" would be a guess",
+				}}
 			}
 			return []Finding{{
 				Current: fmt.Sprintf("%s (%s) has no signature in its registry: no referrer, no cosign tag", c.Ref, c.Digest),
@@ -469,12 +490,29 @@ func init() {
 		Doc:   "https://slsa.dev/spec/v1.1/provenance",
 		Check: func(t *Target, _ Answers) []Finding {
 			c := t.Image
-			if c == nil || len(c.Provenance) > 0 {
+			if c == nil || slices.ContainsFunc(c.Attestations, func(a Attestation) bool { return a.provenance() }) {
 				return nil
 			}
+			others := c.predicates()
+			if unread := c.unread(false); len(unread) > 0 {
+				current := fmt.Sprintf("whether %s (%s) has a provenance attestation is not known: %s", c.Ref, c.Digest, atMost(5, unread))
+				if len(others) > 0 {
+					current += "; the others are " + atMost(5, others)
+				}
+				return []Finding{{
+					Current:  current,
+					Proposed: "cosign tree " + c.Ref + ", or docker buildx imagetools inspect " + c.Ref + " --format '{{json .Provenance}}'",
+					Verdict:  VerdictUndetermined,
+					Why: "an attestation is a provenance, an SBOM or any other statement, as its predicate type says: " +
+						"one whose type was not read is neither a provenance nor its absence",
+				}}
+			}
+			lacks := "no BuildKit attestation, no in-toto referrer, no cosign .att tag"
+			if len(others) > 0 {
+				lacks = "its attestations are " + atMost(5, others) + ", none a SLSA provenance"
+			}
 			return []Finding{{
-				Current: fmt.Sprintf("%s (%s) has no provenance attestation in its registry: no BuildKit "+
-					"attestation, no in-toto referrer, no cosign .att tag", c.Ref, c.Digest),
+				Current:  fmt.Sprintf("%s (%s) has no provenance attestation in its registry: %s", c.Ref, c.Digest, lacks),
 				Proposed: "docker buildx build --provenance=mode=max --sbom=true, or cosign attest with a SLSA predicate",
 				Why: "provenance says which source, which builder and which steps made the image: without " +
 					"it a signature proves who pushed the image, not what it was built from",
