@@ -193,6 +193,18 @@ type Finding struct {
 	// it is then [VerdictUndetermined].
 	Verdict string `json:"verdict,omitempty"`
 
+	// Unread marks a finding that says one thing: a file the rule reads is
+	// there and could not be read. It is about the run, not about what was
+	// audited, so no gate trips on it ([Gate]).
+	Unread bool `json:"unread,omitempty"`
+
+	// Unjudged marks a finding that says the rule judged nothing: the tool
+	// it calls failed, or the run did not name what it needs. Gates trip on
+	// it as on any other — a run asked to judge advisories and that judged
+	// none has not passed — and it resolves no earlier finding of its rule
+	// ([Compare]).
+	Unjudged bool `json:"unjudged,omitempty"`
+
 	Why string `json:"why"`
 	Doc string `json:"doc"`
 
@@ -311,6 +323,7 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 				Current:  "a file the rule reads could not be read: " + err,
 				Proposed: "make it readable by the user running the audit, or run the audit as one who can read it",
 				Verdict:  VerdictUndetermined,
+				Unread:   true,
 				Why: "a setting that could not be read is not a setting that is absent: a report silent " +
 					"about it reads as a host that has none",
 			})

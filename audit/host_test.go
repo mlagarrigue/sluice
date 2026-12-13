@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,18 +135,88 @@ func keys(m map[string]string) []string {
 	return out
 }
 
-// unreadableRoot is a healthy host whose somaxconn is a directory: reading
-// it fails for a cause other than its absence, in root's hands as in
-// anyone's.
-func unreadableRoot(t *testing.T) string {
+// unreadableAt is a root of these files where those named are directories:
+// reading one fails for a cause other than its absence, in root's hands as
+// in anyone's.
+func unreadableAt(t *testing.T, files map[string]string, names ...string) string {
 	t.Helper()
-	files := healthyRoot()
-	delete(files, "proc/sys/net/core/somaxconn")
+	files = maps.Clone(files)
+	for _, name := range names {
+		delete(files, name)
+	}
 	root := seedRoot(t, files)
-	if err := os.MkdirAll(filepath.Join(root, "proc", "sys", "net", "core", "somaxconn"), 0o750); err != nil {
-		t.Fatal(err)
+	for _, name := range names {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return root
+}
+
+// TestTheSystemTableTellsUnreadableFromAbsent: each line read from a file
+// that is there and cannot be read says "unreadable" — a comparison would
+// otherwise print it gone — and no count is given of a part of the CPUs.
+func TestTheSystemTableTellsUnreadableFromAbsent(t *testing.T) {
+	const core0, core1 = "sys/devices/system/cpu/cpu0/topology/", "sys/devices/system/cpu/cpu1/topology/"
+	files := map[string]string{
+		"sys/devices/system/cpu/smt/active": "1\n", "proc/sys/kernel/osrelease": "6.6-microsoft-standard-WSL2\n",
+		"proc/42/limits":  "Max open files            1024                 4096                 files\n",
+		core0 + "core_id": "0\n", core0 + "physical_package_id": "0\n", core1 + "core_id": "1\n", core1 + "physical_package_id": "0\n",
+	}
+	lines := map[string]string{
+		"host smt active": "1", "host provider": "wsl2", "process 42 nofile": "1024:4096",
+		"host cpus": "2", "host cores": "2", "host sockets": "1",
+	}
+	root := unreadableAt(t, files, "sys/devices/system/cpu/smt/active", "proc/sys/kernel/osrelease", "proc/42/limits", core1+"core_id")
+	read, unread, gone := systemOf(t, Spec{Root: seedRoot(t, files), PID: 42}), systemOf(t, Spec{Root: root, PID: 42}), systemOf(t, Spec{Root: t.TempDir(), PID: 42})
+	for name, want := range lines {
+		if read[name] != want || unread[name] != "unreadable" {
+			t.Errorf("%s: %q, want %q; and %q unreadable", name, read[name], want, unread[name])
+		}
+		if v, ok := gone[name]; ok && v != "absent" {
+			t.Errorf("%s: %q on a host without it", name, v)
+		}
+	}
+	smt := unreadableAt(t, files, core1+"core_id")
+	got := hostRules(t, hostTarget(t, Spec{Root: smt}), Selection{Components: {"host"}, Profile: {"comparative"}})
+	if len(got) != 2 || strings.Contains(got[0], "CPUs on") || !strings.Contains(got[1], "could not be read: ") {
+		t.Errorf("a topology read in part: %v", got)
+	}
+}
+
+// TestAnUnreadableFileOfASourceTreeIsNotAnAbsence: a go.mod, a go.sum or a
+// .dockerignore that cannot be read is said so, never "there is no go.sum".
+func TestAnUnreadableFileOfASourceTreeIsNotAnAbsence(t *testing.T) {
+	const gomod = "module example.invalid/m\n\ngo 1.24.0\n\nrequire example.com/x v1.0.0\n"
+	// A link to itself is there, and no one can open it.
+	loop := func(dir, name string) string {
+		if err := os.Symlink(name, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	sums := loop(seedRoot(t, map[string]string{"go.mod": gomod}), "go.sum")
+	mod := unreadableAt(t, map[string]string{}, "go.mod")
+	quota := seedRoot(t, map[string]string{"sys/fs/cgroup/cpu.max": "200000 100000\n"})
+	ignored := filepath.Join(loop(seedRoot(t, map[string]string{"Dockerfile": "FROM scratch\n"}), ".dockerignore"), "Dockerfile")
+	for _, c := range []struct {
+		rule, file string
+		spec       Spec
+	}{
+		{"deps/gosum", "go.sum", Spec{Module: sums}},
+		{"deps/gosum", "go.mod", Spec{Module: mod}},
+		{"go/gomaxprocs", "go.mod", Spec{Module: mod, Root: quota}},
+		{"docker/dockerignore", ".dockerignore", Spec{Dockerfile: ignored}},
+	} {
+		findings, err := Run(Selection{Sources: {"config"}}, nil, hostTarget(t, c.spec))
+		if err != nil {
+			t.Fatal(err)
+		}
+		findings = slices.DeleteFunc(findings, func(f Finding) bool { return f.Rule != c.rule })
+		if len(findings) != 1 || findings[0].Verdict != VerdictUndetermined || !strings.Contains(findings[0].Current, c.file+": ") {
+			t.Errorf("%s, %s unreadable: %+v", c.rule, c.file, findings)
+		}
+	}
 }
 
 // TestAnUnreadableHostFileIsNotAnAbsence: a file that fails to read for any
@@ -153,7 +224,7 @@ func unreadableRoot(t *testing.T) string {
 // system table say "unreadable"; a path whose parent is no directory is an
 // absence, as a file that is not there is.
 func TestAnUnreadableHostFileIsNotAnAbsence(t *testing.T) {
-	root := unreadableRoot(t)
+	root := unreadableAt(t, healthyRoot(), "proc/sys/net/core/somaxconn")
 	target := hostTarget(t, Spec{Root: root, PID: 42})
 	findings, err := Run(Selection{Components: {"linux"}, Sources: {"config"}}, nil, target)
 	if err != nil {

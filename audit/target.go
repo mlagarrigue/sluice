@@ -61,7 +61,7 @@ type Target struct {
 	Container     *Container
 	ContainerName string
 
-	// unreadable holds the host files the rule now running met and could not
+	// unreadable holds the files the rule now running met and could not
 	// read, for a cause other than their absence: Run turns each into a
 	// finding of that rule and clears it before the next.
 	unreadable []string
@@ -471,10 +471,22 @@ func Open(s Spec) (*Target, error) {
 // says so (see [Run]).
 func (t *Target) hostFile(rel string) (string, bool) {
 	text, ok, err := t.hostRead(rel)
-	if err != nil && !slices.Contains(t.unreadable, err.Error()) {
+	t.noteUnreadable(err)
+	return text, ok
+}
+
+// noteUnreadable keeps what the rule now running met and could not read,
+// nothing when the file is read or is not there.
+func (t *Target) noteUnreadable(err error) {
+	if err != nil && !absent(err) && !slices.Contains(t.unreadable, err.Error()) {
 		t.unreadable = append(t.unreadable, err.Error())
 	}
-	return text, ok
+}
+
+// absent says whether an error is the file's absence: it is not there, or a
+// component of its path is no directory, which is as good as not there.
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // hostRead is hostFile with the failure returned: the text and true when
@@ -487,7 +499,7 @@ func (t *Target) hostRead(rel string) (text string, ok bool, err error) {
 	}
 	b, err := os.ReadFile(filepath.Join(t.Root, rel)) //nolint:gosec // G304: under the root the caller named
 	switch {
-	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+	case absent(err):
 		return "", false, nil
 	case err != nil:
 		return "", false, err

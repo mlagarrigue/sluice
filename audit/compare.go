@@ -29,6 +29,9 @@ type Diff struct {
 	Appeared []Finding  `json:"appeared"`
 	Resolved []Finding  `json:"resolved"`
 	Modified []Modified `json:"modified"`
+	// NotReadAnyMore are the findings gone because their rule did not read,
+	// this time, what it read: they may still stand.
+	NotReadAnyMore []Finding `json:"not_read_any_more,omitempty"`
 	// Unchanged counts the findings found again as they were.
 	Unchanged int `json:"unchanged"`
 	// System holds the lines of the system table whose value moved, or
@@ -90,15 +93,38 @@ func Compare(was, is Report) Diff {
 		}
 		pending[k] = slices.Delete(olds, i, i+1)
 	}
+	blind := is.blind()
 	for i := range was.Findings {
 		k := identity(&was.Findings[i])
-		if len(pending[k]) > 0 {
-			d.Resolved = append(d.Resolved, pending[k][0])
-			pending[k] = pending[k][1:]
+		if len(pending[k]) == 0 {
+			continue
+		}
+		f := pending[k][0]
+		pending[k] = pending[k][1:]
+		if blind[f.Rule] {
+			d.NotReadAnyMore = append(d.NotReadAnyMore, f)
+		} else {
+			d.Resolved = append(d.Resolved, f)
 		}
 	}
 	d.System = compareSystem(was.System, is.System)
 	return d
+}
+
+// blind returns the rules whose silence in the report proves nothing: they
+// were not given their input, could not read a part of it, or judged
+// nothing.
+func (r *Report) blind() map[string]bool {
+	out := map[string]bool{}
+	for _, n := range r.NotRead {
+		out[n.Rule] = true
+	}
+	for i := range r.Findings {
+		if f := &r.Findings[i]; f.Unread || f.Unjudged {
+			out[f.Rule] = true
+		}
+	}
+	return out
 }
 
 func compareSystem(was, is []Setting) []SettingChange {
@@ -119,7 +145,7 @@ func compareSystem(was, is []Setting) []SettingChange {
 		}
 	}
 	for _, s := range was {
-		if !seen[s.Name] {
+		if !seen[s.Name] && s.Value != "absent" {
 			out = append(out, SettingChange{Name: s.Name, Was: s.Value, Is: "absent"})
 		}
 	}
@@ -133,7 +159,9 @@ var Gates = []string{"new", "cve", "security"}
 // Gate returns why a run fails under gates, one line per finding that
 // trips one, empty when it passes. With a diff, only what is new trips
 // it — a finding that appeared, or an advisory whose verdict became
-// "applies"; without one, every finding of the report counts as new.
+// "applies"; without one, every finding of the report counts as new. A
+// file that could not be read ([Finding.Unread]) trips none: it is in the
+// report, and says nothing of what was audited.
 func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 	for _, g := range gates {
 		if !slices.Contains(Gates, g) {
@@ -154,6 +182,7 @@ func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 	for i := range fresh {
 		f := &fresh[i]
 		switch {
+		case f.Unread: // trips none
 		case slices.Contains(gates, "new"):
 			out = append(out, "new: "+f.Rule+": "+f.Current)
 		case slices.Contains(gates, "cve") && f.Verdict == VerdictApplies:

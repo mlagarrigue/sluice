@@ -125,3 +125,15 @@ func TestEveryLinkedModuleHasAnAdmittedLicence(t *testing.T) {
 		t.Errorf("no cache: %+v", got)
 	}
 }
+
+// TestALicenceFileNotReadIsUnknown: of two licence files, the one that
+// cannot be read does not leave the module under the other alone.
+func TestALicenceFileNotReadIsUnknown(t *testing.T) {
+	cache := seedModCache(t, map[string]string{"example.org/two@v1.0.0|LICENSE": mitText})
+	if err := os.Symlink("COPYING", filepath.Join(cache, "example.org", "two@v1.0.0", "COPYING")); err != nil {
+		t.Fatal(err)
+	}
+	if got := moduleLicenses(cache, "example.org/two", "v1.0.0"); !slices.Equal(got, []string{"MIT", "unknown"}) {
+		t.Errorf("licences %v, want MIT and unknown", got)
+	}
+}

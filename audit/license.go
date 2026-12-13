@@ -72,7 +72,7 @@ func escapeModulePath(s string) string {
 
 // moduleLicenses reads the licences of a module version in the cache:
 // one identifier a licence file, sorted, "unknown" for a file no
-// identifier fits. Nil when the module is not in the cache or carries no
+// identifier fits or that could not be read. Nil when the module is not in the cache or carries no
 // licence file.
 func moduleLicenses(cache, path, version string) []string {
 	if cache == "" || version == "" {
@@ -89,11 +89,8 @@ func moduleLicenses(cache, path, version string) []string {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // G304: a file of the module cache the caller named
-		if err != nil {
-			continue
-		}
 		id := identifyLicense(string(b))
-		if id == "" {
+		if err != nil || id == "" {
 			id = "unknown"
 		}
 		if !slices.Contains(ids, id) {
@@ -135,6 +132,7 @@ func init() {
 				return []Finding{{
 					Current:  "the licences of the modules " + t.BinaryPath + " links were not read: no module cache was given",
 					Proposed: "-modcache $(go env GOMODCACHE), on a machine where go mod download ran for the binary's module",
+					Unjudged: true,
 					Why:      "the audit reads the licence each module ships in the cache; without it, the bill of materials names no licence at all",
 				}}
 			}

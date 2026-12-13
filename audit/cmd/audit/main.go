@@ -318,8 +318,9 @@ func writeFixes(dir string, findings []audit.Finding) error {
 	return nil
 }
 
-// printDiff writes a comparison: what appeared, what changed, what went,
-// and the lines of the system table that moved.
+// printDiff writes a comparison: what appeared, what changed, what was
+// resolved, what went because its rule read nothing this time, and the
+// lines of the system table that moved.
 func printDiff(out *os.File, d *audit.Diff) {
 	for i := range d.Appeared {
 		f := &d.Appeared[i]
@@ -333,11 +334,15 @@ func printDiff(out *os.File, d *audit.Diff) {
 		f := &d.Resolved[i]
 		_, _ = fmt.Fprintf(out, "resolved  %s: %s\n", f.Rule, f.Current)
 	}
+	for i := range d.NotReadAnyMore {
+		f := &d.NotReadAnyMore[i]
+		_, _ = fmt.Fprintf(out, "not read any more  %s: %s\n", f.Rule, f.Current)
+	}
 	for _, s := range d.System {
 		_, _ = fmt.Fprintf(out, "system    %s: %s -> %s\n", s.Name, s.Was, s.Is)
 	}
-	_, _ = fmt.Fprintf(out, "%d appeared, %d changed, %d resolved, %d unchanged\n",
-		len(d.Appeared), len(d.Modified), len(d.Resolved), d.Unchanged)
+	_, _ = fmt.Fprintf(out, "%d appeared, %d changed, %d resolved, %d not read any more, %d unchanged\n",
+		len(d.Appeared), len(d.Modified), len(d.Resolved), len(d.NotReadAnyMore), d.Unchanged)
 }
 
 // answerFlag collects -answer key=value.

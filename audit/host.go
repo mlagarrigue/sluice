@@ -1,10 +1,12 @@
 package audit
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -32,15 +34,17 @@ func (wsl2) Name() string        { return "wsl2" }
 func (wsl2) Settings() []Setting { return nil }
 
 // provider is the host's provider: the metadata saved when there is some,
-// else what the kernel's release names, else none.
-func (t *Target) provider() hostProvider {
+// else what the kernel's release names, else none. The error is that of a
+// release that could not be read.
+func (t *Target) provider() (hostProvider, error) {
 	if t.Azure != nil {
-		return t.Azure
+		return t.Azure, nil
 	}
-	if rel, ok := t.hostFile("proc/sys/kernel/osrelease"); ok && strings.Contains(strings.ToLower(rel), "microsoft") {
-		return wsl2{}
+	rel, _, err := t.hostRead("proc/sys/kernel/osrelease")
+	if strings.Contains(strings.ToLower(rel), "microsoft") {
+		return wsl2{}, nil
 	}
-	return nil
+	return nil, err
 }
 
 // CPUTime is the difference between two readings of /proc/stat's first
@@ -94,45 +98,70 @@ func openCPUTime(before, after string) (*CPUTime, error) {
 	return &CPUTime{BeforePath: before, AfterPath: after, Total: totals[1] - totals[0], Steal: steals[1] - steals[0]}, nil
 }
 
+// cpuDir is a logical CPU's directory under /sys/devices/system/cpu.
+var cpuDir = regexp.MustCompile(`^cpu\d+$`)
+
 // topology counts the host's logical CPUs, its cores and its sockets from
-// /sys/devices/system/cpu/cpu*/topology, false when they are not there.
-func (t *Target) topology() (cpus, cores, sockets int, ok bool) {
+// /sys/devices/system/cpu/cpu*/topology: no CPU when they are not there,
+// and an error rather than a part of the count when one cannot be read.
+func (t *Target) topology() (cpus, cores, sockets int, err error) {
 	if t.Root == "" {
-		return 0, 0, 0, false
+		return 0, 0, 0, nil
 	}
-	dirs, err := filepath.Glob(filepath.Join(t.Root, "sys", "devices", "system", "cpu", "cpu[0-9]*"))
-	if err != nil || len(dirs) == 0 {
-		return 0, 0, 0, false
+	const under = "sys/devices/system/cpu"
+	entries, err := os.ReadDir(filepath.Join(t.Root, under))
+	if err != nil {
+		if absent(err) {
+			err = nil
+		}
+		return 0, 0, 0, err
 	}
 	coreSet, socketSet := map[string]bool{}, map[string]bool{}
-	for _, d := range dirs {
-		rel, _ := filepath.Rel(t.Root, d)
-		pkg, ok1 := t.hostFile(filepath.Join(rel, "topology", "physical_package_id"))
-		core, ok2 := t.hostFile(filepath.Join(rel, "topology", "core_id"))
-		if !ok1 || !ok2 {
+	for _, e := range entries {
+		if !cpuDir.MatchString(e.Name()) {
 			continue
+		}
+		pkg, ok1, err1 := t.hostRead(filepath.Join(under, e.Name(), "topology", "physical_package_id"))
+		core, ok2, err2 := t.hostRead(filepath.Join(under, e.Name(), "topology", "core_id"))
+		if err := cmp.Or(err1, err2); err != nil {
+			return 0, 0, 0, err
+		}
+		if !ok1 || !ok2 {
+			continue // a CPU taken offline has no topology
 		}
 		cpus++
 		coreSet[pkg+"/"+core], socketSet[pkg] = true, true
 	}
-	return cpus, len(coreSet), len(socketSet), cpus > 0
+	return cpus, len(coreSet), len(socketSet), nil
 }
 
 // stealBound is the share of CPU time taken by the hypervisor past which a
 // measurement on this machine measures its neighbours too.
 const stealBound = 2.0
 
-// hostSystem returns the host's lines of the system table.
+// hostSystem returns the host's lines of the system table. What the host
+// does not have has no line; what it has and could not be read says
+// "unreadable".
 func hostSystem(t *Target) []Setting {
 	var out []Setting
-	if p := t.provider(); p != nil {
+	switch p, err := t.provider(); {
+	case err != nil:
+		out = append(out, Setting{"host provider", unreadableValue})
+	case p != nil:
 		out = append(out, Setting{"host provider", p.Name()})
 		out = append(out, p.Settings()...)
 	}
-	if smt, ok := t.hostFile("sys/devices/system/cpu/smt/active"); ok {
+	switch smt, ok, err := t.hostRead("sys/devices/system/cpu/smt/active"); {
+	case err != nil:
+		out = append(out, Setting{"host smt active", unreadableValue})
+	case ok:
 		out = append(out, Setting{"host smt active", smt})
 	}
-	if cpus, cores, sockets, ok := t.topology(); ok {
+	switch cpus, cores, sockets, err := t.topology(); {
+	case err != nil:
+		out = append(out, Setting{"host cpus", unreadableValue},
+			Setting{"host cores", unreadableValue}, Setting{"host sockets", unreadableValue})
+	case cpus > 0:
 		out = append(out, Setting{"host cpus", strconv.Itoa(cpus)},
 			Setting{"host cores", strconv.Itoa(cores)}, Setting{"host sockets", strconv.Itoa(sockets)})
 	}
@@ -198,7 +227,9 @@ func init() {
 				return nil
 			}
 			current := "SMT active: two hardware threads share each core"
-			if cpus, cores, _, ok := t.topology(); ok {
+			cpus, cores, _, err := t.topology()
+			t.noteUnreadable(err)
+			if cpus > 0 {
 				current += fmt.Sprintf(" (%d CPUs on %d cores)", cpus, cores)
 			}
 			return []Finding{{

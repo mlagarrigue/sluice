@@ -212,7 +212,8 @@ func init() {
 			// and so is the file's own directory.
 			dir := filepath.Dir(t.DockerfilePath)
 			for _, candidate := range []string{dir, filepath.Join(dir, "..")} {
-				if _, err := os.Stat(filepath.Join(candidate, ".dockerignore")); err == nil {
+				if _, err := os.Stat(filepath.Join(candidate, ".dockerignore")); !absent(err) {
+					t.noteUnreadable(err)
 					return nil
 				}
 			}

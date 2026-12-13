@@ -168,9 +168,10 @@ knob set to zero — a host that tracks no connection has no
 report with settings nobody set. A file that exists and cannot be read — a
 permission, a directory in its place — is not a knob the kernel lacks: its
 rule says it could not read it, with the path and the error, as an
-*undetermined* finding, and the system table says `unreadable` where it
-says `absent` for a file that is not there (a path whose parent is no
-directory counts as not there).
+*undetermined* finding marked `unread` in JSON, and the system table says
+`unreadable` where it says `absent` for a file that is not there (a path
+whose parent is no directory counts as not there). A `go.mod`, a `go.sum`
+or a `.dockerignore` that cannot be read is told the same way.
 
 **A rule that was given nothing to read is listed, not silent.** Every rule
 names its input, and the report ends on the inputs the run did not give:
@@ -214,7 +215,12 @@ the same table.
 A report in JSON (`-output json`) is kept; the next run names it with
 `-compare` and says what **appeared**, what **changed** — the same finding
 with another value, `somaxconn = 128` become `512` — what was
-**resolved**, and which lines of the system table moved. A finding is the
+**resolved**, what is **not read any more**, and which lines of the system
+table moved. A finding gone is resolved when its rule read its input again
+and no longer found it; when the input was not given this time, could not
+be read or could not be judged, the finding may still stand, and the
+comparison says so. Compare runs of the same selection: a rule left out of
+the second one is not in its report, not even as not read. A finding is the
 same from one report to the next when its rule, its documentation and its
 text match with the numbers set aside; an advisory's identifier is kept
 whole, so two CVEs of one rule stay two findings.
@@ -224,7 +230,11 @@ appeared, `cve` on an advisory that appeared with the verdict *applies* —
 or whose verdict became *applies* — and `security` on a new finding of
 that goal. The run then exits with **2**, one line per cause, where a run
 that could not read what it was given exits with 1. Without `-compare`,
-every finding of the report counts as new.
+every finding of the report counts as new. A file that could not be read
+trips none of them: run by a user other than root, the audit may not read
+another's `/proc/<pid>/environ`, which says nothing of the program. A run
+asked for advisories and that judged none, `govulncheck` missing, does trip
+`security`.
 
 ```
 go run -C audit ./cmd/audit -module . -cve yes -sources tools -output json > before.json

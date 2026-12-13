@@ -81,6 +81,11 @@ func TestTheComparisonReadsAsText(t *testing.T) {
 	if err != nil || !strings.Contains(out, "resolved  postgres/ssl") || !strings.Contains(out, "1 resolved") {
 		t.Errorf("%v\n%s", err, out)
 	}
+	out, err = runTo(t, "-root", t.TempDir(), "-compare", write(t, "before.json", before))
+	if err != nil || !strings.Contains(out, "not read any more  postgres/ssl") || !strings.Contains(out, "0 resolved") ||
+		!strings.Contains(out, "postgres ssl: off -> absent") || strings.Contains(out, "absent -> absent") {
+		t.Errorf("without the settings: %v\n%s", err, out)
+	}
 	if _, err := runTo(t, "-pg-settings", fixed, "-compare", write(t, "x.json", "[]")); err == nil {
 		t.Error("a file that is not a report was compared")
 	}

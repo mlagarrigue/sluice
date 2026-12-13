@@ -33,13 +33,18 @@ var hostSettings = []struct{ name, path string }{
 	{"transparent_hugepage/defrag", "sys/kernel/mm/transparent_hugepage/defrag"},
 }
 
+// unreadableValue is the value of a line whose file is there and could not
+// be read.
+const unreadableValue = "unreadable"
+
 // System is the table of what a target was set to, as a comparison
 // publishes it: the host's kernel values under the root, the named
 // process's descriptor limit, the PostgreSQL server's settings, the
 // comparison server's flags, and the
 // container's limits, network and log driver. A value the host does not have says "absent" — a kernel with no
-// connection tracking is a fact to publish, not a gap — and a part nobody
-// pointed at has no lines at all.
+// connection tracking is a fact to publish, not a gap — one it has and that
+// could not be read says "unreadable", and a part nobody pointed at has no
+// lines at all.
 func System(t *Target) []Setting {
 	var out []Setting
 	if t.Root != "" {
@@ -47,19 +52,21 @@ func System(t *Target) []Setting {
 			v, ok, err := t.hostRead(s.path)
 			switch {
 			case err != nil:
-				v = "unreadable"
+				v = unreadableValue
 			case !ok:
 				v = "absent"
 			}
 			out = append(out, Setting{s.name, strings.Join(strings.Fields(v), " ")})
 		}
 		if t.PID != 0 {
-			v := "unread"
-			if text, ok := t.hostFile("proc/" + strconv.Itoa(t.PID) + "/limits"); ok {
-				for line := range strings.SplitSeq(text, "\n") {
-					if f := strings.Fields(strings.TrimPrefix(line, "Max open files")); strings.HasPrefix(line, "Max open files") && len(f) >= 2 {
-						v = f[0] + ":" + f[1]
-					}
+			v := "absent"
+			text, _, err := t.hostRead("proc/" + strconv.Itoa(t.PID) + "/limits")
+			if err != nil {
+				v = unreadableValue
+			}
+			for line := range strings.SplitSeq(text, "\n") {
+				if f := strings.Fields(strings.TrimPrefix(line, "Max open files")); strings.HasPrefix(line, "Max open files") && len(f) >= 2 {
+					v = f[0] + ":" + f[1]
 				}
 			}
 			out = append(out, Setting{"process " + strconv.Itoa(t.PID) + " nofile", v})

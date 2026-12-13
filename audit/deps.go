@@ -232,6 +232,7 @@ func init() {
 					Current:  "the advisories were not read: the run names a binary and no module, and they are read from a module",
 					Proposed: "name the module the binary was built from (-module)",
 					Verdict:  VerdictUndetermined,
+					Unjudged: true,
 					Why: "a run that asked for CVEs and could not read them must say so: a report " +
 						"silent about vulnerabilities reads as a report that found none",
 				}}
@@ -242,6 +243,7 @@ func init() {
 					Current:  "the advisories were not read: " + err.Error(),
 					Proposed: "install govulncheck, or drop the tools source from the selection",
 					Verdict:  VerdictUndetermined,
+					Unjudged: true,
 					Why: "a run that asked for CVEs and could not read them must say so: a report " +
 						"silent about vulnerabilities reads as a report that found none",
 				}}
@@ -286,12 +288,14 @@ func init() {
 			}
 			mod, err := os.ReadFile(filepath.Join(t.ModuleDir, "go.mod")) //nolint:gosec // G304: the directory was opened by Open
 			if err != nil {
+				t.noteUnreadable(err)
 				return nil
 			}
 			if !requiresSomething(string(mod)) {
 				return nil // nothing to check sums of
 			}
-			if _, err := os.Stat(filepath.Join(t.ModuleDir, "go.sum")); err == nil {
+			if _, err := os.Stat(filepath.Join(t.ModuleDir, "go.sum")); !absent(err) {
+				t.noteUnreadable(err)
 				return nil
 			}
 			return []Finding{{

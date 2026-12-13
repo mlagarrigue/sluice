@@ -87,3 +87,78 @@ func TestTheGateTripsOnWhatIsNew(t *testing.T) {
 		t.Error("an unknown gate was accepted")
 	}
 }
+
+// TestAFileNotReadTripsNoGate: the environment of a process the audit may
+// not read is a finding, and no value of -fail-on trips on it; a run asked
+// to judge advisories and that judged none still trips the security gate.
+func TestAFileNotReadTripsNoGate(t *testing.T) {
+	root := unreadableAt(t, healthyRoot(), "proc/42/environ")
+	findings, err := Run(Selection{}, nil, hostTarget(t, Spec{Root: root, PID: 42}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Rule != "go/godebug" || findings[0].Goal != "security" || !findings[0].Unread {
+		t.Fatalf("an environment not read: %+v", findings)
+	}
+	d := Compare(Report{}, Report{Findings: findings})
+	for _, gate := range Gates {
+		for name, diff := range map[string]*Diff{"the report": nil, "the comparison": &d} {
+			if got, err := Gate([]string{gate}, findings, diff); err != nil || len(got) != 0 {
+				t.Errorf("-fail-on %s, on %s: %v %v", gate, name, got, err)
+			}
+		}
+	}
+
+	unjudged, err := Run(Selection{Components: {"go"}, CVEs: {"yes"}, Sources: {"tools"}}, nil, &Target{BinaryPath: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Gate([]string{"security"}, unjudged, nil); len(got) != 1 {
+		t.Errorf("no advisory was judged and the gate is green: %+v", unjudged)
+	}
+}
+
+// TestAFindingNotReadAgainIsNotResolved: a finding gone from the second
+// report is resolved when its rule read its input and found nothing; not
+// when the input was not given, could not be read, or was not judged.
+func TestAFindingNotReadAgainIsNotResolved(t *testing.T) {
+	report := func(root string, pid int) Report {
+		target := hostTarget(t, Spec{Root: root, PID: pid})
+		sel := Selection{Components: {"linux"}}
+		findings, err := Run(sel, nil, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Report{Findings: findings, NotRead: NotRead(sel, target)}
+	}
+	files := healthyRoot()
+	files["proc/sys/net/core/somaxconn"] = "128\n"
+	files["proc/42/limits"] = "Max open files            1024                 4096                 files\n"
+	was := report(seedRoot(t, files), 42)
+	cve := finding("deps/cve", "GO-2024-0001 in example.com/m v1.0.0", VerdictApplies)
+	for _, c := range []struct {
+		name              string
+		was, is           Report
+		resolved, notRead []string
+	}{
+		{"both corrected", was, report(seedRoot(t, healthyRoot()), 42), []string{"linux/somaxconn", "linux/nofile"}, nil},
+		{"the process not named", was, report(seedRoot(t, files), 0), nil, []string{"linux/nofile"}},
+		{"somaxconn unreadable", was, report(unreadableAt(t, files, "proc/sys/net/core/somaxconn"), 42), nil, []string{"linux/somaxconn"}},
+		{"no advisory judged", Report{Findings: []Finding{cve}}, Report{Findings: []Finding{{Rule: "deps/cve", Unjudged: true}}}, nil, []string{"deps/cve"}},
+	} {
+		d := Compare(c.was, c.is)
+		if got := rulesOf(d.Resolved); !slices.Equal(got, c.resolved) {
+			t.Errorf("%s: resolved %v, want %v", c.name, got, c.resolved)
+		}
+		if got := rulesOf(d.NotReadAnyMore); !slices.Equal(got, c.notRead) {
+			t.Errorf("%s: not read any more %v, want %v", c.name, got, c.notRead)
+		}
+	}
+}
+
+func rulesOf(findings []Finding) (out []string) {
+	for i := range findings {
+		out = append(out, findings[i].Rule)
+	}
+	return out
+}
