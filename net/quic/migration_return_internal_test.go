@@ -221,8 +221,16 @@ func TestAPacketOfThePeersResumesAReturnThatWaited(t *testing.T) {
 	t.Run("from the validated address", func(t *testing.T) {
 		c, pc, now := stalled(t)
 		n := len(writesTo(pc.recorded(), a))
-		if moveFrom(t, c, a, 3) {
-			t.Fatal("the server returned to A with no identifier to send there under")
+		for range 2 {
+			if moveFrom(t, c, a, 3) {
+				t.Fatal("the server returned to A with no identifier to send there under")
+			}
+		}
+		c.mu.Lock()
+		pending, owed := c.pathProbe.pending, c.pathProbe.owed
+		c.mu.Unlock()
+		if !pending || owed {
+			t.Errorf("B's validation under way %v, owed %v; want only the first", pending, owed)
 		}
 		if got := len(writesTo(pc.recorded(), a)) - n; got != 0 {
 			t.Fatalf("%d datagrams to A under an identifier sent to B", got)
@@ -310,5 +318,61 @@ func TestAPathProvenInAddressAloneWaitsUnproven(t *testing.T) {
 	defer c.mu.Unlock()
 	if !sameAddr(c.lastValidatedPeer, a) {
 		t.Errorf("the path to return to is %v, want %v: B was never proven", c.lastValidatedPeer, a)
+	}
+}
+
+// RFC 9000 §9.5: an endpoint "MUST NOT reuse a connection ID when sending
+// from more than one local address", and its exception for a rebinding holds
+// "while still sending from the same local address". A server that followed
+// its client to another socket keeps the identifier in use there, even for
+// packets that name the one the validated path does.
+func TestAReturnToAnotherSocketIsNoRebinding(t *testing.T) {
+	c, pc := limited(t, "socket", 2)
+	b, pref := fakeFuzzAddr("socket:B"), &recordingPC{addr: "socket:preferred"}
+	rxFromNewAddress(c, b, 1200, true)
+	c.mu.Lock()
+	c.rxVia = pref
+	c.mu.Unlock()
+	c.maybeMigrate([]Frame{{Type: framePing}}, time.Now())
+	replaceAll(t, c, 2)
+	probeFrom(t, c, "socket:X", 9)
+	n := len(pc.recorded())
+	runProbeTimers(c, time.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pc != pref || !sameAddr(c.peer, b) || c.closeErr != nil || !c.pathUnprovenLocked() {
+		t.Errorf("toward %v, on the preferred socket %v, ended with %v; want %v from it, unproven", c.peer, c.pc == pref, c.closeErr, b)
+	}
+	if got := len(pc.recorded()) - n; got != 0 {
+		t.Errorf("%d datagrams left the socket of the validated path", got)
+	}
+}
+
+// RFC 9000 §5.1.2: the identifier the validated address was answered under
+// is that path's once the server returned under it, and is retired with it.
+func TestAnAnsweredIdentifierIsRetiredWithThePathReturnedTo(t *testing.T) {
+	c, _ := limited(t, "once", 3)
+	a, pref := fakeFuzzAddr("once:peerA"), &recordingPC{addr: "once:preferred"}
+	if !moveFrom(t, c, "once:B", 1) {
+		t.Fatal("setup: the server did not follow its client to B")
+	}
+	replaceAll(t, c, 3)
+	probeFrom(t, c, a, 7)
+	if !moveFrom(t, c, a, 7) {
+		t.Fatal("setup: the server did not return to A")
+	}
+	c.mu.Lock()
+	onA := c.currentPeerSeq
+	c.mu.Unlock()
+	challengeOnPreferred(t, c, pref, time.Now())
+	answerProbe(t, c, time.Now())
+	c.maybeMigrate([]Frame{{Type: framePing}}, time.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pc != pref {
+		t.Fatal("setup: the server did not move to its preferred socket")
+	}
+	if !retired(c, onA) {
+		t.Errorf("identifier %d, of the path left, is still pooled", onA)
 	}
 }

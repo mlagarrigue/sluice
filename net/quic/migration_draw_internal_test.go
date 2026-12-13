@@ -190,6 +190,9 @@ func (d *pathDraw) check() {
 	if d.c.closeErr != nil {
 		d.fail("the connection ended, its client still there: %v", d.c.closeErr)
 	}
+	if p := &d.c.pathProbe; p.owed && p.pending && p.via == nil {
+		d.fail("the path in use is owed a validation it has under way")
+	}
 	for _, e := range d.c.peerCIDs {
 		if e.used && !d.c.peerCIDNeededLocked(e) {
 			d.fail("identifier %d serves no path any more and was not retired", e.seq)

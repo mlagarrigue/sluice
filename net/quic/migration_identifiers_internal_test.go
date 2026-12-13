@@ -658,6 +658,9 @@ func TestAPreferredProbeCutShortIsFollowedByOneAtFullSize(t *testing.T) {
 			}
 			c.mu.Lock()
 			moved, unproven, gone := c.pc == pref, c.pathUnprovenLocked(), retired(c, 0)
+			if c.pathProbe.owed {
+				t.Error("what the path left was owed followed the server to the preferred socket")
+			}
 			c.mu.Unlock()
 			if !moved || !unproven || gone {
 				t.Fatalf("on the preferred socket %v, unproven %v, the fallback's identifier retired %v; want the first two", moved, unproven, gone)
@@ -693,10 +696,113 @@ func TestAPreferredProbeRepeatedShortIsNotAFullSizeOne(t *testing.T) {
 	if w := pref.recorded(); len(w) != 2 || len(w[0].data) < 1200 || len(w[1].data) >= 1200 {
 		t.Fatalf("setup: %d datagrams from the preferred socket, want one of 1200 bytes, then a shorter one", len(w))
 	}
+	c.mu.Lock()
+	c.pathProbe.retransmits, c.pathProbe.sentAt = pathProbeMaxRetransmits, now.Add(-time.Hour)
+	c.mu.Unlock()
 	answerProbe(t, c, now)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.pathProbe.pending || !c.pathUnprovenLocked() {
 		t.Error("no validation at full size follows")
+	}
+	if c.pathProbe.oldPending {
+		t.Error("the path left is still challenged, the new address proven")
+	}
+	if !c.pathProbeDeadlineLocked(now).After(now) || c.pathProbe.via != pref {
+		t.Error("the second validation has no time of its own")
+	}
+}
+
+// The identifier of this end a proven path names is recorded as the path is
+// left, not when its first packet came: A rotated to 5 before its client
+// moved. Back on A, a challenge from elsewhere under 0, which A no longer
+// names, is no rebinding of it (RFC 9000 §9.5), and A's identifier is not
+// for it.
+func TestAReturnRestoresTheIdentifierTheProvenPathLastNamed(t *testing.T) {
+	c, pc := newMigratableServer(t, "last-named")
+	a, x, now := fakeFuzzAddr("last-named:peerA"), fakeFuzzAddr("last-named:X"), time.Now()
+	issueCIDs(t, c, 0, now, 1, 2, 3)
+	moveFrom(t, c, a, 5)
+	if !moveFrom(t, c, "last-named:B", 1) {
+		t.Fatal("setup: the server did not follow its client to B")
+	}
+	runProbeTimers(c, now)
+	c.mu.Lock()
+	peer, dcid := c.peer, string(c.dcid)
+	c.mu.Unlock()
+	if !sameAddr(peer, a) || dcid != "peercid0" {
+		t.Fatalf("setup: after B never answered, on %v under %q; want %v under peercid0", peer, dcid, a)
+	}
+	probeFrom(t, c, x, 0)
+	if len(writesTo(pc.recorded(), x)) == 0 {
+		t.Fatal("X's challenge was not answered")
+	}
+	onlyUnder(t, pc, x, 0, "cli-cid2")
+}
+
+// A move to an address validated beforehand owes nothing, whatever the path
+// left did (RFC 9000 §9.3: validation is "if validation is not already
+// underway").
+func TestAMoveToAValidatedAddressOwesNoValidation(t *testing.T) {
+	now := time.Now()
+	c, _, _ := onShortPath(t, "owes-none", now)
+	challengeOnPreferred(t, c, &recordingPC{addr: "owes-none:preferred"}, now)
+	c.mu.Lock()
+	c.rxVia, c.rxLocalCIDSeq = nil, 6
+	c.mu.Unlock()
+	to := fakeFuzzAddr("owes-none:C")
+	validateBeforeMove(t, c, to, now)
+	moveTo(t, c, to, 1200, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pathUnprovenLocked() || c.pathProbe.pending {
+		t.Errorf("on C, validated before the move: unproven %v, challenged %v; want neither", c.pathUnprovenLocked(), c.pathProbe.pending)
+	}
+}
+
+// A move that finds no identifier does not take the one of a probe still
+// waiting for its answer: the path timers end that one.
+func TestAMoveWithoutAnIdentifierLeavesAPendingPreferredProbe(t *testing.T) {
+	leaves := func(t *testing.T, c *Conn, want string) {
+		t.Helper()
+		if moveFrom(t, c, "pending:C", 3) {
+			t.Fatal("setup: a move was followed with no unused identifier")
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.pathProbe.pending || string(c.pathProbe.targetCID) != want {
+			t.Errorf("the probe from the preferred socket: pending %v under %q, want it under %s", c.pathProbe.pending, c.pathProbe.targetCID, want)
+		}
+	}
+	pref := &recordingPC{addr: "pending:preferred"}
+	t.Run("its first validation", func(t *testing.T) {
+		c, _ := limited(t, "pending", 2)
+		challengeOnPreferred(t, c, pref, time.Now())
+		leaves(t, c, "cli-cid1")
+	})
+	t.Run("its second, at full size", func(t *testing.T) {
+		c, _ := limited(t, "pending", 3)
+		moveTo(t, c, fakeFuzzAddr("pending:B"), 40, time.Now())
+		c.mu.Lock()
+		c.amplRecv += 100 // the client's challenge, from B
+		c.mu.Unlock()
+		challengeOnPreferred(t, c, pref, time.Now())
+		answerProbe(t, c, time.Now())
+		leaves(t, c, "cli-cid2")
+	})
+}
+
+// An answer at full size from the preferred socket, whose probe took the
+// place of the path in use's, serves for both: the peer's address is the
+// same, and the fallback's identifier is retired.
+func TestAFullSizeAnswerOnThePreferredSocketOwesNothingMore(t *testing.T) {
+	now := time.Now()
+	c, _, b := onShortPath(t, "serves", now)
+	challengeOnPreferred(t, c, &recordingPC{addr: "serves:preferred"}, now)
+	answerProbe(t, c, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pathUnprovenLocked() || !retired(c, 0) || !c.pathProbeDeadlineLocked(now.Add(time.Hour)).IsZero() || !sameAddr(c.peer, b) {
+		t.Errorf("on %v, unproven %v, the fallback's identifier retired %v; want B, proven, with no timer left", c.peer, c.pathUnprovenLocked(), retired(c, 0))
 	}
 }
