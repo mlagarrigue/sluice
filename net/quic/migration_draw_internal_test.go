@@ -214,6 +214,33 @@ func (d *pathDraw) silence() {
 	d.check()
 }
 
+// moveOn has the client, its identifiers replaced as they are retired, go to
+// an address it never used: the server follows within a few packets, and
+// stays once the client answers.
+func (d *pathDraw) moveOn() {
+	d.t.Helper()
+	d.retire = false
+	to := fakeFuzzAddr("draw:new")
+	d.log = append(d.log, "on to "+to.String())
+	for packets := 1; !sameAddr(d.c.peer, to); packets++ {
+		if packets > 3 {
+			d.fail("the client's packets from a new address are never followed, its pool %v", d.c.peerCIDs)
+		}
+		d.issue()
+		d.recv[to.String()] += 1200
+		rxFromNewAddress(d.c, to, 1200, true)
+		d.c.rxVia, d.c.rxLocalCIDSeq = d.c.pc, 100
+		d.c.maybeMigrate([]Frame{{Type: framePing}}, d.now)
+		d.check()
+	}
+	d.proven[to.String()] = true
+	d.frames(pathResponse(d.c.pathProbe.data))
+	d.silence()
+	if !sameAddr(d.c.peer, to) || d.c.pathUnprovenLocked() || d.c.pathProbe.oldPending {
+		d.fail("after the client answered from %v: on %v, unproven %v", to, d.c.peer, d.c.pathUnprovenLocked())
+	}
+}
+
 // settle lets every probe run out, then forgets the addresses answered: the
 // identifier in use is the only one held, and the client may issue up to the
 // limit again.
@@ -236,6 +263,7 @@ func (d *pathDraw) settle() {
 	if d.c.pathUnprovenLocked() || d.c.pathProbe.oldPending {
 		d.fail("after the last probe: path in use unproven %v, path left challenged %v", d.c.pathUnprovenLocked(), d.c.pathProbe.oldPending)
 	}
+	d.moveOn()
 	d.c.dropProbeLocked() // one answered waits for the client on that socket, without a timer
 	d.c.answered = nil
 	d.c.retireUnusedPeerCIDsLocked()

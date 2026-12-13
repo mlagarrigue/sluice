@@ -290,9 +290,12 @@ func TestAPathProvenInAddressAloneWaitsUnproven(t *testing.T) {
 	probeFrom(t, c, "half:X", 2)
 	now = runProbeTimers(c, now)
 	c.mu.Lock()
-	if c.amplActive || !c.pathUnprovenLocked() || !sameAddr(c.peer, b) {
-		t.Fatalf("on %v, limited %v, unproven %v; want B, its address proven and its size not", c.peer, c.amplActive, c.pathUnprovenLocked())
+	peer, capped, unproven := c.peer, c.amplActive, c.pathUnprovenLocked()
+	c.mu.Unlock()
+	if capped || !unproven || !sameAddr(peer, b) {
+		t.Fatalf("on %v, limited %v, unproven %v; want B, its address proven and its size not", peer, capped, unproven)
 	}
+	c.mu.Lock()
 	c.fragmentable, c.pmtu.acked = false, int64(pmtuEarnedAfter())
 	c.maybeProbePMTULocked()
 	if c.pmtu.inFlight || c.pmtu.done {

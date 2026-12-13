@@ -1642,7 +1642,9 @@ func (c *Conn) countOffPathAnswerLocked() bool {
 // pooled identifier for the path — the caller then sends nothing from that
 // socket, unless the client uses zero-length identifiers, which every path
 // shares (§5.1.1). A probe from this socket already pending has its data
-// repeated, since the client's repeat means the first answer was lost.
+// repeated, since the client's repeat means the first answer was lost. One
+// answered already leaves nothing to probe: without an unused identifier for
+// another, the answer goes alone, under the one that path has.
 // Callers hold mu.
 func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) {
 	if c.isClient || !c.handshakeConfirmed || c.rxVia == nil || c.rxVia == c.pc ||
@@ -1658,6 +1660,9 @@ func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) 
 	}
 	cid, _, ok := c.pickFreshPeerCIDLocked()
 	if !ok && len(c.dcid) > 0 {
+		if c.pathProbe.via == c.rxVia && c.pathProbe.viaValidated {
+			return nil, c.pathProbe.targetCID
+		}
 		return nil, nil
 	}
 	c.startPathChallengeDataLocked(data, now)
@@ -1727,11 +1732,17 @@ func (c *Conn) rememberAnsweredLocked(a answeredPath) {
 // (mayFollowLocked, returnCIDLocked), but the retirement asks the peer for a
 // replacement (§5.1.2), and the next attempt finds it. The oldest is the
 // address least likely still in play: one the peer is probing now has had
-// its challenge answered most recently. Callers hold mu.
+// its challenge answered most recently. With no such address, a server's
+// path from its preferred socket goes, once validated: the client has not
+// moved there, no timer ends it, and its next challenge there starts it
+// again (§9.6.2). Callers hold mu.
 func (c *Conn) reclaimAnsweredLocked() {
 	i := slices.IndexFunc(c.answered, func(a answeredPath) bool { return c.pooledPeerCIDLocked(a.cid) })
-	if i >= 0 {
+	switch {
+	case i >= 0:
 		c.answered = slices.Delete(c.answered, i, i+1)
+	case c.pathProbe.viaValidated && !c.pathProbe.pending:
+		c.dropProbeLocked()
 	}
 	c.retireUnusedPeerCIDsLocked()
 }

@@ -474,3 +474,77 @@ func TestAShortAnswerOnThePreferredSocketKeepsTheIdentifierOfTheFallback(t *test
 		t.Errorf("identifiers %v serve no path and were never retired", s)
 	}
 }
+
+// answeredOnPreferred is a server whose probe from its preferred socket the
+// client answered, having missed the first datagram from there: the answer to
+// its own challenge.
+func answeredOnPreferred(t *testing.T, name string, limit uint64) (*Conn, *recordingPC) {
+	t.Helper()
+	c, _ := limited(t, name, limit)
+	pref := &recordingPC{addr: fakeFuzzAddr(name + ":preferred")}
+	now := time.Now()
+	challengeOnPreferred(t, c, pref, now)
+	c.mu.Lock()
+	c.pathProbeDeadlineLocked(now.Add(time.Hour)) // the server's challenge again, alone
+	data := c.pathProbe.data
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pathProbe.via != pref || !c.pathProbe.viaValidated || c.pathProbe.pending {
+		t.Fatal("setup: the preferred socket's path is not validated")
+	}
+	return c, pref
+}
+
+// RFC 9000 §8.2.2: "an endpoint MUST respond" to a PATH_CHALLENGE. The
+// preferred socket's path has its identifier already, so a challenge the
+// client repeats there is answered though none is unused, and the client's
+// first data there moves the server (§9.6.2).
+func TestARepeatedChallengeOnThePreferredSocketNeedsNoUnusedIdentifier(t *testing.T) {
+	c, pref := answeredOnPreferred(t, "pref-again", 2)
+	n := len(pref.recorded())
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	answers := pref.recorded()[n:]
+	if len(answers) != 1 || string(answers[0].data[1:9]) != "cli-cid1" {
+		t.Fatalf("%d datagrams answer the repeated challenge, want one, under cli-cid1", len(answers))
+	}
+	if f := openShort(t, answers[0].data, 8); len(f) != 1 || f[0].Type != framePathResponse {
+		t.Errorf("the answer carries %d frames, want the PATH_RESPONSE alone: the path is validated", len(f))
+	}
+	c.maybeMigrate([]Frame{{Type: framePing}}, time.Now())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pc != pref || string(c.dcid) != "cli-cid1" {
+		t.Errorf("after the client's data there: on the preferred socket %v under %q, want it under cli-cid1", c.pc == pref, c.dcid)
+	}
+}
+
+// RFC 9000 §5.1.2: an identifier is retired once its path is not "actively"
+// used. A validated path from the preferred socket that the client never
+// moved to gives its identifier back when a move elsewhere finds none: a
+// client with a single spare could issue no other, and was never followed.
+func TestAnUnusedPreferredPathGivesItsIdentifierToAMove(t *testing.T) {
+	for _, limit := range []uint64{2, 3} {
+		t.Run(strconv.FormatUint(limit, 10), func(t *testing.T) {
+			c, _ := answeredOnPreferred(t, "pref-idle", limit)
+			if limit == 3 {
+				probeFrom(t, c, "pref-idle:X", 2) // holds the other, and was answered last
+			}
+			if moveFrom(t, c, "pref-idle:B", 3) {
+				t.Fatal("setup: a move was followed with no unused identifier")
+			}
+			if got := retiredSeqs(t, c); len(got) != 1 {
+				t.Fatalf("identifiers %v retired, want one, for the client to replace", got)
+			}
+			issueCIDs(t, c, 0, time.Now(), limit)
+			if !moveFrom(t, c, "pref-idle:B", 3) {
+				t.Error("with the replacement issued, the server does not follow its client")
+			}
+		})
+	}
+}
