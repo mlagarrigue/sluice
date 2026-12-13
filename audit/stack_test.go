@@ -110,3 +110,84 @@ func TestEveryNpgsqlConnectionStringIsJudgedInAFixedOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestAConnectionStringIsJudgedByItsDriver: SQL Server's and MySQL's
+// clients read the same key=value form. A string with a key Npgsql refuses,
+// or in their own spelling, is none of its; Npgsql's synonyms are its own;
+// and one that SQL Server's client would take as well is left undetermined.
+func TestAConnectionStringIsJudgedByItsDriver(t *testing.T) {
+	for cs, want := range map[string]string{
+		`Server=(localdb)\\mssqllocaldb;Database=app;Trusted_Connection=True;MultipleActiveResultSets=true`: "none",
+		`Server=db;Initial Catalog=app;User Id=u;Password=p`:                                                "none",
+		`Data Source=db;Initial Catalog=app;Integrated Security=True`:                                       "none",
+		`Server=db;Database=app;Integrated Security=True`:                                                   "none",
+		`Server=db;Database=x;Uid=u;Pwd=p`:                                                                  "none",
+		`Server=db;Port=3306;Database=x;User Id=u;Password=p`:                                               "none",
+		`redis:6379,password=p`:                                                                             "none",
+		`Host=h;Database=z`:                                                                                 "",
+		`host=h;DB=z;UID=u;PWD=p;SSL Mode=Require;Trust Server Certificate=true`:                            "",
+		`Server=127.0.0.1;Port=5432;Database=z;User Id=u;Password=p;`:                                       "",
+		`Server=127.0.0.1;Port=5432;Database=z;Uid=u;Pwd=p`:                                                 "",
+		`Server=h;Username=u;Password=p;SearchPath=s;Minimum Pool Size=2`:                                   "",
+		`Host=h;Username=u;Password=\"a;b=c\"\"d\";Include Error Detail=true`:                               "",
+		`Host=h;Username=u;Password='x;Trusted_Connection=y' ; Application Name = a `:                       "",
+		`Server=h;Database=z;User Id=u;Password=p`:                                                          VerdictUndetermined,
+		`Host=h;Password=\"a;Maximum Pool Size=3\"`:                                                         "",
+		`Host=h;Password=\"never closed;Database=z`:                                                         "none",
+	} {
+		doc := seedFile(t, "appsettings.json", `{"ConnectionStrings":{"Default":"`+cs+`"}}`)
+		got := stackFindings(t, Spec{StackConfig: doc})["app/npgsql-pool"]
+		switch {
+		case want == "none" && len(got) != 0:
+			t.Errorf("%s: %+v, want nothing", cs, got)
+		case want != "none" && (len(got) != 1 || got[0].Verdict != want):
+			t.Errorf("%s: %+v, want one finding of verdict %q", cs, got, want)
+		}
+	}
+}
+
+// TestTwoKeysOfOneNameAreRefused: .NET ignores the case of a key and
+// refuses a file that gives one twice; so does the audit, naming both, on
+// every read and at every level it reads.
+func TestTwoKeysOfOneNameAreRefused(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{"ConnectionStrings":{"pg":"Host=h"},"connectionstrings":{}}`:                         `"ConnectionStrings" and "connectionstrings"`,
+		`{"ConnectionStrings":{"pg":"Host=h","PG":"Host=h;Maximum Pool Size=3"}}`:              `"pg" and "PG"`,
+		`{"Kestrel":{"Limits":{},"limits":{"KeepAliveTimeout":"00:00:01"}}}`:                   `"Limits" and "limits"`,
+		`{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:00:01","keepalivetimeout":"00:00:02"}}}`: `"KeepAliveTimeout" and "keepalivetimeout"`,
+		`{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:00:01"}},"Kestrel":{}}`:                  `"Kestrel" and "Kestrel"`,
+	} {
+		path := seedFile(t, "appsettings.json", doc)
+		for range 100 {
+			_, err := Open(Spec{StackConfig: path})
+			if err == nil || !strings.Contains(err.Error(), want+" are one key") {
+				t.Fatalf("%s: err = %v, want one naming %s", doc, err, want)
+			}
+		}
+	}
+}
+
+// TestASettingNotReadIsNotSaidMissing: a pg Pool given a variable, or a
+// spread, may have its max there, and a Spring placeholder may turn the
+// virtual threads on. An object written in place is read to its end.
+func TestASettingNotReadIsNotSaidMissing(t *testing.T) {
+	for js, want := range map[string]string{
+		"new Pool(config)":                             VerdictUndetermined,
+		"new pg.Pool({ ...base, host })":               VerdictUndetermined,
+		"new Pool({ host: env(\"PGHOST\"), max: 16 })": "none",
+		"new Pool({ host: env(\"PGHOST\"), idle: 3 })": "",
+		"new Pool()": "",
+		"new Pool({ ...base, max: Number(process.env.POOL) })": "none",
+	} {
+		doc := seedFile(t, "server.js", "server.keepAliveTimeout = 75000;\nconst pool = "+js+";\n")
+		got := stackFindings(t, Spec{StackConfig: doc})["app/node-defaults"]
+		if want == "none" && len(got) != 0 || want != "none" && (len(got) != 1 || got[0].Verdict != want) {
+			t.Errorf("%s: %+v, want %q", js, got, want)
+		}
+	}
+	spring := seedFile(t, "application.properties", "spring.threads.virtual.enabled=${VT:true}\nspring.datasource.hikari.maximum-pool-size=16\n")
+	got := stackFindings(t, Spec{StackConfig: spring})["app/tomcat-threads"]
+	if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !mentions(got, "${VT:true}") {
+		t.Errorf("virtual threads set by a placeholder: %+v", got)
+	}
+}

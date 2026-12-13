@@ -1,10 +1,10 @@
 package audit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -95,9 +95,16 @@ type nodeConfig struct {
 	// sets the default of headersTimeout, "the minimum between
 	// server.requestTimeout or 60000".
 	requestOption bool
-	poolMax       bool // a pg Pool given its max
-	pool          bool // a pg Pool built at all
+	pools         []string // every pg Pool built, by what is known of its max
 }
+
+// What a pg Pool is given: its max, none, or an argument that may hold one —
+// a variable, a spread — which the audit does not evaluate.
+const (
+	poolMax    = "max"
+	poolNoMax  = "none"
+	poolUnread = "unread"
+)
 
 // kestrelConfig is the Kestrel:Limits section of an appsettings.json,
 // which ASP.NET Core binds onto KestrelServerOptions.
@@ -105,12 +112,6 @@ type kestrelConfig struct {
 	Path      string
 	keepAlive timeout // Limits.KeepAliveTimeout, 130 s
 	headers   timeout // Limits.RequestHeadersTimeout, 30 s
-}
-
-type npgsqlConfig struct {
-	Path    string
-	Name    string // the key of the connection string under ConnectionStrings
-	maxPool string // Maximum Pool Size, empty when left out
 }
 
 // The defaults, each from the server's own documentation: Node's
@@ -207,7 +208,7 @@ func parseUvicorn(path, text string) *uvicornConfig {
 }
 
 var (
-	nodePool    = regexp.MustCompile(`new\s+(pg\.)?Pool\s*\(([^)]*)\)`)
+	nodePool    = regexp.MustCompile(`new\s+(pg\.)?Pool\s*\(`)
 	nodePoolMax = regexp.MustCompile(`\bmax\s*:`)
 )
 
@@ -241,13 +242,33 @@ func parseNode(path, text string) *nodeConfig {
 	n.keepAlive, _ = nodeTimeout(text, "keepAliveTimeout", nodeKeepAliveDefault)
 	n.headers, _ = nodeTimeout(text, "headersTimeout", nodeHeadersDefault)
 	n.request, n.requestOption = nodeTimeout(text, "requestTimeout", nodeRequestDefault)
-	for _, m := range nodePool.FindAllStringSubmatch(text, -1) {
-		n.pool = true
-		if nodePoolMax.MatchString(m[2]) {
-			n.poolMax = true
-		}
+	for _, m := range nodePool.FindAllStringIndex(text, -1) {
+		n.pools = append(n.pools, poolArgument(text[m[1]:]))
 	}
 	return n
+}
+
+// poolArgument says what a pg Pool is given, from the text that follows its
+// opening parenthesis: an object written in place is read to its end.
+func poolArgument(s string) string {
+	depth := 1
+	end := strings.IndexFunc(s, func(r rune) bool {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		return depth == 0
+	})
+	arg := strings.TrimSpace(s[:max(end, 0)])
+	switch {
+	case nodePoolMax.MatchString(arg):
+		return poolMax
+	case end < 0, arg != "" && arg[0] != '{', strings.Contains(arg, "..."):
+		return poolUnread
+	}
+	return poolNoMax
 }
 
 // springDuration reads a Spring Boot Duration: a number of milliseconds
@@ -331,11 +352,52 @@ func timeSpan(v string) (time.Duration, bool) {
 	return d, true
 }
 
-// lookup is a configuration key read as .NET reads it, case ignored.
-func lookup(m map[string]json.RawMessage, key string) (json.RawMessage, bool) {
-	for k, v := range m {
-		if strings.EqualFold(k, key) {
-			return v, true
+// section is one object of a .NET configuration file, in the file's order.
+type section []member
+
+type member struct {
+	key   string
+	value json.RawMessage
+}
+
+// readSection reads a JSON object, null being an empty one. .NET ignores
+// the case of a key, so two keys equal but for it are one given twice, and
+// are refused: either could be the value in effect.
+func readSection(raw json.RawMessage) (section, error) {
+	var all map[string]json.RawMessage // refuses what is no object
+	if err := json.Unmarshal(raw, &all); err != nil || all == nil {
+		return nil, err
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := d.Token(); err != nil { // the opening brace
+		return nil, err
+	}
+	var out section
+	given := map[string]string{}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		m := member{key: fmt.Sprint(key)}
+		if err := d.Decode(&m.value); err != nil {
+			return nil, err
+		}
+		folded := strings.ToLower(m.key)
+		if first, twice := given[folded]; twice {
+			return nil, fmt.Errorf("%q and %q are one key to .NET, given twice", first, m.key)
+		}
+		given[folded] = m.key
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// lookup returns a key's value, its case ignored.
+func (s section) lookup(key string) (json.RawMessage, bool) {
+	for _, m := range s {
+		if strings.EqualFold(m.key, key) {
+			return m.value, true
 		}
 	}
 	return nil, false
@@ -346,26 +408,25 @@ func lookup(m map[string]json.RawMessage, key string) (json.RawMessage, bool) {
 // ConnectionStrings, either left out. A JSON file is taken for one by its
 // name (appsettings*.json) or by one of the two sections.
 func parseAppSettings(path string, b []byte) (*kestrelConfig, []*npgsqlConfig, error) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(b, &doc); err != nil {
+	doc, err := readSection(b)
+	if err != nil {
 		return nil, nil, fmt.Errorf("%s: not appsettings.json: %w", path, err)
 	}
-	var limits, strs map[string]json.RawMessage
-	if raw, ok := lookup(doc, "Kestrel"); ok {
-		var kestrel map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &kestrel); err != nil {
+	var kestrel, limits, strs section
+	raw, hasKestrel := doc.lookup("Kestrel")
+	if hasKestrel {
+		if kestrel, err = readSection(raw); err != nil {
 			return nil, nil, fmt.Errorf("%s: Kestrel: %w", path, err)
 		}
-		if raw, ok := lookup(kestrel, "Limits"); ok {
-			if err := json.Unmarshal(raw, &limits); err != nil {
-				return nil, nil, fmt.Errorf("%s: Kestrel:Limits: %w", path, err)
-			}
+	}
+	if raw, ok := kestrel.lookup("Limits"); ok {
+		if limits, err = readSection(raw); err != nil {
+			return nil, nil, fmt.Errorf("%s: Kestrel:Limits: %w", path, err)
 		}
 	}
-	_, hasKestrel := lookup(doc, "Kestrel")
-	raw, hasStrings := lookup(doc, "ConnectionStrings")
+	raw, hasStrings := doc.lookup("ConnectionStrings")
 	if hasStrings {
-		if err := json.Unmarshal(raw, &strs); err != nil {
+		if strs, err = readSection(raw); err != nil {
 			return nil, nil, fmt.Errorf("%s: ConnectionStrings: %w", path, err)
 		}
 	}
@@ -378,23 +439,14 @@ func parseAppSettings(path string, b []byte) (*kestrelConfig, []*npgsqlConfig, e
 		headers:   limitOf(limits, "RequestHeadersTimeout", kestrelHeadersDefault),
 	}
 	var npgsqls []*npgsqlConfig
-	for _, name := range slices.Sorted(maps.Keys(strs)) {
+	slices.SortFunc(strs, func(a, b member) int { return strings.Compare(a.key, b.key) })
+	for _, m := range strs {
 		var cs string
-		if json.Unmarshal(strs[name], &cs) != nil {
+		if json.Unmarshal(m.value, &cs) != nil {
 			continue
 		}
-		n := &npgsqlConfig{Path: path, Name: name}
-		npgsql := false
-		for _, kv := range strings.Split(cs, ";") {
-			k, v, _ := strings.Cut(kv, "=")
-			switch strings.ToLower(strings.Join(strings.Fields(k), " ")) {
-			case "host", "server":
-				npgsql = true
-			case "maximum pool size", "max pool size", "maxpoolsize":
-				n.maxPool = strings.TrimSpace(v)
-			}
-		}
-		if npgsql {
+		if n := parseNpgsql(cs); n != nil {
+			n.Path, n.Name = path, m.key
 			npgsqls = append(npgsqls, n)
 		}
 	}
@@ -402,9 +454,9 @@ func parseAppSettings(path string, b []byte) (*kestrelConfig, []*npgsqlConfig, e
 }
 
 // limitOf is one of Kestrel's limits, its default when left out.
-func limitOf(limits map[string]json.RawMessage, name string, def time.Duration) timeout {
+func limitOf(limits section, name string, def time.Duration) timeout {
 	setting := "Kestrel:Limits:" + name
-	raw, ok := lookup(limits, name)
+	raw, ok := limits.lookup(name)
 	if !ok {
 		return defaultTimeout(setting, def)
 	}
@@ -433,14 +485,20 @@ func init() {
 			var out []Finding
 			if v, _ := s.get("spring.threads.virtual.enabled"); v != "true" {
 				if _, set := s.get("server.tomcat.threads.max"); !set {
-					out = append(out, Finding{
+					f := Finding{
 						Current: "server.tomcat.threads.max left at 200 and virtual threads off, in " + s.Path,
 						Proposed: "spring.threads.virtual.enabled=true (Spring Boot 3.2 and later, Java 21), " +
 							"or server.tomcat.threads.max set from the requests in flight the load holds",
 						Why: "Spring MVC holds a worker thread for the whole of a request, its wait on the " +
 							"database included: past 200 requests in flight the others queue in Tomcat " +
 							"before any code runs, a wait the server's own timings never show",
-					})
+					}
+					if strings.Contains(v, "${") {
+						f.Verdict = VerdictUndetermined
+						f.Current = "server.tomcat.threads.max left at 200 and spring.threads.virtual.enabled set to " + v +
+							", which the audit does not evaluate, in " + s.Path
+					}
+					out = append(out, f)
 				}
 			}
 			if _, set := s.get("server.tomcat.max-connections"); !set && t.Load != nil && t.Load.Conns > 8192 {
@@ -522,13 +580,18 @@ func init() {
 						"sends its next request on a closed one and pays a new handshake, or a reset",
 				})
 			}
-			if n.pool && !n.poolMax {
-				out = append(out, Finding{
+			if len(n.pools) > 0 && !slices.Contains(n.pools, poolMax) {
+				f := Finding{
 					Current:  "a pg Pool without max, node-postgres's 10, in " + n.Path,
 					Proposed: "max set from the database's cores and max_connections",
 					Why: "ten connections serve the queries ten at a time: the others wait in the pool " +
 						"while the database has cores to spare (https://node-postgres.com/apis/pool)",
-				})
+				}
+				if !slices.Contains(n.pools, poolNoMax) {
+					f.Verdict = VerdictUndetermined
+					f.Current = "a pg Pool given an argument the audit does not evaluate, so its max is not read, in " + n.Path
+				}
+				out = append(out, f)
 			}
 			return out
 		},
@@ -553,12 +616,17 @@ func init() {
 						}
 					}
 				}
-				out = append(out, Finding{
+				f := Finding{
 					Current:  current + " (connection string " + strconv.Quote(n.Name) + ")",
 					Proposed: "Maximum Pool Size in the connection string, below max_connections divided by the server's processes",
 					Why: "the pool grows to 100 connections under load: one process can then take every slot " +
 						"of a server at 100, and the next connection is refused (\"too many clients\")",
-				})
+				}
+				if !n.sure {
+					f.Verdict = VerdictUndetermined
+					f.Why += "; SQL Server's client takes the same keys, and the string does not say which driver reads it"
+				}
+				out = append(out, f)
 			}
 			return out
 		},
