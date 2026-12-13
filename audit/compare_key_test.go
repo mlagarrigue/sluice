@@ -4,6 +4,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"maps"
 	"runtime/debug"
@@ -39,13 +41,26 @@ func TestAnotherNameIsAnotherFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	sound := p256(t)
+	signer, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
 	chain := func(pems ...string) *Target {
 		return open(Spec{TLSChain: seedFile(t, "chain.pem", strings.Join(pems, "")), Now: now})
 	}
-	modules := func(path, licence string) *Target {
-		return &Target{BinaryPath: "app", ModCache: seedModCache(t, map[string]string{path + "@v1.0.0|LICENSE": licence}), Build: &debug.BuildInfo{
+	modules := func(path, file, licence string) *Target {
+		return &Target{BinaryPath: "app", ModCache: seedModCache(t, map[string]string{path + "@v1.0.0|" + file: licence}), Build: &debug.BuildInfo{
 			Main: debug.Module{Path: "example.org/app"}, Deps: []*debug.Module{{Path: path, Version: "v1.0.0"}},
 		}}
+	}
+	reconnected := func(text string) *Target {
+		return open(Spec{
+			NetstatBefore: seedFile(t, "before", snmp(0)), NetstatAfter: seedFile(t, "after", snmp(900)),
+			ProxyConfig: seedFile(t, "proxy", text),
+		})
+	}
+	nginxBehind := func(pass string) func(string) *Target {
+		return func(n string) *Target { return reconnected("http { server { location / { " + pass + n + "; } } }\n") }
 	}
 	answers := Answers{"requests": "1000"}
 	for _, c := range []struct {
@@ -64,17 +79,25 @@ func TestAnotherNameIsAnotherFinding(t *testing.T) {
 		{"container/network", func(n string) *Target {
 			return open(Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, `"bridge"`, `"app`+n+`"`, 1))})
 		}},
-		{"deps/license", func(n string) *Target { return modules("example.org/app"+n, gplText) }},
-		{"deps/license", func(n string) *Target { return modules("example.org/app"+n, "All rights reserved.") }},
+		{"deps/license", func(n string) *Target { return modules("example.org/app"+n, "LICENSE", gplText) }},
+		{"deps/license", func(n string) *Target { return modules("example.org/app"+n, "", "") }},
 		{"docker/image-signature", func(n string) *Target {
 			return &Target{Image: &ImageChain{Ref: "registry.example/app" + n + ":v1", Digest: "sha256:0"}}
 		}},
 		{"docker/image-provenance", func(n string) *Target {
 			return &Target{Image: &ImageChain{Ref: "registry.example/app" + n + ":v1", Digest: "sha256:0"}}
 		}},
+		{"docker/image-signature", func(n string) *Target {
+			return &Target{Image: &ImageChain{Ref: "registry.example/app" + n + ":v1", Digest: "sha256:0", Attestations: []Attestation{{Unread: "too big", bundle: true}}}}
+		}},
+		{"docker/image-provenance", func(n string) *Target {
+			return &Target{Image: &ImageChain{Ref: "registry.example/app" + n + ":v1", Digest: "sha256:0", Attestations: []Attestation{{Unread: "too big"}}}}
+		}},
+		{"docker/minimal-runtime", func(n string) *Target { return docker("ARG TARGETARCH\nFROM app" + n + ":$TARGETARCH\nUSER 1\n") }},
 		{"docker/minimal-runtime", func(n string) *Target { return docker("FROM app" + n + ":12\nUSER 1\n") }},
 		{"docker/no-secret", func(n string) *Target { return docker("FROM scratch\nENV API_KEY_" + n + "=x\n") }},
 		{"docker/pinned-base", func(n string) *Target { return docker("FROM registry.example:5000/app" + n + ":12\n") }},
+		{"docker/user", func(n string) *Target { return docker("FROM app:12\nUSER $U" + n + "\n") }},
 		{"docker/user", func(n string) *Target { return docker("FROM app" + n + ":12\n") }},
 		{"docker/user", func(n string) *Target { return docker("FROM scratch\nARG U" + n + "\nUSER $U" + n + "\n") }},
 		{"docker/user", func(n string) *Target { return docker("FROM scratch\nARG U" + n + "=root\nUSER $U" + n + "\n") }},
@@ -95,10 +118,12 @@ func TestAnotherNameIsAnotherFinding(t *testing.T) {
 			return open(Spec{KernelLog: seedFile(t, "kern.log", "Out of memory: Killed process 42 (app"+n+") total-vm:1kB\n")})
 		}},
 		{"linux/reconnections", func(n string) *Target {
-			return open(Spec{
-				NetstatBefore: seedFile(t, "before", snmp(0)), NetstatAfter: seedFile(t, "after", snmp(900)),
-				ProxyConfig: seedFile(t, "haproxy.cfg", "backend app"+n+"\n  option httpclose\n"),
-			})
+			return reconnected("backend app" + n + "\n  option httpclose\n")
+		}},
+		{"linux/reconnections", nginxBehind("proxy_pass http://$app")},
+		{"linux/reconnections", nginxBehind("include conf.d/*.conf; proxy_pass http://$app")},
+		{"linux/reconnections", func(n string) *Target {
+			return reconnected("http { upstream app" + n + " { server b:1; } server { location / { proxy_pass http://app" + n + "; } } }\n")
 		}},
 		{"postgres/superusers", func(n string) *Target {
 			return open(Spec{PGRoles: seedFile(t, "roles.csv", "rolname,rolsuper,rolcanlogin\npostgres,t,t\napp"+n+",t,t\n")})
@@ -148,6 +173,11 @@ func TestAnotherNameIsAnotherFinding(t *testing.T) {
 			_, leaf := issue(t, "app"+n, 365, sound, nil, nil)
 			_, other := issue(t, "ca", 365, p256(t), nil, nil)
 			return chain(leaf, other)
+		}},
+		{"tls/cert-chain", func(n string) *Target {
+			ca, root := certOf(t, "ca", -9, 900, true, x509.SHA1WithRSA, signer, nil, nil)
+			_, leaf := certOf(t, "app"+n, -9, 900, false, x509.SHA1WithRSA, sound, ca, signer)
+			return chain(leaf, root)
 		}},
 		{"tls/weak-cipher", func(n string) *Target {
 			suite := map[string]string{"1": "128", "2": "256"}[n]
