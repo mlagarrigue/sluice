@@ -134,8 +134,15 @@ flaw, **does not apply** when nothing in it does (the upgrade stays due),
 **undetermined** when the part it needs was not given. A fixed release
 says nothing. Today the list holds one, CVE-2021-23214, reached through
 `cert` authentication or `trust` with `clientcert`. nginx's are judged the
-same way, on the release `-proxy-version` gives and the directive whose
-module the flaw is in: CVE-2024-7347 needs `mp4`.
+same way, on the release `-proxy-version` gives and the directives that
+reach the flaw, in effect together: CVE-2026-32647 needs `mp4`,
+CVE-2026-42926 `proxy_http_version 2` and `proxy_set_body`. The list is
+nginx.org's as of 2026-12-13, its flaws of nginx on Windows aside. One
+whose flaw needs more than a configuration says — a 32-bit platform, the
+captures of a `rewrite` — is **undetermined**, and the report says what it
+needs. `nginx -v` does not tell a distribution's package that carries a fix
+under an older number: its changelog does. Those the configuration does not
+reach are one line of the report.
 
 **The firewall is asked one question, the kernel's way.** Would a new TCP
 connection from another machine reach the server's port, and its answer

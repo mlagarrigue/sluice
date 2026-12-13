@@ -123,7 +123,7 @@ func TestAProxyOnItsDefaultsIsReported(t *testing.T) {
 
 func TestATunedProxyIsSilent(t *testing.T) {
 	for name, config := range map[string]string{"nginx": nginxTuned, "haproxy": haproxyTuned} {
-		if got := proxyFindings(t, config, "nginx version: nginx/1.26.2", Selection{Components: {"proxy"}}); len(got) != 0 {
+		if got := proxyFindings(t, config, "nginx version: nginx/1.30.9", Selection{Components: {"proxy"}}); len(got) != 0 {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
@@ -178,18 +178,14 @@ func TestCVE20247347IsJudgedOnTheReleaseAndTheDirective(t *testing.T) {
 		{"1.28.0, later", withMP4, "nginx/1.28.0", ""},
 		{"1.4.7, older than the flaw", withMP4, "nginx/1.4.7", ""},
 	} {
-		var got []Finding
+		var got []string // the verdicts given on this advisory
 		for _, f := range proxyFindings(t, c.config, c.version, sel) {
-			if f.Rule == "proxy/cve" {
-				got = append(got, f)
+			if f.Rule == "proxy/cve" && strings.Contains(f.Current+f.Why, "CVE-2024-7347") {
+				got = append(got, f.Verdict)
 			}
 		}
-		switch {
-		case c.verdict == "" && len(got) != 0:
-			t.Errorf("%s: %+v", c.name, got)
-		case c.verdict == "":
-		case len(got) != 1 || got[0].Verdict != c.verdict || !strings.Contains(got[0].Current, "CVE-2024-7347"):
-			t.Errorf("%s: %+v, want %q", c.name, got, c.verdict)
+		if c.verdict == "" && len(got) != 0 || c.verdict != "" && !slices.Equal(got, []string{c.verdict}) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.verdict)
 		}
 	}
 }
@@ -284,7 +280,7 @@ proxy_buffering off;
 // conf.d inherits what the http block sets, and a directive left out is
 // left out for good, on the dump's own line.
 func TestANginxDumpIsReadWhole(t *testing.T) {
-	sel := Selection{Components: {"proxy"}}
+	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
 	for name, dump := range map[string]string{
 		"as printed": soundDump,
 		"CRLF":       strings.ReplaceAll(soundDump, "\n", "\r\n"),
@@ -294,11 +290,16 @@ func TestANginxDumpIsReadWhole(t *testing.T) {
 		}
 	}
 	// 1.22.1 carries CVE-2024-7347, and no file of the dump uses mp4.
-	got := proxyFindings(t, soundDump, "nginx version: nginx/1.22.1", sel)
-	if len(got) != 1 || got[0].Verdict != VerdictAbsent {
-		t.Errorf("a release affected and a dump without mp4: %+v", got)
+	var absent []string
+	for _, f := range proxyFindings(t, soundDump, "nginx version: nginx/1.22.1", Selection{Components: {"proxy"}, CVEs: {"yes"}}) {
+		if f.Verdict == VerdictAbsent {
+			absent = append(absent, f.Why)
+		}
 	}
-	got = proxyFindings(t, strings.Replace(soundDump, "\tproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n", "", 1), "", sel)
+	if len(absent) != 1 || !strings.Contains(absent[0], "CVE-2024-7347") {
+		t.Errorf("a release affected and a dump without mp4: %q", absent)
+	}
+	got := proxyFindings(t, strings.Replace(soundDump, "\tproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n", "", 1), "", sel)
 	if len(got) != 1 || got[0].Rule != "proxy/forwarded-for" || got[0].Verdict != "" || !strings.Contains(got[0].Current, "the proxy_pass of line 23") {
 		t.Errorf("no X-Forwarded-For anywhere in the dump: %+v", got)
 	}
@@ -313,7 +314,7 @@ func TestADumpWithAPieceMissingSaysSo(t *testing.T) {
 		"a section cut off":     {head, "include snippets/stream.conf (line 25)"},
 		"a section nobody asks": {soundDump + "# configuration file /etc/nginx/old.conf:\nmp4;\n", "/etc/nginx/old.conf (line 31)"},
 	} {
-		got := proxyFindings(t, c.dump, "nginx version: nginx/1.22.1", Selection{Components: {"proxy"}})
+		got := proxyFindings(t, c.dump, "nginx version: nginx/1.22.1", Selection{Components: {"proxy"}, CVEs: {"no"}})
 		if len(got) == 0 {
 			t.Errorf("%s: silent", name)
 		}
@@ -427,11 +428,13 @@ http {
 			[]string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for", "proxy/cve"},
 		},
 		"proxy_params": {
-			params, "nginx version: nginx/1.28.0", "include proxy_params (line 7)",
+			params, "nginx version: nginx/1.30.9", "include proxy_params (line 7)",
 			[]string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for"},
 		},
 	} {
-		got := proxyFindings(t, c.config, c.version, Selection{Components: {"proxy"}})
+		// this one is undetermined whatever was read
+		got := slices.DeleteFunc(proxyFindings(t, c.config, c.version, Selection{Components: {"proxy"}}),
+			func(f Finding) bool { return strings.HasPrefix(f.Current, "CVE-2026-42533 on ") })
 		if names := ruleNames(got); !slices.Equal(names, c.rules) {
 			t.Errorf("%s: %v, want %v", name, names, c.rules)
 		}
@@ -513,7 +516,7 @@ http {
 # configuration file /etc/nginx/snippets/x.conf:
 ` + second
 	}
-	if got := proxyFindings(t, dump(snippet), "", Selection{Components: {"proxy"}}); len(got) != 0 {
+	if got := proxyFindings(t, dump(snippet), "", Selection{Components: {"proxy"}, CVEs: {"no"}}); len(got) != 0 {
 		t.Errorf("one file under two spellings: %+v", got)
 	}
 	_, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", dump("proxy_buffering on;\n"))})
@@ -526,7 +529,7 @@ http {
 // and the files it leaves out are said unread.
 func TestAMaskMayExcludeCharacters(t *testing.T) {
 	dump := strings.Replace(soundDump, "conf.d/*.conf", "conf.d/[!_]*.conf", 1)
-	if got := proxyFindings(t, dump, "", Selection{Components: {"proxy"}}); len(got) != 0 {
+	if got := proxyFindings(t, dump, "", Selection{Components: {"proxy"}, CVEs: {"no"}}); len(got) != 0 {
 		t.Errorf("a mask that excludes a character: %+v", got)
 	}
 }
@@ -602,7 +605,7 @@ func TestTheRequestsPathIsNoPartOfTheAddress(t *testing.T) {
 		"http://$uri":                  1,
 	} {
 		config := strings.Replace(nginxTuned, "http://app;", target+";", 1)
-		got := proxyFindings(t, config, "", Selection{Components: {"proxy"}})
+		got := proxyFindings(t, config, "", Selection{Components: {"proxy"}, CVEs: {"no"}})
 		if len(got) != want || want == 1 && got[0].Verdict != VerdictUndetermined {
 			t.Errorf("%s: %+v, want %d undetermined", target, got, want)
 		}
@@ -613,7 +616,7 @@ func TestTheRequestsPathIsNoPartOfTheAddress(t *testing.T) {
 // has no request to keep alive, no response to buffer and no header to set,
 // and its upstream is none of the HTTP servers'. Its TLS is judged.
 func TestAStreamIsNotJudgedAsHTTP(t *testing.T) {
-	sel := Selection{Components: {"proxy"}}
+	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
 	const stream = "stream { upstream pg { server 10.0.0.2:5432; } server { listen 5432 ssl; proxy_pass pg; } server { listen 6432; proxy_pass $target; } }\n"
 	const fragment = "upstream pg { server 10.0.0.2:5432; }\nserver { listen 5432; proxy_pass pg; }\n"
 	for name, config := range map[string]string{"beside HTTP": nginxTuned + stream, "alone": stream, "in its own file": fragment} {
@@ -661,7 +664,7 @@ func TestAConnectionHeaderIsReadForWhatItSays(t *testing.T) {
 		}
 	}
 	http2 := strings.Replace(nginxTuned, "proxy_http_version 1.1;", "proxy_http_version 2;", 1)
-	if got := proxyFindings(t, http2, "", Selection{Components: {"proxy"}}); len(got) != 0 {
+	if got := proxyFindings(t, http2, "", Selection{Components: {"proxy"}, CVEs: {"no"}}); len(got) != 0 {
 		t.Errorf("HTTP/2 to the application: %+v", got)
 	}
 
