@@ -254,7 +254,10 @@ func (d *replDecoder) relationLimits() (count, bytes int) {
 	return count, count * relationBytesEach
 }
 
-// replReader walks one message body; every read checks what remains.
+// replReader walks one message body; every read checks what remains. Once one
+// has failed, the reads after it return zero and consume nothing: a caller may
+// read several fields before it looks at err, and a count among them is zero,
+// not bytes of the field that did not end.
 type replReader struct {
 	b   []byte
 	err error
@@ -267,7 +270,7 @@ func (r *replReader) fail(what string) {
 }
 
 func (r *replReader) u8(what string) byte {
-	if len(r.b) < 1 {
+	if r.err != nil || len(r.b) < 1 {
 		r.fail(what)
 		return 0
 	}
@@ -277,7 +280,7 @@ func (r *replReader) u8(what string) byte {
 }
 
 func (r *replReader) u16(what string) uint16 {
-	if len(r.b) < 2 {
+	if r.err != nil || len(r.b) < 2 {
 		r.fail(what)
 		return 0
 	}
@@ -287,7 +290,7 @@ func (r *replReader) u16(what string) uint16 {
 }
 
 func (r *replReader) u32(what string) uint32 {
-	if len(r.b) < 4 {
+	if r.err != nil || len(r.b) < 4 {
 		r.fail(what)
 		return 0
 	}
@@ -297,7 +300,7 @@ func (r *replReader) u32(what string) uint32 {
 }
 
 func (r *replReader) u64(what string) uint64 {
-	if len(r.b) < 8 {
+	if r.err != nil || len(r.b) < 8 {
 		r.fail(what)
 		return 0
 	}
@@ -329,7 +332,7 @@ func (r *replReader) cstring(what string) string {
 }
 
 func (r *replReader) bytes(n int, what string) []byte {
-	if n < 0 || len(r.b) < n {
+	if r.err != nil || n < 0 || len(r.b) < n {
 		r.fail(what)
 		return nil
 	}
