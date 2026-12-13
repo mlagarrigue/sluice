@@ -130,8 +130,9 @@ func init() {
 			if l == nil || l.Closed <= 0 {
 				return nil
 			}
-			if _, idle, unread := idleClosures(t); len(idle) > 0 || len(unread) > 0 {
-				return nil // app/idle-timeout: the closures are an idle timeout's, read or not
+			_, idle, unread := idleClosures(t)
+			if len(idle) > 0 {
+				return nil // app/idle-timeout: the closures are an idle timeout's
 			}
 			kept := l.Sent - l.Fresh()
 			// Each connection of the budget carries kept / conns requests and
@@ -170,13 +171,19 @@ func init() {
 			} else {
 				current += ", a limit that is no default the audit knows"
 			}
-			return []Finding{{
+			f := Finding{
 				Current:  current,
 				Proposed: proposed,
 				Why: fmt.Sprintf("one request in %d is sent on a connection opened again, after a TCP handshake "+
 					"and a TLS one: a round trip or two that the published percentiles up to the p99.9 "+
 					"see, and that a server without the limit does not pay", hi),
-			}}
+			}
+			if len(unread) > 0 {
+				f.Verdict = VerdictUndetermined
+				f.Current += "; or they are the closures of an idle timeout the audit did not read (" + strings.Join(unread, "; ") + ")"
+				f.Why += "; a timeout under the gap between two requests gives the same count, see app/idle-timeout"
+			}
+			return []Finding{f}
 		},
 	})
 }

@@ -123,17 +123,22 @@ func idleClosures(t *Target) (gap time.Duration, under []idleSetting, unread []s
 }
 
 // readGuards are the stack's timeouts on a request still arriving, or on
-// the wait for the next one, set to no limit.
-func (st *Stack) readGuards() []string {
-	var off []string
-	none := func(o timeout, path string) {
-		off = append(off, fmt.Sprintf("%s, in %s", o, path))
+// the wait for the next one, set to no limit; and those set to an
+// expression, which may be one.
+func (st *Stack) readGuards() (off, unread []string) {
+	judge := func(o timeout, isOff bool, path string) {
+		switch {
+		case o.set && !o.known:
+			unread = append(unread, fmt.Sprintf("%s, in %s", o, path))
+		case o.known && isOff && o.d == 0: // Node writes no limit 0
+			off = append(off, fmt.Sprintf("%s 0 (no limit), in %s", o.setting, path))
+		case o.known && isOff:
+			off = append(off, fmt.Sprintf("%s, in %s", o, path))
+		}
 	}
 	if n := st.Node; n != nil {
 		for _, o := range []timeout{n.headers, n.request, n.keepAlive} {
-			if o.known && o.d == 0 {
-				off = append(off, fmt.Sprintf("%s 0 (no limit), in %s", o.setting, n.Path))
-			}
+			judge(o, o.d == 0, n.Path)
 		}
 		if !n.headers.set && n.requestOption && n.request.known && n.request.d == 0 {
 			off = append(off, fmt.Sprintf("server.headersTimeout left out with requestTimeout 0 given to createServer, "+
@@ -141,22 +146,17 @@ func (st *Stack) readGuards() []string {
 		}
 	}
 	if s := st.Spring; s != nil {
-		conn := s.tomcatTimeout("server.tomcat.connection-timeout", timeout{})
-		if conn.known && conn.d < 0 {
-			none(conn, s.Path)
-		}
-		if keep := s.tomcatTimeout("server.tomcat.keep-alive-timeout", timeout{}); keep.known && keep.d < 0 {
-			none(keep, s.Path)
+		for _, key := range []string{"server.tomcat.connection-timeout", "server.tomcat.keep-alive-timeout"} {
+			o := s.tomcatTimeout(key, timeout{})
+			judge(o, o.d < 0, s.Path)
 		}
 	}
 	if k := st.Kestrel; k != nil {
 		for _, o := range []timeout{k.headers, k.keepAlive} {
-			if o.known && o.d < 0 {
-				none(o, k.Path)
-			}
+			judge(o, o.d < 0, k.Path)
 		}
 	}
-	return off
+	return off, unread
 }
 
 func init() {
@@ -210,11 +210,21 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"security"}, Sources: {"config"}},
 		Doc:   "https://nodejs.org/api/http.html#serverheaderstimeout",
 		Check: func(t *Target, _ Answers) []Finding {
-			off := stackOf(t).readGuards()
-			if len(off) == 0 {
-				return nil
+			off, unread := stackOf(t).readGuards()
+			var out []Finding
+			if len(unread) > 0 {
+				out = append(out, Finding{
+					Current:  strings.Join(unread, "; "),
+					Proposed: "give each timeout as a number, or check by hand that it is one above zero",
+					Verdict:  VerdictUndetermined,
+					Why: "the audit does not evaluate an expression: one that gives no limit leaves a slow or " +
+						"silent client holding its connection for as long as it likes",
+				})
 			}
-			return []Finding{{
+			if len(off) == 0 {
+				return out
+			}
+			return append([]Finding{{
 				Current: strings.Join(off, "; "),
 				Proposed: "each left at its default (Node: headersTimeout 60 s, requestTimeout 300 s, keepAliveTimeout 5 s; " +
 					"Tomcat: connection-timeout 60 s; Kestrel: RequestHeadersTimeout 30 s, KeepAliveTimeout 130 s), " +
@@ -223,7 +233,7 @@ func init() {
 					"holds the connection for as long as it likes: a few hundred such clients hold every connection " +
 					"the server accepts, and the others wait or are refused. A load of whole requests never shows " +
 					"it; the guard is the timeout, and nothing stands in for it unless a proxy in front buffers the request",
-			}}
+			}}, out...)
 		},
 	})
 }

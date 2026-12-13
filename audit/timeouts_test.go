@@ -125,8 +125,8 @@ func TestIdleClosuresArePutOnTheTimeout(t *testing.T) {
 		mentions(idle, "uvicorn") || mentions(idle, "Apache httpd") || mentions(idle, "Tomcat") {
 		t.Errorf("a Node timeout set to an expression: %+v", idle)
 	}
-	if len(got["app/requests-per-connection"]) != 0 {
-		t.Errorf("closures put on a request limit under an idle timeout not read: %+v", got["app/requests-per-connection"])
+	if limit := got["app/requests-per-connection"]; len(limit) != 1 || limit[0].Verdict != VerdictUndetermined {
+		t.Errorf("a request limit denied or affirmed under an idle timeout not read: %+v", limit)
 	}
 
 	for name, spec := range map[string]Spec{
@@ -171,5 +171,35 @@ func TestReadTimeoutsTurnedOff(t *testing.T) {
 	node = seedFile(t, "server.js", "http.createServer(app);\n")
 	if got := stackFindings(t, Spec{StackConfig: strings.Join([]string{node, spring, dotnet}, ",")})["app/read-timeouts"]; len(got) != 0 {
 		t.Errorf("every default: %+v", got)
+	}
+}
+
+// TestAnIdleTimeoutNotReadHidesNoRequestLimit: 100 connections at 10 000
+// requests a second wait 10 ms between two, and the server ends each after
+// one. An idle timeout given by an expression may explain it or not, so the
+// limit of requests per connection stays reported, with the number measured.
+func TestAnIdleTimeoutNotReadHidesNoRequestLimit(t *testing.T) {
+	node := seedFile(t, "server.js", "server.keepAliveTimeout = Number(process.env.KA);\nserver.maxRequestsPerSocket = 1;\n")
+	load := seedFile(t, "stage.jsonl", idleLine(100000, 10000, 100, 100000))
+	got := stackFindings(t, Spec{LoadLine: load, StackConfig: node})["app/requests-per-connection"]
+	if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !mentions(got, "1 to 1 requests") ||
+		!mentions(got, "server.keepAliveTimeout set to an expression, in "+node) {
+		t.Errorf("%+v", got)
+	}
+}
+
+// TestAReadTimeoutNotReadIsSaid: a timeout given by an expression may be no
+// limit: the rule on them says which it did not read, beside the ones it
+// found off.
+func TestAReadTimeoutNotReadIsSaid(t *testing.T) {
+	node := seedFile(t, "server.js", "server.headersTimeout = cfg.headers;\nserver.requestTimeout = 0;\n")
+	spring := seedFile(t, "application.properties", "server.tomcat.connection-timeout=${TIMEOUT}\n")
+	got := stackFindings(t, Spec{StackConfig: node + "," + spring})["app/read-timeouts"]
+	if len(got) != 2 || got[0].Verdict != "" || !strings.Contains(got[0].Current, "server.requestTimeout 0") || strings.Contains(got[0].Current, "headersTimeout") {
+		t.Fatalf("want the timeout off, then those not read: %+v", got)
+	}
+	if got[1].Verdict != VerdictUndetermined || !strings.Contains(got[1].Current, "server.headersTimeout set to an expression, in "+node) ||
+		!strings.Contains(got[1].Current, "server.tomcat.connection-timeout set to an expression, in "+spring) {
+		t.Errorf("the timeouts not read: %+v", got[1])
 	}
 }
