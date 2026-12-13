@@ -659,10 +659,20 @@ func (c *Conn) leaveClosing() {
 // holdClosing is the end of a socket-owning read loop: when the close left
 // the connection in a held closing or draining state, keep reading the
 // socket until the period ends and hand each datagram to answerClosing,
-// then leave. A read error other than the deadline ends the state at once:
-// it is the caller closing the socket — the early end §10.2 allows an
-// endpoint that can — or a socket that no longer reads, and spinning on it
-// for three probe timeouts would answer nobody.
+// then leave. A read error other than the deadline ends the state at once.
+// It has three causes: the caller closed the socket; the socket no longer
+// reads, and spinning on it for three probe timeouts would answer nobody; or
+// an ICMP refusal surfaced (isRefusal) — the peer's port is closed, or
+// someone forged the message. readLoop reads past a refusal for that
+// doubt, an open connection being worth more than a forged packet; here
+// there is no connection left to lose. RFC 9000 §10.2 asks that the state
+// last three probe timeouts, a SHOULD, and lets endpoints that have "some
+// alternative means to ensure that late-arriving packets do not induce a
+// response, such as those that are able to close the UDP socket" end it
+// earlier: this one stops reading the socket and hands it back to its owner,
+// as a connection without [Config.HoldClosing] does at its close. The cost
+// is a lost CONNECTION_CLOSE that is not sent again, which leaves the peer
+// its idle timeout.
 func (c *Conn) holdClosing(buf []byte) {
 	if !c.closing.active.Load() {
 		c.releaseSocket()

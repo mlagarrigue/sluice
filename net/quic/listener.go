@@ -138,9 +138,12 @@ type ListenerConfig struct {
 	// against a client really there; only connections that proved the
 	// address are refused at the bound, and a handshake admitted without a
 	// Retry that completes once the address is at its bound is closed with
-	// CONNECTION_REFUSED rather than handed out. Zero means no bound: a figure that
-	// is fair to a home connection starves a carrier-grade NAT, so the
-	// operator chooses. Negative is refused by [NewListener].
+	// CONNECTION_REFUSED rather than handed out — unless its 0-RTT was
+	// accepted: with EarlyData, [Listener.Accept] returned it before its
+	// handshake ended, and it is closed the same way in its owner's hands.
+	// Zero means no bound: a figure that is fair to a home connection
+	// starves a carrier-grade NAT, so the operator chooses. Negative is
+	// refused by [NewListener].
 	MaxConnsPerIP int
 
 	// SessionTickets makes every connection send the client one session
