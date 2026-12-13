@@ -198,6 +198,11 @@ buffer takes a privilege the audit must not need.
 The audit cannot borrow the connector it would be auditing, so the
 settings come from `psql -X --csv -c 'SELECT name, setting, unit FROM
 pg_settings' > settings.csv`, with `pg_hba.conf` and the log as they are.
+The records of `pg_hba.conf` are read in order, and one that an earlier
+record always decides first is not judged. A file it includes is given after
+it, `-pg-hba pg_hba.conf,conf.d` (the directory, for an `include_dir`);
+until then a rule that found nothing says `undetermined` and names the
+include.
 What the clients' pools open together is read nowhere: `-answer pools=N`
 gives it, and until then the rule that compares it with `max_connections`
 stays silent.

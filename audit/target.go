@@ -187,9 +187,10 @@ type Spec struct {
 
 	// PGSettings is a file holding pg_settings as psql prints it in CSV,
 	// with at least the name, setting and unit columns. PGHBA is the text
-	// of pg_hba.conf; PGLog is the server's log; PGRoles is pg_authid or
-	// pg_roles as psql prints it in CSV, with the rolname, rolsuper and
-	// rolcanlogin columns.
+	// of pg_hba.conf, then the files it includes and the directories its
+	// include_dir names, comma-separated; PGLog is the server's log;
+	// PGRoles is pg_authid or pg_roles as psql prints it in CSV, with the
+	// rolname, rolsuper and rolcanlogin columns.
 	PGSettings, PGHBA, PGLog, PGRoles string
 
 	// PGActivity is pg_stat_activity as psql prints it in CSV, read during

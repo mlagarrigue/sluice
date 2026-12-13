@@ -79,7 +79,7 @@ func run(args []string, out *os.File) error {
 	tlsChain := fs.String("tls-chain", "", "a file holding the certificate chain a server serves: what openssl s_client -showcerts printed, or its PEM file")
 	tlsHandshake := fs.String("tls-handshake", "", "what openssl s_client printed, saved, one file per run, comma-separated (a -tls1_2 run, a -reconnect run)")
 	pgSettings := fs.String("pg-settings", "", "a file holding pg_settings as CSV: psql -X --csv -c 'SELECT name, setting, unit FROM pg_settings'")
-	pgHBA := fs.String("pg-hba", "", "a PostgreSQL server's pg_hba.conf")
+	pgHBA := fs.String("pg-hba", "", "a PostgreSQL server's pg_hba.conf; what its include directives name goes after it, comma-separated: each file, or the directory of an include_dir")
 	pgLog := fs.String("pg-log", "", "a PostgreSQL server's log")
 	pgRoles := fs.String("pg-roles", "", "a file holding the roles as CSV: psql -X --csv -c 'SELECT rolname, rolsuper, rolcanlogin FROM pg_roles'")
 	firewall := fs.String("firewall", "", "a file holding the packet filter's rules: nft list ruleset, or iptables-save")

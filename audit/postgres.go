@@ -21,8 +21,9 @@ import (
 // empty, and the rules that read it stay silent.
 type Postgres struct {
 	Settings  map[string]PGSetting
-	HBA       []HBALine
+	HBA       []HBALine // the records, those of the included files in their place
 	HBAPath   string
+	HBAUnread []string // what HBA lacks: the includes whose file was not given
 	Log       string
 	LogPath   string
 	Roles     []PGRole
@@ -40,16 +41,6 @@ type PGSetting struct {
 	Unit  string
 }
 
-// An HBALine is one rule of pg_hba.conf: who may connect, from where, and
-// how they prove who they are.
-type HBALine struct {
-	Line    int
-	Type    string // local, host, hostssl, hostnossl, hostgssenc, hostnogssenc
-	Address string // empty for local
-	Method  string
-	Options []string // what follows the method: clientcert=verify-full, map=…
-}
-
 func openPostgres(settings, hba, log, roles, activity string) (*Postgres, error) {
 	pg := &Postgres{}
 	if settings != "" {
@@ -62,11 +53,10 @@ func openPostgres(settings, hba, log, roles, activity string) (*Postgres, error)
 		}
 	}
 	if hba != "" {
-		b, err := os.ReadFile(hba) //nolint:gosec // G304: the path is the caller's
-		if err != nil {
+		var err error
+		if pg.HBA, pg.HBAPath, pg.HBAUnread, err = readHBA(hba); err != nil {
 			return nil, err
 		}
-		pg.HBA, pg.HBAPath = parseHBA(string(b)), hba
 	}
 	if log != "" {
 		b, err := os.ReadFile(log) //nolint:gosec // G304: the path is the caller's
@@ -122,54 +112,6 @@ func parsePGSettings(text string) (map[string]PGSetting, error) {
 		out[r[name]] = s
 	}
 	return out, nil
-}
-
-// parseHBA reads the rules of pg_hba.conf, comments and include directives
-// left out. A rule's method is the field after its address, and an
-// address written as an IP and a separate mask takes two fields.
-func parseHBA(text string) []HBALine {
-	var out []HBALine
-	lines := strings.Split(text, "\n")
-	for i := 0; i < len(lines); i++ {
-		n, line := i+1, lines[i]
-		for strings.HasSuffix(line, `\`) && i+1 < len(lines) { // continued (PostgreSQL 16)
-			i++
-			line = strings.TrimSuffix(line, `\`) + " " + lines[i]
-		}
-		if c := strings.IndexByte(line, '#'); c >= 0 {
-			line = line[:c]
-		}
-		f := strings.Fields(line)
-		if len(f) < 4 || strings.HasPrefix(f[0], "include") {
-			continue
-		}
-		l := HBALine{Line: n, Type: f[0]}
-		method := 3
-		switch {
-		case f[0] == "local":
-		case len(f) >= 5:
-			l.Address, method = f[3], 4
-			if len(f) >= 6 && !strings.Contains(f[3], "/") && looksLikeMask(f[4]) {
-				method = 5
-			}
-		default:
-			continue
-		}
-		l.Method, l.Options = f[method], f[method+1:]
-		out = append(out, l)
-	}
-	return out
-}
-
-func looksLikeMask(s string) bool { return strings.Count(s, ".") == 3 || strings.Contains(s, ":") }
-
-// loopback reports whether a rule's address only admits the machine itself.
-func loopback(address string) bool {
-	switch address {
-	case "127.0.0.1/32", "::1/128", "127.0.0.1", "::1", "localhost", "samehost":
-		return true
-	}
-	return false
 }
 
 // setting returns a server setting and whether pg_settings held it.
@@ -340,14 +282,10 @@ func init() {
 			if s, ok := pg.setting("ssl"); !ok || s.Value != "off" {
 				return nil
 			}
-			var remote []string
-			for _, l := range pg.HBA {
-				if l.Type != "local" && l.Type != "hostssl" && !loopback(l.Address) {
-					remote = append(remote, strconv.Itoa(l.Line))
-				}
-			}
+			remote := pg.hbaWhere(func(l *HBALine) bool { return l.reach&hbaClear != 0 && l.Method != "reject" && !l.loopback() })
 			if len(remote) == 0 && a.Get("exposure") != "internet" {
-				return nil // reached from the machine alone, or nothing says otherwise
+				// reached from the machine alone, or nothing says otherwise
+				return pg.hbaUnsure("ssl = off, and no record that admits other machines")
 			}
 			current := "ssl = off"
 			if len(remote) > 0 {
@@ -365,21 +303,15 @@ func init() {
 	register("hba-trust", "security", "config",
 		"https://www.postgresql.org/docs/current/auth-trust.html",
 		func(pg *Postgres, _ Answers) []Finding {
-			var local, remote []string
-			for _, l := range pg.HBA {
-				if l.Method != "trust" {
-					continue
-				}
-				if l.Type == "local" {
-					local = append(local, strconv.Itoa(l.Line))
-				} else {
-					remote = append(remote, strconv.Itoa(l.Line))
-				}
+			local := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type == "local" })
+			remote := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type != "local" })
+			if len(local)+len(remote) == 0 {
+				return pg.hbaUnsure("no trust record")
 			}
 			var out []Finding
 			if len(remote) > 0 {
 				out = append(out, Finding{
-					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", "),
+					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", ") + pg.hbaLacks(),
 					Proposed: "scram-sha-256 on every host rule",
 					Why: "trust lets whoever reaches the port connect as any role it names, the " +
 						"superuser included, with no password: on loopback that is every process " +
@@ -388,7 +320,7 @@ func init() {
 			}
 			if len(local) > 0 {
 				out = append(out, Finding{
-					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", "),
+					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", ") + pg.hbaLacks(),
 					Proposed: "peer, so that a system user connects as the role of the same name only",
 					Why: "any user of the machine may connect as any role through the socket; the " +
 						"official image sets it so that its init scripts run, and a server kept on it " +
@@ -402,16 +334,16 @@ func init() {
 		"https://www.postgresql.org/docs/current/auth-password.html",
 		func(pg *Postgres, _ Answers) []Finding {
 			var weak []string
-			for _, l := range pg.HBA {
-				if l.Method == "md5" || l.Method == "password" {
-					weak = append(weak, fmt.Sprintf("%d (%s)", l.Line, l.Method))
+			for i := range pg.HBA {
+				if l := &pg.HBA[i]; l.reach != 0 && (l.Method == "md5" || l.Method == "password") {
+					weak = append(weak, l.place()+" ("+l.Method+")")
 				}
 			}
 			if len(weak) == 0 {
-				return nil
+				return pg.hbaUnsure("no md5 or password record")
 			}
 			return []Finding{{
-				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", "),
+				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", ") + pg.hbaLacks(),
 				Proposed: "scram-sha-256",
 				Why: "password sends the password in clear; md5 sends a hash that a captured " +
 					"exchange or a stolen hash replays. Both are deprecated, and a client that " +

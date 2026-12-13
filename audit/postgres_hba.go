@@ -1,0 +1,475 @@
+package audit
+
+import (
+	"fmt"
+	"math/bits"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// pg_hba.conf, as PostgreSQL reads it (src/backend/libpq/hba.c, and
+// https://www.postgresql.org/docs/current/auth-pg-hba-conf.html): records in
+// order, the first that matches a connection deciding it alone, and include
+// directives whose files' records stand in their place.
+
+// An HBALine is one record of pg_hba.conf: who may connect, from where, and
+// how they prove who they are.
+type HBALine struct {
+	File    string // the included file it is in, empty for pg_hba.conf itself
+	Line    int
+	Type    string // local, host, hostssl, hostnossl, hostgssenc, hostnogssenc
+	Address string // "10.0.0.0/8", a keyword or a name; empty for local
+	Method  string
+	Options []string // what follows the method: clientcert=verify-full, map=…
+
+	databases, users []hbaToken
+	// reach is the connections an earlier record does not decide first. A
+	// record left with none is never used.
+	reach hbaConns
+}
+
+// hbaToken is one word of a field; quoted, a keyword is a plain name.
+type hbaToken struct {
+	text   string
+	quoted bool
+}
+
+// hbaConns is a set of ways a client connects.
+type hbaConns uint8
+
+const (
+	hbaLocal hbaConns = 1 << iota // the Unix socket
+	hbaClear                      // TCP, neither TLS nor GSSAPI encryption
+	hbaTLS
+	hbaGSS
+)
+
+// hbaTypes is what each record type matches.
+var hbaTypes = map[string]hbaConns{
+	"local":        hbaLocal,
+	"host":         hbaClear | hbaTLS | hbaGSS,
+	"hostssl":      hbaTLS,
+	"hostnossl":    hbaClear | hbaGSS,
+	"hostgssenc":   hbaGSS,
+	"hostnogssenc": hbaClear | hbaTLS,
+}
+
+// What PostgreSQL and the audit bound includes by: PostgreSQL refuses a file
+// included more than ten deep, and files that include one another several
+// times multiply at each level.
+const (
+	maxHBADepth = 10
+	maxHBAReads = 1000
+)
+
+// hbaFile is a file given: its path, the directory given whose file it is,
+// and its lines.
+type hbaFile struct {
+	path, dir string
+	lines     []hbaFields
+	used      bool
+}
+
+// hbaFields is a line of a file, its continuations joined, cut into fields.
+type hbaFields struct {
+	line   int
+	fields [][]hbaToken
+}
+
+// hbaReader reads pg_hba.conf and the files it includes.
+type hbaReader struct {
+	files   []*hbaFile
+	dirs    []string // the directories given
+	usedDir []string // those an include_dir names
+	named   []string // the base names the include directives give
+	inDirs  int      // the include_dir directives
+	reads   int
+	records []HBALine
+	unread  []string
+}
+
+// readHBA reads pg_hba.conf, the first of paths, comma-separated, and the
+// files and directories it includes among the others. unread is what the
+// result lacks: each include whose file was not given, each line that is no
+// record.
+func readHBA(paths string) (records []HBALine, main string, unread []string, err error) {
+	r := &hbaReader{}
+	for i, path := range strings.Split(paths, ",") {
+		path = strings.TrimSpace(path)
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if i == 0 || !info.IsDir() {
+			if err := r.load(path, ""); err != nil {
+				return nil, "", nil, err
+			}
+			continue
+		}
+		r.dirs = append(r.dirs, path)
+		entries, err := os.ReadDir(path) // in the order of their names, as PostgreSQL takes them
+		if err != nil {
+			return nil, "", nil, err
+		}
+		for _, e := range entries {
+			if hbaIncludable(e.Name()) {
+				if err := r.load(filepath.Join(path, e.Name()), path); err != nil {
+					return nil, "", nil, err
+				}
+			}
+		}
+	}
+	main = r.files[0].path
+	if err := r.read(r.files[0], 0); err != nil {
+		return nil, "", nil, fmt.Errorf("%s: %w", main, err)
+	}
+	for _, f := range r.files {
+		if !f.used && f.dir == "" {
+			return nil, "", nil, fmt.Errorf("%s: no include of %s names it", f.path, main)
+		}
+	}
+	for _, dir := range r.dirs {
+		if !slices.Contains(r.usedDir, dir) {
+			return nil, "", nil, fmt.Errorf("%s: no include_dir of %s names it", dir, main)
+		}
+	}
+	for i := range r.records {
+		for j := range i {
+			if earlier := &r.records[j]; earlier.covers(&r.records[i]) {
+				r.records[i].reach &^= hbaTypes[earlier.Type]
+			}
+		}
+	}
+	return r.records, main, r.unread, nil
+}
+
+// hbaIncludable says whether include_dir reads a file of that name.
+func hbaIncludable(name string) bool {
+	return strings.HasSuffix(name, ".conf") && !strings.HasPrefix(name, ".")
+}
+
+// load cuts a file given into lines, and notes what they include.
+func (r *hbaReader) load(path, dir string) error {
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the path is the caller's
+	if err != nil {
+		return err
+	}
+	f := &hbaFile{path: path, dir: dir}
+	lines := strings.Split(string(b), "\n")
+	for i := 0; i < len(lines); i++ {
+		n, line := i+1, strings.TrimSuffix(lines[i], "\r")
+		for strings.HasSuffix(line, `\`) && i+1 < len(lines) {
+			i++
+			line = strings.TrimSuffix(line, `\`) + strings.TrimSuffix(lines[i], "\r")
+		}
+		fields := cutHBA(line)
+		if len(fields) == 0 {
+			continue
+		}
+		f.lines = append(f.lines, hbaFields{n, fields})
+		switch directive, name := hbaInclude(fields); directive {
+		case "":
+		case "include_dir":
+			r.inDirs++
+		default:
+			r.named = append(r.named, filepath.Base(name))
+		}
+	}
+	r.files = append(r.files, f)
+	return nil
+}
+
+// cutHBA cuts a line into its fields, each a list of words separated by
+// commas, a comment left out. A word in double quotes holds spaces, commas
+// and '#', and a quote written twice.
+func cutHBA(line string) [][]hbaToken {
+	var out [][]hbaToken
+	var word strings.Builder
+	var token hbaToken
+	inWord, inQuote, more := false, false, false // more: a comma waits for the next word
+	end := func() {
+		if !inWord {
+			return
+		}
+		token.text = word.String()
+		if more {
+			out[len(out)-1] = append(out[len(out)-1], token)
+		} else {
+			out = append(out, []hbaToken{token})
+		}
+		word.Reset()
+		token, inWord, more = hbaToken{}, false, false
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case c == '"' && inQuote && i+1 < len(line) && line[i+1] == '"':
+			word.WriteByte(c)
+			i++
+		case c == '"':
+			token.quoted = token.quoted || !inWord
+			inWord, inQuote = true, !inQuote
+		case inQuote:
+			word.WriteByte(c)
+		case c == '#':
+			end()
+			return out
+		case c == ',':
+			if inWord {
+				end()
+				more = true
+			}
+		case c == ' ' || c == '\t':
+			end()
+		default:
+			inWord = true
+			word.WriteByte(c)
+		}
+	}
+	end()
+	return out
+}
+
+// hbaInclude returns the include directive a line is, and what it names.
+func hbaInclude(fields [][]hbaToken) (directive, name string) {
+	if len(fields) != 2 || len(fields[1]) != 1 {
+		return "", ""
+	}
+	switch fields[0][0].text {
+	case "include", "include_if_exists", "include_dir":
+		return fields[0][0].text, fields[1][0].text
+	}
+	return "", ""
+}
+
+// read adds the records of a file, and of those it includes, in order.
+func (r *hbaReader) read(f *hbaFile, depth int) error {
+	f.used = true
+	r.reads++
+	if depth > maxHBADepth || r.reads > maxHBAReads {
+		return fmt.Errorf("more than %d files deep, or %d in all, once its includes are read", maxHBADepth, maxHBAReads)
+	}
+	file := f.path
+	if f == r.files[0] {
+		file = ""
+	}
+	for _, l := range f.lines {
+		at := hbaPlace(file, l.line)
+		directive, name := hbaInclude(l.fields)
+		if directive == "" {
+			if record, ok := hbaRecord(l.fields); ok {
+				record.File, record.Line = file, l.line
+				r.records = append(r.records, record)
+			} else {
+				r.unread = append(r.unread, "line "+at+", which is no record PostgreSQL knows")
+			}
+			continue
+		}
+		included, whole := r.included(directive, name, f)
+		if !whole {
+			missing := directive + " " + name + " (line " + at + ")"
+			if len(included) > 0 {
+				var given []string
+				for _, g := range included {
+					given = append(given, filepath.Base(g.path))
+				}
+				missing += ", given only " + strings.Join(given, " and ")
+			}
+			r.unread = append(r.unread, missing)
+		}
+		for _, g := range included {
+			if err := r.read(g, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// included returns the files given that a directive of f names, and whether
+// they are all it names. A name is taken from f's directory; a copy saved
+// elsewhere is known by its own name, when one alone bears it. The files of
+// an include_dir are all given when the directory is; one given alone is its
+// own when its directory bears the name, or when nothing else can include
+// it.
+func (r *hbaReader) included(directive, name string, f *hbaFile) (files []*hbaFile, whole bool) {
+	at := name
+	if !filepath.IsAbs(at) {
+		at = filepath.Join(filepath.Dir(f.path), name)
+	}
+	if directive != "include_dir" {
+		for _, g := range r.files[1:] {
+			if filepath.Clean(g.path) == filepath.Clean(at) {
+				return []*hbaFile{g}, true
+			}
+			if g.dir == "" && filepath.Base(g.path) == filepath.Base(at) {
+				files = append(files, g)
+			}
+		}
+		if len(files) != 1 {
+			return nil, false
+		}
+		return files, true
+	}
+	same := func(dir string) bool { return filepath.Clean(dir) == filepath.Clean(at) }
+	i := slices.IndexFunc(r.dirs, same)
+	if i < 0 {
+		same = func(dir string) bool { return filepath.Base(dir) == filepath.Base(at) }
+		i = slices.IndexFunc(r.dirs, same)
+	}
+	if i >= 0 {
+		r.usedDir = append(r.usedDir, r.dirs[i])
+	}
+	for _, g := range r.files[1:] {
+		base := filepath.Base(g.path)
+		alone := i < 0 && g.dir == "" && hbaIncludable(base) &&
+			(same(filepath.Dir(g.path)) || r.inDirs == 1 && !slices.Contains(r.named, base))
+		if i >= 0 && g.dir == r.dirs[i] || alone {
+			files = append(files, g)
+		}
+	}
+	slices.SortStableFunc(files, func(a, b *hbaFile) int { return strings.Compare(filepath.Base(a.path), filepath.Base(b.path)) })
+	return files, i >= 0
+}
+
+// hbaRecord reads a record from its fields; false for what PostgreSQL would
+// not load.
+func hbaRecord(f [][]hbaToken) (l HBALine, ok bool) {
+	l.Type = f[0][0].text
+	conns, known := hbaTypes[l.Type]
+	method := 3
+	if l.Type != "local" {
+		method = 4
+	}
+	if !known || len(f) <= method {
+		return l, false
+	}
+	l.reach, l.databases, l.users = conns, f[1], f[2]
+	if l.Type != "local" {
+		l.Address = f[3][0].text
+		if ip, err := netip.ParseAddr(l.Address); err == nil { // its mask is the next field
+			method++
+			mask, err := netip.ParseAddr(f[4][0].text)
+			if err != nil || mask.Is4() != ip.Is4() || len(f) <= method {
+				return l, false
+			}
+			l.Address = hbaRange(ip, mask)
+		}
+	}
+	l.Method = f[method][0].text
+	for _, option := range f[method+1:] {
+		l.Options = append(l.Options, option[0].text)
+	}
+	return l, true
+}
+
+// hbaRange writes an address and its mask as a range, as they are when the
+// mask is no prefix.
+func hbaRange(ip, mask netip.Addr) string {
+	ones, leading := 0, 0
+	for i, b := range mask.AsSlice() {
+		if ones == 8*i {
+			leading += bits.LeadingZeros8(^b)
+		}
+		ones += bits.OnesCount8(b)
+	}
+	if ones != leading {
+		return ip.String() + " " + mask.String()
+	}
+	return netip.PrefixFrom(ip, ones).String()
+}
+
+// covers says whether every connection l matches by its database, its user
+// and its address is one b matches too, for the types they share.
+func (b *HBALine) covers(l *HBALine) bool {
+	keyword := func(field []hbaToken, word string) bool { return slices.Contains(field, hbaToken{text: word}) }
+	databases := slices.Equal(b.databases, l.databases) ||
+		keyword(b.databases, "all") && !keyword(l.databases, "replication") // which "all" does not match
+	users := slices.Equal(b.users, l.users) || keyword(b.users, "all")
+	return databases && users && hbaHolds(b.Address, l.Address)
+}
+
+// hbaHolds says whether an address of a record holds another for sure. The
+// machine's own addresses and a name's are not known.
+func hbaHolds(outer, inner string) bool {
+	if outer == inner || outer == "all" {
+		return true
+	}
+	o, err := netip.ParsePrefix(outer)
+	if err != nil {
+		return false
+	}
+	i, err := netip.ParsePrefix(inner)
+	return err == nil && o.Bits() <= i.Bits() && o.Contains(i.Addr())
+}
+
+// loopback says whether a record admits the machine itself alone.
+func (b *HBALine) loopback() bool {
+	return b.Address == "localhost" || b.Address == "samehost" ||
+		hbaHolds("127.0.0.0/8", b.Address) || hbaHolds("::1/128", b.Address)
+}
+
+// hbaPlace is where a line stands: its number, and its file when that is not
+// pg_hba.conf itself.
+func hbaPlace(file string, line int) string {
+	if file == "" {
+		return strconv.Itoa(line)
+	}
+	return strconv.Itoa(line) + " of " + file
+}
+
+// place is where a record stands. A word @file in its lists stands for the
+// names that file holds: it widens the record, and adds none.
+func (b *HBALine) place() string {
+	var lists []string
+	for _, t := range slices.Concat(b.databases, b.users) {
+		if !t.quoted && strings.HasPrefix(t.text, "@") {
+			lists = append(lists, t.text)
+		}
+	}
+	at := hbaPlace(b.File, b.Line)
+	if len(lists) == 0 {
+		return at
+	}
+	return at + " (names of " + strings.Join(lists, " and ") + " not read)"
+}
+
+// hbaWhere returns the places of the records in use that are asked for, a
+// record a connection never reaches left out: an earlier one decides it.
+func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) []string {
+	var out []string
+	for i := range pg.HBA {
+		if l := &pg.HBA[i]; l.reach != 0 && asked(l) {
+			out = append(out, l.place())
+		}
+	}
+	return out
+}
+
+// hbaLacks is what a finding on pg_hba.conf says of the part not read, empty
+// when it was read whole.
+func (pg *Postgres) hbaLacks() string {
+	if len(pg.HBAUnread) == 0 {
+		return ""
+	}
+	return "; not read: " + strings.Join(pg.HBAUnread, "; ")
+}
+
+// hbaUnsure is the finding of a rule that found nothing in what was read of
+// pg_hba.conf; nil when that is all of it.
+func (pg *Postgres) hbaUnsure(what string) []Finding {
+	if len(pg.HBAUnread) == 0 {
+		return nil
+	}
+	return []Finding{{
+		Current:  what + " in what was read of " + pg.HBAPath + pg.hbaLacks(),
+		Proposed: "give the included files too, -pg-hba pg_hba.conf,<file or directory>,…",
+		Verdict:  VerdictUndetermined,
+		Why: "the records of an included file stand in the place of the directive, and the first that matches a " +
+			"connection decides it: a report silent about a file not read reads as a server that has no such record",
+	}}
+}

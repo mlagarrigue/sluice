@@ -86,9 +86,9 @@ type pgAdvisory struct {
 	// never affected; one older is out of support and was not listed.
 	Fixed map[int]int
 	// Exposed returns what in the configuration makes the flaw reachable,
-	// empty when nothing does; known is false when the part it reads was
-	// not given.
-	Exposed func(*Postgres) (where string, known bool)
+	// empty when nothing does; missing names the part it reads that was not
+	// given, when that part may.
+	Exposed func(*Postgres) (where, missing string)
 }
 
 // pgAdvisories are the PostgreSQL advisories the audit judges. Each is
@@ -100,21 +100,21 @@ var pgAdvisories = []pgAdvisory{{
 	Summary: "a man in the middle can inject SQL before the TLS handshake ends, " +
 		"on a server using cert authentication, or trust with a clientcert requirement",
 	Fixed: map[int]int{14: 140001, 13: 130005, 12: 120009, 11: 110014, 10: 100019, 906: 90624},
-	Exposed: func(pg *Postgres) (string, bool) {
+	Exposed: func(pg *Postgres) (where, missing string) {
 		if pg.HBAPath == "" {
-			return "", false
+			return "", "pg_hba.conf, which was not given"
 		}
-		var lines []string
-		for _, l := range pg.HBA {
+		lines := pg.hbaWhere(func(l *HBALine) bool {
 			clientcert := slices.ContainsFunc(l.Options, func(o string) bool { return strings.HasPrefix(o, "clientcert=") })
-			if l.Method == "cert" || (l.Method == "trust" && clientcert) {
-				lines = append(lines, strconv.Itoa(l.Line))
-			}
+			return l.reach&hbaTLS != 0 && (l.Method == "cert" || l.Method == "trust" && clientcert)
+		})
+		switch {
+		case len(lines) > 0:
+			return pg.HBAPath + ", line " + strings.Join(lines, ", "), ""
+		case len(pg.HBAUnread) > 0:
+			return "", "what was not read of " + pg.HBAPath + ": " + strings.Join(pg.HBAUnread, "; ")
 		}
-		if len(lines) == 0 {
-			return "", true
-		}
-		return pg.HBAPath + ", line " + strings.Join(lines, ", "), true
+		return "", ""
 	},
 }}
 
@@ -197,15 +197,15 @@ func judge(adv pgAdvisory, pg *Postgres, num int) (Finding, bool) {
 	if listed {
 		proposed = "the latest minor release of this major, " + versionName(fixed) + " or later"
 	}
-	where, known := adv.Exposed(pg)
+	where, missing := adv.Exposed(pg)
 	f := Finding{Current: current, Proposed: proposed, Doc: doc}
 	switch {
 	case !listed:
 		f.Verdict = VerdictUndetermined
 		f.Why = "the major is out of support and the advisory does not list it: whether it is fixed is not published"
-	case !known:
+	case missing != "":
 		f.Verdict = VerdictUndetermined
-		f.Why = "the release is affected; whether the flaw is reachable depends on pg_hba.conf, which was not given"
+		f.Why = "the release is affected; whether the flaw is reachable depends on " + missing
 	case where == "":
 		f.Verdict = VerdictAbsent
 		f.Why = "the release is affected, but nothing in pg_hba.conf uses what the flaw needs; " +
