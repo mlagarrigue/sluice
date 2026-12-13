@@ -52,7 +52,7 @@ type haSection struct {
 
 func parseProxy(text, version string) (*Proxy, error) {
 	p := &Proxy{Version: proxyVersion(version)}
-	dump, err := nginxDump(text)
+	dump, isDump, err := nginxDump(text)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func parseProxy(text, version string) (*Proxy, error) {
 			return nil, err
 		}
 		p.Kind, p.JSON = kind, doc
-	case dump != nil:
+	case isDump:
 		err = p.nginx(text, dump)
 	case haproxyText(text):
 		p.Kind, p.HAProxy = "haproxy", parseHAProxy(text)

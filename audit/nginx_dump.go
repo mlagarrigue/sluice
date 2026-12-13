@@ -30,10 +30,10 @@ type ngxDump struct {
 // level.
 const maxNginxText = 16 << 20
 
-// nginxDump cuts a dump into its files, nil when text is not one: a dump
-// has nothing before its first file but what nginx says of the test.
-func nginxDump(text string) (*ngxDump, error) {
-	d := &ngxDump{files: map[string]ngxFile{}}
+// nginxDump cuts a dump into its files, and says whether text is one: a
+// dump has nothing before its first file but what nginx says of the test.
+func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
+	d = &ngxDump{files: map[string]ngxFile{}}
 	name, start, line, at := "", 0, 1, 0
 	end := func(to int) {
 		if name != "" {
@@ -50,23 +50,23 @@ func nginxDump(text string) (*ngxDump, error) {
 			end(at)
 			name, start = path.Clean(head), at+len(l)
 			if f, twice := d.files[name]; twice {
-				return nil, fmt.Errorf("line %d: an nginx -T dump with %s twice, first on line %d: give one dump", line, name, f.line-1)
+				return nil, false, fmt.Errorf("line %d: an nginx -T dump with %s twice, first on line %d: give one dump", line, name, f.line-1)
 			}
 			d.files[name] = ngxFile{line: line + 1}
 			d.names = append(d.names, name)
 		case name == "" && strings.TrimSpace(l) != "" && l[0] != '#' && !strings.HasPrefix(l, "nginx: "):
-			return nil, nil //nolint:nilnil // no dump and no fault: an ordinary file
+			return nil, false, nil // an ordinary file
 		}
 		at += len(l)
 		line++
 	}
 	end(len(text))
 	if name == "" {
-		return nil, nil //nolint:nilnil // no dump and no fault: an ordinary file
+		return nil, false, nil // an ordinary file
 	}
 	d.main = d.names[0]
 	slices.Sort(d.names)
-	return d, nil
+	return d, true, nil
 }
 
 // matching returns the files an include names, a relative name taken from
