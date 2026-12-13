@@ -138,12 +138,6 @@ func TestAKnobTheKernelDoesNotHaveIsNotASettingAtZero(t *testing.T) {
 	if fired := firedOnRoot(t, files, ""); len(fired) != 0 {
 		t.Errorf("two absent knobs were read as low values: %v", fired)
 	}
-	// A knob that exists and holds nothing says nothing either.
-	files = healthyRoot()
-	files["proc/sys/net/core/somaxconn"] = "\n"
-	if fired := firedOnRoot(t, files, ""); slices.Contains(fired, "linux/somaxconn") {
-		t.Errorf("an empty knob was read as a value: %v", fired)
-	}
 }
 
 // TestTheHostIsReadOnlyWhereItWasAllowed: no root, no host read; and the
@@ -244,6 +238,22 @@ func TestTheCPUQuotaIsReadFromTheProcessCgroup(t *testing.T) {
 		}
 		if got, ok := cgroupCPUQuota(target); !ok || got != tc.want {
 			t.Errorf("%s: cgroupCPUQuota = %v, %v; want %v, true", tc.name, got, ok, tc.want)
+		}
+	}
+}
+
+// TestAKnobThatHoldsNoNumberIsNotRead: a file of /proc that is there and
+// holds something else is said, not taken for a value that is well.
+func TestAKnobThatHoldsNoNumberIsNotRead(t *testing.T) {
+	for _, held := range []string{"", "lots", "\x00"} {
+		files := healthyRoot()
+		files["proc/sys/net/core/somaxconn"] = held
+		found, err := Run(Selection{Components: {"linux"}}, nil, hostTarget(t, Spec{Root: seedRoot(t, files)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found) != 1 || found[0].Rule != "linux/somaxconn" || !found[0].Unread {
+			t.Errorf("somaxconn holding %q: %+v", held, found)
 		}
 	}
 }

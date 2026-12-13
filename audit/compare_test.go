@@ -225,7 +225,7 @@ func TestAFindingNotReadAgainIsNotResolved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Report{Findings: findings, NotRead: NotRead(sel, target)}
+		return Report{Findings: findings, NotRead: NotRead(sel, nil, target)}
 	}
 	files := healthyRoot()
 	files["proc/sys/net/core/somaxconn"] = "128\n"

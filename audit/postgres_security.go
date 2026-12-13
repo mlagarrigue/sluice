@@ -161,6 +161,7 @@ func init() {
 					Current:  "the server's version was not read: pg_settings holds no server_version",
 					Proposed: "save pg_settings whole, server_version_num included",
 					Verdict:  VerdictUndetermined,
+					Unjudged: true,
 					Why: "a run that asked for CVEs and could not judge them must say so: a report " +
 						"silent about vulnerabilities reads as a report that found none",
 				}}

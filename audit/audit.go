@@ -264,11 +264,12 @@ type Rule struct {
 	Doc   string // the official documentation; a rule without it is refused
 	Check func(*Target, Answers) []Finding
 
-	// Input names what the rule reads that the target was not given —
-	// "-root and -pid" — and is empty when it was: the rule then has
-	// nothing to say, which [NotRead] lists rather than let it read as
-	// nothing found. Register sets it from the table of inputs.go.
-	Input func(*Target) string
+	// Input names what the rule reads that neither the target nor the
+	// answers give — "-root and -pid" — and is empty when they do. [Run]
+	// does not ask a rule that lacks some, and [NotRead] lists it rather
+	// than let its silence read as nothing found. Register sets it from the
+	// table of inputs.go.
+	Input func(*Target, Answers) string
 
 	// Refs is the benchmark items the rule answers for, set by Register
 	// from references.go.
@@ -350,7 +351,7 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 	}
 	var out []Finding
 	for _, r := range rules {
-		if !sel.Covers(r.Needs) {
+		if !sel.Covers(r.Needs) || r.Input(t, answers) != "" {
 			continue
 		}
 		t.unreadable = nil

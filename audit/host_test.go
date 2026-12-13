@@ -275,7 +275,7 @@ func TestARuleWhoseInputWasNotGivenIsListed(t *testing.T) {
 	if found := hostRules(t, none, sel); len(found) != 0 {
 		t.Errorf("given nothing to read, the rules found %v", found)
 	}
-	for _, n := range NotRead(sel, none) {
+	for _, n := range NotRead(sel, nil, none) {
 		got[n.Rule] = n.Needs
 	}
 	for rule, want := range map[string]string{
@@ -291,7 +291,7 @@ func TestARuleWhoseInputWasNotGivenIsListed(t *testing.T) {
 		Root: seedRoot(t, healthyRoot()), PID: 42,
 		StatBefore: seedFile(t, "b", stat("1000", "5000", "100")), StatAfter: seedFile(t, "a", stat("1300", "5695", "105")),
 	})
-	for _, n := range NotRead(sel, given) {
+	for _, n := range NotRead(sel, nil, given) {
 		if n.Rule == "host/steal" || n.Rule == "linux/nofile" || n.Rule == "host/smt" {
 			t.Errorf("%s was listed with its input given: %+v", n.Rule, n)
 		}
@@ -299,13 +299,13 @@ func TestARuleWhoseInputWasNotGivenIsListed(t *testing.T) {
 	// A root is not a process, and a process that is gone has no limits.
 	for pid, want := range map[int]string{0: "-root and -pid", 7: "/proc/7/limits under -root, which is not there"} {
 		target := hostTarget(t, Spec{Root: seedRoot(t, healthyRoot()), PID: pid})
-		if !slices.ContainsFunc(NotRead(sel, target), func(n NotReadRule) bool {
+		if !slices.ContainsFunc(NotRead(sel, nil, target), func(n NotReadRule) bool {
 			return n.Rule == "linux/nofile" && strings.Contains(n.Needs, want)
 		}) {
-			t.Errorf("PID %d: linux/nofile is not listed as lacking %q: %+v", pid, want, NotRead(sel, target))
+			t.Errorf("PID %d: linux/nofile is not listed as lacking %q: %+v", pid, want, NotRead(sel, nil, target))
 		}
 	}
-	if got := NotRead(Selection{Components: {"gobuild"}}, hostTarget(t, Spec{})); slices.ContainsFunc(got, func(n NotReadRule) bool { return n.Rule == "host/steal" }) {
+	if got := NotRead(Selection{Components: {"gobuild"}}, nil, hostTarget(t, Spec{})); slices.ContainsFunc(got, func(n NotReadRule) bool { return n.Rule == "host/steal" }) {
 		t.Errorf("a rule outside the selection was listed: %+v", got)
 	}
 }

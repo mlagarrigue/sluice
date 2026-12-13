@@ -510,18 +510,17 @@ func (t *Target) hostRead(rel string) (text string, ok bool, err error) {
 	return strings.TrimSpace(string(b)), true, nil
 }
 
-// hostInt reads a single number of the host.
+// hostInt reads a single number of the host. A file that holds none is one
+// that could not be read.
 func (t *Target) hostInt(rel string) (int64, bool) {
 	text, ok := t.hostFile(rel)
 	if !ok {
 		return 0, false
 	}
-	fields := strings.Fields(text)
-	if len(fields) == 0 {
-		return 0, false // a knob that exists and holds nothing says nothing
-	}
-	n, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
+	first, _, _ := strings.Cut(strings.ReplaceAll(text, "\t", " "), " ")
+	n, err := strconv.ParseInt(first, 10, 64)
+	if err != nil { // there, and not read
+		t.noteUnreadable(fmt.Errorf("/%s: %w", rel, err))
 		return 0, false
 	}
 	return n, true

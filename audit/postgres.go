@@ -134,7 +134,7 @@ func (pg *Postgres) integer(name string) (int64, bool) {
 }
 
 // bytes returns a memory setting in bytes, from its value and the unit
-// pg_settings counts it in.
+// pg_settings counts it in; a value without its unit says no size.
 func (pg *Postgres) bytes(name string) (int64, bool) {
 	n, ok := pg.integer(name)
 	if !ok {
@@ -142,7 +142,7 @@ func (pg *Postgres) bytes(name string) (int64, bool) {
 	}
 	s, _ := pg.setting(name)
 	switch s.Unit {
-	case "B", "":
+	case "B":
 		return n, true
 	case "kB":
 		return n << 10, true

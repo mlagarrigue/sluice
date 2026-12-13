@@ -26,7 +26,7 @@ func TestEveryRuleLinksItsDocumentation(t *testing.T) {
 		Name:  "x/ok",
 		Needs: Selection{Components: {"gobuild"}, Goals: {"security"}, Sources: {"binary"}},
 		Doc:   "https://example.invalid/doc",
-		Input: func(*Target) string { return "" },
+		Input: func(*Target, Answers) string { return "" },
 		Check: func(*Target, Answers) []Finding { return nil },
 	}
 	if err := validate([]Rule{ok}); err != nil {

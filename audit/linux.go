@@ -93,6 +93,10 @@ var floors = []floor{
 	},
 }
 
+// portRangeFile holds the first and the last of the ports an outgoing
+// connection takes.
+const portRangeFile = "proc/sys/net/ipv4/ip_local_port_range"
+
 // init registers the host rules, in this order: one linux/<name> rule per
 // entry of floors (a kernel value with its least), then linux/ephemeral-ports,
 // linux/swap, linux/transparent-hugepages, linux/cpu-governor, linux/nofile
@@ -124,7 +128,7 @@ func init() {
 		Needs: Selection{Components: {"linux"}, Goals: {"reliability"}, Sources: {"config"}},
 		Doc:   "https://docs.kernel.org/networking/ip-sysctl.html",
 		Check: func(t *Target, _ Answers) []Finding {
-			text, ok := t.hostFile("proc/sys/net/ipv4/ip_local_port_range")
+			text, ok := t.hostFile(portRangeFile)
 			if !ok {
 				return nil
 			}

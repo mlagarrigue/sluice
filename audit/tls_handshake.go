@@ -23,6 +23,8 @@ import (
 type TLSHandshake struct {
 	Paths []string
 	Conns []tlsConn
+	// Refused counts the handshakes that negotiated nothing.
+	Refused int
 }
 
 type tlsConn struct {
@@ -57,7 +59,8 @@ func openHandshakes(paths string) (*TLSHandshake, error) {
 		for i, m := range found {
 			kind, cipherVersion, cipher := text[m[2]:m[3]], text[m[4]:m[5]], text[m[6]:m[7]]
 			if cipherVersion == "(NONE)" || cipher == "(NONE)" {
-				continue // refused: nothing negotiated
+				h.Refused++
+				continue // nothing negotiated
 			}
 			// The version on the "New," line is the one that defined the
 			// cipher (SSL_CIPHER_get_version): AES128-SHA under TLS 1.2
@@ -89,6 +92,25 @@ func (h *TLSHandshake) versions(keep func(string) bool) []string {
 		}
 	}
 	return out
+}
+
+// tellsOlder says whether a run was forced to a version older than TLS
+// 1.3: the server took it, or refused it.
+func (h *TLSHandshake) tellsOlder() bool {
+	return h.Refused > 0 || len(h.versions(func(v string) bool { return v != "TLSv1.3" })) > 0
+}
+
+// reconnects says whether a transcript holds a connection after its first,
+// which has no session to resume.
+func (h *TLSHandshake) reconnects() bool {
+	of := map[string]int{}
+	for _, c := range h.Conns {
+		of[c.path]++
+		if of[c.path] > 1 || c.reused {
+			return true
+		}
+	}
+	return false
 }
 
 // weakCipher says why a suite OpenSSL negotiated is weak, "" for none.

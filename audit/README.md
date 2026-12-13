@@ -79,7 +79,7 @@ choices: a rule would read a typo as the other one.
 | `linux/*` | `/proc` and `/sys` under `-root` | the listen and device queues, the UDP buffers, the ephemeral ports, connection tracking, swap, hugepages, the CPU governor, and the process's own `nofile` under `-pid` |
 | `container/*` | `docker inspect`, or its saved output | what a container was run with: `nofile`, pinned cores, a memory bound, the network, the log driver, capabilities, `no-new-privileges`, seccomp, AppArmor, a read-only root, the user, the Docker socket |
 | `linux/listen-overflows` | two copies of `/proc/net/netstat`, or of `nstat -az`, taken before and after a load | connections the kernel dropped because an accept queue was full, put on the queue and its `somaxconn` — and nothing put on it for the retransmissions and timeouts a load also moves |
-| `linux/reconnections` | the same two readings, and `-answer requests=N`, the requests the step served (or the generator's line, `-load-line`, whose fresh connections are taken out of both) | fewer than 32 requests per new connection, put on what closes them: the server's `-max-requests-per-conn`, the proxy's keep-alive, else the clients — *undetermined* when the proxy's configuration includes files not read |
+| `linux/reconnections` | two copies of `/proc/net/snmp`, which holds `TcpPassiveOpens` where `netstat` does not, or of `nstat -az`, which prints both — and `-answer requests=N`, the requests the step served (or the generator's line, `-load-line`, whose fresh connections are taken out of both) | fewer than 32 requests per new connection, put on what closes them: the server's `-max-requests-per-conn`, the proxy's keep-alive, else the clients — *undetermined* when the proxy's configuration includes files not read |
 | `app/requests-per-connection` | the study load generator's line for a stage, saved (`-load-line`: its `stage.jsonl`, or the chain's merged line) | a server that ends the connections the generator keeps every N requests, N up to 1,250 — the p99.9 sees it — bounded from `closed`, `conns` and `sent` (the fresh connections of `new_conns_pct` are the generator's own, never counted), and put on the defaults that give it: Tomcat's `max-keep-alive-requests` and Apache's `MaxKeepAliveRequests` at 100, nginx's `keepalive_requests` at 100 before 1.19.10 and 1,000 after, httpstream's 1,024; the proxy or the server read says which when two fit — silent when `app/idle-timeout` explains the closures, *undetermined* when the idle timeout is an expression the audit does not evaluate |
 | `app/idle-timeout` | the generator's line (`-load-line`), and the contender's configuration files (`-stack-config`) when they were saved | a budget of connections too large for the rate: each connection idles `conns` / `rate` seconds between two requests, and past the server's idle timeout the server ends nearly every one — put on that timeout: Node's `keepAliveTimeout` (5 s), uvicorn's `--timeout-keep-alive` (5 s), Tomcat's `keep-alive-timeout` or the `connection-timeout` it follows (60 s), Kestrel's `KeepAliveTimeout` (130 s), the value read or the default; without a stack read, every default the gap passes, Apache's 5 s, nginx's 75 s and httpstream's 2 minutes among them |
 | `app/read-timeouts` | a contender's configuration files (`-stack-config`) | a timeout on a request still arriving, or on the wait for the next one, set to no limit: Node's `headersTimeout`, `requestTimeout` or `keepAliveTimeout` at 0 (and `headersTimeout` left out beside a `requestTimeout` of 0 given to `createServer`, whose minimum it takes), Tomcat's `connection-timeout` or `keep-alive-timeout` at -1, Kestrel's `RequestHeadersTimeout` or `KeepAliveTimeout` infinite; a load of whole requests never shows it, so the setting is the finding; a timeout set to an expression is said unread, *undetermined* |
@@ -183,13 +183,14 @@ rule says it could not read it, with the path and the error, as an
 whose parent is no directory counts as not there). A `go.mod`, a `go.sum`
 or a `.dockerignore` that cannot be read is told the same way.
 
-**A rule that was given nothing to read is listed, not silent.** Every rule
-names its input, and the report ends on the inputs the run did not give:
-one line each, the flag that gives it, the first rules it silences and how
-many others. The `not_read` field of the JSON report names every rule with
-what it needed. They raise no finding, their silence is no clean bill, and
-no gate trips on them. `-components` and `-sources` shorten the list to
-what the run is about.
+**A rule that was not given all it judges on is listed, not silent.** Every
+rule names its input, down to the line of `pg_settings`, the counter, the
+stack or the answer it needs (`inputs.go`), and the report ends on the
+inputs the run did not give: one line each, the flag that gives it, the
+first rules it silences and how many others. The `not_read` field of the
+JSON report names every rule with what it needed. They raise no finding,
+their silence is no clean bill, and no gate trips on them. `-components`
+and `-sources` shorten the list to what the run is about.
 
 The host is read under `-root`, which is `/` on the machine itself and a
 seeded directory in the tests. That is deliberate: the settings worth
@@ -215,7 +216,7 @@ until then a rule that found nothing says `undetermined` and names the
 include.
 What the clients' pools open together is read nowhere: `-answer pools=N`
 gives it, and until then the rule that compares it with `max_connections`
-stays silent.
+is listed as not read.
 
 **The comparative profile publishes a table.** A comparison does not ask
 whether a value is good but whether every machine has the same one, so

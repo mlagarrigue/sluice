@@ -107,6 +107,9 @@ func openSockets(path string) (*Sockets, error) {
 // often.
 const gcBound = 0.10
 
+// fewBatches is how many batches it takes to say what one of them holds.
+const fewBatches = 100
+
 // init registers the stage's rules, in this order: the collector's share,
 // the gateway's batch size, then the TIME-WAIT sockets against the
 // ephemeral ports.
@@ -142,8 +145,8 @@ func init() {
 		Doc:   connBudgetDoc,
 		Check: func(t *Target, _ Answers) []Finding {
 			m := t.Study
-			if m == nil || m.Batches < 100 {
-				return nil // too few batches to say what a batch is
+			if m == nil || m.Batches < fewBatches {
+				return nil
 			}
 			mean := float64(m.Keys) / float64(m.Batches)
 			if mean >= 2 {
@@ -173,7 +176,7 @@ func init() {
 			if s == nil {
 				return nil
 			}
-			text, ok := t.hostFile("proc/sys/net/ipv4/ip_local_port_range")
+			text, ok := t.hostFile(portRangeFile)
 			f := strings.Fields(text)
 			if !ok || len(f) != 2 {
 				return nil
