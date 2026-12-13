@@ -147,6 +147,26 @@ func TestReadBoundIsPerLine(t *testing.T) {
 	}
 }
 
+// A bound that is a multiple of bufio's 4096-byte buffer is reached with the
+// buffer full and the line perhaps unfinished: the digits read so far are a
+// number by themselves, and a line cut there would come out as two records.
+func TestReadBoundAtAMultipleOfTheBuffer(t *testing.T) {
+	for _, bound := range []int{4096, 8192} {
+		read := func(digits int) ([]json.Number, error) {
+			in := strings.NewReader(strings.Repeat("7", digits) + "\n")
+			return jsonl.Read[json.Number](in, jsonl.ReadConfig{MaxRecordBytes: bound}).Collect()
+		}
+		if vs, err := read(bound); err != nil || len(vs) != 1 || len(vs[0]) != bound {
+			t.Errorf("a line at the bound of %d: %d values, err %v", bound, len(vs), err)
+		}
+		for _, over := range []int{1, 10} {
+			if vs, err := read(bound + over); !errors.Is(err, jsonl.ErrRecordTooLong) || len(vs) != 0 {
+				t.Errorf("a line %d bytes over the bound of %d: %d values, err %v, want none and ErrRecordTooLong", over, bound, len(vs), err)
+			}
+		}
+	}
+}
+
 func TestReadRefusesABadConfigBeforeReading(t *testing.T) {
 	in := &counting{r: strings.NewReader("1\n")}
 	src := jsonl.Read[int](in, jsonl.ReadConfig{BatchRecords: -1, MaxRecordBytes: -1})
