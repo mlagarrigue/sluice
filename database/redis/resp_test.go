@@ -141,6 +141,25 @@ func TestReadBound(t *testing.T) {
 	}
 }
 
+// A reply is charged what it takes on the wire, to the byte: one of L bytes
+// is read under a bound of L and refused under L-1, whatever its shape.
+func TestTheReplyBoundIsExact(t *testing.T) {
+	for name, in := range map[string]string{
+		"bulk":          "$57\r\n" + strings.Repeat("x", 57) + "\r\n",
+		"empty bulk":    "$0\r\n\r\n",
+		"two bulks":     "*2\r\n$5\r\nxxxxx\r\n$5\r\nyyyyy\r\n",
+		"nested bulks":  "*1\r\n*2\r\n$4\r\nxxxx\r\n$4\r\nyyyy\r\n",
+		"a bulk, lines": "*3\r\n$3\r\nabc\r\n:12\r\n+OK\r\n",
+	} {
+		if _, err := parse(in, len(in)); err != nil {
+			t.Errorf("%s: a reply of %d bytes under a bound of as many: %v", name, len(in), err)
+		}
+		if _, err := parse(in, len(in)-1); !errors.Is(err, ErrReplyTooLarge) {
+			t.Errorf("%s: a reply of %d bytes under a bound one lower: err %v, want ErrReplyTooLarge", name, len(in), err)
+		}
+	}
+}
+
 // A length at the end of the int64 range is refused by the bound: adding
 // the CRLF to it must not wrap around and let it through.
 func TestReadRefusesALengthAtTheEndOfTheInt64Range(t *testing.T) {
