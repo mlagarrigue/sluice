@@ -41,13 +41,74 @@ const (
 
 var (
 	// ngxWords are nginx's own words on the test and the messages of its
-	// error log. They come by another output than the files: a capture of
-	// both may hold them anywhere, and no directive starts so.
+	// error log, on lines of their own. They come by another output than the
+	// files, between two lines of them in a capture of both, and no directive
+	// starts so.
 	ngxWords = regexp.MustCompile(`(?m)^(?:nginx: |\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[).*$`)
 	// ngxStart is what the scripts of the official image print as they start
 	// it, before the first file.
 	ngxStart = regexp.MustCompile(`^\S+\.(?:sh|envsh): `)
+	// ngxTested is how nginx -T ends its test, on the output it does not print
+	// the files on: a text that holds it is a capture of both.
+	ngxTested = regexp.MustCompile(`nginx: configuration file .* test is successful\r?\n`)
+	// ngxSaid are messages of that other output, wherever they fall.
+	ngxSaid = regexp.MustCompile(`(?:(?:nginx: (?:the )?configuration file .* (?:syntax is ok|test is successful)\r?|` +
+		`(?:nginx:|\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[[a-z]+\] .*)\n)+`)
+	// ngxBlank is what may end a line, and the blank lines after it.
+	ngxBlank = regexp.MustCompile(`\s*\n`)
 )
+
+// ngxHeader reads the line that names a file of a dump.
+func ngxHeader(l string) (name string, is bool) {
+	name, is = strings.CutPrefix(strings.TrimRight(l, "\r\n"), "# configuration file ")
+	name, colon := strings.CutSuffix(name, ":")
+	return name, is && colon && path.IsAbs(name)
+}
+
+// ngxUnspaced is a file's text without its blank lines: those nginx's messages
+// leave are not its own.
+func ngxUnspaced(text string) string {
+	return ngxBlank.ReplaceAllString(strings.TrimSpace(text), "\n")
+}
+
+// ngxJoined takes nginx's messages out of the lines they cut. The line
+// feeds they took with them come after the line joined again, so that each
+// line keeps its number. It returns the line it cannot join, if there is one:
+// what follows a comment cut may be its end, or a directive after a comment
+// that quotes nginx.
+func ngxJoined(text string) (joined string, doubt int) {
+	if !ngxTested.MatchString(text) {
+		return text, 0
+	}
+	var b strings.Builder
+	at, owed := 0, 0
+	write := func(s string) {
+		if i := strings.IndexByte(s, '\n') + 1; i > 0 {
+			b.WriteString(s[:i])
+			b.WriteString(strings.Repeat("\n", owed))
+			s, owed = s[i:], 0
+		}
+		b.WriteString(s)
+	}
+	for _, m := range ngxSaid.FindAllStringIndex(text, -1) {
+		cut := text[at+strings.LastIndexByte(text[at:m[0]], '\n')+1 : m[0]]
+		write(text[at:m[0]])
+		at = m[1]
+		if cut == "" && owed == 0 {
+			write(text[m[0]:m[1]]) // on lines of its own
+			continue
+		}
+		rest, _, _ := strings.Cut(text[at:], "\n")
+		next := strings.TrimSpace(rest)
+		_, isHead := ngxHeader(cut + rest)
+		if owed > 0 || strings.Contains(cut, "#") && !isHead && next != "" && next[0] != '#' {
+			return text, strings.Count(text[:m[0]], "\n") + 1
+		}
+		owed = strings.Count(text[m[0]:m[1]], "\n")
+	}
+	write(text[at:])
+	return b.String(), 0
+}
 
 // nginxDump cuts a dump into its files, and says whether text is one: a
 // dump has nothing before its first file but what was said of the run, and
@@ -60,15 +121,17 @@ func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
 		name             string // as printed
 		line, start, end int    // the line of its name; its text
 	}
+	text, doubt := ngxJoined(text)
+	if doubt > 0 && strings.Contains(text, "# configuration file /") {
+		return nil, false, fmt.Errorf("line %d: nginx's own messages cut a line of the dump: give what it prints on its standard output alone (nginx -T 2>/dev/null)", doubt)
+	}
 	var sections []section
 	line, at := 1, 0
 	for l := range strings.Lines(text) {
-		head, isHead := strings.CutPrefix(strings.TrimRight(l, "\r\n"), "# configuration file ")
-		head, colon := strings.CutSuffix(head, ":")
+		head, isHead := ngxHeader(l)
 		n := len(sections)
-		isHead = isHead && path.IsAbs(head) && (n > 0 || !strings.ContainsAny(head, " \t"))
 		switch {
-		case isHead && colon:
+		case isHead && (n > 0 || !strings.ContainsAny(head, " \t")):
 			if n > 0 {
 				sections[n-1].end = at
 			}
@@ -89,7 +152,7 @@ func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
 	for _, s := range sections {
 		name, body := path.Clean(s.name), ngxWords.ReplaceAllString(text[s.start:s.end], "")
 		first, again := d.files[name]
-		if printed[s.name] || again && strings.TrimSpace(first.text) != strings.TrimSpace(body) {
+		if printed[s.name] || again && ngxUnspaced(first.text) != ngxUnspaced(body) {
 			return nil, false, fmt.Errorf("line %d: an nginx -T dump with %s twice, first on line %d: give one dump", s.line, name, first.line-1)
 		}
 		printed[s.name] = true

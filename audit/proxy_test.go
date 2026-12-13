@@ -2,7 +2,9 @@ package audit
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -532,11 +534,69 @@ func TestADumpIsKnownBehindTheLogOfItsRun(t *testing.T) {
 	}
 }
 
+// TestADumpCutByNginxsWordsIsJoinedOrRefused: a capture of both outputs
+// holds what nginx says of the test anywhere in the dump, in the middle of a
+// line too. The dump is read as if it were not there, on the capture's own
+// lines, or is refused for it.
+func TestADumpCutByNginxsWordsIsJoinedOrRefused(t *testing.T) {
+	_, dump, _ := strings.Cut(soundDump, "successful\n")
+	words := strings.TrimSuffix(soundDump, dump)
+	dump = strings.Replace(dump, "proxy_buffering off;", "# as the others\nssl_protocols TLSv1 TLSv1.2;", 1)
+	dump = strings.Replace(dump, "events {", "events { # few\n", 1)
+	const warned = "nginx: [warn] conflicting server name \"a\" on 0.0.0.0:80, ignored\n"
+	const logged = "2026/12/13 01:08:28 [warn] 1#1: conflicting server name \"a\" on 0.0.0.0:80, ignored\n"
+	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
+	whole := proxyFindings(t, dump, "nginx/1.28.0", sel)
+	if len(whole) != 2 {
+		t.Fatalf("the dump whole: %+v, want its two faults", whole)
+	}
+	onLine, inFile := regexp.MustCompile(`line \d+`), regexp.MustCompile(` in /\S+`)
+	for name, said := range map[string]string{"on the test": words, "CRLF": strings.ReplaceAll(words, "\n", "\r\n"), "a warning": warned + words, "a log": logged + words} {
+		refused := 0
+		for at := range len(dump) + 1 {
+			target, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", dump[:at]+said+dump[at:]), ProxyVersion: "nginx/1.28.0"})
+			if err != nil {
+				if !strings.Contains(err.Error(), "nginx -T 2>/dev/null") {
+					t.Fatalf("%s, at byte %d: %v", name, at, err)
+				}
+				refused++
+				continue
+			}
+			got, err := Run(sel, nil, target)
+			if err != nil || len(got) != len(whole) {
+				t.Fatalf("%s, at byte %d: %+v, %v, want the findings of the dump whole", name, at, got, err)
+			}
+			for i := range got {
+				current := inFile.ReplaceAllString(got[i].Current, "")
+				want := onLine.ReplaceAllStringFunc(inFile.ReplaceAllString(whole[i].Current, ""), func(l string) string {
+					n, _ := strconv.Atoi(strings.TrimPrefix(l, "line "))
+					if above := strings.SplitAfterN(dump, "\n", n); at <= len(dump)-len(above[n-1]) {
+						n += strings.Count(said, "\n")
+					}
+					return fmt.Sprintf("line %d", n)
+				})
+				if got[i].Rule != whole[i].Rule || got[i].Verdict != whole[i].Verdict || current != want {
+					t.Fatalf("%s, at byte %d: %q, want %q", name, at, current, want)
+				}
+			}
+		}
+		// Only what cuts a comment may be refused.
+		if most := len("# as the others") + len("# few"); refused == 0 || refused > most {
+			t.Errorf("%s: refused at %d places, want one at least and %d at most", name, refused, most)
+		}
+	}
+	// Two outputs apart, a comment that quotes nginx is only a comment.
+	quoting := strings.Replace(dump, "# as the others", "# was nginx: [warn] the \"listen ... http2\" directive is deprecated", 1)
+	if got := proxyFindings(t, quoting, "nginx/1.28.0", sel); len(got) != len(whole) {
+		t.Errorf("a comment that quotes a warning: %+v, want the findings of the dump whole", got)
+	}
+}
+
 // TestAFileSpelledTwoWaysIsOneFile: nginx prints a file under each spelling
 // an include gives its path. The dump is one machine's as long as the
 // contents agree and no name comes twice.
 func TestAFileSpelledTwoWaysIsOneFile(t *testing.T) {
-	const snippet = "proxy_http_version 1.1; proxy_set_header Connection \"\"; proxy_set_header X-Forwarded-For $remote_addr; proxy_buffering off;\n"
+	const snippet = "proxy_http_version 1.1;\nproxy_set_header Connection \"\"; proxy_set_header X-Forwarded-For $remote_addr; proxy_buffering off;\n"
 	dump := func(second string) string {
 		return `# configuration file /etc/nginx/nginx.conf:
 events {}
@@ -554,8 +614,12 @@ http {
 	if got := proxyFindings(t, dump(snippet), "", Selection{Components: {"proxy"}, CVEs: {"no"}}); len(got) != 0 {
 		t.Errorf("one file under two spellings: %+v", got)
 	}
+	cut := strings.Replace(snippet, "version", "vernginx: configuration file /etc/nginx/nginx.conf test is successful\nsion", 1)
+	if got := proxyFindings(t, dump(cut), "", Selection{Components: {"proxy"}, CVEs: {"no"}}); len(got) != 0 {
+		t.Errorf("one file under two spellings, the second cut by nginx's words: %+v", got)
+	}
 	_, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", dump("proxy_buffering on;\n"))})
-	if err == nil || !strings.Contains(err.Error(), "line 12: an nginx -T dump with /etc/nginx/snippets/x.conf twice, first on line 9") {
+	if err == nil || !strings.Contains(err.Error(), "line 13: an nginx -T dump with /etc/nginx/snippets/x.conf twice, first on line 9") {
 		t.Errorf("two contents under one path: err = %v", err)
 	}
 }
