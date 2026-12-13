@@ -216,6 +216,14 @@ func TestWhatReachesAFlawIsInEffectTogether(t *testing.T) {
 		"TLS 1.3 left to 1.23.4":      {"http { server { listen 443 ssl; } }\n", "1.23.4", "CVE-2026-141128", reached},
 		"a ticket key given":          {"http { ssl_session_cache shared:a:1m; ssl_session_ticket_key k; }\n", "1.30.5", "CVE-2026-97629", VerdictUndetermined},
 		"a ticket key in an include":  {"http { ssl_session_cache shared:a:1m; include tls.conf; }\n", "1.30.5", "CVE-2026-97629", VerdictUndetermined},
+		"a FastCGI cache":             {"http { server { location / { fastcgi_pass a:1; fastcgi_cache_background_update on; } } }\n", "1.31.9", "CVE-2026-137663", reached},
+		"a uwsgi cache":               {"http { server { location / { uwsgi_pass a:1; uwsgi_cache_background_update on; } } }\n", "1.31.9", "CVE-2026-137663", reached},
+		"an SCGI cache":               {"http { server { location / { scgi_pass a:1; scgi_cache_background_update on; } } }\n", "1.31.9", "CVE-2026-137663", reached},
+		"two servers of a stream":     {"stream { server { listen 443 ssl; server_name a; ssl_verify_client on; } server { listen 443 ssl; server_name b; } }\n", "1.26.2", "CVE-2025-23419", VerdictUndetermined},
+		"a stream of TLS 1.2 alone":   {"stream { ssl_protocols TLSv1.2; server { listen 443 ssl; server_name a; ssl_verify_client on; } }\n", "1.26.2", "CVE-2025-23419", VerdictAbsent},
+		"TLS by ssl on":               {"http { server { listen 8444; ssl on; } }\n", "1.24.0", "CVE-2026-141128", reached},
+		"TLS by ssl on, above":        {"http { ssl on; server { listen 8444; } }\n", "1.24.0", "CVE-2026-118899", reached},
+		"TLS by ssl on, taken back":   {"http { ssl on; server { listen 80; ssl off; } }\n", "1.24.0", "CVE-2026-118899", VerdictAbsent},
 		"a server of a stream's file": {"upstream a { server b:1; } server { listen 1 ssl; proxy_pass a; }\n", "1.31.10", "CVE-2026-141128", VerdictAbsent},
 	} {
 		if got := verdicts(t, c.config, c.release)[c.id]; got != c.want {

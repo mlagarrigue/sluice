@@ -37,7 +37,8 @@ var ngxAdvisories = []ngxAdvisory{
 	{
 		ID: "CVE-2026-137663", Vulnerable: "0.8.21-1.31.10", Fixed: "1.31.11, 1.30.9",
 		Summary: "a subrequest made while the request's body is discarded frees the request twice and stops the worker",
-		Reach:   []string{"ssi | mirror | auth_request | add_before_body | add_after_body | slice [1-9] | proxy_cache_background_update | js_content"},
+		Reach: []string{"ssi | mirror | auth_request | add_before_body | add_after_body | slice [1-9] | js_content | " +
+			"proxy_cache_background_update | fastcgi_cache_background_update | uwsgi_cache_background_update | scgi_cache_background_update"},
 	},
 	{
 		ID: "CVE-2026-141128", Vulnerable: "1.13.0-1.31.10", Fixed: "1.31.11, 1.30.9",
@@ -275,7 +276,7 @@ var ngxAdvisories = []ngxAdvisory{
 	{
 		ID: "CVE-2025-23419", Vulnerable: "1.11.4-1.27.3", Fixed: "1.27.4, 1.26.3",
 		Summary: "a TLS session of one server is taken up with another, whose client certificates are not checked",
-		Reach:   []string{"ssl_verify_client", "tls1.3"},
+		Reach:   []string{"ssl_verify_client | stream/ssl_verify_client", "tls1.3 | stream/tls1.3"},
 		When:    "servers share an address and a port, and the default one asks for certificates",
 	},
 	{

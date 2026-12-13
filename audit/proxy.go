@@ -670,6 +670,13 @@ func init() {
 // when no ssl_protocols is set (https://nginx.org/en/CHANGES, 1.27.3).
 var nginxTLS12 = [3]int{1, 27, 3}
 
+// listensTLS says whether a listen is one of TLS: by its own word, or by the
+// ssl on that nginx took until 1.25.1 for every listen of a server.
+func (b *ngxBlock) listensTLS() bool {
+	on, _ := b.Parent.inherited("ssl")
+	return slices.Contains(b.Args, "ssl") || slices.ContainsFunc(on, func(d *ngxBlock) bool { return slices.Contains(d.Args, "on") })
+}
+
 // nginxTLSDefaults returns the lines that listen for TLS with the versions
 // left to a release that offers the old ones, or to one not given.
 func nginxTLSDefaults(p *Proxy) []string {
@@ -682,7 +689,7 @@ func nginxTLSDefaults(p *Proxy) []string {
 	var out []string
 	for _, l := range p.Nginx.all("listen") {
 		set, _ := l.Parent.inherited("ssl_protocols")
-		if line := strconv.Itoa(l.Line); len(set) == 0 && slices.Contains(l.Args, "ssl") && !slices.Contains(out, line) {
+		if line := strconv.Itoa(l.Line); len(set) == 0 && l.listensTLS() && !slices.Contains(out, line) {
 			out = append(out, line)
 		}
 	}

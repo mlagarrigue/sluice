@@ -80,6 +80,7 @@ func TestTLSLeftToNginxIsJudgedByTheRelease(t *testing.T) {
 		"1.27.3":                 {unset, "nginx/1.27.3", ""},
 		"set above":              {"http { ssl_protocols TLSv1.2; server { listen 443 ssl; } }\n", "nginx/1.26.0", ""},
 		"a stream":               {"stream { server { listen 5432 ssl; } }\n", "nginx/1.26.0", "listen of line 1"},
+		"TLS by ssl on":          {"http { ssl on; server { listen 443; } }\n", "nginx/1.24.0", "listen of line 1"},
 		"no TLS":                 {"http { server { listen 80; } }\n", "nginx/1.26.0", ""},
 		"a server alone":         {"server { listen 443 ssl; }\n", "nginx/1.26.0", "the file whose http block includes this one"},
 		"old ones beside unset":  {"http { server { listen 443 ssl; } server { listen 8443 ssl; ssl_protocols TLSv1; } }\n", "nginx/1.26.0", "listen of line 1"},

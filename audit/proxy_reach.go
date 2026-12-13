@@ -78,7 +78,7 @@ func (x *ngxIndex) uses(need string) []ngxUse {
 func (x *ngxIndex) matches(u *ngxUse, d *ngxBlock) bool {
 	switch {
 	case u.tls13:
-		return slices.Contains(d.Args, "ssl") && x.offersTLS13(d)
+		return d.listensTLS() && x.offersTLS13(d)
 	case u.arg == nil:
 		return len(d.Args) == 0 || d.Args[0] != "off"
 	}
