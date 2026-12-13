@@ -159,7 +159,7 @@ func (r *fwRule) nftStatement(w []string) int {
 		return r.nftTranslate(w)
 	case "snat", "masquerade":
 		// The source written another way: the packet goes where it went.
-		r.Verdict = fwAccept
+		r.Verdict, r.Masks = fwAccept, true
 		return len(w) - len(nftAfter(w, "comment"))
 	case "comment":
 		return min(2, len(w))

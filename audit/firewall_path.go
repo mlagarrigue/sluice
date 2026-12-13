@@ -38,10 +38,10 @@ func (fw *Firewall) ask(port int) *fwAsk {
 	return a
 }
 
-// reached are the rules of the chains that those on hook lead to.
-func (fw *Firewall) reached(hook string) []*fwRule {
+// reached are the rules of the chains that chains lead to.
+func (fw *Firewall) reached(chains []*fwChain) []*fwRule {
 	var out []*fwRule
-	chains := slices.Clone(fw.Hooks[hook])
+	chains = slices.Clone(chains)
 	seen := map[*fwChain]bool{}
 	for len(chains) > 0 {
 		c := chains[0]
@@ -60,12 +60,16 @@ func (fw *Firewall) reached(hook string) []*fwRule {
 	return out
 }
 
-// networks are the ones a rule of postrouting names as a source: their
-// addresses are written another way on their way out, so another machine
-// does not reach the host at one of them.
+// networks are the sources that a rule of postrouting translates, or hands to
+// a chain of translations: their addresses are written another way on their
+// way out, so another machine does not reach the host at one of them.
 func (fw *Firewall) networks() []fwNetwork {
 	var out []fwNetwork
-	for _, r := range fw.reached(hookPostrouting) {
+	translations := slices.DeleteFunc(slices.Clone(fw.Hooks[hookPostrouting]), func(c *fwChain) bool { return !c.NAT })
+	for _, r := range fw.reached(translations) {
+		if !r.Masks && r.Verdict != fwJump && r.Verdict != fwGoto {
+			continue
+		}
 		n := fwNetwork{out: noInterface}
 		for _, m := range r.Matches {
 			if len(m.Any) != 1 || len(m.Any[0]) != 1 {
@@ -102,7 +106,7 @@ func (a *fwAsk) behind(addr netip.Addr) (n fwNetwork, ok bool) {
 func (fw *Firewall) published(port int) []int {
 	var out, all []int
 	every := false
-	for _, r := range fw.reached(hookPrerouting) {
+	for _, r := range fw.reached(fw.Hooks[hookPrerouting]) {
 		ports, whole := r.ports()
 		all = append(all, ports...)
 		if (r.Verdict == fwNAT && (!r.To.read || r.To.port == port)) || r.Verdict == fwUnread {

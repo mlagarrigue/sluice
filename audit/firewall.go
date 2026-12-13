@@ -91,6 +91,8 @@ type fwRule struct {
 	To      fwDestination
 	// Untracks: a packet it matches may have no connection from there on.
 	Untracks bool
+	// Masks: the source of a packet it matches is written another way.
+	Masks bool
 }
 
 // What a rule does with the packet it matches.

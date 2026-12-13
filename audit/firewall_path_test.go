@@ -167,6 +167,30 @@ func TestATranslationIsJudgedWhereItApplies(t *testing.T) {
 	})
 }
 
+// TestANetworkBehindTheHostIsOneItTranslates: a source that postrouting
+// refuses, counts or leaves as it is may be the host's own network, and what
+// is published at the host's address there is reachable.
+func TestANetworkBehindTheHostIsOneItTranslates(t *testing.T) {
+	const masked = "ip saddr 10.88.0.0/24 oifname != \"pod0\" masquerade"
+	nft := func(kind, post string) string {
+		return "table ip nat {\n\tchain pre {\n\t\ttype nat hook prerouting priority dstnat; policy accept;\n\t\tip daddr 192.168.1.10 tcp dport 5432 dnat to 10.88.0.2:5432\n\t}\n" +
+			"\tchain own {\n\t\t" + masked + "\n\t}\n" +
+			"\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tjump own\n\t}\n}\n" +
+			"table ip other {\n\tchain post {\n\t\ttype " + kind + " hook postrouting priority 0; policy accept;\n\t\t" + post + "\n\t}\n}\n" + nftInput("drop", "ct state established,related accept")
+	}
+	ipt := func(post string) string {
+		return "*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [0:0]\n:OWN - [0:0]\n-A PREROUTING -d 192.168.1.10/32 -p tcp -m tcp --dport 5432 -j DNAT --to-destination 10.88.0.2:5432\n" +
+			post + "-A POSTROUTING -s 10.88.0.0/24 -j OWN\n-A OWN ! -d 224.0.0.0/4 -j MASQUERADE\nCOMMIT\n*filter\n:INPUT DROP [0:0]\n:FORWARD ACCEPT [0:0]\nCOMMIT\n"
+	}
+	checkFirewall(t, []firewallCase{
+		{"no other source", ipt(""), "published by a DNAT", false},
+		{"its own network left as it is", ipt("-A POSTROUTING -s 192.168.0.0/16 -d 192.168.0.0/16 -j RETURN\n"), "published by a DNAT", false},
+		{"its own network accepted", ipt("-A POSTROUTING -s 192.168.0.0/16 -j ACCEPT\n"), "published by a DNAT", false},
+		{"nft, accepted", nft("nat", "ip saddr 192.168.0.0/16 accept"), "published by a DNAT", false},
+		{"nft, a filter on another port", nft("filter", "ip saddr 192.168.0.0/16 udp sport 53 drop"), "published by a DNAT", false},
+	})
+}
+
 // TestWhichTranslationTakesThePacketIsNotGuessed: a port sent elsewhere at
 // one address of the host is not open by what the rules do at the others,
 // and the order of two chains of one priority is not in the ruleset.

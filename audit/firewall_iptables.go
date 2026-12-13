@@ -38,13 +38,13 @@ var iptablesHooks = map[string]fwChain{
 // iptablesTargets are the targets known that are no chain, and what each
 // does with the packet: one of no verdict lets it go on to the next rule.
 var iptablesTargets = map[string]struct {
-	verdict  string
-	untracks bool
+	verdict         string
+	untracks, masks bool
 }{
 	"ACCEPT": {verdict: fwAccept}, "DROP": {verdict: fwDrop}, "REJECT": {verdict: fwDrop}, "RETURN": {verdict: fwReturn},
 	"DNAT": {verdict: fwNAT}, "REDIRECT": {verdict: fwNAT},
 	// The source written another way: the packet goes where it went.
-	"SNAT": {verdict: fwAccept}, "MASQUERADE": {verdict: fwAccept},
+	"SNAT": {verdict: fwAccept, masks: true}, "MASQUERADE": {verdict: fwAccept, masks: true},
 	// CT may tell the kernel to look no connection up, as NOTRACK does.
 	"CT": {untracks: true}, "NOTRACK": {untracks: true},
 	"AUDIT": {}, "CHECKSUM": {}, "CLASSIFY": {}, "CONNMARK": {}, "CONNSECMARK": {}, "DSCP": {}, "LOG": {}, "MARK": {},
@@ -150,7 +150,7 @@ func (p *iptablesReader) settle() {
 		key := p.tables[r] + r.Target
 		t, known := iptablesTargets[r.Target]
 		if _, isChain := p.fw.Chains[key]; known && !isChain {
-			r.Verdict, r.Untracks, r.Target = t.verdict, t.untracks, ""
+			r.Verdict, r.Untracks, r.Masks, r.Target = t.verdict, t.untracks, t.masks, ""
 			continue
 		}
 		r.Target, r.To = key, fwDestination{}
