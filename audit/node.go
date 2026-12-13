@@ -1,8 +1,9 @@
 package audit
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,11 +40,18 @@ const (
 	poolUnread = "unread"
 )
 
+// maxLookahead bounds the bytes of a file looked at again for the end of
+// what one place opens: a comment or a call that nothing ends is followed to
+// the end of the file, from each place that opens one.
+const maxLookahead = 64 << 20
+
+var errLookahead = errors.New("more comments or calls that nothing ends than the audit follows")
+
 // blankComments puts spaces in place of the comments of s, // and /* */,
 // and keeps its lines. quotes are the characters that open a string, whose
 // text is none.
-func blankComments(s, quotes string) string {
-	out := []byte(s)
+func blankComments(s, quotes string) (string, error) {
+	out, looked := []byte(s), 0
 	for i := 0; i < len(s); {
 		n, comment := 1, false
 		switch {
@@ -58,6 +66,8 @@ func blankComments(s, quotes string) string {
 			if end := strings.Index(s[i+2:], "*/"); end >= 0 { // never closed, it is no comment
 				comment = true
 				n = 2 + end + 2
+			} else if looked += len(s) - i; looked > maxLookahead {
+				return "", errLookahead
 			}
 		}
 		for end := i + n; i < end; i++ {
@@ -66,7 +76,7 @@ func blankComments(s, quotes string) string {
 			}
 		}
 	}
-	return string(out)
+	return string(out), nil
 }
 
 // quotedEnd is how many bytes the string s starts with takes, its quotes
@@ -116,26 +126,33 @@ func nodeTimeout(text, name string, def time.Duration) (o timeout, option bool) 
 	return o, option
 }
 
-func parseNode(path, text string) *nodeConfig {
-	text = blankComments(text, "\"'`")
+func parseNode(path, text string) (*nodeConfig, error) {
+	text, err := blankComments(text, "\"'`")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	n := &nodeConfig{Path: path}
 	n.keepAlive, _ = nodeTimeout(text, "keepAliveTimeout", nodeKeepAliveDefault)
 	n.headers, _ = nodeTimeout(text, "headersTimeout", nodeHeadersDefault)
 	n.request, n.requestOption = nodeTimeout(text, "requestTimeout", nodeRequestDefault)
-	line, read := 1, 0
+	line, read, looked := 1, 0, 0
 	for _, m := range nodePool.FindAllStringIndex(text, -1) {
 		line += strings.Count(text[read:m[0]], "\n")
 		read = m[0]
-		n.pools = append(n.pools, pgPool{line, poolArgument(text[m[1]:])})
+		given, size := poolArgument(text[m[1]:])
+		if looked += size; looked > maxLookahead {
+			return nil, fmt.Errorf("%s: %w", path, errLookahead)
+		}
+		n.pools = append(n.pools, pgPool{line, given})
 	}
-	return n
+	return n, nil
 }
 
 // poolArgument says what a pg Pool is given, from the text that follows its
-// opening parenthesis, its comments blanked. An object written in place is
-// read to its end, for its own keys; of anything else, a call or an
-// Object.assign, an object inside it may give the max.
-func poolArgument(s string) string {
+// opening parenthesis, its comments blanked, and how much of it was read. An
+// object written in place is read to its end, for its own keys; of anything
+// else, a call or an Object.assign, an object inside it may give the max.
+func poolArgument(s string) (given string, size int) {
 	s = strings.TrimLeft(s, " \t\r\n")
 	literal := strings.HasPrefix(s, "{")
 	var open []byte           // the brackets around s[i], the pool's parenthesis aside
@@ -157,7 +174,7 @@ func poolArgument(s string) string {
 			}
 			name = s[i : i+n]
 		case c == ')' && len(open) == 0:
-			return poolGiven(s[:i], literal, sized, unnamed, after)
+			return poolGiven(s[:i], literal, sized, unnamed, after), i
 		case (c == ')' || c == ']' || c == '}') && len(open) > 0:
 			if open = open[:len(open)-1]; len(open) == 0 && literal && after == 0 {
 				after = i + 1
@@ -174,9 +191,9 @@ func poolArgument(s string) string {
 		i += n
 	}
 	if sized {
-		return poolMax
+		return poolMax, len(s)
 	}
-	return poolUnread // never closed: the file is cut, or is not read as its author wrote it
+	return poolUnread, len(s) // never closed: the file is cut, or is not read as its author wrote it
 }
 
 // poolGiven concludes on a whole argument, arg, the object it starts with
@@ -211,8 +228,9 @@ func (n *nodeConfig) defaults() []Finding {
 	}
 	lines := map[string][]string{} // of the pools, by what is known of their max
 	for _, p := range n.pools {
-		if l := strconv.Itoa(p.line); !slices.Contains(lines[p.max], l) {
-			lines[p.max] = append(lines[p.max], l)
+		l, said := strconv.Itoa(p.line), lines[p.max]
+		if len(said) == 0 || said[len(said)-1] != l {
+			lines[p.max] = append(said, l)
 		}
 	}
 	pool := Finding{

@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -291,6 +292,54 @@ func TestAFileGivenStandsForOneInclude(t *testing.T) {
 		got := hbaSaid(t, paths)["postgres/hba-trust"]
 		if !strings.Contains(got, c.want) || strings.HasPrefix(got, VerdictUndetermined) != strings.HasPrefix(c.want, "include") {
 			t.Errorf("%s: postgres/hba-trust said %q, want it to name %q", name, got, c.want)
+		}
+	}
+}
+
+// TestPgHBAIsReadWithinBounds: includes too deep, or that multiply at each
+// level, and more records than are worth comparing are refused; ten thousand
+// records are read.
+func TestPgHBAIsReadWithinBounds(t *testing.T) {
+	chain, doubling := map[string]string{}, map[string]string{}
+	var deep, twice []string
+	for i := range 11 {
+		name := fmt.Sprintf("f%d", i)
+		chain[name] = fmt.Sprintf("include f%d\n", i+1)
+		deep = append(deep, name)
+		if i < 10 {
+			doubling[name] = strings.Repeat(chain[name], 2)
+			twice = append(twice, name)
+		}
+	}
+	chain["pg_hba.conf"], chain["f10"] = "include f0\n", "local all all peer\n"
+	doubling["pg_hba.conf"], doubling["f9"] = "include f0\ninclude f0\n", "local all all peer\n"
+	const record = "host a b 10.0.0.0/8 trust\n"
+	for name, c := range map[string]struct{ paths, want string }{
+		"eleven deep":     {hbaGiven(t, chain, deep...), "more than 10 files deep"},
+		"doubling":        {hbaGiven(t, doubling, twice...), "or 1000 in all"},
+		"many records":    {seedFile(t, "pg_hba.conf", strings.Repeat(record, 20_000)), "more records than the audit compares"},
+		"one long word":   {seedFile(t, "pg_hba.conf", strings.Repeat("a", maxHBASize)), "more records than the audit compares"},
+		"a file included": {hbaGiven(t, map[string]string{"pg_hba.conf": strings.Repeat("include a.conf\n", 900), "a.conf": strings.Repeat(record, 100)}, "a.conf"), "more records than the audit compares"},
+	} {
+		if _, _, _, err := readHBA(c.paths); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one saying %q", name, err, c.want)
+		}
+	}
+	records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host app app 10.0.0.0/8 scram-sha-256\n", 10_000)))
+	if err != nil || len(records) != 10_000 {
+		t.Errorf("%d records read, err = %v, want 10000", len(records), err)
+	}
+}
+
+// TestALineOfPgHBAGoesOnPastABackslash: a record cut by backslashes is one,
+// at its first line, and one that ends the file is kept.
+func TestALineOfPgHBAGoesOnPastABackslash(t *testing.T) {
+	for conf, want := range map[string]string{
+		"host all \\\nall 10.0.0.0/8 \\\r\n trust\nhost all all ::/0 trust\n": "line 1, 4\n",
+		"host all all 10.0.0.0/8 trust \\":                                    "line 1\n",
+	} {
+		if got := hbaSaid(t, seedFile(t, "pg_hba.conf", conf))["postgres/hba-trust"]; !strings.HasSuffix(got, want) {
+			t.Errorf("%q: postgres/hba-trust said %q, want it to end in %q", conf, got, want)
 		}
 	}
 }

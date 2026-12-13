@@ -63,11 +63,14 @@ var hbaTypes = map[string]hbaConns{
 }
 
 // What PostgreSQL and the audit bound includes by: PostgreSQL refuses a file
-// included more than ten deep, and files that include one another several
-// times multiply at each level.
+// included more than ten deep, files that include one another several times
+// multiply at each level, and each record is compared with those before it.
+// Ten thousand records of ordinary length are within the last bound.
 const (
 	maxHBADepth = 10
 	maxHBAReads = 1000
+	maxHBASize  = 1 << 20 // bytes of the words read, and hbaWordSize more for each
+	hbaWordSize = 8
 )
 
 // hbaFile is a file given: its path, the directory given whose file it is,
@@ -81,6 +84,7 @@ type hbaFile struct {
 // hbaFields is a line of a file, its continuations joined, cut into fields.
 type hbaFields struct {
 	line   int
+	size   int // what it counts for in maxHBASize
 	fields [][]hbaToken
 }
 
@@ -92,7 +96,7 @@ type hbaReader struct {
 	// The base names the include directives give, and the include_dir, one
 	// for each directive.
 	named, namedDirs []string
-	reads            int
+	reads, size      int
 	records          []HBALine
 	unread           []string
 }
@@ -166,16 +170,25 @@ func (r *hbaReader) load(path, dir string) error {
 	f := &hbaFile{path: path, dir: dir}
 	lines := strings.Split(string(b), "\n")
 	for i := 0; i < len(lines); i++ {
-		n, line := i+1, strings.TrimSuffix(lines[i], "\r")
-		for strings.HasSuffix(line, `\`) && i+1 < len(lines) {
-			i++
-			line = strings.TrimSuffix(line, `\`) + strings.TrimSuffix(lines[i], "\r")
+		n := i + 1
+		var line strings.Builder
+		for more := true; more && i < len(lines); i++ {
+			var part string
+			part, more = strings.CutSuffix(strings.TrimSuffix(lines[i], "\r"), `\`)
+			line.WriteString(part)
 		}
-		fields := cutHBA(line)
+		i-- // the last line joined
+		fields := cutHBA(line.String())
 		if len(fields) == 0 {
 			continue
 		}
-		f.lines = append(f.lines, hbaFields{n, fields})
+		size := 0
+		for _, words := range fields {
+			for _, w := range words {
+				size += hbaWordSize + len(w.text)
+			}
+		}
+		f.lines = append(f.lines, hbaFields{n, size, fields})
 		switch directive, name := hbaInclude(fields); directive {
 		case "":
 		case "include_dir":
@@ -265,6 +278,9 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		file = ""
 	}
 	for _, l := range f.lines {
+		if r.size += l.size; r.size > maxHBASize {
+			return fmt.Errorf("more records than the audit compares, %d bytes of words, once its includes are read", maxHBASize)
+		}
 		place := hbaPlace(file, l.line)
 		directive, name := hbaInclude(l.fields)
 		if directive == "" {

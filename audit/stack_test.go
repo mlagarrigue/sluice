@@ -361,6 +361,29 @@ func TestAPropertyIsReadAsSpringReadsIt(t *testing.T) {
 	}
 }
 
+// TestAFileOfNoEndIsRefused: what opens a comment or a call is looked for
+// to the end of the file, so a file that opens thousands of them and ends
+// none is refused, and one that ends each is read whole.
+func TestAFileOfNoEndIsRefused(t *testing.T) {
+	for name, text := range map[string]string{
+		"server.js":            strings.Repeat("/* \"", 20_000),
+		"appsettings.json":     strings.Repeat("/* \"", 20_000),
+		"appsettings.Dev.json": "{" + strings.Repeat("/* \"", 20_000),
+		"calls.js":             strings.Repeat("new Pool(", 5_000),
+	} {
+		if _, err := Open(Spec{StackConfig: seedFile(t, name, text)}); err == nil || !strings.Contains(err.Error(), errLookahead.Error()) {
+			t.Errorf("%s: err = %v, want one saying %q", name, err, errLookahead)
+		}
+	}
+	target, err := Open(Spec{StackConfig: seedFile(t, "server.js", strings.Repeat("/* a */ new Pool({ max: 2 })\n", 20_000))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(target.Stack.Node[0].pools); got != 20_000 {
+		t.Errorf("%d pools read, want 20000", got)
+	}
+}
+
 // TestEachPoolOfANodeServerIsJudged: a max given to one pool says nothing of
 // the others, and each is named by its line.
 func TestEachPoolOfANodeServerIsJudged(t *testing.T) {

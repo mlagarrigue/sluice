@@ -39,8 +39,12 @@ type dotnetConfig struct {
 // add reads one file over those before it. A JSON file is taken for an
 // appsettings.json by its name (appsettings*.json) or by a section read.
 func (c *dotnetConfig) add(path string, b []byte) error {
+	text, err := dotnetJSON(b)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
 	file := map[string]dotnetValue{}
-	known, err := dotnetSection(path, "", dotnetJSON(b), file)
+	known, err := dotnetSection(path, "", text, file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -111,8 +115,11 @@ func dotnetSection(path, at string, raw []byte, values map[string]dotnetValue) (
 // dotnetJSON is the JSON .NET's reader makes of a file: a UTF-8 mark at its
 // head, comments and a comma after the last element, which it accepts and
 // Go does not, are taken out.
-func dotnetJSON(b []byte) []byte {
-	text := blankComments(strings.TrimPrefix(string(b), "\xef\xbb\xbf"), `"`)
+func dotnetJSON(b []byte) ([]byte, error) {
+	text, err := blankComments(strings.TrimPrefix(string(b), "\xef\xbb\xbf"), `"`)
+	if err != nil {
+		return nil, err
+	}
 	out := []byte(text)
 	comma := -1 // the last one, when nothing but space follows it
 	for i := 0; i < len(text); i++ {
@@ -132,7 +139,7 @@ func dotnetJSON(b []byte) []byte {
 			comma = -1
 		}
 	}
-	return out
+	return out, nil
 }
 
 // kestrel is the Kestrel:Limits section, each limit left out at its default.

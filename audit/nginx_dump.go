@@ -29,12 +29,14 @@ type ngxDump struct {
 
 // What one configuration may ask of the audit once every include is read in
 // its place: a few files that include one another twice double at each
-// level, and a mask is tried on every file of the dump. An installation of a
-// thousand sites that each include a few snippets is within each bound.
+// level, a mask is tried on every file of the dump, and a directive is looked
+// for in each block around the one it serves. An installation of a thousand
+// sites that each include a few snippets is within each bound.
 const (
 	maxNginxOpens = 10_000   // files read, one counted each time it is included
 	maxNginxText  = 4 << 20  // bytes of their text
-	maxNginxMasks = 64 << 20 // bytes of mask tried on the names of the dump
+	maxNginxMasks = 64 << 20 // names a mask is tried on, and the bytes of both multiplied where it may match
+	maxNginxDepth = 100      // blocks one in another
 )
 
 var (
@@ -115,12 +117,21 @@ func (p *ngxParser) matching(include string) (names []string, held bool, err err
 		_, ok := d.files[include]
 		return []string{include}, ok, nil
 	}
-	if p.masks += len(include) * len(d.names); p.masks > maxNginxMasks {
-		return nil, false, errors.New("more include masks, on more files, than the audit compares")
-	}
-	mask := strings.ReplaceAll(include, "[!", "[^") // glob(3)'s negation, as path.Match writes it
+	plain := include[:strings.IndexAny(include, `*?[\`)] // what every name it matches begins with
+	mask := strings.ReplaceAll(include, "[!", "[^")      // glob(3)'s negation, as path.Match writes it
 	held = true
 	for _, name := range d.names {
+		p.masks++
+		begins := strings.HasPrefix(name, plain)
+		if begins {
+			p.masks += len(include) * len(name)
+		}
+		if p.masks > maxNginxMasks {
+			return nil, false, errors.New("more include masks, on more files, than the audit compares")
+		}
+		if !begins {
+			continue
+		}
 		ok, err := path.Match(mask, name)
 		held = held && err == nil // a mask path.Match does not read may have matched
 		if ok {
@@ -158,13 +169,21 @@ func (p *ngxParser) file(name string, into *ngxBlock) error {
 	if p.opens > maxNginxOpens {
 		return fmt.Errorf("more than %d files once its includes are read", maxNginxOpens)
 	}
-	if p.size += len(f.text); p.size > maxNginxText {
-		return fmt.Errorf("more than %d bytes once its includes are read", maxNginxText)
+	if err := p.reads(f.text); err != nil {
+		return err
 	}
 	p.read[name] = true
 	p.open = append(p.open, name)
 	defer func() { p.open = p.open[:len(p.open)-1] }()
 	return p.parse(f.text, f.line, into)
+}
+
+// reads counts a text to read.
+func (p *ngxParser) reads(text string) error {
+	if p.size += len(text); p.size > maxNginxText {
+		return fmt.Errorf("more than %d bytes once its includes are read", maxNginxText)
+	}
+	return nil
 }
 
 // unreadInclude says whether a directive left in the tree is an include the
@@ -237,7 +256,9 @@ func parseNginx(text string, dump *ngxDump) (root *ngxBlock, unread []ngxUnread,
 	root = &ngxBlock{Name: "main"}
 	p := &ngxParser{dump: dump, read: map[string]bool{}}
 	if dump == nil {
-		err = p.parse(text, 1, root)
+		if err = p.reads(text); err == nil {
+			err = p.parse(text, 1, root)
+		}
 	} else {
 		err = p.file(dump.main, root)
 	}

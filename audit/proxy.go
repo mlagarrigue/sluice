@@ -54,6 +54,8 @@ type ngxBlock struct {
 	Line   int
 	Parent *ngxBlock
 	Kids   []*ngxBlock
+
+	named map[string][]*ngxBlock // Kids by name, once own has been asked
 }
 
 // haSection is one HAProxy section: global, defaults, frontend, backend or
@@ -144,8 +146,9 @@ type ngxParser struct {
 	dump        *ngxDump        // nil for a file read alone
 	open        []string        // the dump's files being read, each included by the one before
 	read        map[string]bool // the dump's files read at least once
-	opens, size int             // the dump's files read and their bytes, a file counted each time
-	masks       int             // bytes of mask tried on the names of the dump
+	opens, size int             // the files read and their bytes, a file counted each time
+	masks       int             // what maxNginxMasks bounds
+	depth       int             // the blocks open
 }
 
 // parse reads nginx's syntax into root: directives ended by ';', blocks in
@@ -185,6 +188,10 @@ func (p *ngxParser) parse(text string, first int, root *ngxBlock) error {
 			}
 			cur.Kids = append(cur.Kids, b)
 			if c == '{' {
+				p.depth++
+				if p.depth > maxNginxDepth {
+					return fmt.Errorf("line %d: more than %d blocks one in another", start, maxNginxDepth)
+				}
 				cur = b
 			}
 		case '}':
@@ -193,6 +200,7 @@ func (p *ngxParser) parse(text string, first int, root *ngxBlock) error {
 				return fmt.Errorf("line %d: an unbalanced '}'", line)
 			}
 			cur = cur.Parent
+			p.depth--
 		default:
 			word, n, closed := ngxWord(text[i:])
 			if !closed {
@@ -293,15 +301,16 @@ func (b *ngxBlock) http(name string) []*ngxBlock {
 	return out
 }
 
-// own returns the directives named name directly in b.
+// own returns the directives named name directly in b, whose file is read:
+// each server of a block asks it of the whole block.
 func (b *ngxBlock) own(name string) []*ngxBlock {
-	var out []*ngxBlock
-	for _, k := range b.Kids {
-		if k.Name == name {
-			out = append(out, k)
+	if b.named == nil {
+		b.named = map[string][]*ngxBlock{}
+		for _, k := range b.Kids {
+			b.named[k.Name] = append(b.named[k.Name], k)
 		}
 	}
-	return out
+	return b.named[name]
 }
 
 // inherited returns the directives named name in effect in b: its own, or
@@ -315,7 +324,7 @@ func (b *ngxBlock) inherited(name string) (found []*ngxBlock, sure bool) {
 		if d := c.own(name); len(d) > 0 {
 			return d, sure
 		}
-		sure = sure && !slices.ContainsFunc(c.Kids, unreadInclude)
+		sure = sure && !slices.ContainsFunc(c.own("include"), unreadInclude)
 	}
 	return nil, sure
 }

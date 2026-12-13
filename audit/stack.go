@@ -136,7 +136,11 @@ func openStack(paths string) (*Stack, error) {
 		text := string(b)
 		switch ext := strings.ToLower(filepath.Ext(path)); {
 		case ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".ts":
-			st.Node = append(st.Node, parseNode(path, text))
+			n, err := parseNode(path, text)
+			if err != nil {
+				return nil, err
+			}
+			st.Node = append(st.Node, n)
 		case ext == ".json":
 			if err := dotnet.add(path, b); err != nil {
 				return nil, err

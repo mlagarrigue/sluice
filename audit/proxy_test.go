@@ -327,8 +327,9 @@ func TestADumpWithAPieceMissingSaysSo(t *testing.T) {
 }
 
 // TestADumpIsReadWithinBounds: a file that includes itself, files that
-// double at each level, masks tried on thousands of names and two dumps in
-// one file are refused, by an error that says which.
+// double at each level, masks tried on thousands of names or on long ones,
+// blocks without end and two dumps in one file are refused, by an error that
+// says which.
 func TestADumpIsReadWithinBounds(t *testing.T) {
 	section := func(name, body string) string { return "# configuration file /n/" + name + ":\n" + body + "\n" }
 	var doubling strings.Builder
@@ -340,7 +341,7 @@ func TestADumpIsReadWithinBounds(t *testing.T) {
 	var text, masks, empty, levels strings.Builder
 	text.WriteString(section("nginx.conf", strings.Repeat("include a;\n", 100)))
 	text.WriteString(section("a", strings.Repeat("user a;\n", 10_000)))
-	masks.WriteString(section("nginx.conf", strings.Repeat("include nothing-of-that-name-*;\n", 20_000)))
+	masks.WriteString(section("nginx.conf", strings.Repeat("include e*-of-no-name;\n", 20_000)))
 	empty.WriteString(section("nginx.conf", strings.Repeat("include e*;\n", 20_000)))
 	for i := range 2_000 {
 		fmt.Fprintf(&masks, "# configuration file /n/e%d:\n", i)
@@ -351,11 +352,19 @@ func TestADumpIsReadWithinBounds(t *testing.T) {
 		levels.WriteString(section(fmt.Sprintf("f%d", i), strings.Repeat(fmt.Sprintf("include f%d;", i+1), 2)))
 	}
 	levels.WriteString(section("f13", strings.Repeat("a;", 950)))
+	var long strings.Builder
+	long.WriteString(section("nginx.conf", "include *"+strings.Repeat("a", 2000)+"b;"))
+	for i := range 20 {
+		long.WriteString(section(fmt.Sprintf("%s%d", strings.Repeat("a", 4000), i), ""))
+	}
 	for name, c := range map[string]struct{ dump, want string }{
 		"a loop":       {section("nginx.conf", "events {}\ninclude a;") + section("a", "include b;") + section("b", "include a;"), "/n/a includes itself"},
 		"doubling":     {doubling.String(), "files once its includes are read"},
 		"much text":    {text.String(), "bytes once its includes are read"},
 		"many masks":   {masks.String(), "include masks"},
+		"long names":   {long.String(), "include masks"},
+		"blocks":       {strings.Repeat("a{", maxNginxDepth+1) + ";", "line 1: more than 100 blocks one in another"},
+		"a large file": {"http { server { listen 80; } }" + strings.Repeat(" ", maxNginxText), "bytes once its includes are read"},
 		"empty files":  {empty.String(), "files once its includes are read"},
 		"13 levels":    {levels.String(), "once its includes are read"},
 		"two machines": {section("nginx.conf", "events {}") + section("nginx.conf", "events {}"), "/n/nginx.conf twice"},
