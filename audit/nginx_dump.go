@@ -166,9 +166,66 @@ func unreadInclude(d *ngxBlock) bool {
 	return d.Name == "include" && len(d.Args) > 0 && path.Base(d.Args[0]) != "mime.types"
 }
 
+// ngxUnread is a file of an nginx configuration the audit did not read, and
+// the blocks whose directives it may hold.
+type ngxUnread struct {
+	text     string
+	contexts []string // of ngxContexts, or ngxTable
+	above    bool     // it includes the configuration, and may set what this one lacks
+}
+
+// holds says whether the file may hold a directive of one of the contexts.
+func (u ngxUnread) holds(contexts []string) bool {
+	return slices.ContainsFunc(u.contexts, func(c string) bool { return slices.Contains(contexts, c) })
+}
+
+// ngxContexts are the blocks of the main file that hold servers: nginx
+// refuses a second one of each.
+var ngxContexts = []string{"http", "stream", "mail"}
+
+// ngxTable stands for the blocks of ngxTables, which hold values and no server
+// directive.
+const ngxTable = "table"
+
+var ngxTables = []string{"events", "types", "map", "geo", "split_clients", "charset_map"}
+
+// mayHold returns the contexts whose directives an include not read may
+// hold: those of the block it stands in, and in the main context the blocks
+// the configuration lacks.
+func (b *ngxBlock) mayHold() []string {
+	c := b.Parent
+	for ; c.Parent != nil; c = c.Parent {
+		if slices.Contains(ngxTables, c.Name) {
+			return []string{ngxTable}
+		}
+		if slices.Contains(ngxContexts, c.Name) {
+			return []string{c.Name}
+		}
+	}
+	if b.Parent != c {
+		return ngxContexts // in a server saved without the block that includes it
+	}
+	return slices.DeleteFunc(slices.Clone(ngxContexts), func(name string) bool { return len(c.own(name)) > 0 })
+}
+
+// fragment returns the context a configuration that another file includes is
+// read in, when it is one: a server, or what stands in one, outside an
+// http, a stream or a mail block.
+func (b *ngxBlock) fragment() (context string, is bool) {
+	if !slices.ContainsFunc(b.Kids, func(k *ngxBlock) bool {
+		return slices.Contains([]string{"server", "location", "upstream", "proxy_pass"}, k.Name)
+	}) {
+		return "", false
+	}
+	if len(b.all("proxy_pass")) > 0 && len(b.http("proxy_pass")) == 0 {
+		return "stream", true
+	}
+	return "http", true
+}
+
 // parseNginx reads an nginx configuration, one file or an nginx -T dump,
 // and returns its tree with the files it names that were not read.
-func parseNginx(text string, dump *ngxDump) (root *ngxBlock, unread []string, err error) {
+func parseNginx(text string, dump *ngxDump) (root *ngxBlock, unread []ngxUnread, err error) {
 	root = &ngxBlock{Name: "main"}
 	p := &ngxParser{dump: dump, read: map[string]bool{}}
 	if dump == nil {
@@ -181,13 +238,16 @@ func parseNginx(text string, dump *ngxDump) (root *ngxBlock, unread []string, er
 	}
 	for _, d := range root.all("include") {
 		if unreadInclude(d) {
-			unread = append(unread, fmt.Sprintf("include %s (line %d)", d.Args[0], d.Line))
+			unread = append(unread, ngxUnread{fmt.Sprintf("include %s (line %d)", d.Args[0], d.Line), d.mayHold(), false})
 		}
+	}
+	if context, is := root.fragment(); is {
+		unread = append(unread, ngxUnread{"the file whose " + context + " block includes this one", []string{context}, true})
 	}
 	if dump != nil {
 		for _, name := range dump.names {
 			if !p.read[name] {
-				unread = append(unread, fmt.Sprintf("%s (line %d), which no include read names", name, dump.files[name].line-1))
+				unread = append(unread, ngxUnread{fmt.Sprintf("%s (line %d), which no include read names", name, dump.files[name].line-1), ngxContexts, false})
 			}
 		}
 	}

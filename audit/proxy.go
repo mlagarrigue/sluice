@@ -30,6 +30,20 @@ type Proxy struct {
 	// Unread are the files an nginx configuration includes, which the audit
 	// does not open: "include path (line n)".
 	Unread []string
+	unread []ngxUnread // the same, with where each stands
+}
+
+// unreadIn returns the files not read that may hold a directive of one of
+// these contexts: an include of a stream block adds nothing to the http
+// block.
+func (p *Proxy) unreadIn(contexts ...string) []string {
+	var out []string
+	for _, u := range p.unread {
+		if u.holds(contexts) {
+			out = append(out, u.text)
+		}
+	}
+	return out
 }
 
 // ngxBlock is one nginx directive: its name, its arguments, the line it
@@ -82,7 +96,10 @@ func parseProxy(text, version string) (*Proxy, error) {
 // nginx reads an nginx configuration into p.
 func (p *Proxy) nginx(text string, dump *ngxDump) (err error) {
 	p.Kind = "nginx"
-	p.Nginx, p.Unread, err = parseNginx(text, dump)
+	p.Nginx, p.unread, err = parseNginx(text, dump)
+	for _, u := range p.unread {
+		p.Unread = append(p.Unread, u.text)
+	}
 	return err
 }
 
@@ -408,9 +425,9 @@ func (s *seen) add(sure bool, what string) {
 }
 
 // split returns what is wrong and what may be: what is missing is wrong when
-// the whole configuration was read.
+// every file that may hold an HTTP directive was read.
 func (p *Proxy) split(s seen) (wrong, maybe []string) {
-	if len(p.Unread) == 0 {
+	if len(p.unreadIn("http")) == 0 {
 		return append(s.set, s.absent...), s.variable
 	}
 	return s.set, append(s.absent, s.variable...)
@@ -419,8 +436,9 @@ func (p *Proxy) split(s seen) (wrong, maybe []string) {
 // unsure is the finding of a rule that cannot conclude: what it did not see,
 // and the files that may hold it, or the variable it hangs on when every
 // file was read.
-func (p *Proxy) unsure(what string) Finding {
-	if len(p.Unread) == 0 {
+func (p *Proxy) unsure(what string, contexts ...string) Finding {
+	unread := p.unreadIn(contexts...)
+	if len(unread) == 0 {
 		return Finding{
 			Current: what + " in " + p.Path,
 			Proposed: "check by hand each value the variable takes: for an address, an upstream block with keepalive; " +
@@ -431,10 +449,10 @@ func (p *Proxy) unsure(what string) Finding {
 		}
 	}
 	return Finding{
-		Current:  what + " in " + p.Path + ", which includes files the audit did not read: " + strings.Join(p.Unread, ", "),
+		Current:  what + " in " + p.Path + ", without what the audit did not read: " + strings.Join(unread, ", "),
 		Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",
 		Verdict:  VerdictUndetermined,
-		Why: "a directive in an included file may be the one this rule looks for: a report " +
+		Why: "a directive in a file not read may be the one this rule looks for: a report " +
 			"silent about it reads as a configuration that has none",
 	}
 }
@@ -444,7 +462,9 @@ func (p *Proxy) unsure(what string) Finding {
 // bounded, then what the proxy owes the application and its clients — a
 // modern TLS and the client's address. Each is one call, read on its own.
 func init() {
-	register := func(name, goal, doc string, check func(*Proxy) []Finding) {
+	// contexts are the blocks of an nginx configuration the rule reads, none
+	// for a rule that reads HAProxy alone.
+	register := func(name, goal, doc string, contexts []string, check func(*Proxy) []Finding) {
 		Register(Rule{
 			Name:  "proxy/" + name,
 			Needs: Selection{Components: {"proxy"}, Goals: {goal}, Sources: {"config"}},
@@ -457,21 +477,27 @@ func init() {
 					return t.Proxy.jsonCheck(name)
 				}
 				out := check(t.Proxy)
-				if len(out) > 0 || len(t.Proxy.Unread) == 0 || name == "timeouts" {
-					return out // timeouts reads HAProxy alone
+				if !slices.ContainsFunc(t.Proxy.unread, func(u ngxUnread) bool { return !u.above && u.holds(contexts) }) ||
+					slices.ContainsFunc(out, func(f Finding) bool { return f.Verdict == VerdictUndetermined }) {
+					return out
 				}
-				return []Finding{t.Proxy.unsure(name + ": nothing found")}
+				// what was found does not say what the files not read hold
+				found := "nothing found"
+				if len(out) > 0 {
+					found = "nothing more found"
+				}
+				return append(out, t.Proxy.unsure(name+": "+found, contexts...))
 			},
 		})
 	}
 
 	register("upstream-keepalive", "performance",
-		"https://nginx.org/en/docs/http/ngx_http_upstream_module.html#keepalive",
+		"https://nginx.org/en/docs/http/ngx_http_upstream_module.html#keepalive", []string{"http"},
 		func(p *Proxy) []Finding {
 			bad, maybe, _ := p.keepaliveGaps()
 			var out []Finding
 			if len(maybe) > 0 {
-				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(maybe, "; ")))
+				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(maybe, "; "), "http"))
 			}
 			if len(bad) == 0 {
 				return out
@@ -490,7 +516,7 @@ func init() {
 			return append([]Finding{f}, out...)
 		})
 
-	register("buffering", "performance", nginxProxy+"#proxy_buffering",
+	register("buffering", "performance", nginxProxy+"#proxy_buffering", []string{"http"},
 		func(p *Proxy) []Finding {
 			if p.Kind != "nginx" {
 				return nil
@@ -505,7 +531,7 @@ func init() {
 			lines, maybe := p.split(s)
 			var out []Finding
 			if len(maybe) > 0 {
-				out = append(out, p.unsure("proxy_buffering off not seen for the proxy_pass of line "+strings.Join(maybe, ", ")))
+				out = append(out, p.unsure("proxy_buffering off not seen for the proxy_pass of line "+strings.Join(maybe, ", "), "http"))
 			}
 			if len(lines) == 0 {
 				return out
@@ -519,7 +545,7 @@ func init() {
 			}}, out...)
 		})
 
-	register("timeouts", "reliability", haproxyDoc+"#4-timeout%20client",
+	register("timeouts", "reliability", haproxyDoc+"#4-timeout%20client", nil,
 		func(p *Proxy) []Finding {
 			var missing []string
 			for i, s := range p.HAProxy {
@@ -550,7 +576,7 @@ func init() {
 			}}
 		})
 
-	register("tls-protocols", "security", "https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_protocols",
+	register("tls-protocols", "security", "https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_protocols", []string{"http", "stream", "mail"},
 		func(p *Proxy) []Finding {
 			old := func(v string) bool {
 				v = strings.ToLower(v)
@@ -588,7 +614,7 @@ func init() {
 			return []Finding{f}
 		})
 
-	register("forwarded-for", "reliability", nginxProxy+"#proxy_set_header",
+	register("forwarded-for", "reliability", nginxProxy+"#proxy_set_header", []string{"http"},
 		func(p *Proxy) []Finding {
 			var s seen
 			if p.Kind == "nginx" {
@@ -600,7 +626,7 @@ func init() {
 			}
 			bad, maybe := p.split(s)
 			if len(maybe) > 0 {
-				return []Finding{p.unsure("X-Forwarded-For not seen for " + strings.Join(maybe, ", "))}
+				return []Finding{p.unsure("X-Forwarded-For not seen for "+strings.Join(maybe, ", "), "http")}
 			}
 			for i, s := range p.HAProxy {
 				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.has(i, "option", "forwardfor") {

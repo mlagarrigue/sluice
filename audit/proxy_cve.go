@@ -93,10 +93,10 @@ func init() {
 				for _, d := range p.Nginx.all(adv.Directive) {
 					used.add(true, strconv.Itoa(d.Line))
 				}
-				lines, unread := used.set, strings.Join(p.Unread, ", ")
+				lines, unread := used.set, strings.Join(p.unreadIn("http"), ", ")
 				// what the files read say of the directive, when they lack it and others were not read
 				unseen := "no " + adv.Directive + " directive was seen in " + p.Path +
-					", which includes files the audit did not read (" + unread + "), where one would reach the flaw"
+					", without what the audit did not read (" + unread + "), where one would reach the flaw"
 				f := Finding{
 					Current:  adv.ID + " on nginx " + p.Version + ": " + adv.Summary,
 					Proposed: "nginx " + strings.Join(adv.Fixed, " or ") + ", or a later release of either branch",

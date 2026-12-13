@@ -117,9 +117,9 @@ func init() {
 				current += "; the proxy closes its connections to the application: " + strings.Join(gaps, "; ")
 				proposed = "keep-alive towards the application, see proxy/upstream-keepalive"
 				why = "the proxy opens a connection to the application for each request it forwards"
-			case t.Proxy != nil && len(t.Proxy.Unread) > 0:
+			case t.Proxy != nil && len(t.Proxy.unreadIn("http")) > 0:
 				current += "; the proxy may close its connections to the application: " +
-					strings.Join(append(maybe, "its configuration includes files the audit did not read, "+strings.Join(t.Proxy.Unread, ", ")), "; ")
+					strings.Join(append(maybe, "its configuration includes files the audit did not read, "+strings.Join(t.Proxy.unreadIn("http"), ", ")), "; ")
 				proposed = "give the audit the whole configuration (nginx -T prints it with every include), then see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, may be in a file not read"
