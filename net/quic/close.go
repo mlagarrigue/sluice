@@ -285,10 +285,17 @@ func (c *Conn) drain(ctx context.Context) error {
 //
 // Ping returns nil at the acknowledgement and the context's error when the
 // context ends first. On a connection that is closed, closing, or without
-// 1-RTT keys yet, it returns an error at once or as soon as the close is
-// known — except after the server refused a [DialEarly] client's 0-RTT,
-// where it waits for the 1-RTT keys until the context ends. Safe from any
-// goroutine.
+// keys to send with yet, it returns an error at once or as soon as the close
+// is known.
+//
+// A [DialEarly] client still in its handshake has such keys, those of 0-RTT:
+// the PING leaves under them, and its acknowledgement comes once the server
+// has accepted the 0-RTT. If the server refuses it, the PING is lost with
+// everything else sent in 0-RTT and never sent again: Ping goes on waiting,
+// for the acknowledgement of a later packet. Called between that refusal and
+// the 1-RTT keys, Ping waits for the keys first, then sends its PING.
+//
+// Ping is safe to call from any goroutine.
 func (c *Conn) Ping(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

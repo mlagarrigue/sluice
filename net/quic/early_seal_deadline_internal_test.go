@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -162,6 +163,78 @@ func TestAWaitForKeysEndsAsClosedWhenTheConnectionCloses(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// A DialEarly client has keys to send with before its 1-RTT ones: Ping leaves
+// in a 0-RTT packet and waits. The acknowledgement of that packet ends the
+// wait when the server took the 0-RTT; after a refusal the PING is not sent
+// again, and the acknowledgement of a later packet ends it.
+func TestAPingInZeroRTTWaitsForItsAcknowledgement(t *testing.T) {
+	for name, refused := range map[string]bool{"accepted": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pc := &recordingPC{addr: "early-ping:self"}
+				c := newConn(pc, fakeFuzzAddr("early-ping:peer"), []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+				defer c.Close()
+				installAppSealer(t, c)
+				c.mu.Lock()
+				sp := &c.spaces[spaceApplication]
+				c.earlySealer, sp.sealer = sp.sealer, nil
+				ping := sp.nextPN
+				c.mu.Unlock()
+
+				done := make(chan error, 1)
+				go func() { done <- c.Ping(t.Context()) }()
+				synctest.Wait()
+				c.mu.Lock()
+				recorded, sent := len(sp.sent.packets), pc.recorded()
+				c.mu.Unlock()
+				if recorded != 1 || len(sent) != 1 || !slices.Equal(packetTypes(t, sent[0].data), []byte{packetZeroRTT}) {
+					t.Fatalf("%d packets recorded and %d datagrams sent, want the PING in one 0-RTT packet", recorded, len(sent))
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("Ping = %v with its packet unacknowledged, want it waiting", err)
+				default:
+				}
+
+				acked := ping
+				if refused {
+					c.mu.Lock()
+					c.rejectEarlyLocked()
+					c.mu.Unlock()
+				}
+				installAppSealer(t, c)
+				c.mu.Lock()
+				c.retransmitLocked()
+				c.mu.Unlock()
+				synctest.Wait()
+				if got := len(pc.recorded()); got != 1 {
+					t.Errorf("%d datagrams once the 1-RTT keys are in, want the PING sent once", got)
+				}
+				if refused {
+					c.mu.Lock()
+					acked = sp.nextPN
+					err := c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{})
+					c.mu.Unlock()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("Ping = %v before any acknowledgement, want it waiting", err)
+				default:
+				}
+				if err := c.frames(spaceApplication, ackFrame(byte(acked), 0), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Errorf("Ping = %v once packet %d was acknowledged, want nil", err, acked)
+				}
+			})
+		})
 	}
 }
 
