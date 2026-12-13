@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -46,4 +47,78 @@ func TestWriteDeadlineBoundsTheWaitForOneRTTKeys(t *testing.T) {
 		<-done
 		t.Fatal("Write still waiting for the 1-RTT keys 5s after a 50ms write deadline")
 	}
+}
+
+// refusedEarlyConn is a DialEarly client between the server's refusal of
+// 0-RTT and the 1-RTT keys.
+func refusedEarlyConn(t *testing.T) *Conn {
+	t.Helper()
+	c := newConn(&fuzzSink{addr: "seal:self"}, fakeFuzzAddr("seal:peer"), []byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, true, DefaultConfig())
+	t.Cleanup(func() { _ = c.Close() })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.peerParams.InitialMaxData = 1 << 20
+	c.peerParams.InitialMaxStreamDataBidiRemote = 1 << 20
+	c.peerParams.InitialMaxStreamsBidi = 10
+	c.hasPeerParams = true
+	c.rejectEarlyLocked()
+	return c
+}
+
+// Ping waits for the same keys, and for no longer than its context lasts:
+// the context's end woke the wait, which parked again.
+func TestPingContextBoundsTheWaitForOneRTTKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  func(context.Context) (context.Context, context.CancelFunc)
+		want error
+	}{
+		{"deadline", func(parent context.Context) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(parent, 50*time.Millisecond)
+		}, context.DeadlineExceeded},
+		{"cancelled", func(parent context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(parent)
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return ctx, cancel
+		}, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := refusedEarlyConn(t)
+				ctx, cancel := tc.ctx(t.Context())
+				defer cancel()
+				start := time.Now()
+				done := make(chan error, 1)
+				go func() { done <- c.Ping(ctx) }()
+				select {
+				case err := <-done:
+					if waited := time.Since(start); !errors.Is(err, tc.want) || waited != 50*time.Millisecond {
+						t.Fatalf("Ping = %v after %v, want %v after 50ms", err, waited, tc.want)
+					}
+				case <-time.After(5 * time.Second):
+					_ = c.Close() // release Ping
+					<-done
+					t.Fatal("Ping still waiting for the 1-RTT keys 5s after its context ended")
+				}
+			})
+		})
+	}
+}
+
+// A context that ends between Ping's first look at it and the wait has
+// already sent its one broadcast: the wait asks before it parks, or it would
+// sleep until the keys.
+func TestTheWaitForKeysAsksBeforeItParks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := refusedEarlyConn(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		c.mu.Lock()
+		err := c.awaitSealLocked(&c.spaces[spaceApplication], spaceApplication, time.Time{}, ctx.Err)
+		c.mu.Unlock()
+		if waited := time.Since(start); !errors.Is(err, context.Canceled) || waited != 0 {
+			t.Fatalf("awaitSealLocked = %v after %v, want context.Canceled at once", err, waited)
+		}
+	})
 }

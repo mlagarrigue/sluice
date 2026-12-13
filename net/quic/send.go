@@ -58,10 +58,11 @@ type sendOpts struct {
 	// than copying it, and is read under mu at every wake: SetWriteDeadline
 	// moves it while the writer waits, and wakes the writer to see it.
 	deadline *time.Time
-	// recheck is asked, after every wake from that wait — and from the
-	// wait for keys (awaitSealLocked), which releases mu too — whether the
-	// payload is still owed; a non-nil answer abandons the send and is
-	// what the caller returns. The wait releases mu, so the state the
+	// recheck is asked, after every wake from that wait — and before and
+	// after every sleep of the wait for keys (awaitSealLocked), which
+	// releases mu too — whether the payload is still owed; a non-nil
+	// answer abandons the send and is what the caller returns. Ping's is
+	// its context's error. The wait releases mu, so the state the
 	// caller checked before building the frame may be gone by the time the
 	// window reopens — and for a STREAM frame that state is the stream's.
 	// Callers hold mu when it runs.
@@ -163,7 +164,7 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 	}
 	sp := &c.spaces[space]
 	waited := !c.canSealLocked(sp, space)
-	if err := c.awaitSealLocked(sp, space, opts.deadlineLocked()); err != nil {
+	if err := c.awaitSealLocked(sp, space, opts.deadlineLocked(), opts.recheck); err != nil {
 		return err
 	}
 	if waited && opts.recheck != nil {
@@ -220,7 +221,7 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 			if c.draining || c.closeSent {
 				return errClosed
 			}
-			if err := c.awaitSealLocked(sp, space, opts.deadlineLocked()); err != nil {
+			if err := c.awaitSealLocked(sp, space, opts.deadlineLocked(), opts.recheck); err != nil {
 				return err
 			}
 			if opts.recheck != nil {
@@ -2914,10 +2915,17 @@ func (c *Conn) canSealLocked(sp *space, space int) bool {
 // holds the keys until the handshake timeout. deadline bounds the wait as it
 // bounds the wait for the window (sendOpts.deadline; zero: none), and the
 // timer loop's broadcast at a stream's write deadline wakes this cond too.
-func (c *Conn) awaitSealLocked(sp *space, space int, deadline time.Time) error {
+// recheck, if any, is asked before each sleep (sendOpts.recheck): what ends
+// the wait may have come before the first, its broadcast with it.
+func (c *Conn) awaitSealLocked(sp *space, space int, deadline time.Time, recheck func() error) error {
 	for !c.canSealLocked(sp, space) {
 		if sp.discarded || space != spaceApplication || !c.earlyRejected || c.draining || c.closeSent || c.closeErr != nil {
 			return fmt.Errorf("%w: nothing to seal packets with at level %d", ErrQUIC, space)
+		}
+		if recheck != nil {
+			if err := recheck(); err != nil {
+				return err
+			}
 		}
 		if err := c.waitOnLocked(&c.cond, deadline); err != nil {
 			return err

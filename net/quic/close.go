@@ -286,7 +286,9 @@ func (c *Conn) drain(ctx context.Context) error {
 // Ping returns nil at the acknowledgement and the context's error when the
 // context ends first. On a connection that is closed, closing, or without
 // 1-RTT keys yet, it returns an error at once or as soon as the close is
-// known. Safe from any goroutine.
+// known — except after the server refused a [DialEarly] client's 0-RTT,
+// where it waits for the 1-RTT keys until the context ends. Safe from any
+// goroutine.
 func (c *Conn) Ping(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -303,8 +305,9 @@ func (c *Conn) Ping(ctx context.Context) error {
 	// Every packet from here on is numbered from first up, skipped numbers
 	// included, so an acknowledgement at or past it is one of them.
 	first := sp.nextPN
-	// Ungated by the congestion window: see sendOpts.waitCwnd.
-	if err := sentOrRecorded(c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{})); err != nil {
+	// Ungated by the congestion window: see sendOpts.waitCwnd. The wait for
+	// the keys ends with the context (sendOpts.recheck).
+	if err := sentOrRecorded(c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{recheck: ctx.Err})); err != nil {
 		return err
 	}
 	for {
