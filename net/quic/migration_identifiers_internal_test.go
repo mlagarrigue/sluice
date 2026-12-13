@@ -697,9 +697,10 @@ func TestAPreferredProbeRepeatedShortIsNotAFullSizeOne(t *testing.T) {
 		t.Fatalf("setup: %d datagrams from the preferred socket, want one of 1200 bytes, then a shorter one", len(w))
 	}
 	c.mu.Lock()
-	c.pathProbe.retransmits, c.pathProbe.sentAt = pathProbeMaxRetransmits, now.Add(-time.Hour)
+	c.pathProbe.retransmits = pathProbeMaxRetransmits // answered on its last resend
 	c.mu.Unlock()
-	answerProbe(t, c, now)
+	answered := now.Add(time.Minute)
+	answerProbe(t, c, answered)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.pathProbe.pending || !c.pathUnprovenLocked() {
@@ -708,8 +709,8 @@ func TestAPreferredProbeRepeatedShortIsNotAFullSizeOne(t *testing.T) {
 	if c.pathProbe.oldPending {
 		t.Error("the path left is still challenged, the new address proven")
 	}
-	if !c.pathProbeDeadlineLocked(now).After(now) || c.pathProbe.via != pref {
-		t.Error("the second validation has no time of its own")
+	if p := &c.pathProbe; p.via != pref || p.retransmits != 0 || !p.sentAt.Equal(answered) {
+		t.Errorf("the second validation starts with %d resends spent, from %v; want none, from the answer, %v", p.retransmits, p.sentAt, answered)
 	}
 }
 
