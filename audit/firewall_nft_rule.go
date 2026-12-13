@@ -85,6 +85,11 @@ var (
 	nftLogFlags   = []string{"all", "tcp", "ip", "skuid", "ether", "sequence", "options", ","}
 )
 
+// nftMaxMapped is how many conditions the verdict maps of a ruleset may be
+// written out in, one rule an entry: those of ten thousand services fit.
+// Past it, a rule that names a map is not read.
+const nftMaxMapped = 200_000
+
 func wordAt(w []string, i int) string {
 	if i < len(w) {
 		return w[i]
@@ -109,7 +114,8 @@ func (p *nftReader) rule(w []string) []*fwRule {
 		}
 		if wordAt(w, n) == "vmap" {
 			entries, used := p.list(w[n+1:])
-			if used == 0 {
+			p.mapped += len(entries) * (1 + len(r.Matches))
+			if used == 0 || p.mapped > nftMaxMapped {
 				r.Verdict = fwUnread
 				return []*fwRule{r}
 			}
@@ -350,13 +356,20 @@ func (p *nftReader) test(r *fwRule, keys, w []string) (used int, ok bool) {
 		r.Matches = append(r.Matches, unknownMatch())
 		return 4, true
 	}
-	entries, n := p.list(w[used:])
-	if n == 0 {
-		return 0, false
-	}
+	n := 1
 	m.Not = op == "!="
-	for _, e := range entries {
-		m.Any = append(m.Any, nftAlternative(keys, e))
+	if s := p.named(wordAt(w, used)); s != nil {
+		if p.looked += len(s.entries); p.looked > fwMaxSteps { // more than a walk would judge
+			r.Matches = append(r.Matches, unknownMatch())
+			return used + n, true
+		}
+		m.Any = s.alternatives(keys)
+	} else {
+		var entries [][]string
+		if entries, n = p.list(w[used:]); n == 0 {
+			return 0, false
+		}
+		m.Any = nftAlternatives(keys, entries)
 	}
 	if op != "" && op != "!=" && op != "==" {
 		port, err := strconv.Atoi(wordAt(w, 1))
@@ -371,6 +384,38 @@ func (p *nftReader) test(r *fwRule, keys, w []string) (used int, ok bool) {
 	}
 	r.Matches = append(r.Matches, m)
 	return used + n, true
+}
+
+// A nftSet is a set or a map that a table declares: its elements, and what
+// they ask of a packet, read once for the rules that name it.
+type nftSet struct {
+	entries [][]string
+	asks    map[string][][]fwCond // by what the rule looks at
+}
+
+// named is the set that word, "@blocked", names, nil for a word that names
+// none and for one the table does not declare.
+func (p *nftReader) named(word string) *nftSet {
+	if name, is := strings.CutPrefix(word, "@"); is {
+		return p.sets[name]
+	}
+	return nil
+}
+
+func (s *nftSet) alternatives(keys []string) [][]fwCond {
+	k := strings.Join(keys, " ")
+	if _, read := s.asks[k]; !read {
+		s.asks[k] = nftAlternatives(keys, s.entries)
+	}
+	return s.asks[k]
+}
+
+func nftAlternatives(keys []string, entries [][]string) [][]fwCond {
+	out := make([][]fwCond, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, nftAlternative(keys, e))
+	}
+	return out
 }
 
 // nftAlternative reads an element of a set, or the value alone: one word
@@ -410,9 +455,8 @@ func (p *nftReader) list(w []string) (entries [][]string, used int) {
 		return nil, 0
 	}
 	if w[0] != "{" {
-		if name, named := strings.CutPrefix(w[0], "@"); named && p.sets[name] != nil {
-			entries, _ = p.list(p.sets[name])
-			return entries, 1
+		if s := p.named(w[0]); s != nil {
+			return s.entries, 1
 		}
 		return [][]string{w[:1]}, 1
 	}

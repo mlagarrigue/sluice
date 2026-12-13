@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,47 @@ func TestASetIsReadWhereItsTableDeclaresIt(t *testing.T) {
 		{"every other key", nftInput("drop", "tcp dport vmap { 5432 : continue, * : accept }"), "", false},
 		{"more after a map", nftInput("drop", "tcp dport vmap { 22 : accept } frobnicate accept"), "not known", true},
 		{"two things at once", nftInput("drop", `iifname . tcp dport { "eth0" . 5432, "eth1" . 22 } accept`), "reachable through eth0: ", false},
+	})
+}
+
+// TestASetIsReadOnceForItsRules: the rules that name a set share what it
+// holds, and a map that would be written out too many times is not read.
+func TestASetIsReadOnceForItsRules(t *testing.T) {
+	with := func(declared string, rules ...string) string {
+		return strings.Replace(nftInput("drop", rules...), "\tchain input", "\t"+declared+"\n\tchain input", 1)
+	}
+	var sources, services strings.Builder
+	for i := range 50_000 {
+		fmt.Fprintf(&sources, "10.%d.%d.%d, ", i>>16, i>>8&255, i&255)
+		fmt.Fprintf(&services, "%d : drop, ", i)
+	}
+	set := "set s {\n\t\ttype ipv4_addr\n\t\telements = { " + sources.String() + "}\n\t}"
+	services.WriteString("60000 : drop")
+	verdicts := "map m {\n\t\ttype inet_service : verdict\n\t\telements = { " + services.String() + " }\n\t}"
+	rules := func(n int, rule string) []string { return slices.Repeat([]string{rule}, n) }
+
+	fw := parseNft(with(set, rules(1000, "ip saddr @s tcp dport 5432 accept")...))
+	for _, r := range fw.Rules[:fwMaxSteps/50_000] {
+		if set := r.Matches[1].Any; len(set) != 50_000 || &set[0] != &fw.Rules[0].Matches[1].Any[0] {
+			t.Fatalf("line %d holds %d sources of its own", r.Line, len(set))
+		}
+	}
+	a := fw.ask(5432)
+	a.steps = 1_000_000 // the bound, sooner
+	if how, doubts := a.family("ip", nil); how != "" || !strings.Contains(strings.Join(doubts, ""), "more rules than the audit follows") {
+		t.Errorf("a thousand rules on a set: %q, %.200q", how, doubts)
+	}
+	if last := fw.Rules[999]; last.holds(&fwPacket{family: "ip"}) != fwUnknown || last.Verdict != fwAccept {
+		t.Errorf("past the bound, a set is still looked at: %+v", last)
+	}
+
+	written := parseNft(with(verdicts, rules(1000, "tcp dport vmap @m")...)).Rules
+	if last := written[len(written)-1]; len(written) > nftMaxMapped || last.Verdict != fwUnread {
+		t.Errorf("a map is written out in %d rules, the last one %+v", len(written), last)
+	}
+	checkFirewall(t, []firewallCase{
+		{"a list of fifty thousand sources, then every one", with(set, "ip saddr @s tcp dport 5432 accept", "tcp dport 5432 accept"), "from any address: accepted", false},
+		{"a map of fifty thousand ports", with(verdicts, "tcp dport vmap @m"), "", false},
 	})
 }
 

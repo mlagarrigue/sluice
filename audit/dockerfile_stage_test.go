@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -133,6 +134,32 @@ func TestManyStagesOfManyNames(t *testing.T) {
 	body := strings.Repeat("FROM s-$TARGETARCH AS s-x\nENV A=$A\n", 60)
 	if got := saidOf(t, body)["docker/user"]; !strings.Contains(got, "no USER in the runtime stage") {
 		t.Errorf("%q", got)
+	}
+}
+
+// TestAVariableThatDoublesIsNotKnown: sixty lines that each write the one
+// before twice are answered without being written out, and the length of a
+// value the file gives is no doubt.
+func TestAVariableThatDoublesIsNotKnown(t *testing.T) {
+	var body strings.Builder
+	body.WriteString("FROM scratch\nENV V0=xxxxxxxxxx\n")
+	for i := range 60 {
+		fmt.Fprintf(&body, "ENV V%d=${V%d}${V%d}\n", i+1, i, i)
+	}
+	const unknown = ": the file does not say what its variable holds\n"
+	for user, want := range map[string]string{
+		"$V60":                               "undetermined USER $V60" + unknown,
+		"$V3":                                "",
+		"$V60$V0" + strings.Repeat("$V8", 9): "undetermined USER $V60$V0" + strings.Repeat("$V8", 9) + unknown,
+		"${V60:+root}":                       "undetermined USER ${V60:+root}" + unknown,
+	} {
+		if got := saidOf(t, body.String()+"USER "+user+"\n")["docker/user"]; got != want {
+			t.Errorf("USER %s: %.200q, want %q", user, got, want)
+		}
+	}
+	long := "FROM scratch\nENV P=" + strings.Repeat("/opt/bin:", 1000) + "\nENV U=root\nUSER $U\n"
+	if got := saidOf(t, long)["docker/user"]; got != " USER $U, root by default\n" {
+		t.Errorf("beside a long value: %q", got)
 	}
 }
 

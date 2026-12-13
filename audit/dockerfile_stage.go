@@ -78,12 +78,21 @@ const notKnown = "\x00"
 // like, whose word is a plain one.
 var dockerReference = regexp.MustCompile(`^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:?)([-+])([^{}$"'\\` + "`" + `]*))?\})`)
 
+// maxExpansion is how many bytes the variables of a word may put in it, far
+// past any image's name or user's: each of a few lines may double the one
+// before it.
+const maxExpansion = 4096
+
 // expand writes out the variables of a word, without its quotes and its
-// escapes.
+// escapes. One that they make longer than maxExpansion is not known.
 func (d *dockerfile) expand(word string, s *dockerScope) string {
+	added := 0
 	return written(word, d.escape, func(rest string) (string, int) {
 		if m := dockerReference.FindStringSubmatch(rest); m != nil {
-			return d.reference(m, s), len(m[0])
+			text := d.reference(m, s)
+			if added += len(text); added <= maxExpansion {
+				return text, len(m[0])
+			}
 		}
 		return notKnown, len(rest)
 	})

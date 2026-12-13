@@ -93,9 +93,12 @@ type nftReader struct {
 	text  string
 	words []nftWord
 	fw    *Firewall
-	// sets are the elements of the sets and maps of the table read, in
-	// their braces: nft prints them before the chains.
-	sets map[string][]string
+	// sets are the sets and maps of the table read: nft prints them before
+	// the chains.
+	sets map[string]*nftSet
+	// looked counts the elements of the sets the rules name, once a rule,
+	// and mapped the conditions of the rules written for a map's entries.
+	looked, mapped int
 }
 
 func parseNft(text string) *Firewall {
@@ -159,7 +162,7 @@ func (p *nftReader) skipBlock() {
 func (p *nftReader) table(line int, family, name string) []*fwChain {
 	var chains []*fwChain
 	dormant := false
-	p.sets = map[string][]string{}
+	p.sets = map[string]*nftSet{}
 	unread := len(p.fw.Unread)
 	for len(p.words) > 0 && p.words[0].text != "}" {
 		line := p.words[0].line
@@ -197,12 +200,13 @@ func (p *nftReader) table(line int, family, name string) []*fwChain {
 
 // set keeps the elements of a set or a map.
 func (p *nftReader) set(name string) {
-	p.sets[name] = []string{"{", "}"}
+	read := &nftSet{asks: map[string][][]fwCond{}}
 	for len(p.words) > 0 && p.words[0].text != "}" {
 		if s := nftTexts(p.statement()); len(s) > 2 && s[0] == "elements" && s[1] == "=" {
-			p.sets[name] = s[2:]
+			read.entries, _ = p.list(s[2:])
 		}
 	}
+	p.sets[name] = read
 	if len(p.words) > 0 {
 		p.words = p.words[1:]
 	}

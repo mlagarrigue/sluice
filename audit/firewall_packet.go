@@ -448,6 +448,9 @@ func addressRange(v string) (lo, hi netip.Addr, ok bool) {
 
 // commonBits is how many leading bits two addresses share.
 func commonBits(a, b netip.Addr) int {
+	if a == b { // most of a long list of sources
+		return a.BitLen()
+	}
 	n := 0
 	for n < a.BitLen() && netip.PrefixFrom(a, n+1).Masked().Contains(b) {
 		n++

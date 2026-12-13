@@ -33,11 +33,12 @@ func (e *fwEnds) straight() bool { return !e.accept && !e.drop && !e.pass && !e.
 type fwDoubt struct{ end, text string }
 
 // The walk is bounded: fwMaxDepth chains one in another, where the kernel
-// itself refuses more than 16 jumps, and fwMaxSteps rules in all for a
-// question, which a ruleset of some thousands of interfaces reaches.
+// itself refuses more than 16 jumps, and fwMaxSteps rules and elements of
+// their sets in all for a question, which a ruleset of some thousands of
+// interfaces reaches.
 const (
 	fwMaxDepth = 256
-	fwMaxSteps = 100_000_000
+	fwMaxSteps = 20_000_000
 )
 
 // fwWalker is one packet's walk through the chains of one hook. Every chain
