@@ -42,6 +42,7 @@ func init() {
 			if lines := errnoLines(t, "too many open files in system", "ENFILE", ""); len(lines) > 0 {
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("%d line(s) naming ENFILE (\"too many open files in system\") in %s, the first: %s", len(lines), t.AppLogPath, cite(lines[0])),
+					Count:    int64(len(lines)),
 					Proposed: "fs.file-max raised (sysctl), the open files of the whole system",
 					Why: "the system's table of open files is full: every process fails to open " +
 						"one, the server's accept first among them, and a connection waits in " +
@@ -51,6 +52,7 @@ func init() {
 			if lines := errnoLines(t, "too many open files", "EMFILE", "too many open files in system"); len(lines) > 0 {
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("%d line(s) naming EMFILE (\"too many open files\") in %s, the first: %s", len(lines), t.AppLogPath, cite(lines[0])),
+					Count:    int64(len(lines)),
 					Proposed: "the server's nofile limit raised above the connections it is to hold, see linux/nofile and container/nofile",
 					Why: "a connection is a file: at the process's nofile limit, accept fails " +
 						"with EMFILE, the server backs off and retries, and the connections " +
@@ -163,7 +165,7 @@ func init() {
 		Check: func(t *Target, _ Answers) []Finding {
 			var out []Finding
 			for _, p := range poolDry {
-				var n int
+				var n int64
 				var first string
 				for line := range strings.SplitSeq(t.AppLog, "\n") {
 					if strings.Contains(line, p.words) {
@@ -178,6 +180,7 @@ func init() {
 				}
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("%d line(s) of %s's pool run dry in %s, the first: %s", n, p.stack, t.AppLogPath, cite(first)),
+					Count:    n,
 					Proposed: p.settings,
 					Why: "a request waited for a database connection longer than the pool allows and failed: " +
 						"the pool is smaller than the load needs, or the database holds its connections too long; " +
@@ -229,7 +232,7 @@ func init() {
 		Check: func(t *Target, _ Answers) []Finding {
 			var out []Finding
 			for _, c := range pgCancelled {
-				var n int
+				var n int64
 				var first string
 				for line := range strings.SplitSeq(t.AppLog, "\n") {
 					if strings.Contains(line, c.words) {
@@ -244,6 +247,7 @@ func init() {
 				}
 				out = append(out, Finding{
 					Current:  fmt.Sprintf("%d line(s) of PostgreSQL %q in %s, the first: %s", n, c.words, t.AppLogPath, cite(first)),
+					Count:    n,
 					Proposed: c.setting,
 					Why: "each is a request that failed on a bound, not on its data: under load the bound is " +
 						"reached by the queue in front of the statement as much as by the statement itself",

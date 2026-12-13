@@ -145,6 +145,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  current,
+				Count:    max(overflows, drops),
 				Proposed: strings.Join(proposed, "; and "),
 				Why: "each overflow is a connection the kernel dropped because the listening socket's accept " +
 					"queue was full, each other drop because its SYN queue was: the client waits a SYN timeout, " +

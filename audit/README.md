@@ -233,13 +233,16 @@ whole, so two CVEs of one rule stay two findings.
 `-fail-on` turns the run into a gate: `new` trips on any finding that
 appeared, `cve` on an advisory that appeared with the verdict *applies* —
 or whose verdict became *applies* — and `security` on a new finding of
-that goal. The run then exits with **2**, one line per cause, where a run
-that could not read what it was given exits with 1. Without `-compare`,
-every finding of the report counts as new. A file that could not be read
-trips none of them: run by a user other than root, the audit may not read
-another's `/proc/<pid>/environ`, which says nothing of the program. A run
-asked for advisories and that judged none, `govulncheck` missing, does trip
-`security`.
+that goal. A finding that counts events (processes killed for memory,
+connections refused, lines of a log) carries their number in `count`, and is
+new again when it grew; no other number that moved is, nor a count the
+earlier report did not write. The run then exits with **2**, one line per
+cause, where a run that could not read what it was given exits with 1.
+Without `-compare`, every finding of the report counts as new. A file that
+could not be read trips none of them: run by a user other than root, the
+audit may not read another's `/proc/<pid>/environ`, which says nothing of
+the program. A run asked for advisories and that judged none, `govulncheck`
+missing, does trip `security`.
 
 ```
 go run -C audit ./cmd/audit -module . -cve yes -sources tools -output json > before.json

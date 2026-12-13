@@ -364,6 +364,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  current,
+				Count:    int64(len(lines)),
 				Proposed: "max_wal_size raised until the line stops, so that checkpoint_timeout starts the checkpoints",
 				Why: "a checkpoint writes every dirty page; forced by the WAL filling up, they come " +
 					"close together under a write load, each one followed by full page writes " +
@@ -381,6 +382,7 @@ func init() {
 			}
 			return []Finding{{
 				Current:  fmt.Sprintf("%d connection(s) refused for lack of slots in %s", len(lines), pg.LogPath),
+				Count:    int64(len(lines)),
 				Proposed: "max_connections above the sum of the pools (see postgres/max-connections with -answer pools=N), or smaller pools",
 				Why: "each line is a client that got an error instead of a connection: the pools " +
 					"together asked for more than the server accepts. Under load it reads as " +

@@ -158,8 +158,10 @@ var Gates = []string{"new", "cve", "security"}
 
 // Gate returns why a run fails under gates, one line per finding that
 // trips one, empty when it passes. With a diff, only what is new trips
-// it — a finding that appeared, or an advisory whose verdict became
-// "applies"; without one, every finding of the report counts as new. A
+// it — a finding that appeared, an advisory whose verdict became
+// "applies", or a finding whose count of events grew ([Finding.Count]; a
+// report written without counts trips nothing) — and no other number of its
+// text; without one, every finding of the report counts as new. A
 // file that could not be read ([Finding.Unread]) trips none: it is in the
 // report, and says nothing of what was audited.
 func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
@@ -173,7 +175,8 @@ func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 		fresh = slices.Clone(d.Appeared)
 		for i := range d.Modified {
 			m := &d.Modified[i]
-			if m.Is.Verdict == VerdictApplies && m.Was.Verdict != VerdictApplies {
+			applies := m.Is.Verdict == VerdictApplies && m.Was.Verdict != VerdictApplies
+			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count {
 				fresh = append(fresh, m.Is)
 			}
 		}

@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +87,100 @@ func TestTheGateTripsOnWhatIsNew(t *testing.T) {
 	}
 	if _, err := Gate([]string{"warnings"}, nil, nil); err == nil {
 		t.Error("an unknown gate was accepted")
+	}
+}
+
+// TestTheGateTripsOnACountThatGrew: more events are new events; another
+// number of the text that moved, a count that fell, and a report written
+// before the counts are not.
+func TestTheGateTripsOnACountThatGrew(t *testing.T) {
+	killed := func(n, count int64) Finding {
+		f := finding("linux/oom-kill", fmt.Sprintf("the OOM killer took %d process(es) in kern.log: app", n), "")
+		f.Count = count
+		return f
+	}
+	wal := func(size string) Finding {
+		f := finding("postgres/checkpoints", "2 line(s), with max_wal_size = "+size, "")
+		f.Count = 2
+		return f
+	}
+	reliability := func(f Finding) Finding { f.Goal = "reliability"; return f }
+	for _, c := range []struct {
+		name, gate string
+		was, is    Finding
+		tripped    int
+	}{
+		{"more", "new", killed(1, 1), killed(9, 9), 1},
+		{"fewer", "new", killed(9, 9), killed(1, 1), 0},
+		{"as many", "new", killed(9, 9), killed(9, 9), 0},
+		{"another number", "new", wal("1024MB"), wal("2048MB"), 0},
+		{"an earlier report without counts", "new", killed(1, 0), killed(9, 9), 0},
+		{"more, under cve", "cve", killed(1, 1), killed(9, 9), 0},
+		{"more, under security", "security", reliability(killed(1, 1)), reliability(killed(9, 9)), 0},
+		{"more of a security finding, under security", "security", killed(1, 1), killed(9, 9), 1},
+	} {
+		d := Compare(Report{Findings: []Finding{c.was}}, Report{Findings: []Finding{c.is}})
+		if got, err := Gate([]string{c.gate}, []Finding{c.is}, &d); err != nil || len(got) != c.tripped {
+			t.Errorf("%s: %v %v, want %d", c.name, got, err, c.tripped)
+		}
+	}
+}
+
+// TestARuleThatCountsEventsCarriesTheirNumber: one event more in what a
+// rule reads trips the gate.
+func TestARuleThatCountsEventsCarriesTheirNumber(t *testing.T) {
+	log := func(line string, n int) string { return strings.Repeat(line+"\n", n) }
+	app := func(line string) func(int) Spec {
+		return func(n int) Spec { return Spec{AppLog: seedFile(t, "app.log", log(line, n))} }
+	}
+	kernel := func(line string) func(int) Spec {
+		return func(n int) Spec { return Spec{KernelLog: seedFile(t, "kern.log", log(line, n))} }
+	}
+	pg := func(line string) func(int) Spec {
+		return func(n int) Spec { return Spec{PGLog: seedFile(t, "postgresql.log", log(line, n))} }
+	}
+	for _, c := range []struct {
+		rule string
+		spec func(n int) Spec
+	}{
+		{"linux/oom-kill", kernel("Out of memory: Killed process 42 (app) total-vm:1kB")},
+		{"linux/conntrack-full", kernel("nf_conntrack: table full, dropping packet")},
+		{"app/out-of-descriptors", app("accept: too many open files in system")},
+		{"app/out-of-descriptors", app("accept: too many open files")},
+		{"app/pool-exhausted", app(poolDry[0].words)},
+		{"app/statement-cancelled", app(pgCancelled[0].words)},
+		{"postgres/checkpoints", pg("LOG:  checkpoints are occurring too frequently (9 seconds apart)")},
+		{"postgres/too-many-clients", pg("FATAL:  sorry, too many clients already")},
+		{"linux/listen-overflows", func(n int) Spec {
+			return Spec{
+				NetstatBefore: seedFile(t, "before", "TcpExt: ListenOverflows ListenDrops\nTcpExt: 0 0\n"),
+				NetstatAfter:  seedFile(t, "after", fmt.Sprintf("TcpExt: ListenOverflows ListenDrops\nTcpExt: 1 %d\n", n)),
+			}
+		}},
+	} {
+		report := func(n int) Report {
+			target, err := Open(c.spec(n))
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings, err := Run(Selection{Sources: {"logs"}}, nil, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range findings { // the file is another, of the same name
+				findings[i].Current = regexp.MustCompile(`/\S+/`).ReplaceAllString(findings[i].Current, "")
+			}
+			return Report{Findings: findings}
+		}
+		few, more := report(2), report(3)
+		if len(few.Findings) != 1 || few.Findings[0].Rule != c.rule || few.Findings[0].Count != 2 {
+			t.Errorf("%s of two events: %+v", c.rule, few.Findings)
+			continue
+		}
+		d := Compare(few, more)
+		if got, err := Gate([]string{"new"}, more.Findings, &d); err != nil || len(d.Modified) != 1 || len(got) != 1 {
+			t.Errorf("%s, an event more: %v %v, %+v", c.rule, got, err, d)
+		}
 	}
 }
 

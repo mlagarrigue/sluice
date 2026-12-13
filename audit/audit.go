@@ -205,6 +205,11 @@ type Finding struct {
 	// ([Compare]).
 	Unjudged bool `json:"unjudged,omitempty"`
 
+	// Count is how many events the finding counts — processes killed,
+	// connections refused, lines of a log — for a rule that counts some. One
+	// that grew is a new event, and the gate trips on it ([Gate]).
+	Count int64 `json:"count,omitempty"`
+
 	Why string `json:"why"`
 	Doc string `json:"doc"`
 
