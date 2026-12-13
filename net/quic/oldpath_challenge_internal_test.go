@@ -322,3 +322,26 @@ func TestTheDeadlineOfAnUnprovenPathLeftStaysWithinItsBudget(t *testing.T) {
 		})
 	}
 }
+
+// RFC 9000 §9.3.3: "In response to an apparent migration, endpoints MUST
+// validate the previously active path using a PATH_CHALLENGE frame". A
+// migration forged to an address validated beforehand is no less apparent:
+// the address left is challenged with the move, at full size and under its
+// own identifier.
+func TestAMoveToAValidatedAddressChallengesTheAddressLeft(t *testing.T) {
+	c, pc := newMigratableServer(t, "old-prevalidated")
+	now := time.Now()
+	a, to := fakeFuzzAddr("old-prevalidated:peerA"), fakeFuzzAddr("old-prevalidated:peerC")
+	issueCIDs(t, c, 0, now, 1)
+	validateBeforeMove(t, c, to, now)
+	if n := challengesTo(t, pc, a); n != 0 {
+		t.Fatalf("setup: %d challenges to the address in use before the move", n)
+	}
+	moveTo(t, c, to, 1200, now)
+	if n := challengesTo(t, pc, a); n != 1 {
+		t.Fatalf("%d challenges to the address left with the move, want 1", n)
+	}
+	if w := writesTo(pc.recorded(), a)[0].data; len(w) < 1200 || string(w[1:9]) != "peercid0" {
+		t.Errorf("the address left was challenged in %d bytes under %q, want at least 1200 under peercid0", len(w), w[1:9])
+	}
+}
