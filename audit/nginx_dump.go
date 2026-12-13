@@ -52,10 +52,9 @@ var (
 // nginxDump cuts a dump into its files, and says whether text is one: a
 // dump has nothing before its first file but what was said of the run, and
 // names each by the absolute path nginx opened, where a comment may say
-// anything. A
-// file included under two spellings of its path is printed under each, and
-// is one file here; a name printed twice, or two contents under one path,
-// are two dumps.
+// anything. A file included under two spellings of its path is printed under
+// each, and is one file here; a name printed twice, or two contents under one
+// path, are two dumps.
 func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
 	type section struct {
 		name             string // as printed

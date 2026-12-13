@@ -198,6 +198,21 @@ func TestAnAppsettingsIsReadAsDotNetReadsIt(t *testing.T) {
 	}
 }
 
+// TestALimitGivenNoValueIsTheDefault: to .NET an array or an object is keys
+// under the limit, and null is no value.
+func TestALimitGivenNoValueIsTheDefault(t *testing.T) {
+	for value, set := range map[string]bool{`["00:00:05"]`: false, `{"a": "00:00:05"}`: false, "null": false, `"00:00:05"`: true, "5": true} {
+		target, err := Open(Spec{StackConfig: seedFile(t, "appsettings.json", `{"Kestrel": {"Limits": {"KeepAliveTimeout": `+value+`}}}`)})
+		if err != nil {
+			t.Errorf("%s: %v", value, err)
+			continue
+		}
+		if got := target.Stack.Kestrel.keepAlive; got.set != set || !set && got.d != kestrelKeepAliveDflt {
+			t.Errorf("%s: %+v, want it given: %v", value, got, set)
+		}
+	}
+}
+
 // TestEveryStackFileGivenIsJudged: appsettings files are one configuration,
 // the last value given in effect and named by its file; so are Spring
 // Boot's; two Node sources and two uvicorn command lines are two servers

@@ -160,6 +160,7 @@ func TestOnlyARecordThatAdmitsOthersInClearIsSaid(t *testing.T) {
 		{"hostgssenc", "hostgssenc all all all gss\n", ""},
 		{"hostnossl", "hostnossl all all 10.0.0.0/8 md5\n", "(line 1)"},
 		{"hostnogssenc", "hostnogssenc all all 10.0.0.0/8 md5\n", "(line 1)"},
+		{"the machine's own addresses", "host all all samehost md5\n", ""},
 		{"the whole loopback range", "host all all 127.0.0.0/8 md5\nhost all all 127.0.0.0 255.0.0.0 md5\nhost all all ::1/128 md5\n", ""},
 		{"more than the loopback range", "host all all 126.0.0.0/7 md5\n", "(line 1)"},
 		{"a mask that is no prefix", "host all all 10.0.0.0 255.0.255.0 md5\n", "(line 1)"},
@@ -190,6 +191,18 @@ hostssl all all 0.0.0.0/0 cert
 	}
 	if got := said["postgres/cve"]; strings.Contains(got, "line 7") {
 		t.Errorf("postgres/cve said %q of a cert record never used", got)
+	}
+	// A type hides another when it matches all the other does: hostnossl
+	// what GSSAPI encrypts, hostnogssenc what TLS does.
+	for conf, want := range map[string]string{
+		"hostnossl all all all reject\nhostgssenc all all all trust\n":   "",
+		"hostnossl all all all reject\nhostnogssenc all all all trust\n": "line 2",
+		"hostnogssenc all all all reject\nhostssl all all all trust\n":   "",
+		"hostnogssenc all all all reject\nhostnossl all all all trust\n": "line 2",
+	} {
+		if got := hbaSaid(t, seedFile(t, "pg_hba.conf", conf))["postgres/hba-trust"]; (got == "") != (want == "") || !strings.Contains(got, want) {
+			t.Errorf("%q: postgres/hba-trust said %q, want %q", conf, got, want)
+		}
 	}
 	// Names kept in a file widen a record and add none: the method is read.
 	if got := hbaSaid(t, seedFile(t, "pg_hba.conf", "host all @admins 10.0.0.0/8 trust\n"))["postgres/hba-trust"]; !strings.Contains(got, "line 1 (names of @admins not read)") {

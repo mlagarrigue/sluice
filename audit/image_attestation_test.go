@@ -25,6 +25,12 @@ func TestAnAttestationIsReadForItsPredicate(t *testing.T) {
 		return `{"payloadType": "application/vnd.in-toto+json", "payload": "` +
 			base64.StdEncoding.EncodeToString([]byte(statement(predicate))) + `", "signatures": []}`
 	}
+	// The payload of a DSSE envelope may be in URL-safe base64, which has two
+	// characters of its own.
+	urlSafe := `{"payload": "` + base64.URLEncoding.EncodeToString([]byte(statement(slsa+"?>?>?>"))) + `"}`
+	if !strings.ContainsAny(urlSafe, "-_") {
+		t.Fatalf("%s is standard base64 too", urlSafe)
+	}
 	// beside is a manifest of one layer, its blob and its annotation.
 	beside := func(key, annotation, blob string) map[string]string {
 		return map[string]string{
@@ -54,6 +60,7 @@ func TestAnAttestationIsReadForItsPredicate(t *testing.T) {
 		{"cosign's SBOM, annotated", plain, "", att(`"predicateType": "`+spdx+`"`, ""), unsigned, none},
 		{"cosign's provenance, in its envelope", plain, "", att("", envelope(slsa)), unsigned, ""},
 		{"cosign's SBOM, in its envelope", plain, "", att("", envelope(spdx)), unsigned, none},
+		{"cosign's provenance, in URL-safe base64", plain, "", att("", urlSafe), unsigned, ""},
 		{"an envelope cut short", plain, "", att("", envelope(slsa)[:80]), unsigned, unknown},
 		{"another form of attestation", plain, "", att("", "PK"), unsigned, unknown},
 		{"a tag that lists nothing", plain, "", map[string]string{"/v2/demo/app/manifests/DIGEST.att": "{}"}, unsigned, unknown},
@@ -70,7 +77,7 @@ func TestAnAttestationIsReadForItsPredicate(t *testing.T) {
 			beside("sha256:aa", "", `{"dsseEnvelope": `+envelope(cosignSignature)+`}`), signed, "",
 		},
 		{"a bundle not served", plain, referrer(bundle, ""), nil, unknown, unknown},
-		{"a digest that is a path", plain, strings.Replace(referrer(bundle, ""), "sha256:aa", "../../x", 1), nil, unknown, unknown},
+		{"a digest that is a path", plain, strings.Replace(referrer(bundle, ""), "sha256:aa", "../../x", 1), map[string]string{"/v2/demo/app/manifests/../../x": slsaLayer}, unknown, unknown},
 	} {
 		var referrers *string
 		if c.referrers != "" {

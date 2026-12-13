@@ -79,6 +79,7 @@ func TestCVE202123214IsJudgedOnTheVersionAndPgHBA(t *testing.T) {
 		{"cert on 14.0", "14.0 (Debian 14.0-1.pgdg110+1)", certHBA, VerdictApplies, "line 2"},
 		{"trust with clientcert on 9.6.23", "9.6.23", trustCert, VerdictApplies, "line 1"},
 		{"scram on 13.4", "13.4", scram, VerdictAbsent, ""},
+		{"a clientcert without TLS on 13.4", "13.4", "hostnossl all all 10.0.0.0/8 trust clientcert=verify-full\n", VerdictAbsent, ""},
 		{"no pg_hba.conf on 12.8", "12.8", "", VerdictUndetermined, ""},
 		{"9.5, never listed", "9.5.25", certHBA, VerdictUndetermined, ""},
 		{"fixed in 14.1", "14.1", certHBA, "", ""},
