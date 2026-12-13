@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -241,5 +242,206 @@ func TestAnIncludeNotReadIsSaid(t *testing.T) {
 	}
 	if names := ruleNames(got); slices.Contains(names, "proxy/timeouts") {
 		t.Errorf("an HAProxy-only rule spoke of an nginx file: %v", names)
+	}
+}
+
+// soundDump is what nginx -T prints of a sound installation: each file
+// behind its name, main first, with the test's own lines before it.
+const soundDump = `nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+# configuration file /etc/nginx/nginx.conf:
+user www-data;
+include /etc/nginx/modules-enabled/*.conf;
+events { worker_connections 768; }
+http {
+	include mime.types;
+	ssl_protocols TLSv1.2 TLSv1.3;
+	proxy_http_version 1.1;
+	proxy_set_header Connection "";
+	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	include /etc/nginx/conf.d/*.conf;
+}
+
+# configuration file /etc/nginx/mime.types:
+types { text/html html; }
+
+# configuration file /etc/nginx/conf.d/app.conf:
+upstream app { server 127.0.0.1:8080; keepalive 32; }
+server {
+	listen 443 ssl;
+	location / {
+		proxy_pass http://app;
+		include snippets/stream.conf;
+	}
+}
+
+# configuration file /etc/nginx/snippets/stream.conf:
+proxy_buffering off;
+`
+
+// TestANginxDumpIsReadWhole: nginx -T prints every file it read, so nothing
+// of a dump is unread. Each include is read in its place: the server of
+// conf.d inherits what the http block sets, and a directive left out is
+// left out for good, on the dump's own line.
+func TestANginxDumpIsReadWhole(t *testing.T) {
+	sel := Selection{Components: {"proxy"}}
+	for name, dump := range map[string]string{
+		"as printed": soundDump,
+		"CRLF":       strings.ReplaceAll(soundDump, "\n", "\r\n"),
+	} {
+		if got := proxyFindings(t, dump, "nginx version: nginx/1.28.0", sel); len(got) != 0 {
+			t.Errorf("%s: a sound dump: %+v", name, got)
+		}
+	}
+	// 1.22.1 carries CVE-2024-7347, and no file of the dump uses mp4.
+	got := proxyFindings(t, soundDump, "nginx version: nginx/1.22.1", sel)
+	if len(got) != 1 || got[0].Verdict != VerdictAbsent {
+		t.Errorf("a release affected and a dump without mp4: %+v", got)
+	}
+	got = proxyFindings(t, strings.Replace(soundDump, "\tproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n", "", 1), "", sel)
+	if len(got) != 1 || got[0].Rule != "proxy/forwarded-for" || got[0].Verdict != "" || !strings.Contains(got[0].Current, "the proxy_pass of line 23") {
+		t.Errorf("no X-Forwarded-For anywhere in the dump: %+v", got)
+	}
+}
+
+// TestADumpWithAPieceMissingSaysSo: a file named by an include that the
+// dump does not hold, and a file of the dump no include names, are not
+// read, and are said so.
+func TestADumpWithAPieceMissingSaysSo(t *testing.T) {
+	head, _, _ := strings.Cut(soundDump, "# configuration file /etc/nginx/snippets/stream.conf:")
+	for name, c := range map[string]struct{ dump, want string }{
+		"a section cut off":     {head, "include snippets/stream.conf (line 25)"},
+		"a section nobody asks": {soundDump + "# configuration file /etc/nginx/old.conf:\nmp4;\n", "/etc/nginx/old.conf (line 31)"},
+	} {
+		got := proxyFindings(t, c.dump, "nginx version: nginx/1.22.1", Selection{Components: {"proxy"}})
+		if len(got) == 0 {
+			t.Errorf("%s: silent", name)
+		}
+		for _, f := range got {
+			if f.Verdict != VerdictUndetermined || !strings.Contains(f.Current+f.Why, c.want) {
+				t.Errorf("%s: %+v, want undetermined, naming %q", name, f, c.want)
+			}
+		}
+	}
+}
+
+// TestADumpIsReadWithinBounds: a file that includes itself, files that
+// double at each level and two dumps in one file are refused, by an error
+// that says which.
+func TestADumpIsReadWithinBounds(t *testing.T) {
+	section := func(name, body string) string { return "# configuration file /n/" + name + ":\n" + body + "\n" }
+	var doubling strings.Builder
+	doubling.WriteString(section("nginx.conf", "events {}\ninclude f0;"))
+	for i := range 40 {
+		doubling.WriteString(section(fmt.Sprintf("f%d", i), strings.Repeat(fmt.Sprintf("include f%d;\n", i+1), 2)))
+	}
+	doubling.WriteString(section("f40", "user a;"))
+	for name, c := range map[string]struct{ dump, want string }{
+		"a loop":       {section("nginx.conf", "events {}\ninclude a;") + section("a", "include b;") + section("b", "include a;"), "/n/a includes itself"},
+		"doubling":     {doubling.String(), "bytes once its includes are read"},
+		"two machines": {section("nginx.conf", "events {}") + section("nginx.conf", "events {}"), "/n/nginx.conf twice"},
+	} {
+		if _, err := Open(Spec{ProxyConfig: seedFile(t, "dump.txt", c.dump)}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one saying %q", name, err, c.want)
+		}
+	}
+}
+
+// TestAVariableTargetIsNotSaidWithoutUpstream: proxy_pass to a variable may
+// reach an upstream block with keepalive, so its connections are neither
+// said closed nor left out; what the location sets is judged all the same.
+func TestAVariableTargetIsNotSaidWithoutUpstream(t *testing.T) {
+	sel := Selection{Components: {"proxy"}, Goals: {"performance"}}
+	for _, target := range []string{"http://$backend", "$scheme://$backend/v1", "$target"} {
+		config := strings.Replace(nginxTuned, "proxy_pass http://app;", "proxy_pass "+target+";", 1)
+		got := proxyFindings(t, config, "", sel)
+		if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "line 13: proxy_pass to $") ||
+			strings.Contains(got[0].Current, "did not read") {
+			t.Errorf("%s: %+v, want it undetermined", target, got)
+		}
+		old := strings.Replace(config, "proxy_http_version 1.1;", "", 1)
+		got = proxyFindings(t, old, "", sel)
+		if len(got) != 2 || got[0].Verdict != "" || !strings.Contains(got[0].Current, "HTTP/1.0") || strings.Contains(got[0].Current, "$") {
+			t.Errorf("%s over HTTP/1.0: %+v, want that for sure and the target undetermined", target, got)
+		}
+		load := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)}, "10000")
+		if len(load) != 1 || load[0].Verdict != VerdictUndetermined || !strings.Contains(load[0].Current, "proxy_pass to $") {
+			t.Errorf("%s: reconnections %+v, want them undetermined", target, load)
+		}
+	}
+}
+
+// TestAnAbsenceBehindAnIncludeIsUndetermined: a directive not seen in a
+// file that includes others may be in one of them, so no rule says it is
+// missing; what the file does set stays a finding.
+func TestAnAbsenceBehindAnIncludeIsUndetermined(t *testing.T) {
+	const debian = `user www-data;
+include /etc/nginx/modules-enabled/*.conf;
+events { worker_connections 768; }
+http {
+	include /etc/nginx/mime.types;
+	ssl_protocols TLSv1.2 TLSv1.3;
+	include /etc/nginx/conf.d/*.conf;
+	include /etc/nginx/sites-enabled/*;
+}
+`
+	const params = `events {}
+http {
+	include /etc/nginx/upstreams.conf;
+	server {
+		location / {
+			proxy_pass http://app;
+			include proxy_params;
+		}
+	}
+}
+`
+	for name, c := range map[string]struct {
+		config, version, include string
+		rules                    []string
+	}{
+		"Debian's nginx.conf": {
+			debian, "nginx version: nginx/1.22.1", "include /etc/nginx/conf.d/*.conf (line 7)",
+			[]string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for", "proxy/cve"},
+		},
+		"Debian's nginx.conf, no release": {
+			debian, "", "include /etc/nginx/conf.d/*.conf (line 7)",
+			[]string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for", "proxy/cve"},
+		},
+		"proxy_params": {
+			params, "nginx version: nginx/1.28.0", "include proxy_params (line 7)",
+			[]string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for"},
+		},
+	} {
+		got := proxyFindings(t, c.config, c.version, Selection{Components: {"proxy"}})
+		if names := ruleNames(got); !slices.Equal(names, c.rules) {
+			t.Errorf("%s: %v, want %v", name, names, c.rules)
+		}
+		for _, f := range got {
+			if f.Verdict != VerdictUndetermined || !strings.Contains(f.Current+f.Why, c.include) {
+				t.Errorf("%s: %s: %+v, want undetermined, naming %q", name, f.Rule, f, c.include)
+			}
+		}
+	}
+
+	// Set in the location itself, where no include can take it back.
+	set := strings.Replace(params, "include proxy_params;",
+		"include proxy_params;\n\t\t\tproxy_buffering on;\n\t\t\tproxy_http_version 1.0;\n\t\t\tproxy_set_header Connection close;\n\t\t\tmp4;", 1)
+	set = strings.Replace(set, "include /etc/nginx/upstreams.conf;", "upstream app { server 127.0.0.1:1; keepalive 8; }", 1)
+	firm := map[string]bool{}
+	for _, f := range proxyFindings(t, set, "nginx version: nginx/1.22.1", Selection{Components: {"proxy"}}) {
+		firm[f.Rule] = firm[f.Rule] || f.Verdict != VerdictUndetermined
+	}
+	for rule, want := range map[string]bool{"proxy/upstream-keepalive": true, "proxy/buffering": true, "proxy/cve": true, "proxy/forwarded-for": false} {
+		if firm[rule] != want {
+			t.Errorf("set in the location: %s firm = %v, want %v", rule, firm[rule], want)
+		}
+	}
+	// Set above an include that may set it otherwise.
+	above := strings.Replace(params, "\tserver {\n", "\tproxy_buffering on;\n\tserver {\n", 1)
+	for _, f := range proxyFindings(t, above, "", Selection{Components: {"proxy"}, Goals: {"performance"}}) {
+		if f.Verdict != VerdictUndetermined {
+			t.Errorf("set above an include not read: %+v", f)
+		}
 	}
 }

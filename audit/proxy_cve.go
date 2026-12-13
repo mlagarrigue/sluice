@@ -89,17 +89,25 @@ func init() {
 			v, known := semver(p.Version)
 			var out []Finding
 			for _, adv := range ngxAdvisories {
-				var lines []string
+				var used seen
 				for _, d := range p.Nginx.all(adv.Directive) {
-					lines = append(lines, strconv.Itoa(d.Line))
+					used.add(true, strconv.Itoa(d.Line))
 				}
+				lines, unread := used.set, strings.Join(p.Unread, ", ")
+				// what the files read say of the directive, when they lack it and others were not read
+				unseen := "no " + adv.Directive + " directive was seen in " + p.Path +
+					", which includes files the audit did not read (" + unread + "), where one would reach the flaw"
 				f := Finding{
 					Current:  adv.ID + " on nginx " + p.Version + ": " + adv.Summary,
 					Proposed: "nginx " + strings.Join(adv.Fixed, " or ") + ", or a later release of either branch",
 				}
 				switch {
-				case !known && len(lines) == 0:
+				case !known && len(lines) == 0 && unread == "":
 					continue // nothing reaches it, whatever the release
+				case !known && len(lines) == 0:
+					f.Current = adv.ID + ", nginx release not given: " + adv.Summary
+					f.Verdict = VerdictUndetermined
+					f.Why = unseen + "; whether the release is affected needs -proxy-version"
 				case !known:
 					f.Current = adv.ID + ", nginx release not given: " + adv.Summary
 					f.Verdict = VerdictUndetermined
@@ -107,6 +115,9 @@ func init() {
 						" of " + p.Path + "); whether the release is affected needs -proxy-version"
 				case !adv.affected(v):
 					continue
+				case len(lines) == 0 && unread != "":
+					f.Verdict = VerdictUndetermined
+					f.Why = "the release is affected; " + unseen
 				case len(lines) == 0:
 					f.Verdict = VerdictAbsent
 					f.Why = "the release is affected, but no " + adv.Directive + " directive in " + p.Path +

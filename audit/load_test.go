@@ -111,3 +111,19 @@ func TestActivityMustBePsqlsCSV(t *testing.T) {
 		}
 	}
 }
+
+// TestReconnectionsBehindAnUnreadIncludeAreNotPutOnTheClients: with part of
+// the proxy's configuration unread, neither the proxy nor the clients are
+// said to close the connections.
+func TestReconnectionsBehindAnUnreadIncludeAreNotPutOnTheClients(t *testing.T) {
+	for name, config := range map[string]string{
+		"nothing but the include": "events {}\nhttp {\n\tinclude conf.d/*.conf;\n}\n",
+		"a location beside it":    "events {}\nhttp {\n\tinclude conf.d/*.conf;\n\tserver { location / { proxy_pass http://app; } }\n}\n",
+	} {
+		got := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)}, "10000")
+		if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "include conf.d/*.conf (line 3)") ||
+			strings.Contains(got[0].Current, "the proxy closes") {
+			t.Errorf("%s: %+v, want it undetermined", name, got)
+		}
+	}
+}

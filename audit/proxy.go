@@ -3,7 +3,6 @@ package audit
 import (
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +52,10 @@ type haSection struct {
 
 func parseProxy(text, version string) (*Proxy, error) {
 	p := &Proxy{Version: proxyVersion(version)}
+	dump, err := nginxDump(text)
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case strings.HasPrefix(strings.TrimSpace(text), "{") && !strings.Contains(text, ";"):
 		kind, doc, err := parseProxyJSON(text)
@@ -60,24 +63,26 @@ func parseProxy(text, version string) (*Proxy, error) {
 			return nil, err
 		}
 		p.Kind, p.JSON = kind, doc
+	case dump != nil:
+		err = p.nginx(text, dump)
 	case haproxyText(text):
 		p.Kind, p.HAProxy = "haproxy", parseHAProxy(text)
 	case strings.Contains(text, "{") && strings.Contains(text, ";"):
-		root, err := parseNginx(text)
-		if err != nil {
-			return nil, err
-		}
-		p.Kind, p.Nginx = "nginx", root
-		for _, d := range root.all("include") {
-			// mime.types maps extensions to content types: no rule reads it.
-			if len(d.Args) > 0 && path.Base(d.Args[0]) != "mime.types" {
-				p.Unread = append(p.Unread, fmt.Sprintf("include %s (line %d)", d.Args[0], d.Line))
-			}
-		}
+		err = p.nginx(text, nil)
 	default:
-		return nil, errors.New("neither an nginx, an HAProxy, a Caddy (JSON) nor an Envoy (JSON) configuration")
+		err = errors.New("neither an nginx, an HAProxy, a Caddy (JSON) nor an Envoy (JSON) configuration")
+	}
+	if err != nil {
+		return nil, err
 	}
 	return p, nil
+}
+
+// nginx reads an nginx configuration into p.
+func (p *Proxy) nginx(text string, dump *ngxDump) (err error) {
+	p.Kind = "nginx"
+	p.Nginx, p.Unread, err = parseNginx(text, dump)
+	return err
 }
 
 // proxyVersion reads "nginx version: nginx/1.26.1" or "HAProxy version
@@ -116,13 +121,20 @@ func haproxyText(text string) bool {
 	return false
 }
 
-// parseNginx reads nginx's syntax: directives ended by ';', blocks in
-// braces, '#' comments, quoted arguments.
-func parseNginx(text string) (*ngxBlock, error) {
-	root := &ngxBlock{Name: "main"}
+// ngxParser reads one file, or a dump's files into one another.
+type ngxParser struct {
+	dump *ngxDump        // nil for a file read alone
+	open []string        // the dump's files being read, each included by the one before
+	read map[string]bool // the dump's files read at least once
+	size int             // bytes of the dump read, a file counted each time
+}
+
+// parse reads nginx's syntax into root: directives ended by ';', blocks in
+// braces, '#' comments, quoted arguments. first is the line text starts on.
+func (p *ngxParser) parse(text string, first int, root *ngxBlock) error {
 	cur := root
 	var words []string
-	line, start := 1, 0
+	line, start := first, 0
 	var word strings.Builder
 	inWord := false
 	flush := func() {
@@ -149,7 +161,7 @@ func parseNginx(text string) (*ngxBlock, error) {
 		case c == '"' || c == '\'':
 			j := strings.IndexByte(text[i+1:], c)
 			if j < 0 {
-				return nil, fmt.Errorf("line %d: a quote never closed", line)
+				return fmt.Errorf("line %d: a quote never closed", line)
 			}
 			word.WriteString(text[i+1 : i+1+j])
 			line += strings.Count(text[i+1:i+1+j], "\n")
@@ -160,18 +172,27 @@ func parseNginx(text string) (*ngxBlock, error) {
 		case c == ';' || c == '{':
 			flush()
 			if len(words) == 0 {
-				return nil, fmt.Errorf("line %d: %q with no directive", line, c)
+				return fmt.Errorf("line %d: %q with no directive", line, c)
 			}
 			b := &ngxBlock{Name: words[0], Args: words[1:], Line: start, Parent: cur}
+			words = nil
+			if c == ';' && b.Name == "include" {
+				read, err := p.include(b, cur)
+				if err != nil {
+					return fmt.Errorf("line %d: %w", start, err)
+				}
+				if read {
+					continue
+				}
+			}
 			cur.Kids = append(cur.Kids, b)
 			if c == '{' {
 				cur = b
 			}
-			words = nil
 		case c == '}':
 			flush()
-			if cur.Parent == nil || len(words) > 0 {
-				return nil, fmt.Errorf("line %d: an unbalanced '}'", line)
+			if cur == root || len(words) > 0 {
+				return fmt.Errorf("line %d: an unbalanced '}'", line)
 			}
 			cur = cur.Parent
 		default:
@@ -180,9 +201,9 @@ func parseNginx(text string) (*ngxBlock, error) {
 		}
 	}
 	if cur != root {
-		return nil, fmt.Errorf("the block %q of line %d is never closed", cur.Name, cur.Line)
+		return fmt.Errorf("the block %q of line %d is never closed", cur.Name, cur.Line)
 	}
-	return root, nil
+	return nil
 }
 
 // all returns every directive named name in the tree under b, in order.
@@ -211,24 +232,29 @@ func (b *ngxBlock) own(name string) []*ngxBlock {
 // inherited returns the directives named name in effect in b: its own, or
 // the nearest enclosing block's — nginx's rule for every proxy_ and ssl_
 // directive, proxy_set_header included, whose list a level replaces whole.
-func (b *ngxBlock) inherited(name string) []*ngxBlock {
+// They are sure when no include left unread stands in a block nearer to b,
+// where the same directive would take their place.
+func (b *ngxBlock) inherited(name string) (found []*ngxBlock, sure bool) {
+	sure = true
 	for c := b; c != nil; c = c.Parent {
 		if d := c.own(name); len(d) > 0 {
-			return d
+			return d, sure
 		}
+		sure = sure && !slices.ContainsFunc(c.Kids, unreadInclude)
 	}
-	return nil
+	return nil, sure
 }
 
-// header returns the value proxy_set_header gives a header in b, and
-// whether it is set.
-func (b *ngxBlock) header(name string) (string, bool) {
-	for _, d := range b.inherited("proxy_set_header") {
+// header returns the value proxy_set_header gives a header in b, whether
+// it is set, and whether that value is sure, as inherited says it.
+func (b *ngxBlock) header(name string) (value string, set, sure bool) {
+	found, sure := b.inherited("proxy_set_header")
+	for _, d := range found {
 		if len(d.Args) >= 2 && strings.EqualFold(d.Args[0], name) {
-			return d.Args[1], true
+			return d.Args[1], true, sure
 		}
 	}
-	return "", false
+	return "", false, sure
 }
 
 func parseHAProxy(text string) []haSection {
@@ -298,6 +324,59 @@ const (
 	nginxProxy = "https://nginx.org/en/docs/http/ngx_http_proxy_module.html"
 )
 
+// seen is what a rule found wrong: what the configuration sets, and what is
+// missing from it. With a file it includes left unread, what is missing may
+// be in that file, and is undetermined; so is, always, what hangs on a
+// variable, whose value no file gives.
+type seen struct {
+	set      []string
+	absent   []string
+	variable []string
+}
+
+// add puts what under set when the configuration sets it for sure, under
+// absent otherwise, once: a file included in several places is read in each.
+func (s *seen) add(sure bool, what string) {
+	list := &s.absent
+	if sure {
+		list = &s.set
+	}
+	if !slices.Contains(*list, what) {
+		*list = append(*list, what)
+	}
+}
+
+// split returns what is wrong and what may be: what is missing is wrong when
+// the whole configuration was read.
+func (p *Proxy) split(s seen) (wrong, maybe []string) {
+	if len(p.Unread) == 0 {
+		return append(s.set, s.absent...), s.variable
+	}
+	return s.set, append(s.absent, s.variable...)
+}
+
+// unsure is the finding of a rule that cannot conclude: what it did not see,
+// and the files that may hold it, or the variable it hangs on when every
+// file was read.
+func (p *Proxy) unsure(what string) Finding {
+	if len(p.Unread) == 0 {
+		return Finding{
+			Current:  what + " in " + p.Path,
+			Proposed: "check by hand each address the variable takes: an upstream block with keepalive for it",
+			Verdict:  VerdictUndetermined,
+			Why: "the variable is given its value for each request: the audit does not know which address, " +
+				"or which upstream block, the connection goes to",
+		}
+	}
+	return Finding{
+		Current:  what + " in " + p.Path + ", which includes files the audit did not read: " + strings.Join(p.Unread, ", "),
+		Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",
+		Verdict:  VerdictUndetermined,
+		Why: "a directive in an included file may be the one this rule looks for: a report " +
+			"silent about it reads as a configuration that has none",
+	}
+}
+
 // init registers the proxy rules, in this order: the connections to the
 // application kept alive, the response passed on as it comes, the waits
 // bounded, then what the proxy owes the application and its clients — a
@@ -319,14 +398,7 @@ func init() {
 				if len(out) > 0 || len(t.Proxy.Unread) == 0 || name == "timeouts" {
 					return out // timeouts reads HAProxy alone
 				}
-				return []Finding{{
-					Current: name + ": nothing found in " + t.Proxy.Path + ", which includes files the audit did not read: " +
-						strings.Join(t.Proxy.Unread, ", "),
-					Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",
-					Verdict:  VerdictUndetermined,
-					Why: "a directive in an included file may be the one this rule looks for: a report " +
-						"silent about it reads as a configuration that has none",
-				}}
+				return []Finding{t.Proxy.unsure(name + ": nothing found")}
 			},
 		})
 	}
@@ -334,9 +406,13 @@ func init() {
 	register("upstream-keepalive", "performance",
 		"https://nginx.org/en/docs/http/ngx_http_upstream_module.html#keepalive",
 		func(p *Proxy) []Finding {
-			bad := p.keepaliveGaps()
+			bad, maybe := p.keepaliveGaps()
+			var out []Finding
+			if len(maybe) > 0 {
+				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(maybe, "; ")))
+			}
 			if len(bad) == 0 {
-				return nil
+				return out
 			}
 			f := Finding{
 				Current: "connections to the application closed after each request in " + p.Path + ": " + strings.Join(bad, "; "),
@@ -349,7 +425,7 @@ func init() {
 			if p.Kind == "haproxy" {
 				f.Doc = haproxyDoc + "#4-http-reuse"
 			}
-			return []Finding{f}
+			return append([]Finding{f}, out...)
 		})
 
 	register("buffering", "performance", nginxProxy+"#proxy_buffering",
@@ -357,23 +433,28 @@ func init() {
 			if p.Kind != "nginx" {
 				return nil
 			}
-			var lines []string
+			var s seen
 			for _, l := range p.Nginx.all("proxy_pass") {
-				d := l.Parent.inherited("proxy_buffering")
+				d, sure := l.Parent.inherited("proxy_buffering")
 				if len(d) == 0 || (len(d[0].Args) > 0 && d[0].Args[0] == "on") {
-					lines = append(lines, strconv.Itoa(l.Line))
+					s.add(len(d) > 0 && sure, strconv.Itoa(l.Line))
 				}
 			}
-			if len(lines) == 0 {
-				return nil
+			lines, maybe := p.split(s)
+			var out []Finding
+			if len(maybe) > 0 {
+				out = append(out, p.unsure("proxy_buffering off not seen for the proxy_pass of line "+strings.Join(maybe, ", ")))
 			}
-			return []Finding{{
+			if len(lines) == 0 {
+				return out
+			}
+			return append([]Finding{{
 				Current:  "proxy_buffering on (nginx's default) for the proxy_pass of line " + strings.Join(lines, ", ") + " in " + p.Path,
 				Proposed: "proxy_buffering off where the application streams its responses, or the X-Accel-Buffering: no header on those responses",
 				Why: "nginx then holds the response until its buffers fill or the response ends: a stream " +
 					"sent batch by batch reaches the client in lumps, its first byte as late as the " +
 					"buffers are large, and the memory a stream was meant to spare is spent in the proxy",
-			}}
+			}}, out...)
 		})
 
 	register("timeouts", "reliability", haproxyDoc+"#4-timeout%20client",
@@ -413,14 +494,15 @@ func init() {
 				v = strings.ToLower(v)
 				return v == "sslv3" || v == "tlsv1" || v == "tlsv1.0" || v == "tlsv1.1"
 			}
-			var bad []string
+			var s seen
 			if p.Kind == "nginx" {
 				for _, d := range p.Nginx.all("ssl_protocols") {
 					if slices.ContainsFunc(d.Args, old) {
-						bad = append(bad, fmt.Sprintf("line %d: ssl_protocols %s", d.Line, strings.Join(d.Args, " ")))
+						s.add(true, fmt.Sprintf("line %d: ssl_protocols %s", d.Line, strings.Join(d.Args, " ")))
 					}
 				}
 			}
+			bad := s.set
 			for _, s := range p.HAProxy {
 				for _, l := range s.Lines {
 					// on a bind line, or in ssl-default-bind-options
@@ -446,13 +528,17 @@ func init() {
 
 	register("forwarded-for", "reliability", nginxProxy+"#proxy_set_header",
 		func(p *Proxy) []Finding {
-			var bad []string
+			var s seen
 			if p.Kind == "nginx" {
 				for _, l := range p.Nginx.all("proxy_pass") {
-					if _, ok := l.Parent.header("X-Forwarded-For"); !ok {
-						bad = append(bad, fmt.Sprintf("the proxy_pass of line %d", l.Line))
+					if _, set, _ := l.Parent.header("X-Forwarded-For"); !set {
+						s.add(false, fmt.Sprintf("the proxy_pass of line %d", l.Line))
 					}
 				}
+			}
+			bad, maybe := p.split(s)
+			if len(maybe) > 0 {
+				return []Finding{p.unsure("X-Forwarded-For not seen for " + strings.Join(maybe, ", "))}
 			}
 			for i, s := range p.HAProxy {
 				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.has(i, "option", "forwardfor") {
@@ -479,14 +565,13 @@ func init() {
 // being reused: an upstream block without keepalive, a proxy_pass to an
 // address no upstream block names, HTTP/1.0 towards it (nginx's default),
 // or a Connection header left at "close".
-func nginxKeepalive(p *Proxy) []string {
+func nginxKeepalive(p *Proxy) (gaps seen) {
 	upstreams := map[string]*ngxBlock{}
 	for _, u := range p.Nginx.all("upstream") {
 		if len(u.Args) > 0 {
 			upstreams[u.Args[0]] = u
 		}
 	}
-	var bad []string
 	for _, l := range p.Nginx.all("proxy_pass") {
 		if len(l.Args) == 0 {
 			continue
@@ -498,33 +583,37 @@ func nginxKeepalive(p *Proxy) []string {
 		host, _, _ = strings.Cut(host, "/")
 		u, named := upstreams[host]
 		switch {
+		case strings.Contains(host, "$"):
+			if what := fmt.Sprintf("line %d: proxy_pass to %s, a variable", l.Line, host); !slices.Contains(gaps.variable, what) {
+				gaps.variable = append(gaps.variable, what)
+			}
 		case !named:
-			bad = append(bad, fmt.Sprintf("line %d: proxy_pass to %s, which no upstream block with keepalive names", l.Line, host))
+			gaps.add(false, fmt.Sprintf("line %d: proxy_pass to %s, which no upstream block with keepalive names", l.Line, host))
 			continue
 		case len(u.own("keepalive")) == 0:
-			bad = append(bad, fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host))
+			gaps.add(false, fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host))
 			continue
 		}
-		v := l.Parent.inherited("proxy_http_version")
+		v, sure := l.Parent.inherited("proxy_http_version")
 		if len(v) == 0 || len(v[0].Args) == 0 || v[0].Args[0] != "1.1" {
-			bad = append(bad, fmt.Sprintf("line %d: proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)", l.Line))
+			gaps.add(len(v) > 0 && sure, fmt.Sprintf("line %d: proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)", l.Line))
 		}
-		if c, ok := l.Parent.header("Connection"); !ok || c != "" {
-			bad = append(bad, fmt.Sprintf("line %d: proxy_pass with Connection: close (proxy_set_header Connection \"\" absent)", l.Line))
+		if c, set, sure := l.Parent.header("Connection"); c != "" || !set {
+			gaps.add(set && sure, fmt.Sprintf("line %d: proxy_pass with Connection: close (proxy_set_header Connection \"\" absent)", l.Line))
 		}
 	}
-	return bad
+	return gaps
 }
 
 // keepaliveGaps lists what closes the proxy's connections to the
-// application after each request, empty when nothing does.
-func (p *Proxy) keepaliveGaps() []string {
+// application after each request, empty when nothing does, and what may,
+// for want of an included file or of a variable's value.
+func (p *Proxy) keepaliveGaps() (bad, maybe []string) {
 	if p.JSON != nil {
-		return p.jsonKeepaliveGaps()
+		return p.jsonKeepaliveGaps(), nil
 	}
-	var bad []string
 	if p.Kind == "nginx" {
-		bad = nginxKeepalive(p)
+		return p.split(nginxKeepalive(p))
 	}
 	for i, s := range p.HAProxy {
 		if s.Kind == "frontend" || s.Kind == "global" {
@@ -539,5 +628,5 @@ func (p *Proxy) keepaliveGaps() []string {
 			bad = append(bad, fmt.Sprintf("%s (line %d): http-reuse never", s.label(), s.Line))
 		}
 	}
-	return bad
+	return bad, nil
 }

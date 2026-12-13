@@ -100,17 +100,32 @@ func init() {
 			}
 			current := fmt.Sprintf("%d requests over %d new connections (TcpPassiveOpens), %d per connection",
 				requests, opens, requests/opens)
-			var proposed, why string
+			var proposed, why, verdict string
+			var gaps, maybe []string
+			if t.Proxy != nil {
+				gaps, maybe = t.Proxy.keepaliveGaps()
+			}
 			switch {
 			case t.App != nil && t.App.httpstream() && atoi(t.App.Flags["max-requests-per-conn"]) > 0 &&
 				atoi(t.App.Flags["max-requests-per-conn"]) < 1024:
 				current += "; the server closes each connection after -max-requests-per-conn " + t.App.Flags["max-requests-per-conn"]
 				proposed = "-max-requests-per-conn 0 (the package's 1,024), see app/max-requests-per-conn"
 				why = "the server's own budget closes the connections: each client reconnects every few requests"
-			case t.Proxy != nil && len(t.Proxy.keepaliveGaps()) > 0:
-				current += "; the proxy closes its connections to the application: " + strings.Join(t.Proxy.keepaliveGaps(), "; ")
+			case len(gaps) > 0:
+				current += "; the proxy closes its connections to the application: " + strings.Join(gaps, "; ")
 				proposed = "keep-alive towards the application, see proxy/upstream-keepalive"
 				why = "the proxy opens a connection to the application for each request it forwards"
+			case t.Proxy != nil && len(t.Proxy.Unread) > 0:
+				current += "; the proxy may close its connections to the application: " +
+					strings.Join(append(maybe, "its configuration includes files the audit did not read, "+strings.Join(t.Proxy.Unread, ", ")), "; ")
+				proposed = "give the audit the whole configuration (nginx -T prints it with every include), then see proxy/upstream-keepalive"
+				verdict = VerdictUndetermined
+				why = "what closes the connections, the proxy or the clients, may be in a file not read"
+			case len(maybe) > 0:
+				current += "; the proxy may close its connections to the application: " + strings.Join(maybe, "; ")
+				proposed = "each address the variable takes checked by hand, see proxy/upstream-keepalive"
+				verdict = VerdictUndetermined
+				why = "what closes the connections, the proxy or the clients, hangs on a variable of the proxy's configuration"
 			default:
 				current += "; neither the server's flags nor a proxy read closes them"
 				proposed = "clients that keep their connections: keep-alive in the load generator or the HTTP client, no Connection: close"
@@ -119,6 +134,7 @@ func init() {
 			return []Finding{{
 				Current:  current,
 				Proposed: proposed,
+				Verdict:  verdict,
 				Why: why + ": every new connection costs a TCP handshake, and a TLS one when the hop is " +
 					"encrypted, before its first request — a round trip or two of latency on those " +
 					"requests, and a socket in TIME_WAIT after them",
