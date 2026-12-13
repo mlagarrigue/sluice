@@ -2,6 +2,7 @@ package httpstream
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -265,6 +266,9 @@ func TestResponseContentLengthRefused(t *testing.T) {
 		"beside a Body":  {ContentLength: 5, Body: []byte("abcde")},
 		"with no Stream": {ContentLength: 5},
 	} {
+		if err := r.check(); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: check returned %v, want ErrMalformed", name, err)
+		}
 		if _, err := WriteBatch(nil, Config{}, nil, []Response{r}); !errors.Is(err, ErrMalformed) {
 			t.Errorf("%s: WriteBatch returned %v, want ErrMalformed", name, err)
 		}
@@ -296,5 +300,28 @@ func TestResponseContentLengthResetsTheHTTP2Stream(t *testing.T) {
 	c.pump(func() bool { return c.ended[7] || c.sawGoAway })
 	if c.got[7] != "abcde" {
 		t.Errorf("after the resets the connection answered %q, want abcde", c.got[7])
+	}
+}
+
+// WriteBatch writes a batch at once, and a Stream's payload is not in hand:
+// its header would go out with a Content-Length no byte follows, or with no
+// framing on a connection it says it keeps. The whole batch is refused before
+// any of it is written, the spare room of the caller's buffer included.
+func TestWriteBatchRefusesAStream(t *testing.T) {
+	stream := func(func(sluice.Batch[[]byte]) bool) { t.Error("WriteBatch pulled the producer") }
+	for name, r := range map[string]Response{
+		"with a declared length":    {ContentLength: 5, Stream: stream},
+		"without a declared length": {Stream: stream},
+	} {
+		room := bytes.Repeat([]byte{'.'}, 1024)
+		dst := append(room[:0], "kept"...)
+		requests := []Request{{Method: []byte("GET"), KeepAlive: true}, {Method: []byte("GET"), KeepAlive: true}}
+		out, err := WriteBatch(dst, Config{}, requests, []Response{{Body: []byte("first")}, r})
+		if !errors.Is(err, ErrMalformed) || out != nil {
+			t.Errorf("%s: WriteBatch returned %q, %v, want nothing and ErrMalformed", name, out, err)
+		}
+		if want := "kept" + strings.Repeat(".", len(room)-len("kept")); string(room) != want {
+			t.Errorf("%s: WriteBatch wrote into the buffer before it refused: %q", name, bytes.TrimRight(room, "."))
+		}
 	}
 }
