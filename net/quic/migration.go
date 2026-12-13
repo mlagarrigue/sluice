@@ -529,17 +529,25 @@ func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64) error {
 // identifier. The answer is matched on the challenge data, not the
 // identifier, so a probe moved here is still the same probe. Given up, a
 // client's probe leaves the connection where it is (§9.6.2 lets it stay),
-// and a server's is abandoned as its timer abandons it. Callers hold mu.
+// and a server's is abandoned as its timer abandons it, unless there is no
+// identifier to fall back under yet. Callers hold mu.
 func (c *Conn) reaimProbesLocked(now time.Time) {
 	if p := &c.pathProbe; len(p.targetCID) > 0 && !c.pooledPeerCIDLocked(p.targetCID) {
 		switch cid, _, ok := c.pickFreshPeerCIDLocked(); {
 		case ok:
 			p.targetCID = cid
-		case p.via != nil:
-			c.abandonViaProbeLocked(now)
-		default:
+		case p.via == nil:
 			p.pending = false
 			p.target, p.targetCID = nil, nil
+		case c.amplActive && !slices.ContainsFunc(c.peerCIDs, func(e peerCID) bool { return e.seq == c.lastValidatedSeq }):
+			// The path in use is unproven and the one to fall back to has
+			// lost its identifier as well: falling back now would end the
+			// connection for want of one that the peer's next frame may
+			// bring. The path in use is validated anew instead.
+			c.startPathChallengeLocked(now)
+			c.kickTimer()
+		default:
+			c.abandonViaProbeLocked(now)
 		}
 	}
 	if p := &c.preferredCandidate; p.pending && len(p.cid) > 0 && !c.pooledPeerCIDLocked(p.cid) {

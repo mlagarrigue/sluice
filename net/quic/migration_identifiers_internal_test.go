@@ -266,3 +266,43 @@ func TestAReturnUnderARotatedIdentifierIsThePathsFromThen(t *testing.T) {
 		t.Error("a rebinding of the path in use, under the identifier that path last named, was not followed")
 	}
 }
+
+// RFC 9000 §5.1.2: a peer may "replace all active connection IDs" at once,
+// with a NEW_CONNECTION_ID per identifier in one datagram. The first leaves
+// this end one, for the path in use: a server probing from its preferred
+// socket on a path still unproven has none for that probe, which says
+// nothing of the path. Its validation goes on, and when it fails the
+// replacements that followed serve the return to the validated one (§9.3.2).
+func TestReplacingEveryIdentifierDoesNotEndAnUnprovenMigration(t *testing.T) {
+	c, pc := newMigratableServer(t, "replace")
+	now := time.Now()
+	b := fakeFuzzAddr("replace:B")
+	issueCIDs(t, c, 0, now, 1, 2)
+	moveTo(t, c, b, 1200, now)
+	challengeOnPreferred(t, c, &recordingPC{addr: "replace:preferred"}, now)
+	n := challengesTo(t, pc, b)
+	if err := c.frames(spaceApplication, slices.Concat(
+		ncidFrame(3, 3, []byte("cli-cid3"), make([]byte, 16)),
+		ncidFrame(4, 3, []byte("cli-cid4"), make([]byte, 16)),
+	), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	peer, closeErr := c.peer, c.closeErr
+	c.mu.Unlock()
+	if closeErr != nil || !sameAddr(peer, b) {
+		t.Fatalf("after the replacement: on %v, ended with %v; want still on %v", peer, closeErr, b)
+	}
+	if got := challengesTo(t, pc, b) - n; got != 1 {
+		t.Errorf("%d challenges to the path in use once the preferred socket's was given up, want 1", got)
+	}
+	runProbeTimers(c, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a := fakeFuzzAddr("replace:peerA"); c.closeErr != nil || !sameAddr(c.peer, a) || string(c.dcid) != "cli-cid4" {
+		t.Errorf("after B never answered: on %v under %q, ended with %v; want %v under cli-cid4", c.peer, c.dcid, c.closeErr, a)
+	}
+	if s := stranded(c); len(s) != 0 {
+		t.Errorf("identifiers %v serve no path and were never retired", s)
+	}
+}
