@@ -616,14 +616,16 @@ type Conn struct {
 	preferredCandidate preferredCandidate
 	migrations         uint64
 	// lastValidated* is the path a server last proved — address, socket,
-	// and the peer identifier sequence used on it — recorded when a
-	// migration leaves it: where §9.3.2 sends a migration that never
-	// validates back to. lastValidatedPeer nil means none is known. A
-	// client's Rebind has nowhere to return to and records the sequence
-	// alone, which it retires once the new path validates.
-	lastValidatedPeer net.Addr
-	lastValidatedPC   net.PacketConn
-	lastValidatedSeq  uint64
+	// the peer identifier sequence used on it, and the one of this end its
+	// packets named (pathLocalSeq) — recorded when a migration leaves it:
+	// where §9.3.2 sends a migration that never validates back to.
+	// lastValidatedPeer nil means none is known. A client's Rebind has
+	// nowhere to return to and records lastValidatedSeq alone, which it
+	// retires once the new path validates.
+	lastValidatedPeer     net.Addr
+	lastValidatedPC       net.PacketConn
+	lastValidatedSeq      uint64
+	lastValidatedLocalSeq uint64
 	// pathLocalSeq is the local identifier the path in use last received
 	// under: what tells a challenge from a new address apart — the peer
 	// probing a new path under a new identifier (§9.5), answered under a

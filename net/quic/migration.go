@@ -194,7 +194,8 @@ type pathProbe struct {
 	// oldPending and oldData are a server's §9.3.3 challenge on the path
 	// it migrated away from, which induces the legitimate peer to send
 	// there — what defeats a migration forged from copied packets. oldPeer,
-	// oldPC and oldSeq are that path and the identifier it used; it is the
+	// oldPC, oldSeq and oldLocalSeq are that path, the identifier it used
+	// and the one of this end its packets named (Conn.pathLocalSeq); it is the
 	// path left, validated or not (§9.3.3 names "the previously active
 	// path", and a chained migration leaves an unproven one), and
 	// oldValidated says which: an answer from an unproven one makes it the
@@ -220,6 +221,7 @@ type pathProbe struct {
 	oldPeer        net.Addr
 	oldPC          net.PacketConn
 	oldSeq         uint64
+	oldLocalSeq    uint64
 	oldValidated   bool
 	oldSentOnce    bool
 	oldSentAt      time.Time
@@ -940,6 +942,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// new one is still unproven — the §9.3.3 outcome of a migration
 		// forged from copied packets, or a peer that never really left.
 		c.revertToValidatedLocked(now)
+		c.pathLocalSeq = c.rxLocalCIDSeq // whatever rotation the peer made meanwhile
 		return
 	}
 	if !c.mayFollowLocked(to, newPC) {
@@ -962,7 +965,8 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	if !unvalidated {
 		// The path being left is proven: it is what §9.3.2 falls back to
 		// if the new one never validates.
-		c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = c.peer, c.pc, c.currentPeerSeq
+		c.lastValidatedPeer, c.lastValidatedPC = c.peer, c.pc
+		c.lastValidatedSeq, c.lastValidatedLocalSeq = c.currentPeerSeq, c.pathLocalSeq
 	}
 	// §9.3.3 has the path being left challenged now, proven or not, under
 	// the identifier it used, before anything moves: the challenge makes
@@ -975,7 +979,8 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		copy(c.pathProbe.oldData[:], data)
 		c.pathProbe.oldPending, c.pathProbe.oldSentOnce = true, false
 		c.pathProbe.oldSentAt, c.pathProbe.oldRetransmits = now, 0
-		c.pathProbe.oldPeer, c.pathProbe.oldPC, c.pathProbe.oldSeq = c.peer, c.pc, c.currentPeerSeq
+		c.pathProbe.oldPeer, c.pathProbe.oldPC = c.peer, c.pc
+		c.pathProbe.oldSeq, c.pathProbe.oldLocalSeq = c.currentPeerSeq, c.pathLocalSeq
 		c.pathProbe.oldValidated = !unvalidated
 		c.sendOldPathChallengeLocked()
 		// The books of the path being left, taken after its own challenge
@@ -2003,7 +2008,7 @@ func (c *Conn) revertToValidatedLocked(now time.Time) {
 		c.adoptPeerCIDAtLocked(pick)
 	}
 	c.setPeerLocked(c.lastValidatedPeer)
-	c.pc = c.lastValidatedPC
+	c.pc, c.pathLocalSeq = c.lastValidatedPC, c.lastValidatedLocalSeq
 	c.retireUnusedPeerCIDsLocked()
 	c.resetPathStateLocked(now)
 	c.kickTimer()
@@ -2039,7 +2044,8 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		c.rxProgress = true
 		if p := &c.pathProbe; !p.oldValidated {
 			p.oldValidated = true
-			c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = p.oldPeer, p.oldPC, p.oldSeq
+			c.lastValidatedPeer, c.lastValidatedPC = p.oldPeer, p.oldPC
+			c.lastValidatedSeq, c.lastValidatedLocalSeq = p.oldSeq, p.oldLocalSeq
 		}
 		c.pathProbe.oldPending = false
 		c.retireUnusedPeerCIDsLocked()

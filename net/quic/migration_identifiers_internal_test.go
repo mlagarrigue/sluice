@@ -190,3 +190,79 @@ func TestARetirementRefusedByTheBoundIsMadeLater(t *testing.T) {
 		t.Errorf("identifiers %v still pooled once the queue drained", stranded(c))
 	}
 }
+
+// RFC 9000 §9.5: "an endpoint MUST NOT reuse a connection ID when sending
+// to more than one destination address", but for a NAT rebinding, which the
+// identifier of this end a packet names tells apart. A return to the
+// validated path returns to the one that path named: the address given up,
+// probed again under the identifier it always named, is then no rebinding of
+// the path in use and is answered under an identifier of its own.
+func TestAfterARevertTheAddressGivenUpIsAnsweredUnderItsOwnIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// provesB has the client move on to C, and B answer its challenge:
+		// the server returns to B, not A.
+		provesB      bool
+		back, failed fakeFuzzAddr
+		backUnder    string
+		failedNames  uint64
+		fresh        string // the first identifier no address was sent to
+	}{
+		{"to the path validated before the move", false, "revert-id:peerA", "revert-id:B", "peercid0", 1, "cli-cid2"},
+		{"to the path left, proven since", true, "revert-id:B", "revert-id:C", "cli-cid1", 2, "cli-cid3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, pc := newMigratableServer(t, "revert-id")
+			now := time.Now()
+			issueCIDs(t, c, 0, now, 1, 2, 3)
+			if !moveFrom(t, c, "revert-id:B", 1) {
+				t.Fatal("setup: the server did not follow its client to B")
+			}
+			if tc.provesB {
+				if !moveFrom(t, c, "revert-id:C", 2) {
+					t.Fatal("setup: the server did not follow its client to C")
+				}
+				c.mu.Lock()
+				old := c.pathProbe.oldData
+				c.mu.Unlock()
+				if err := c.frames(spaceApplication, pathResponse(old), now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runProbeTimers(c, now)
+			c.mu.Lock()
+			peer, dcid := c.peer, string(c.dcid)
+			c.mu.Unlock()
+			if !sameAddr(peer, tc.back) || dcid != tc.backUnder {
+				t.Fatalf("setup: after the validation failed, on %v under %q; want %v under %q", peer, dcid, tc.back, tc.backUnder)
+			}
+			n := len(writesTo(pc.recorded(), tc.failed))
+			probeFrom(t, c, tc.failed, tc.failedNames)
+			answers := writesTo(pc.recorded(), tc.failed)[n:]
+			if len(answers) == 0 {
+				t.Fatal("the challenge of the address given up was not answered")
+			}
+			for _, w := range answers {
+				if got := string(w.data[1:9]); got != tc.fresh {
+					t.Errorf("the address given up was answered under %q, want %q, sent to no address", got, tc.fresh)
+				}
+			}
+		})
+	}
+}
+
+// The packet that brings the server back to the validated path may name
+// another identifier than that path did before (RFC 9000 §5.1.2: "An endpoint
+// can change the connection ID it uses for a peer to another available one at
+// any time"). The path's is then the packet's: a NAT rebinding right after
+// names it too, and is followed without a spare (§9.5).
+func TestAReturnUnderARotatedIdentifierIsThePathsFromThen(t *testing.T) {
+	c, _ := newMigratableServer(t, "rotated")
+	issueCIDs(t, c, 0, time.Now(), 1)
+	if !moveFrom(t, c, "rotated:B", 1) || !moveFrom(t, c, "rotated:peerA", 2) {
+		t.Fatal("setup: the server did not follow its client to B and back")
+	}
+	if !moveFrom(t, c, "rotated:nat", 2) {
+		t.Error("a rebinding of the path in use, under the identifier that path last named, was not followed")
+	}
+}
