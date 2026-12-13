@@ -370,7 +370,7 @@ func TestADumpIsReadWithinBounds(t *testing.T) {
 // said closed nor left out; what the location sets is judged all the same.
 func TestAVariableTargetIsNotSaidWithoutUpstream(t *testing.T) {
 	sel := Selection{Components: {"proxy"}, Goals: {"performance"}}
-	for _, target := range []string{"http://$backend", "$scheme://$backend/v1", "$target"} {
+	for _, target := range []string{"http://$backend", "$scheme://$backend/v1", "$target", "http://${backend}", "${scheme}://${backend}/v1"} {
 		config := strings.Replace(nginxTuned, "proxy_pass http://app;", "proxy_pass "+target+";", 1)
 		got := proxyFindings(t, config, "", sel)
 		if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "line 13: proxy_pass to $") ||
@@ -551,5 +551,39 @@ location / { proxy_pass http://127.0.0.1:8080; }
 		if n := strings.Count(f.Current, "line 8") + strings.Count(f.Current, ", 8"); n != 1 {
 			t.Errorf("%s names line 8 %d times: %s", f.Rule, n, f.Current)
 		}
+	}
+}
+
+// TestAWordIsReadAsNginxReadsIt: ${name} and a closing brace stay in their
+// word, a quote opens a string only where a word starts, and a backslash
+// takes the character after it. A file cut in the middle of a directive is
+// refused.
+func TestAWordIsReadAsNginxReadsIt(t *testing.T) {
+	const config = `http {
+    log_format j '{"a":"$host","b":"it\'s; {"}';
+    add_header X it's;
+    set $u "a \"quoted\"; word";
+    if ($http_user_agent ~* "bot;") { return 403; }
+    server { location ~ ^/a\d+}$ { proxy_pass http://${up}/b; } }
+}
+`
+	root, _, err := parseNginx(config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]string{
+		"log_format": {"j", `{"a":"$host","b":"it's; {"}`},
+		"add_header": {"X", "it's"},
+		"set":        {"$u", `a "quoted"; word`},
+		"if":         {"($http_user_agent", "~*", "bot;", ")"},
+		"location":   {"~", `^/a\d+}$`},
+		"proxy_pass": {"http://${up}/b"},
+	} {
+		if got := root.all(name); len(got) != 1 || !slices.Equal(got[0].Args, want) {
+			t.Errorf("%s: %+v, want the arguments %q", name, got, want)
+		}
+	}
+	if _, _, err := parseNginx("http { }\nproxy_buffering off", nil); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("a file cut in a directive: err = %v", err)
 	}
 }

@@ -131,47 +131,26 @@ type ngxParser struct {
 }
 
 // parse reads nginx's syntax into root: directives ended by ';', blocks in
-// braces, '#' comments, quoted arguments. first is the line text starts on.
+// braces, '#' comments where a word would start. first is the line text
+// starts on.
 func (p *ngxParser) parse(text string, first int, root *ngxBlock) error {
 	cur := root
 	var words []string
 	line, start := first, 0
-	var word strings.Builder
-	inWord := false
-	flush := func() {
-		if inWord {
-			if len(words) == 0 {
-				start = line
-			}
-			words = append(words, word.String())
-			word.Reset()
-			inWord = false
-		}
-	}
-	for i := 0; i < len(text); i++ {
+	for i := 0; i < len(text); {
 		c := text[i]
-		switch {
-		case c == '\n':
-			flush()
+		switch c {
+		case '\n':
 			line++
-		case c == '#' && !inWord:
+			i++
+		case ' ', '\t', '\r':
+			i++
+		case '#':
 			for i < len(text) && text[i] != '\n' {
 				i++
 			}
-			i--
-		case c == '"' || c == '\'':
-			j := strings.IndexByte(text[i+1:], c)
-			if j < 0 {
-				return fmt.Errorf("line %d: a quote never closed", line)
-			}
-			word.WriteString(text[i+1 : i+1+j])
-			line += strings.Count(text[i+1:i+1+j], "\n")
-			inWord = true
-			i += j + 1
-		case c == ' ' || c == '\t' || c == '\r':
-			flush()
-		case c == ';' || c == '{':
-			flush()
+		case ';', '{':
+			i++
 			if len(words) == 0 {
 				return fmt.Errorf("line %d: %q with no directive", line, c)
 			}
@@ -190,21 +169,75 @@ func (p *ngxParser) parse(text string, first int, root *ngxBlock) error {
 			if c == '{' {
 				cur = b
 			}
-		case c == '}':
-			flush()
+		case '}':
+			i++
 			if cur == root || len(words) > 0 {
 				return fmt.Errorf("line %d: an unbalanced '}'", line)
 			}
 			cur = cur.Parent
 		default:
-			word.WriteByte(c)
-			inWord = true
+			word, n, closed := ngxWord(text[i:])
+			if !closed {
+				return fmt.Errorf("line %d: a quote never closed", line)
+			}
+			if len(words) == 0 {
+				start = line
+			}
+			words = append(words, word)
+			line += strings.Count(text[i:i+n], "\n")
+			i += n
 		}
 	}
-	if cur != root {
+	switch {
+	case len(words) > 0:
+		return fmt.Errorf("line %d: the directive %q never ends", start, words[0])
+	case cur != root:
 		return fmt.Errorf("the block %q of line %d is never closed", cur.Name, cur.Line)
 	}
 	return nil
+}
+
+// ngxWord reads the word s starts with as nginx's ngx_conf_read_token does,
+// and how many bytes it takes. A quote opens a string only where the word
+// starts; elsewhere a word runs to a space, a ';' or a '{', the one of
+// "${name}" aside, and any other character is its own. closed is false for
+// a string that does not end.
+func ngxWord(s string) (word string, n int, closed bool) {
+	quote := byte(0)
+	if s[0] == '"' || s[0] == '\'' {
+		quote, n = s[0], 1
+	}
+	var b strings.Builder
+	for ; n < len(s); n++ {
+		c := s[n]
+		switch {
+		case c == '\\' && n+1 < len(s):
+			n++
+			b.WriteString(ngxEscape(s[n]))
+		case quote != 0 && c == quote:
+			return b.String(), n + 1, true
+		case quote == 0 && (strings.IndexByte(" \t\r\n;", c) >= 0 || c == '{' && s[n-1] != '$'):
+			return b.String(), n, true
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), n, quote == 0
+}
+
+// ngxEscape is what a backslash before c stands for in a word.
+func ngxEscape(c byte) string {
+	switch c {
+	case '"', '\'', '\\':
+		return string(c)
+	case 't':
+		return "\t"
+	case 'r':
+		return "\r"
+	case 'n':
+		return "\n"
+	}
+	return `\` + string(c)
 }
 
 // all returns every directive named name in the tree under b, in order.
