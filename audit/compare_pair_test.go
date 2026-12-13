@@ -274,6 +274,22 @@ func TestTwoReportsArePairedInOnePass(t *testing.T) {
 			t.Fatalf("%q is paired with %q", turned[i].Current, was[o].Current)
 		}
 	}
+	// Nor are those of two advisories, however many share the names.
+	citing := func(id string) []Finding {
+		out := of(before, one)[:maxLikened/4]
+		for i := range out {
+			out[i].Advisories = []Advisory{{ID: id}}
+		}
+		return out
+	}
+	for i, o := range pairFindings(citing("CVE-1"), citing("CVE-2")).of {
+		if o >= 0 {
+			t.Fatalf("finding %d on an advisory is paired with one on another", i)
+		}
+	}
+	if o := pairFindings(citing("CVE-1"), citing("CVE-1")).of[0]; o != 0 {
+		t.Errorf("a finding on an advisory is paired with %d, want the same", o)
+	}
 	// Many names in common are one pair.
 	names := make([]string, n)
 	for i := range names {

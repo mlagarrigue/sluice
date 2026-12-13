@@ -43,10 +43,10 @@ func tripped(t *testing.T, rule string, was, is Report) []string {
 }
 
 // onlyDNSNames is a certificate that names its hosts and has no common name.
-func onlyDNSNames(t *testing.T, name string, key crypto.Signer) string {
+func onlyDNSNames(t *testing.T, key crypto.Signer, names ...string) string {
 	t.Helper()
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{}, DNSNames: []string{name},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{}, DNSNames: names,
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(9 * 24 * time.Hour),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
@@ -314,7 +314,7 @@ func TestAnotherNameIsAnotherFinding(t *testing.T) {
 			_, text := issue(t, "app"+n, 365, sound, nil, nil)
 			return open(Spec{TLSChain: seedFile(t, "chain.pem", text), Now: now.AddDate(-9, 0, 0)})
 		}},
-		{"tls/cert-expiry", "the certificate of no common name", func(n string) *Target { return chain(onlyDNSNames(t, "app"+n, sound)) }},
+		{"tls/cert-expiry", "the certificate of no common name", func(n string) *Target { return chain(onlyDNSNames(t, sound, "app"+n)) }},
 		{"tls/cert-key", "the certificate", func(n string) *Target {
 			_, text := issue(t, "app"+n, 365, weak, nil, nil)
 			return chain(text)

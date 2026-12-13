@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
@@ -542,10 +544,13 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 // TestALongNameIsCutWithItsDigest: two that start alike are two, and neither is
 // longer than the bound but for the digest.
 func TestALongNameIsCutWithItsDigest(t *testing.T) {
-	long := strings.Repeat("café", 1000)
-	a, b := bounded(long+"/v1"), bounded(long+"/v2")
-	if a == b || len(a) > 1100 || !strings.HasPrefix(long, a[:900]) || asWritten(a) != a {
-		t.Errorf("%q and %q", a, b)
+	var long string
+	for _, first := range []string{"", "a"} { // one of the two is cut in a character
+		long = first + strings.Repeat("é", 1000)
+		a, b := bounded(long+"/v1"), bounded(long+"/v2")
+		if a == b || len(a) > 1100 || !strings.HasPrefix(long, a[:900]) || asWritten(a) != a {
+			t.Errorf("%q and %q", a, b)
+		}
 	}
 	if name := strings.Repeat("a", 500); bounded(name) != name {
 		t.Errorf("a name under the bound is cut: %q", bounded(name))
@@ -609,6 +614,40 @@ func TestADoubtIsSaidBesideWhatIsSure(t *testing.T) {
 		}
 		if causes, d := compared(t, c.rule, was, is); len(causes)+len(d.Resolved) > 0 {
 			t.Errorf("%s set right: the gate says %q, resolved %+v", what, causes, d.Resolved)
+		}
+	}
+}
+
+// TestWhatHasNoNameTakesTheOneAroundIt: a finding is named, and once, where
+// what it is about has no name, has one several times, or shares one with
+// another.
+func TestWhatHasNoNameTakesTheOneAroundIt(t *testing.T) {
+	proxy := func(text string) Spec { return Spec{ProxyConfig: seedFile(t, "proxy.json", text)} }
+	const handler = `{"handler":"reverse_proxy","dynamic_upstreams":{"source":"srv"},"transport":{"keep_alive":{"enabled":false}}}`
+	key := p256(t)
+	signer, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, root := certOf(t, "ca", -9, 900, true, x509.SHA1WithRSA, signer, nil, nil)
+	_, leaf := certOf(t, "app", -9, 900, false, x509.SHA1WithRSA, key, ca, signer)
+	const trust = "host all @admins 10.0.0.0/8 trust\n"
+	lists := hbaGiven(t, map[string]string{"pg_hba.conf": "include a/x.conf\ninclude b/y.conf\n", "a/x.conf": strings.Replace(trust, "host", "hostssl", 1), "b/y.conf": strings.Replace(trust, "host", "hostssl", 1)}, "a/x.conf", "b/y.conf")
+	for what, c := range map[string]struct {
+		rule string
+		spec Spec
+		want []string
+	}{
+		"Caddy's upstreams found at each request":            {"proxy/upstream-keepalive", proxy(`{"apps":{"http":{"servers":{"srv0":{"routes":[` + handler + `]}}}}}`), []string{"srv0"}},
+		"Caddy's upstreams found at each request, no server": {"proxy/upstream-keepalive", proxy(`{"apps":{"http":[` + handler + `]}}`), []string{"reverse_proxy"}},
+		"two lists of one name in two directories":           {"postgres/hba-trust", Spec{PGHBA: lists}, []string{"all @admins 10.0.0.0/8 trust over TLS", "all @admins 10.0.0.0/8 trust over TLS (2)"}},
+		"a certificate with a host twice":                    {"tls/cert-expiry", Spec{TLSChain: seedFile(t, "chain.pem", onlyDNSNames(t, key, "b", "a", "b")), Now: now}, []string{"a", "b"}},
+		"a certificate whose signature is not checked":       {"tls/cert-chain", Spec{TLSChain: seedFile(t, "chain.pem", leaf+root), Now: now}, []string{"app"}},
+	} {
+		r := reportOf(t, hostTarget(t, c.spec), nil)
+		i := slices.IndexFunc(r.Findings, func(f Finding) bool { return f.Rule == c.rule })
+		if i < 0 || !slices.Equal(r.Findings[i].Names, c.want) {
+			t.Errorf("%s: %+v, want %q named", what, r.Findings, c.want)
 		}
 	}
 }
