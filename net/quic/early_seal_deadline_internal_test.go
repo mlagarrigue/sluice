@@ -122,3 +122,54 @@ func TestTheWaitForKeysAsksBeforeItParks(t *testing.T) {
 		}
 	})
 }
+
+// A connection that begins to close while a send waits for the keys answers
+// as a closed one does everywhere else, errClosed, whichever sign of the
+// close the waiter wakes to: Close sets them before it closes c.closed. It
+// was told there was nothing to seal with, an ErrQUIC.
+func TestAWaitForKeysEndsAsClosedWhenTheConnectionCloses(t *testing.T) {
+	signs := map[string]func(*Conn){
+		"the peer's close":   func(c *Conn) { c.draining = true },
+		"this end's close":   func(c *Conn) { c.closeSent = true },
+		"a recorded failure": func(c *Conn) { c.closeErr = ErrIdleTimeout },
+	}
+	sends := map[string]func(*Conn, *Stream) error{
+		"Write": func(_ *Conn, s *Stream) error { _, err := s.Write([]byte("x")); return err },
+		"Ping":  func(c *Conn, _ *Stream) error { return c.Ping(context.Background()) },
+	}
+	for sign, set := range signs {
+		for name, send := range sends {
+			t.Run(name+" at "+sign, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					c := refusedEarlyConn(t)
+					s, err := c.OpenStream(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					done := make(chan error, 1)
+					go func() { done <- send(c, s) }()
+					synctest.Wait() // parked on the keys
+					c.mu.Lock()
+					set(c)
+					c.cond.Broadcast() // an unrelated wake, before Close runs
+					c.mu.Unlock()
+					if err := <-done; !errors.Is(err, errClosed) {
+						t.Errorf("%s = %v, want errClosed", name, err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// The other answer stays: a level that has no keys and will get none is not
+// a closed connection.
+func TestASpaceWithoutKeysHasNothingToSealWith(t *testing.T) {
+	c := refusedEarlyConn(t)
+	c.mu.Lock()
+	err := c.awaitSealLocked(&c.spaces[spaceHandshake], spaceHandshake, time.Time{}, nil)
+	c.mu.Unlock()
+	if !errors.Is(err, ErrQUIC) || errors.Is(err, errClosed) {
+		t.Errorf("awaitSealLocked without Handshake keys = %v, want an ErrQUIC", err)
+	}
+}

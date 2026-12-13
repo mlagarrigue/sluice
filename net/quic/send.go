@@ -2906,7 +2906,8 @@ func (c *Conn) canSealLocked(sp *space, space int) bool {
 }
 
 // awaitSealLocked returns once a packet of space can be sealed, or the
-// error that says it never will. The one wait is a DialEarly client whose
+// error that says it never will: errClosed on a connection that is closing,
+// as from every other call on one. The one wait is a DialEarly client whose
 // 0-RTT the server refused: crypto/tls reports the refusal just before the
 // 1-RTT keys, the 0-RTT keys are gone, and a stream opened in between waits
 // the instant until the 1-RTT ones are in. Callers hold mu.
@@ -2919,7 +2920,10 @@ func (c *Conn) canSealLocked(sp *space, space int) bool {
 // the wait may have come before the first, its broadcast with it.
 func (c *Conn) awaitSealLocked(sp *space, space int, deadline time.Time, recheck func() error) error {
 	for !c.canSealLocked(sp, space) {
-		if sp.discarded || space != spaceApplication || !c.earlyRejected || c.draining || c.closeSent || c.closeErr != nil {
+		if c.draining || c.closeSent || c.closeErr != nil {
+			return errClosed // closing, whichever of these the wake came after
+		}
+		if sp.discarded || space != spaceApplication || !c.earlyRejected {
 			return fmt.Errorf("%w: nothing to seal packets with at level %d", ErrQUIC, space)
 		}
 		if recheck != nil {
