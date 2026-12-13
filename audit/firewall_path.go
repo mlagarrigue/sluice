@@ -502,7 +502,7 @@ func (a *fwAsk) family(family string, names []string) (how string, by, doubts []
 		case len(not) == 0:
 			return "from any address: " + other.by, []string{"any"}, nil
 		case other.named && len(refused) == 0:
-			return "through every interface but " + listed(not, names) + ": " + other.by, []string{"all but " + strings.Join(named(not), ", ")}, doubts
+			return "through every interface but " + listed(not, names) + ": " + other.by, []string{"all but " + strings.Join(distinct(not), ", ")}, doubts
 		case len(closed) > 0:
 			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
 			doubted = append(doubted, closed...)

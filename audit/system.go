@@ -123,5 +123,8 @@ func System(t *Target) []Setting {
 			Setting{"container log driver", strings.Join(logDriver, " ")},
 		)
 	}
+	for i := range out {
+		out[i].Value = asWritten(out[i].Value)
+	}
 	return out
 }

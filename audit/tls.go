@@ -105,7 +105,7 @@ func certNames(cert *x509.Certificate) []string {
 	if cert.Subject.CommonName != "" {
 		return []string{cert.Subject.CommonName}
 	}
-	return cert.DNSNames
+	return distinct(cert.DNSNames)
 }
 
 // expiryMargin is how long before its end a certificate is reported: a

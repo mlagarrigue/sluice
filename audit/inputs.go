@@ -125,7 +125,7 @@ var inputs = map[string][]input{
 // same. The release is asked for when the configuration leaves something to
 // it.
 var inPart = map[string]input{
-	"proxy/upstream-keepalive": inRelease(func(p *Proxy) bool { return len(p.keepaliveGaps().release) > 0 }),
+	"proxy/upstream-keepalive": inRelease(func(p *Proxy) bool { return len(p.keepaliveGaps().release.texts) > 0 }),
 	"proxy/tls-protocols":      inRelease((*Proxy).tlsOnRelease),
 }
 

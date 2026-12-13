@@ -128,8 +128,10 @@ func init() {
 				return nil
 			}
 			var supers []string
+			seen := map[string]bool{}
 			for _, r := range t.Postgres.Roles {
-				if r.Super && r.CanLogin {
+				if r.Super && r.CanLogin && !seen[r.Name] {
+					seen[r.Name] = true
 					supers = append(supers, r.Name)
 				}
 			}

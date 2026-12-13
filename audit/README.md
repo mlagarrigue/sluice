@@ -275,9 +275,11 @@ and dates, is only shown. So a port closed on `eth1` and opened on `eth0` is
 new, and a log under another date, a comment added above a line, or roles
 listed in another order are not. A finding is paired with the same one, then
 with one of the same names, then with one that shares a name, the nearest text
-first. Two files of one role, `s1/server.js` and `s2/server.js`, have no name
-to tell them apart: one corrected while the same defect appears in the other
-reads as "changed". The first comparison with a report written without these
+first. Two defects of one name are two, the second written `x (2)`: one
+`new Pool()` more in a file is new. Two files of one role, `s1/server.js` and
+`s2/server.js`, have no name to tell them apart, nor have two nginx servers of
+one `server_name` on two ports: one corrected while the same defect appears in
+the other reads as "changed". The first comparison with a report written without these
 fields gives every finding as new, once.
 
 `-fail-on` turns the run into a gate: `new` trips on any finding that

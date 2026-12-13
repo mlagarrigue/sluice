@@ -228,7 +228,9 @@ func (n *nodeConfig) defaults() []Finding {
 		})
 	}
 	lines := map[string][]string{} // of the pools, by what is known of their max
+	names := map[string][]string{} // none of its own: each is one more
 	for _, p := range n.pools {
+		names[p.max] = append(names[p.max], "new Pool()")
 		l, said := strconv.Itoa(p.line), lines[p.max]
 		if len(said) == 0 || said[len(said)-1] != l {
 			lines[p.max] = append(said, l)
@@ -241,11 +243,12 @@ func (n *nodeConfig) defaults() []Finding {
 			"while the database has cores to spare (https://node-postgres.com/apis/pool)",
 	}
 	if bare := lines[poolNoMax]; len(bare) > 0 {
+		pool.Names = names[poolNoMax]
 		pool.Current = "a pg Pool without max, node-postgres's 10, in " + n.Path + " (line " + strings.Join(bare, ", ") + ")"
 		out = append(out, pool)
 	}
 	if unread := lines[poolUnread]; len(unread) > 0 {
-		pool.Case, pool.Verdict = "a pool not known", VerdictUndetermined
+		pool.Case, pool.Verdict, pool.Names = "a pool not known", VerdictUndetermined, names[poolUnread]
 		pool.Current = "a pg Pool given an argument the audit does not evaluate, so its max is not read, in " +
 			n.Path + " (line " + strings.Join(unread, ", ") + ")"
 		out = append(out, pool)

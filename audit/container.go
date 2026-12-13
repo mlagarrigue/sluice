@@ -442,7 +442,7 @@ func (g *goDebug) names() []string {
 	for s := range strings.SplitSeq(g.value, ",") {
 		out = append(out, g.where+" "+strings.TrimSpace(s))
 	}
-	return out
+	return distinct(out)
 }
 
 // goDebugs returns the GODEBUG values the target sets: in the container's

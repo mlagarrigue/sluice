@@ -112,33 +112,35 @@ func jname(m map[string]any) string {
 // jsonKeepaliveGaps lists what closes the connections to the application:
 // Caddy's keep_alive disabled, an Envoy cluster that closes a connection
 // after a few requests.
-func (p *Proxy) jsonKeepaliveGaps() hopGaps {
-	gaps := hopGaps{names: proxyNames{}}
-	add := func(what string, names ...string) {
-		gaps.bad, gaps.names[what] = append(gaps.bad, what), append(gaps.names[what], names...)
-	}
+func (p *Proxy) jsonKeepaliveGaps() (gaps hopGaps) {
 	switch p.Kind {
 	case "caddy":
+		handlers := 0
 		jwalk(p.JSON, "", func(m map[string]any, in string) {
 			if m["handler"] != "reverse_proxy" {
 				return
 			}
 			if jget(m, "transport", "keep_alive", "enabled") == false {
-				var dials, names []string
-				if ups, ok := m["upstreams"].([]any); ok {
-					for _, u := range ups {
-						if d, ok := jget(u, "dial").(string); ok {
-							dials = append(dials, d)
-							names = append(names, cmp.Or(hostName(d), in))
-						}
+				handlers++
+				var dials []string
+				ups, _ := m["upstreams"].([]any)
+				for _, u := range ups {
+					if d, ok := jget(u, "dial").(string); ok {
+						dials = append(dials, d)
 					}
 				}
-				add("reverse_proxy to "+strings.Join(dials, ", ")+": transport.keep_alive.enabled false", names...)
+				text := "reverse_proxy to " + strings.Join(dials, ", ") + ": transport.keep_alive.enabled false"
+				if len(dials) == 0 { // found when a request comes
+					dials = []string{""}
+				}
+				for i, d := range dials {
+					gaps.bad.add(statement{text, [2]int{handlers, i}, cmp.Or(hostName(d), in, "reverse_proxy")})
+				}
 			}
 		})
 	case "envoy":
 		clusters, _ := jget(p.JSON, "static_resources", "clusters").([]any)
-		for _, c := range clusters {
+		for i, c := range clusters {
 			cm, _ := c.(map[string]any)
 			for _, at := range [][]string{
 				{"max_requests_per_connection"},
@@ -146,7 +148,7 @@ func (p *Proxy) jsonKeepaliveGaps() hopGaps {
 				{"typed_extension_protocol_options", "envoy.extensions.upstreams.http.v3.HttpProtocolOptions", "common_http_protocol_options", "max_requests_per_connection"},
 			} {
 				if n, ok := jnum(jget(cm, at...)); ok && n > 0 && n < fewRequestsPerConnection { // 0 is no maximum, in Envoy as when left out
-					add(fmt.Sprintf("cluster %s: %s %.0f", jname(cm), strings.Join(at, "."), n), jname(cm))
+					gaps.bad.add(statement{fmt.Sprintf("cluster %s: %s %.0f", jname(cm), strings.Join(at, "."), n), i, jname(cm)})
 				}
 			}
 		}
@@ -159,13 +161,13 @@ func (p *Proxy) jsonCheck(rule string) []Finding {
 	switch rule {
 	case "upstream-keepalive":
 		gaps := p.jsonKeepaliveGaps()
-		if len(gaps.bad) == 0 {
+		if len(gaps.bad.texts) == 0 {
 			return nil
 		}
 		f := Finding{
 			Case:     "a connection for few requests",
-			Names:    gaps.names.of(gaps.bad),
-			Current:  "connections to the application closed after a few requests in " + p.Path + ": " + strings.Join(gaps.bad, "; "),
+			Names:    gaps.bad.names(),
+			Current:  "connections to the application closed after a few requests in " + p.Path + ": " + strings.Join(gaps.bad.texts, "; "),
 			Proposed: "Caddy: keep_alive left enabled (its default, 2 minutes idle); Envoy: max_requests_per_connection unset",
 			Why: "each request then opens a TCP connection to the application, and a TLS session when " +
 				"the hop is encrypted: a round trip or two before the first byte, and under load " +

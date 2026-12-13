@@ -146,14 +146,18 @@ func init() {
 				return []Finding{d.notWhole()}
 			}
 			var large, unknown []string
+			seen := map[string]bool{}
 			for _, i := range d.basesOf(len(d.stages) - 1) {
+				written := d.stages[i].image
 				switch image := strings.ToLower(d.imageOf(i)); {
 				case strings.Contains(image, "scratch"), strings.Contains(image, "distroless"):
+				case seen[written]: // by another stage
 				case strings.Contains(image, notKnown):
-					unknown = append(unknown, d.stages[i].image)
+					unknown = append(unknown, written)
 				default:
-					large = append(large, d.stages[i].image)
+					large = append(large, written)
 				}
+				seen[written] = true
 			}
 			switch {
 			case len(large) == 0 && len(unknown) == 0:

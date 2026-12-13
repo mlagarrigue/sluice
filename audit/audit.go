@@ -220,12 +220,14 @@ type Finding struct {
 
 	// Case says in a few words which of the rule's defects this is, a constant
 	// of the code, and Names what the finding is about — roles, interfaces,
-	// images, locations, modules — sorted, each once; none is the whole
-	// machine, or the whole run. With the rule, the documentation and the
-	// advisories they are what tells a finding from another when two reports
-	// are compared ([Compare]), Current being text alone. No name is a path the
-	// run was given, a line, a date, a digest, a process's number or a quantity
-	// measured: it moves only when what was audited does.
+	// images, locations, modules — sorted; none is the whole machine, or the
+	// whole run. Two defects of one name are two names, the second numbered:
+	// "x", "x (2)". A rule that meets one thing twice names it once. With the
+	// rule, the documentation and the advisories they are what tells a finding
+	// from another when two reports are compared ([Compare]), Current being text
+	// alone. No name is a path the run was given, a line, a date, an image's
+	// digest, a process's number or a quantity measured: it moves only when what
+	// was audited does.
 	Case  string   `json:"case,omitempty"`
 	Names []string `json:"names,omitempty"`
 
@@ -398,6 +400,7 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 			f := &found[i]
 			f.Rule = r.Name
 			f.Names = named(f.Names)
+			f.Current, f.Proposed, f.Why = asWritten(f.Current), asWritten(f.Proposed), asWritten(f.Why)
 			if f.Doc == "" {
 				// The rule's link is the default, not the law: an advisory
 				// has a page of its own, and a finding that named it must
@@ -416,9 +419,31 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 	return out, nil
 }
 
-// named is the form of a finding's names ([Finding.Names]): sorted, each once.
-// What a file leaves without a name gives none.
+// named is the form of a finding's names ([Finding.Names]): sorted, the second
+// of one name and the next ones numbered. What a file leaves without a name
+// gives none.
 func named(names []string) []string {
-	names = slices.DeleteFunc(slices.Sorted(slices.Values(names)), func(n string) bool { return n == "" })
-	return slices.Compact(names)
+	var out []string
+	for _, n := range names {
+		if n != "" {
+			out = append(out, asWritten(n))
+		}
+	}
+	slices.Sort(out)
+	times := map[string]int{}
+	for i, n := range out {
+		times[n]++
+		if times[n] > 1 {
+			out[i] = n + " (" + strconv.Itoa(times[n]) + ")"
+		}
+	}
+	slices.Sort(out)
+	return out
 }
+
+// distinct is a list sorted, each of its words once.
+func distinct(words []string) []string { return slices.Compact(slices.Sorted(slices.Values(words))) }
+
+// asWritten is a text as a report in JSON holds it, which has no byte that is
+// not UTF-8: the report of this run is compared with one read back.
+func asWritten(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }

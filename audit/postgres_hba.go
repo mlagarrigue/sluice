@@ -501,18 +501,31 @@ func (b *HBALine) name() string {
 			}
 			words = append(words, t.text)
 		}
-		return strings.Join(named(words), ",")
+		return strings.Join(distinct(words), ",")
 	}
 	return strings.Join(strings.Fields(b.Type+" "+list(b.databases)+" "+list(b.users)+" "+b.Address+" "+b.Method), " ")
 }
 
 // hbaWhere returns the places and the names of the records in use that are
 // asked for, a record a connection never reaches left out: an earlier one
-// decides it.
+// decides it. Two records of one name are one, unless the names of a file are
+// in it, which another directory's may not hold.
 func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) (places, names []string) {
+	type record struct{ name, dir string }
+	named := map[record]bool{}
 	for i := range pg.HBA {
-		if l := &pg.HBA[i]; l.reach != 0 && asked(l) {
-			places, names = append(places, l.place()), append(names, l.name())
+		l := &pg.HBA[i]
+		if l.reach == 0 || !asked(l) {
+			continue
+		}
+		places = append(places, l.place())
+		r := record{name: l.name()}
+		if slices.ContainsFunc(slices.Concat(l.databases, l.users), hbaToken.list) {
+			r.dir = l.dir
+		}
+		if !named[r] {
+			named[r] = true
+			names = append(names, r.name)
 		}
 	}
 	return places, names

@@ -1,0 +1,378 @@
+package audit
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// A gestured rule is one whose findings name what they are about, and a way to
+// give it a machine with some defects and none other.
+type gestured struct {
+	rule, what string
+	of         func(defects ...string) Report
+	one, two   string
+	alone      bool // the machine has one at most
+	alike      bool // the two bear one name: one for the other is not seen
+	doubt      bool // a part was not read: what goes is not resolved
+}
+
+// asRead is a report as the next run reads it.
+func asRead(t *testing.T, r Report) Report {
+	t.Helper()
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Report
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// compared is what the gate "new" and the comparison say of one rule.
+func compared(t *testing.T, rule string, was, is Report) (causes []string, d Diff) {
+	t.Helper()
+	was = asRead(t, was)
+	causes = tripped(t, rule, was, is)
+	d = Compare(was, is)
+	other := func(f Finding) bool { return f.Rule != rule }
+	d.Appeared, d.Resolved = slices.DeleteFunc(d.Appeared, other), slices.DeleteFunc(d.Resolved, other)
+	d.NotReadAnyMore = slices.DeleteFunc(d.NotReadAnyMore, other)
+	d.Modified = slices.DeleteFunc(d.Modified, func(m Modified) bool { return m.Is.Rule != rule })
+	return causes, d
+}
+
+// TestWhatOneGestureChangesIsWhatIsSaid: on one machine, a defect more, one
+// fewer, one for another, and nothing. The gate trips on the first and the third
+// alone, and what stands is never said resolved.
+func TestWhatOneGestureChangesIsWhatIsSaid(t *testing.T) {
+	rows := gesturedRules(t)
+	for _, c := range rows {
+		none, one, two := c.of(), c.of(c.one), c.of(c.two)
+		check := func(gesture string, was, is Report, trips, gone bool) {
+			t.Helper()
+			causes, d := compared(t, c.rule, was, is)
+			if (len(causes) > 0) != trips {
+				t.Errorf("%s, %s, %s: the gate says %q, want it tripped: %t", c.rule, c.what, gesture, causes, trips)
+			}
+			for _, f := range d.Resolved {
+				// As many again of one name, and none of them is gone.
+				as := func(r Report) (n int) {
+					for _, g := range r.Findings {
+						if g.Rule == f.Rule && g.Case == f.Case && g.Doc == f.Doc && slices.ContainsFunc(f.Names, func(n string) bool { return slices.Contains(g.Names, n) }) {
+							n++
+						}
+					}
+					return n
+				}
+				if !gone || c.doubt || as(is) >= as(was) {
+					t.Errorf("%s, %s, %s: resolved %s %q", c.rule, c.what, gesture, f.Current, f.Names)
+				}
+			}
+			if !gone && len(d.NotReadAnyMore) > 0 {
+				t.Errorf("%s, %s, %s: not read any more: %+v", c.rule, c.what, gesture, d.NotReadAnyMore)
+			}
+		}
+		check("nothing", one, c.of(c.one), false, false)
+		check("the first one", none, one, true, false)
+		check("the last one gone", one, none, false, true)
+		check("one for another", one, two, !c.alike, !c.alike)
+		if _, d := compared(t, c.rule, one, none); c.doubt && len(d.NotReadAnyMore) == 0 || !c.doubt && len(d.Resolved) == 0 {
+			t.Errorf("%s, %s: the last one gone is said %+v", c.rule, c.what, d)
+		}
+		if c.alone {
+			continue
+		}
+		both := c.of(c.one, c.two)
+		check("one more", one, both, true, false)
+		check("one fewer", both, one, false, true)
+		check("the other one fewer", both, two, false, true)
+		check("nothing, of two", both, c.of(c.one, c.two), false, false)
+	}
+	// Every rule that names something on a whole machine is asked.
+	m := newMachine(t)
+	for _, f := range reportOf(t, m.saved(t, 12, "Mon", m.iptables(12), nil), machineAnswers).Findings {
+		if len(f.Names) > 0 && !slices.ContainsFunc(rows, func(c gestured) bool { return c.rule == f.Rule }) {
+			t.Errorf("%s names %q and no gesture is made on it", f.Rule, f.Names)
+		}
+	}
+}
+
+// gesturedRules are the rules that name something, each with its gestures.
+func gesturedRules(t *testing.T) []gestured {
+	t.Helper()
+	open := func(s Spec) Report { return reportOf(t, hostTarget(t, s), nil) }
+	// joined is a file that says around, the defects where it has a %s.
+	joined := func(sep, around string, defects []string) string {
+		return strings.Replace(around, "%s", strings.Join(defects, sep), 1)
+	}
+	file := func(set func(*Spec, string), name, sep, around string) func(...string) Report {
+		return func(defects ...string) Report {
+			var s Spec
+			set(&s, seedFile(t, name, joined(sep, around, defects)))
+			return open(s)
+		}
+	}
+	nginx := func(around string) func(...string) Report {
+		return file(func(s *Spec, path string) { s.ProxyConfig, s.ProxyVersion = path, "1.26.2" }, "nginx.conf", "\n", "http { server_tokens off; "+around+" }\n")
+	}
+	proxy := func(sep, around string) func(...string) Report {
+		return file(func(s *Spec, path string) { s.ProxyConfig = path }, "proxy", sep, around)
+	}
+	docker := func(around string) func(...string) Report {
+		return file(func(s *Spec, path string) { s.Dockerfile = path }, "Dockerfile", "\n", around)
+	}
+	stack := func(name, sep, around string) func(...string) Report {
+		return file(func(s *Spec, path string) { s.StackConfig = path }, name, sep, around)
+	}
+	hba := func(around string) func(...string) Report {
+		return file(func(s *Spec, path string) { s.PGHBA = path }, "pg_hba.conf", "\n", around)
+	}
+	appLog := file(func(s *Spec, path string) { s.AppLog = path }, "app.log", "\n", "started\n%s\n")
+	start := file(func(s *Spec, path string) { s.AppArgs = path }, "start.txt", " ", appR+"%s\n")
+	container := func(from, around string) func(...string) Report {
+		return file(func(s *Spec, path string) { s.ContainerJSON = path }, "web.json", ",", strings.Replace(setContainer, from, around, 1))
+	}
+	ruleset := func(policy string) func(...string) Report {
+		return func(defects ...string) Report {
+			return open(Spec{Firewall: seedFile(t, "rules", iptablesInput(policy, append([]string{"-A INPUT -i lo -j ACCEPT"}, defects...)...))})
+		}
+	}
+	image := func(defects ...string) Report {
+		target := &Target{Image: &ImageChain{
+			Ref: "registry.example/app:v1", Digest: "sha256:0", Signatures: []string{"x"}, Attestations: []Attestation{{Predicate: "https://slsa.dev/provenance/v1"}},
+		}}
+		for _, name := range defects {
+			target.Image = &ImageChain{Ref: "registry.example/" + name, Digest: "sha256:0"}
+		}
+		return reportOf(t, target, nil)
+	}
+	licences := func(defects ...string) Report {
+		cached := map[string]string{"example.org/ok@v1.0.0|LICENSE": mitText}
+		build := &debug.BuildInfo{Main: debug.Module{Path: "example.org/app"}, Deps: []*debug.Module{{Path: "example.org/ok", Version: "v1.0.0"}}}
+		for _, path := range defects {
+			name, text := "|LICENSE", gplText
+			if strings.HasPrefix(path, "none") {
+				name, text = "|", ""
+			}
+			cached[path+"@v1.0.0"+name] = text
+			build.Deps = append(build.Deps, &debug.Module{Path: path, Version: "v1.0.0"})
+		}
+		return reportOf(t, &Target{BinaryPath: "app", ModCache: seedModCache(t, cached), Build: build}, nil)
+	}
+	advisories := func(defects ...string) Report {
+		r := Report{Findings: []Finding{}}
+		for _, d := range defects {
+			id, module, _ := strings.Cut(d, " ")
+			v := vulnFinding{ID: id, Module: module, Version: "v1.0.0", Verdict: VerdictApplies}
+			f := v.finding()
+			f.Rule = "deps/cve"
+			r.Findings = append(r.Findings, f)
+		}
+		return r
+	}
+	sound := p256(t)
+	weak, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certs := map[string]string{}
+	signer := p256(t)
+	ca, root := issue(t, "ca", 900, signer, nil, nil)
+	_, leaf := issue(t, "leaf", 365, sound, ca, signer)
+	chain := func(days int, key crypto.Signer) func(...string) Report {
+		return func(defects ...string) Report {
+			var served strings.Builder
+			for _, name := range defects {
+				at := fmt.Sprint(name, days, key == crypto.Signer(weak))
+				if certs[at] == "" {
+					_, certs[at] = issue(t, name, days, key, ca, signer)
+				}
+				served.WriteString(certs[at])
+			}
+			return open(Spec{TLSChain: seedFile(t, "chain.pem", served.String()+leaf+root), Now: now})
+		}
+	}
+	shook := func(defects ...string) Report {
+		paths := []string{seedFile(t, "s.txt", sClient("New, TLSv1.2, Cipher is ECDHE-RSA-AES128-GCM-SHA256"))}
+		for _, session := range append(defects, "(NONE), Cipher is (NONE)", "(NONE), Cipher is (NONE)")[:2] {
+			paths = append(paths, seedFile(t, "s.txt", sClient("New, "+session)))
+		}
+		return open(Spec{TLSHandshake: strings.Join(paths, ",")})
+	}
+	nodes := func(defects ...string) Report {
+		var paths []string
+		for _, text := range append(defects, "", "")[:2] {
+			paths = append(paths, seedFile(t, "server.js", "http.createServer(f).keepAliveTimeout = 75000; "+text+"\n"))
+		}
+		return open(Spec{StackConfig: strings.Join(paths, ",")})
+	}
+	const (
+		kept     = "proxy_http_version 1.1; proxy_set_header Connection ''; "
+		port     = " -p tcp -m tcp --dport 5432 -j "
+		marked   = " -m mark --mark 0x1"
+		upstream = "upstream a { server b:1; keepalive 9; } "
+		caddy    = `{"apps":{"http":{"servers":{"srv0":{"routes":[%s]}}}}}`
+		envoy    = `{"static_resources":{"listeners":[%s]}}`
+		dial     = `{"handler":"reverse_proxy","transport":{"keep_alive":{"enabled":false}},"upstreams":[{"dial":"`
+		policy   = `{"static_resources":{"listeners":[{"name":"https","filter_chains":[%s]}]}}`
+		oldTLS   = `{"tls_params":{"tls_minimum_protocol_version":"TLSv1_0"}}`
+		caddyTLS = `{"apps":{"http":{"servers":{"srv0":{"tls_connection_policies":[%s]}}}}}`
+		role     = "rolname,rolsuper,rolcanlogin\npostgres,t,t\n%s\n"
+	)
+	location := func(path, with string) string {
+		return "server { listen 80; server_name " + path + "; location / { proxy_pass http://a; " + with + "} }"
+	}
+	serverTLS := func(name, listen string) string {
+		return "server { listen " + listen + " ssl; server_name " + name + "; ssl_protocols TLSv1 TLSv1.2; }"
+	}
+	route := func(prefix string) string { return `{"match":{"prefix":"` + prefix + `"},"route":{"cluster":"a"}}` }
+	backend := func(name, with string) string { return "backend " + name + "\n  mode http\n" + with }
+	const waits = "  timeout connect 5s\n"
+	return []gestured{
+		{rule: "app/db-in-clear", what: "a host", of: start, one: "-db db1:5432", two: "-db db2:5432", alone: true},
+		{rule: "app/max-requests-per-conn", what: "a transport", of: start, one: "-transport httpstream-h1 -max-requests-per-conn 9", two: "-transport httpstream-h2 -max-requests-per-conn 9", alone: true},
+		{rule: "app/node-defaults", what: "a pool", of: stack("server.js", "\n", "s.keepAliveTimeout = 75000;\n%s\n"), one: "new Pool()", two: "new Pool({})", alike: true},
+		{rule: "app/node-defaults", what: "a pool not known", of: stack("server.js", "\n", "s.keepAliveTimeout = 75000;\n%s\n"), one: "new Pool(a)", two: "new Pool(b)", alike: true},
+		{rule: "app/npgsql-pool", what: "a connection string", of: stack("appsettings.json", ",", `{"ConnectionStrings":{"db0":"Host=db;Maximum Pool Size=9",%s}}`), one: `"db1":"Host=db"`, two: `"db2":"Host=db"`},
+		{rule: "app/pool-exhausted", what: "a pool", of: appLog, one: poolDry[0].words, two: poolDry[1].words},
+		{rule: "app/read-timeouts", what: "a timeout", of: stack("server.js", "\n", "http.createServer(f);\n%s\n"), one: "s.keepAliveTimeout = 0;", two: "s.requestTimeout = 0;"},
+		{rule: "app/read-timeouts", what: "a timeout not read", of: stack("server.js", "\n", "http.createServer(f);\n%s\n"), one: "s.keepAliveTimeout = t;", two: "s.requestTimeout = t;"},
+		{rule: "app/read-timeouts", what: "a file", of: nodes, one: "s.requestTimeout = 0;", two: " s.requestTimeout = 0;", alike: true},
+		{rule: "app/statement-cancelled", what: "a bound", of: appLog, one: pgCancelled[0].words, two: pgCancelled[1].words},
+		{rule: "container/docker-socket", what: "a mount", of: container(`"Mounts": []`, `"Mounts": [%s]`), one: `{"Type":"bind","Source":"/var/run/docker.sock","Destination":"/a/docker.sock"}`, two: `{"Type":"bind","Source":"/run","Destination":"/b"}`},
+		{rule: "container/network", what: "a network", of: func(defects ...string) Report {
+			return container(`"NetworkMode": "host"`, `"NetworkMode": "`+strings.Join(append(defects, "host")[:1], "")+`"`)()
+		}, one: "bridge", two: "app", alone: true},
+		{rule: "go/godebug", what: "a setting", of: container(`"PATH=/usr/bin"`, `"GODEBUG=%s"`), one: "tlsrsakex=1", two: "x509sha1=1"},
+		{rule: "deps/license", what: "a module", of: licences, one: "example.org/a", two: "example.org/b"},
+		{rule: "deps/license", what: "a module of no licence", of: licences, one: "none.example/a", two: "none.example/b"},
+		{rule: "deps/cve", what: "an advisory", of: advisories, one: "GO-1 example.org/a", two: "GO-2 example.org/a"},
+		{rule: "deps/cve", what: "a module", of: advisories, one: "GO-1 example.org/a", two: "GO-1 example.org/b"},
+		{rule: "docker/image-signature", what: "an image", of: image, one: "a:v1", two: "b:v1", alone: true},
+		{rule: "docker/image-provenance", what: "an image", of: image, one: "a:v1", two: "b:v1", alone: true},
+		{rule: "docker/minimal-runtime", what: "an image", of: docker("FROM scratch AS s-0\n%s\nFROM s-$TARGETARCH\nUSER 1\n"), one: "FROM debian:12 AS s-1", two: "FROM alpine:3 AS s-2"},
+		{rule: "docker/minimal-runtime", what: "an image not known", of: docker("FROM scratch AS s-0\n%s\nFROM s-$TARGETARCH\nUSER 1\n"), one: "FROM $A AS s-1", two: "FROM $B AS s-2"},
+		{rule: "docker/no-secret", what: "a variable", of: docker("FROM scratch\n%s\n"), one: "ENV API_KEY1=x", two: "ARG API_KEY2=x"},
+		{rule: "docker/no-secret", what: "a variable given twice", of: docker("FROM scratch AS a\n%s\n"), one: "ENV API_KEY=x", two: "FROM scratch\nENV API_KEY=x", alike: true},
+		{rule: "docker/pinned-base", what: "an image", of: docker("%s\nFROM scratch\n"), one: "FROM debian:12", two: "FROM alpine:3"},
+		{rule: "docker/pinned-base", what: "an image twice", of: docker("%s\nFROM scratch\n"), one: "FROM debian:12 AS a", two: "FROM debian:12 AS b", alike: true},
+		{rule: "docker/user", what: "an image", of: docker("FROM scratch AS s-0\nUSER 1\n%s\nFROM s-$TARGETARCH\n"), one: "FROM debian:12 AS s-1", two: "FROM alpine:3 AS s-2"},
+		{rule: "firewall/postgres-exposed", what: "an interface", of: ruleset("DROP"), one: "-A INPUT -i eth0" + port + "ACCEPT", two: "-A INPUT -i eth1" + port + "ACCEPT"},
+		{rule: "firewall/postgres-exposed", what: "an interface not known", of: ruleset("DROP"), one: "-A INPUT -i eth0" + marked + port + "ACCEPT", two: "-A INPUT -i eth1" + marked + port + "ACCEPT"},
+		{rule: "linux/oom-kill", what: "a process", of: file(func(s *Spec, path string) { s.KernelLog = path }, "kern.log", "\n", "booted\n%s\n"), one: "Out of memory: Killed process 42 (app) total-vm:1kB", two: "Out of memory: Killed process 43 (java) total-vm:1kB"},
+		{rule: "postgres/hba-trust", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 trust", two: "host all b 0.0.0.0/0 trust"},
+		{rule: "postgres/hba-trust", what: "a record of the socket", of: hba("host all all all scram-sha-256\n%s\n"), one: "local all a trust", two: "local all b trust"},
+		{rule: "postgres/hba-md5", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 md5", two: "host all b 0.0.0.0/0 password"},
+		{rule: "postgres/superusers", what: "a role", of: file(func(s *Spec, path string) { s.PGRoles = path }, "roles.csv", "\n", role), one: "a,t,t", two: "b,t,t"},
+		{rule: "proxy/buffering", what: "a location", of: nginx("server { listen 80; %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
+		{rule: "proxy/buffering", what: "a server of one name", of: nginx("%s"), one: location("a", ""), two: location("a", "proxy_redirect off; "), alike: true},
+		{rule: "proxy/forwarded-for", what: "a server", of: nginx("%s"), one: location("a", ""), two: location("b", "")},
+		{rule: "proxy/forwarded-for", what: "a section", of: proxy("", "defaults\n  timeout client 5s\n%s"), one: backend("a", ""), two: backend("b", "")},
+		{rule: "proxy/forwarded-for", what: "a connection manager", of: proxy(",", envoy), one: `{"@type":"HttpConnectionManager","stat_prefix":"a"}`, two: `{"@type":"HttpConnectionManager","stat_prefix":"b"}`},
+		{rule: "proxy/forwarded-for", what: "a connection manager of one name", of: proxy(",", envoy), one: `{"@type":"HttpConnectionManager"}`, two: `{"@type":"HttpConnectionManager","x":1}`, alike: true},
+		{rule: "proxy/timeouts", what: "a section", of: proxy("", "global\n  daemon\n%s"), one: backend("a", waits), two: backend("b", waits)},
+		{rule: "proxy/timeouts", what: "a route", of: proxy(",", envoy), one: route("/a"), two: route("/b")},
+		{rule: "proxy/timeouts", what: "a route twice", of: proxy(",", envoy), one: route("/a"), two: `{"x":1,` + route("/a")[1:], alike: true},
+		{rule: "proxy/tls-protocols", what: "a server", of: nginx("%s"), one: serverTLS("a", "443"), two: serverTLS("b", "443")},
+		{rule: "proxy/tls-protocols", what: "a server of one name", of: nginx("%s"), one: serverTLS("a", "443"), two: serverTLS("a", "8443"), alike: true},
+		{rule: "proxy/tls-protocols", what: "a server left to the release", of: nginx("%s"), one: "server { listen 443 ssl; server_name a; }", two: "server { listen 443 ssl; server_name b; }"},
+		{rule: "proxy/tls-protocols", what: "a bind", of: proxy("", "frontend a\n  timeout client 5s\n%s"), one: "  bind :443 ssl ssl-min-ver TLSv1.1\n", two: "  bind :8443 ssl ssl-min-ver TLSv1.1\n"},
+		{rule: "proxy/tls-protocols", what: "Caddy's policy", of: proxy(",", caddyTLS), one: `{"protocol_min":"tls1.0"}`, two: `{"protocol_min":"tls1.0","x":1}`, alike: true},
+		{rule: "proxy/tls-protocols", what: "Envoy's filter chain", of: proxy(",", policy), one: oldTLS, two: `{"x":1,` + oldTLS[1:], alike: true},
+		{rule: "proxy/upstream-keepalive", what: "a host", of: nginx("%s"), one: "server { location / { proxy_pass http://app1:80; } }", two: "server { location / { proxy_pass http://app2:80; } }"},
+		{rule: "proxy/upstream-keepalive", what: "a location to one host", of: nginx("server { %s }"), one: "location /a { proxy_pass http://app:80; }", two: "location /b { proxy_pass http://app:80; }", alike: true},
+		{rule: "proxy/upstream-keepalive", what: "a location", of: nginx(upstream + "server { %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
+		{rule: "proxy/upstream-keepalive", what: "a variable", of: nginx("server { %s }"), one: "location /a { proxy_pass http://$a; " + kept + "}", two: "location /b { proxy_pass http://$b; " + kept + "}"},
+		{rule: "proxy/upstream-keepalive", what: "a section", of: proxy("", "defaults\n  mode http\n%s"), one: backend("a", "  option httpclose\n"), two: backend("b", "  option httpclose\n")},
+		{rule: "proxy/upstream-keepalive", what: "Caddy's upstream", of: proxy(",", caddy), one: dial + `app1:80"}]}`, two: dial + `app2:80"}]}`},
+		{rule: "proxy/upstream-keepalive", what: "Caddy's upstream by its address", of: proxy(",", caddy), one: dial + `10.0.0.1:80"}]}`, two: dial + `10.0.0.1:81"}]}`, alike: true},
+		{rule: "proxy/upstream-keepalive", what: "Envoy's cluster", of: proxy(",", `{"static_resources":{"clusters":[%s]}}`), one: `{"name":"a","max_requests_per_connection":9}`, two: `{"name":"b","max_requests_per_connection":9}`},
+		{rule: "proxy/upstream-keepalive", what: "Envoy's cluster of no name", of: proxy(",", `{"static_resources":{"clusters":[%s]}}`), one: `{"max_requests_per_connection":9}`, two: `{"max_requests_per_connection":8}`, alike: true},
+		{rule: "tls/cert-expiry", what: "a certificate", of: chain(9, sound), one: "a", two: "b"},
+		{rule: "tls/cert-key", what: "a certificate", of: chain(365, weak), one: "a", two: "b"},
+		{rule: "tls/legacy-version", what: "a version", of: shook, one: "TLSv1.1, Cipher is ECDHE-RSA-AES128-SHA", two: "TLSv1, Cipher is ECDHE-RSA-AES128-SHA"},
+		{rule: "tls/weak-cipher", what: "a suite", of: shook, one: "TLSv1.2, Cipher is ECDHE-RSA-AES128-SHA", two: "TLSv1.2, Cipher is ECDHE-RSA-AES256-SHA"},
+	}
+}
+
+// TestWhatIsSaidTwiceIsOneThing: what a rule meets by two ways is named once,
+// so that one way fewer or one more is no defect.
+func TestWhatIsSaidTwiceIsOneThing(t *testing.T) {
+	proxy := func(text string) Spec {
+		return Spec{ProxyConfig: seedFile(t, "proxy", text), ProxyVersion: "1.26.2"}
+	}
+	const around = "http { upstream a { server b:1; keepalive 9; } server { listen 80; location / { proxy_pass http://a; "
+	for what, c := range map[string]struct {
+		rule string
+		spec Spec
+		want []string
+	}{
+		"a location that closes by two settings":   {"proxy/upstream-keepalive", proxy(around + "proxy_http_version 1.0; proxy_set_header Connection close; } } }\n"), []string{"server 80 location /"}},
+		"an upstream that two locations pass to":   {"proxy/upstream-keepalive", proxy("http { upstream a { server b:1; } server { location /a { proxy_pass http://a; } location /b { proxy_pass http://a; } } }\n"), []string{"a"}},
+		"a section that closes by two options":     {"proxy/upstream-keepalive", proxy("backend a\n  option httpclose\n  http-reuse never\n"), []string{"backend a"}},
+		"a cluster that closes by two settings":    {"proxy/upstream-keepalive", proxy(`{"static_resources":{"clusters":[{"name":"a","max_requests_per_connection":9,"common_http_protocol_options":{"max_requests_per_connection":9}}]}}`), []string{"a"}},
+		"a version given twice":                    {"proxy/tls-protocols", proxy("http { ssl_protocols TLSv1 TLSv1 TLSv1.2; }\n"), []string{"http TLSv1"}},
+		"a base that two stages start from":        {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:12 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
+		"a setting given twice":                    {"go/godebug", Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, "tlsrsakex=1,", "x509sha1=1,", 1))}, []string{"the container x509sha1=1"}},
+		"a process killed twice, which is counted": {"linux/oom-kill", Spec{KernelLog: seedFile(t, "k.log", strings.Repeat("Killed process 42 (app) total-vm:1kB\n", 2))}, []string{"app"}},
+	} {
+		r := reportOf(t, hostTarget(t, c.spec), nil)
+		i := slices.IndexFunc(r.Findings, func(f Finding) bool { return f.Rule == c.rule })
+		if i < 0 || !slices.Equal(r.Findings[i].Names, c.want) {
+			t.Errorf("%s: %+v, want %q named", what, r.Findings, c.want)
+		}
+	}
+}
+
+// TestAValueThatIsNoLongerReadResolvesNothing: a defect set right and one left
+// to an expression are told apart, whatever else is left to one.
+func TestAValueThatIsNoLongerReadResolvesNothing(t *testing.T) {
+	const kept = "s.keepAliveTimeout = 75000; "
+	for name, c := range map[string]struct {
+		rule    string
+		was, is []string // what each server's file says
+	}{
+		"a timeout, another file's being an expression": {"app/read-timeouts", []string{"s.requestTimeout = t;", "s.requestTimeout = 0;"}, []string{"s.requestTimeout = t;", "s.requestTimeout = t;"}},
+		"a timeout, another one being an expression":    {"app/read-timeouts", []string{"s.requestTimeout = 0; s.headersTimeout = t;"}, []string{"s.requestTimeout = t; s.headersTimeout = t;"}},
+		"a pool, another being given an expression":     {"app/node-defaults", []string{"new Pool(); new Pool(c);"}, []string{"new Pool(c); new Pool(c);"}},
+	} {
+		given := func(texts []string) Report {
+			var paths []string
+			for _, text := range texts {
+				paths = append(paths, seedFile(t, "server.js", kept+text+"\n"))
+			}
+			return reportOf(t, hostTarget(t, Spec{StackConfig: strings.Join(paths, ",")}), nil)
+		}
+		if _, d := compared(t, c.rule, given(c.was), given(c.is)); len(d.Resolved) > 0 || len(d.NotReadAnyMore) == 0 {
+			t.Errorf("%s: resolved %+v, not read any more %+v", name, d.Resolved, d.NotReadAnyMore)
+		}
+	}
+}
+
+// TestWhatIsNotUTF8IsComparedAsItIsWritten: a report in JSON holds no other
+// text, and the one of this run says the same of the same machine.
+func TestWhatIsNotUTF8IsComparedAsItIsWritten(t *testing.T) {
+	root := lowRoot()
+	root["proc/sys/kernel/osrelease"] = "6.1-caf\xe9"
+	target := hostTarget(t, Spec{
+		Root: seedRoot(t, root), PGHBA: seedFile(t, "hba.conf", "host all caf\xe9 0.0.0.0/0 trust\ninclude caf\xe9.conf\n"), ProxyVersion: "1.26.2",
+		ProxyConfig: seedFile(t, "nginx.conf", "http { server { listen 80; server_name caf\xe9; location /caf\xe9\xe8 { proxy_pass http://caf\xe9; } } }\n"),
+		PGRoles:     seedFile(t, "roles.csv", "rolname,rolsuper,rolcanlogin\npostgres,t,t\ncaf\xe9,t,t\n"),
+		AppLog:      seedFile(t, "app.log", "caf\xe9: "+poolDry[0].words+"\n"),
+	})
+	r := reportOf(t, target, nil)
+	r.System = System(target)
+	if d := Compare(asRead(t, r), r); d.Unchanged != len(r.Findings) || len(d.System) > 0 {
+		t.Errorf("the same report, read back: %+v", d)
+	}
+}

@@ -105,15 +105,15 @@ func init() {
 			if t.Proxy != nil {
 				gaps = t.Proxy.keepaliveGaps()
 			}
-			maybe := slices.Concat(gaps.maybe, gaps.websocket)
+			maybe := slices.Concat(gaps.maybe.texts, gaps.websocket.texts)
 			switch {
 			case t.App != nil && t.App.httpstream() && atoi(t.App.Flags["max-requests-per-conn"]) > 0 &&
 				atoi(t.App.Flags["max-requests-per-conn"]) < 1024:
 				current += "; the server closes each connection after -max-requests-per-conn " + t.App.Flags["max-requests-per-conn"]
 				proposed = "-max-requests-per-conn 0 (the package's 1,024), see app/max-requests-per-conn"
 				why = "the server's own budget closes the connections: each client reconnects every few requests"
-			case len(gaps.bad) > 0:
-				current += "; the proxy closes its connections to the application: " + strings.Join(gaps.bad, "; ")
+			case len(gaps.bad.texts) > 0:
+				current += "; the proxy closes its connections to the application: " + strings.Join(gaps.bad.texts, "; ")
 				proposed = "keep-alive towards the application, see proxy/upstream-keepalive"
 				why = "the proxy opens a connection to the application for each request it forwards"
 			case t.Proxy != nil && len(t.Proxy.unreadIn("http")) > 0:
@@ -127,9 +127,9 @@ func init() {
 				proposed = "each value the variable takes checked by hand, see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, hangs on a variable of the proxy's configuration"
-			case len(gaps.release) > 0:
+			case len(gaps.release.texts) > 0:
 				current += "; the proxy closes its connections to the application if its nginx is older than 1.29.7, and its release was not given: " +
-					strings.Join(gaps.release, "; ")
+					strings.Join(gaps.release.texts, "; ")
 				proposed = "the release, what nginx -v printed (-proxy-version), then see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, hangs on the proxy's release"

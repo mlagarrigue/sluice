@@ -344,11 +344,16 @@ func init() {
 	register("hba-md5", "security", "config",
 		"https://www.postgresql.org/docs/current/auth-password.html",
 		func(pg *Postgres, _ Answers) []Finding {
-			var weak, names []string
-			for i := range pg.HBA {
-				if l := &pg.HBA[i]; l.reach != 0 && (l.Method == "md5" || l.Method == "password") {
-					weak, names = append(weak, l.place()+" ("+l.Method+")"), append(names, l.name())
+			var methods []string
+			weak, names := pg.hbaWhere(func(l *HBALine) bool {
+				if l.Method != "md5" && l.Method != "password" {
+					return false
 				}
+				methods = append(methods, l.Method)
+				return true
+			})
+			for i := range weak {
+				weak[i] += " (" + methods[i] + ")"
 			}
 			if len(weak) == 0 {
 				return pg.hbaUnsure("no md5 or password record")
