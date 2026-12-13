@@ -928,14 +928,14 @@ var nginxKeeps = [3]int{1, 29, 7}
 // nginxKeepalive lists what keeps the connections to the application from
 // being reused: an upstream block without keepalive, a proxy_pass to an
 // address no upstream block names, HTTP/1.0 towards it, or a Connection
-// header at "close", each set or left at what the release gives it.
+// header at "close", each set or left at what the release gives it. All of them
+// are said, so that the first one corrected uncovers no other.
 func nginxKeepalive(p *Proxy) (gaps seen) {
 	keeps, known := p.since(nginxKeeps)
-	var dated []statement // what a proxy_pass leaves to a release not given
 	byDefault := func(st statement) {
 		switch {
 		case !known:
-			dated = append(dated, st)
+			gaps.release.add(st)
 		case !keeps:
 			gaps.absent.add(st)
 		}
@@ -947,7 +947,6 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 		}
 	}
 	for _, l := range p.Nginx.http("proxy_pass") {
-		dated = nil
 		host := ngxHost(l.Args[0])
 		pass := func(format string, args ...any) statement { // said of the location
 			return statement{fmt.Sprintf("line %d: ", l.Line) + fmt.Sprintf(format, args...), l.Parent, l.Parent.place()}
@@ -963,27 +962,21 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 			gaps.variable.add(to(host, "proxy_pass to %s, a variable", host))
 		case !named:
 			gaps.absent.add(to(hostName(host), "proxy_pass to %s, which no upstream block with keepalive names", host))
-			continue
 		default:
 			cache := u.own("keepalive")
 			if len(cache) == 0 {
 				byDefault(statement{fmt.Sprintf("line %d: upstream %s without keepalive", u.Line, host), u, host})
-				if known && !keeps {
-					continue
-				}
 			} else if slices.Equal(cache[0].Args, []string{"0"}) {
 				gaps.set.add(statement{fmt.Sprintf("line %d: upstream %s with keepalive 0", u.Line, host), u, host})
-				continue
 			}
 		}
-		version, closed := "", false // closed: by what the file sets, in every release
+		version := ""
 		v, sure := l.Parent.inherited("proxy_http_version")
 		if len(v) > 0 && len(v[0].Args) > 0 {
 			version = v[0].Args[0]
 		}
 		switch old := pass("proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)"); version {
 		case "1.0":
-			closed = sure
 			gaps.add(sure, old)
 		case "":
 			byDefault(old)
@@ -998,13 +991,9 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 			}
 			list.add(pass("proxy_pass with Connection: %s, a variable", value))
 		case set && closing:
-			closed = closed || sure
 			gaps.add(sure, ends)
 		case !set && version != "2": // HTTP/2 has no such header
 			byDefault(ends)
-		}
-		if !closed {
-			gaps.release.add(dated...)
 		}
 	}
 	return gaps

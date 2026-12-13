@@ -329,7 +329,10 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "proxy/tls-protocols", what: "Envoy's filter chain", of: proxy(",", policy), one: oldTLS, less: strings.Replace(oldTLS, "1_0", "1_1", 1), two: `{"x":1,` + oldTLS[1:], alike: true},
 		{rule: "proxy/tls-protocols", what: "Envoy's maximum", of: proxy(",", policy), one: oldTLS, less: strings.Replace(oldTLS, `"}`, `","tls_maximum_protocol_version":"TLSv1_0"}`, 1)},
 		{rule: "proxy/upstream-keepalive", what: "a host", of: nginx("%s"), one: "server { location / { proxy_pass http://app1:80; } }", two: "server { location / { proxy_pass http://app2:80; } }"},
-		{rule: "proxy/upstream-keepalive", what: "a location to one host", of: nginx("server { %s }"), one: "location /a { proxy_pass http://app:80; }", two: "location /b { proxy_pass http://app:80; }", alike: true},
+		{rule: "proxy/upstream-keepalive", what: "a location to one host", of: nginx("server { %s }"), one: "location /a { proxy_pass http://app:80; " + kept + "}", two: "location /b { proxy_pass http://app:80; " + kept + "}", alike: true},
+		{rule: "proxy/upstream-keepalive", what: "a location that closes whatever it passes to", of: nginx("%s"), one: "server { location / { proxy_pass http://app:80; } }", less: "upstream app { server app:80; keepalive 9; } server { location / { proxy_pass http://app; } }"},
+		{rule: "proxy/upstream-keepalive", what: "a location that closes whatever its upstream keeps", of: nginx("%s"), one: "upstream a { server b:1; } server { location / { proxy_pass http://a; } }", less: "upstream a { server b:1; keepalive 9; } server { location / { proxy_pass http://a; } }"},
+		{rule: "proxy/upstream-keepalive", what: "an upstream that keeps none, and a location", of: nginx("%s"), one: "upstream a { server b:1; keepalive 0; } server { location / { proxy_pass http://a; } }", less: "upstream a { server b:1; keepalive 9; } server { location / { proxy_pass http://a; } }"},
 		{rule: "proxy/upstream-keepalive", what: "a location", of: nginx(upstream + "server { %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
 		{rule: "proxy/upstream-keepalive", what: "a variable", of: nginx("server { %s }"), one: "location /a { proxy_pass http://$a; " + kept + "}", two: "location /b { proxy_pass http://$b; " + kept + "}"},
 		{rule: "proxy/upstream-keepalive", what: "a section", of: proxy("", "defaults\n  mode http\n%s"), one: backend("a", "  option httpclose\n"), two: backend("b", "  option httpclose\n")},
@@ -357,7 +360,7 @@ func TestWhatIsSaidTwiceIsOneThing(t *testing.T) {
 		want []string
 	}{
 		"a location that closes by two settings":   {"proxy/upstream-keepalive", proxy(around + "proxy_http_version 1.0; proxy_set_header Connection close; } } }\n"), []string{"server 80 location /"}},
-		"an upstream that two locations pass to":   {"proxy/upstream-keepalive", proxy("http { upstream a { server b:1; } server { location /a { proxy_pass http://a; } location /b { proxy_pass http://a; } } }\n"), []string{"a"}},
+		"an upstream that two locations pass to":   {"proxy/upstream-keepalive", proxy("http { upstream a { server b:1; } proxy_http_version 1.1; proxy_set_header Connection ''; server { location /a { proxy_pass http://a; } location /b { proxy_pass http://a; } } }\n"), []string{"a"}},
 		"a section that closes by two options":     {"proxy/upstream-keepalive", proxy("backend a\n  option httpclose\n  http-reuse never\n"), []string{"backend a"}},
 		"a cluster that closes by two settings":    {"proxy/upstream-keepalive", proxy(`{"static_resources":{"clusters":[{"name":"a","max_requests_per_connection":9,"common_http_protocol_options":{"max_requests_per_connection":9}}]}}`), []string{"a"}},
 		"a version given twice":                    {"proxy/tls-protocols", proxy("http { ssl_protocols TLSv1 TLSv1 TLSv1.2; }\n"), []string{"http TLSv1"}},

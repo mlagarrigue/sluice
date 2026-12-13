@@ -819,7 +819,7 @@ func TestABindOfManyAddressesIsReadOnce(t *testing.T) {
 	found, err := Run(Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"no"}}, nil, &Target{Proxy: p})
 	runtime.ReadMemStats(&after)
 	if err != nil || len(found) != 1 || len(found[0].Names) != 2*n {
-		t.Fatalf("%d findings, %v, want one of %d names", len(found), err, 2*n)
+		t.Errorf("%d findings, %v, want one of %d names", len(found), err, 2*n)
 	}
 	if wrote := after.TotalAlloc - before.TotalAlloc; wrote > 50<<20 {
 		t.Errorf("%d bytes written for a line of %d", wrote, ports.Len())

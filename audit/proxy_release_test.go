@@ -28,17 +28,19 @@ func TestTheReleaseDecidesWhatIsNotSet(t *testing.T) {
 	for _, c := range []struct {
 		name, upstream, target, set string
 		before, since               bool // closed after each request
+		left                        bool // something is left to the release
 	}{
-		{"a server no upstream names", plain, "http://127.0.0.1:9001", "", true, true},
-		{"an upstream block", plain, "http://app", "", true, false},
-		{"keepalive alone", cached, "http://app", "", true, false},
-		{"keepalive and HTTP/1.1", cached, "http://app", "proxy_http_version 1.1;", true, false},
-		{"keepalive and no Connection", cached, "http://app", `proxy_set_header Connection "";`, true, false},
-		{"all three", cached, "http://app", `proxy_http_version 1.1; proxy_set_header Connection "";`, false, false},
-		{"HTTP/1.0", plain, "http://app", "proxy_http_version 1.0;", true, true},
-		{"Connection: close", cached, "http://app", "proxy_http_version 1.1; proxy_set_header Connection close;", true, true},
-		{"keepalive 0", off, "http://app", "", true, true},
-		{"HTTP/2", cached, "http://app", "proxy_http_version 2;", false, false},
+		{"a server no upstream names", plain, "http://127.0.0.1:9001", "", true, true, true},
+		{"a server no upstream names, the rest set", plain, "http://127.0.0.1:9001", `proxy_http_version 1.1; proxy_set_header Connection "";`, true, true, false},
+		{"an upstream block", plain, "http://app", "", true, false, true},
+		{"keepalive alone", cached, "http://app", "", true, false, true},
+		{"keepalive and HTTP/1.1", cached, "http://app", "proxy_http_version 1.1;", true, false, true},
+		{"keepalive and no Connection", cached, "http://app", `proxy_set_header Connection "";`, true, false, true},
+		{"all three", cached, "http://app", `proxy_http_version 1.1; proxy_set_header Connection "";`, false, false, false},
+		{"HTTP/1.0", plain, "http://app", "proxy_http_version 1.0;", true, true, true},
+		{"Connection: close", cached, "http://app", "proxy_http_version 1.1; proxy_set_header Connection close;", true, true, false},
+		{"keepalive 0", off, "http://app", "", true, true, true},
+		{"HTTP/2", cached, "http://app", "proxy_http_version 2;", false, false, false},
 	} {
 		config := "http { upstream app { server 127.0.0.1:9001; " + c.upstream + "}\n" +
 			"server { location / { proxy_buffering off; proxy_pass " + c.target + "; " + c.set + " } } }\n"
@@ -53,16 +55,19 @@ func TestTheReleaseDecidesWhatIsNotSet(t *testing.T) {
 			}
 		}
 		got := proxyFindings(t, config, "", sel)
+		if asked := releaseAsked(t, config, "proxy/upstream-keepalive"); asked != c.left {
+			t.Errorf("%s: the release asked for: %v, want %v", c.name, asked, c.left)
+		}
 		load := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)}, "10000")
 		switch {
 		case c.before != c.since: // the release decides, and the report asks for it
-			if len(got) != 0 || !releaseAsked(t, config, "proxy/upstream-keepalive") {
-				t.Errorf("%s, no release: %+v, want the release asked for and nothing found", c.name, got)
+			if len(got) != 0 {
+				t.Errorf("%s, no release: %+v, want nothing found", c.name, got)
 			}
 			if len(load) != 1 || load[0].Verdict != VerdictUndetermined || !strings.Contains(load[0].Current, "if its nginx is older than 1.29.7") {
 				t.Errorf("%s, no release: reconnections %+v, want them undetermined", c.name, load)
 			}
-		case c.before != (len(got) == 1 && got[0].Verdict == "") || !c.before && len(got) != 0 || releaseAsked(t, config, "proxy/upstream-keepalive"):
+		case c.before != (len(got) == 1 && got[0].Verdict == "") || !c.before && len(got) != 0:
 			t.Errorf("%s, no release: %+v, want it said closed: %v", c.name, got, c.before)
 		}
 	}
@@ -103,6 +108,36 @@ func TestTLSLeftToNginxIsJudgedByTheRelease(t *testing.T) {
 	for _, config := range []string{"http { server { listen 443 ssl; ssl_protocols TLSv1.3; } }\n", "http { include a.conf; server { listen 443 ssl; } }\n"} {
 		if releaseAsked(t, config, "proxy/tls-protocols") {
 			t.Errorf("%s: the release is asked for, and does not decide", config)
+		}
+	}
+}
+
+// TestEachCauseOfAClosedConnectionIsSaidAtOnce: what the file sets wrong hides
+// neither what it leaves to the release nor what a file not read may set, so
+// that once it is corrected nothing is new.
+func TestEachCauseOfAClosedConnectionIsSaidAtOnce(t *testing.T) {
+	at := func(upstream, version, connection string) Report {
+		text := "http { include never.conf; upstream a { server b:1; " + upstream + "}\nserver { listen 80;\n" +
+			"location / { proxy_http_version " + version + "; proxy_set_header Connection '" + connection + "'; proxy_pass http://a; }\n} }\n"
+		return reportOf(t, hostTarget(t, Spec{ProxyConfig: seedFile(t, "nginx.conf", text)}), nil)
+	}
+	const rule = "proxy/upstream-keepalive"
+	corrected := at("", "1.1", "")
+	for _, c := range []struct{ version, connection, says string }{
+		{"1.0", "", "line 3: proxy_pass over HTTP/1.0"}, {"1.1", "close", "line 3: proxy_pass with Connection: close"}, {"1.0", "close", "line 3: proxy_pass over HTTP/1.0"},
+	} {
+		was := at("", c.version, c.connection)
+		var said []string
+		for _, f := range was.Findings {
+			if f.Rule == rule {
+				said = append(said, f.Current)
+			}
+		}
+		if len(said) != 2 || strings.Count(said[0], c.says) != 1 || strings.Count(said[1], "line 1: upstream a without keepalive, as it is before nginx 1.29.7") != 1 {
+			t.Errorf("%+v: %q, want what is set, then the upstream in doubt, each once", c, said)
+		}
+		if causes, d := compared(t, rule, was, corrected); len(causes)+len(d.Appeared)+len(d.Resolved) > 0 {
+			t.Errorf("%+v, corrected: the gate says %q, %+v", c, causes, d)
 		}
 	}
 }
