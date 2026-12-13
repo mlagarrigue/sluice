@@ -909,9 +909,16 @@ func TestReplicationCutsBatchesExactly(t *testing.T) {
 		t.Errorf("the change that opened the second batch carries %v, want its row", v)
 	}
 
-	got = run(t, 10, len(rel)+len(ins(1)), rel, ins(1), ins(2))
-	if len(got) != 2 || len(got[0]) != 1 {
-		t.Errorf("batches of %v under a byte bound the first row reaches exactly, want it alone first", got)
+	// A row costs its message and valueBytes per column. A byte bound that n
+	// rows reach exactly cuts after them; one byte more takes the next row.
+	for n := 1; n <= 3; n++ {
+		atBound := len(rel) + n*(len(ins(0))+valueBytes)
+		for past, want := range []int{n, n + 1} {
+			first := run(t, 10, atBound+past, rel, ins(1), ins(2), ins(3), ins(4), ins(5))[0]
+			if len(first) != want {
+				t.Errorf("a byte bound %d past what %d rows take: %d rows first, want %d", past, n, len(first), want)
+			}
+		}
 	}
 }
 

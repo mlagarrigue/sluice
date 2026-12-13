@@ -97,6 +97,28 @@ func TestReadBound(t *testing.T) {
 	}
 }
 
+// A control line may take maxControlLine bytes, its CRLF included, and a size
+// nine digits, each of them 0 to 9.
+func TestControlLinesAndSizesAtTheirBounds(t *testing.T) {
+	info := func(n int) string { return "INFO " + strings.Repeat("x", n-len("INFO \r\n")) + "\r\n" }
+	if o, err := readOp(info(maxControlLine), 64); err != nil || o.kind != opInfo {
+		t.Errorf("a control line of maxControlLine bytes: %v", err)
+	}
+	if _, err := readOp(info(maxControlLine+1), 64); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a control line one byte longer: err %v, want ErrTooLarge", err)
+	}
+	for in, want := range map[string]int{"0": 0, "9": 9, "190": 190, "100000000": 100_000_000, "999999999": 999_999_999} {
+		if n, err := size([]byte(in)); err != nil || n != want {
+			t.Errorf("size %q: %d, %v, want %d", in, n, err, want)
+		}
+	}
+	for _, in := range []string{"", "1000000000", "1/", "1:"} { // '/' and ':' stand on either side of the digits
+		if _, err := size([]byte(in)); !errors.Is(err, ErrProtocol) {
+			t.Errorf("size %q: err %v, want ErrProtocol", in, err)
+		}
+	}
+}
+
 func TestReadTruncated(t *testing.T) {
 	for _, in := range []string{"", "PI", "MSG a 1 5\r\nhel"} {
 		if _, err := readOp(in, 1<<20); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
