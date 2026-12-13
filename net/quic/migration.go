@@ -1199,7 +1199,8 @@ func (c *Conn) probePreferredCandidateLocked(now time.Time) {
 // sendPreferredCandidateLocked sends the preferred candidate's challenge,
 // fresh data on a resend (§8.2.1), expanded to 1200 bytes. It goes with
 // every challenge toward the original address (sendPathChallengeLocked),
-// on that probe's timer. Callers hold mu.
+// on that probe's timer, until that address answers
+// (promotePreferredCandidateLocked). Callers hold mu.
 func (c *Conn) sendPreferredCandidateLocked() {
 	p := &c.preferredCandidate
 	if !p.pending {
@@ -2126,9 +2127,26 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 			// second validation, now that no budget stands in the way.
 			c.startPathChallengeLocked(time.Now())
 			c.kickTimer()
+		case c.preferredCandidate.pending:
+			c.promotePreferredCandidateLocked(now)
 		}
 	}
 	c.mu.Unlock()
+}
+
+// promotePreferredCandidateLocked goes on with the preferred candidate's
+// validation once the original address's, whose timer it shared, has
+// succeeded: §9.6.3 has the client migrate whenever it succeeds. It becomes
+// the path probe, as before a Rebind, under the same identifier and the
+// same data, so that the answer to the challenge in flight still counts.
+// Callers hold mu.
+func (c *Conn) promotePreferredCandidateLocked(now time.Time) {
+	p := c.preferredCandidate
+	c.preferredCandidate = preferredCandidate{}
+	c.startPathChallengeDataLocked(p.data[:], now)
+	c.pathProbe.target, c.pathProbe.targetCID = p.to, p.cid
+	c.pathProbe.sent, c.pathProbe.full = true, true
+	c.kickTimer()
 }
 
 // endOldChallengeLocked ends the challenge of the path left, answered, given

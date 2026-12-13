@@ -1639,3 +1639,85 @@ func TestAcknowledgedOffPathAnswersDoNotRunOut(t *testing.T) {
 		}
 	}
 }
+
+// A client that Rebinds while it probes the server's preferred address
+// validates both addresses from the new socket (RFC 9000 §9.6.3). The
+// original one answering first does not end the other's validation: should
+// it succeed, "the client MUST [...] migrate to using the server's
+// preferred address". Its challenge is resent like any, then given up
+// (§8.2.4) with its identifier (§5.1.2).
+func TestThePreferredValidationOutlivesTheOriginalOne(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		resent, answered bool
+	}{
+		{"never answered", true, false},
+		{"the first challenge answered", false, true},
+		{"the first lost, the second answered", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := &recordingPC{addr: "outlive:first"}, &recordingPC{addr: "outlive:second"}
+			original, preferred := fakeFuzzAddr("outlive:peer"), fakeFuzzAddr("outlive:preferred")
+			c := newConn(first, original, []byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+			defer c.Close()
+			installAppSealer(t, c)
+			now := time.Now()
+			c.mu.Lock()
+			c.handshakeConfirmed = true
+			for i := 1; i <= 3; i++ {
+				c.peerCIDs = append(c.peerCIDs, peerCID{seq: uint64(i), cid: fmt.Appendf(nil, "peercid%d", i)})
+			}
+			c.preferred = preferred
+			c.probePreferredAddressLocked(now)
+			c.mu.Unlock()
+			if err := c.Rebind(second); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			toOriginal, toPreferred := c.pathProbe.data, c.preferredCandidate.data
+			seq, ok := seqOf(c, c.preferredCandidate.cid)
+			c.mu.Unlock()
+			if !ok || challengesTo(t, second, preferred) != 1 {
+				t.Fatal("setup: the preferred address is not challenged from the new socket")
+			}
+			if err := c.frames(spaceApplication, pathResponse(toOriginal), now); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.resent {
+				now = now.Add(time.Hour)
+				c.mu.Lock()
+				c.pathProbeDeadlineLocked(now)
+				toPreferred = c.pathProbe.data
+				c.mu.Unlock()
+				if n := challengesTo(t, second, preferred); n != 2 {
+					t.Errorf("%d challenges to the preferred address once the first is lost, want 2", n)
+				}
+			}
+			if tc.answered {
+				if err := c.frames(spaceApplication, pathResponse(toPreferred), now); err != nil {
+					t.Fatal(err)
+				}
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				if !sameAddr(c.peer, preferred) || c.currentPeerSeq != seq || c.pathProbe.pending || c.closeErr != nil {
+					t.Errorf("after the preferred address answered: on %v under identifier %d, probe pending %v, ended with %v; want %v under %d",
+						c.peer, c.currentPeerSeq, c.pathProbe.pending, c.closeErr, preferred, seq)
+				}
+				return
+			}
+			runProbeTimers(c, now)
+			if n := challengesTo(t, second, preferred); n != 1+pathProbeMaxRetransmits {
+				t.Errorf("%d challenges to the preferred address, want %d", n, 1+pathProbeMaxRetransmits)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.closeErr != nil || !sameAddr(c.peer, original) {
+				t.Errorf("after the preferred address never answered: on %v, ended with %v; want still on %v", c.peer, c.closeErr, original)
+			}
+			if c.probesPreferredLocked(preferred) || !retired(c, seq) {
+				t.Errorf("after the last resend: still probed %v, identifier %d retired %v; want it given up and retired", c.probesPreferredLocked(preferred), seq, retired(c, seq))
+			}
+		})
+	}
+}
