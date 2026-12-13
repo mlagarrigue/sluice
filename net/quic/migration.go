@@ -169,7 +169,7 @@ type pathProbe struct {
 	// fatal marks a probe whose failure ends the connection: the client
 	// side of [Conn.Rebind], where the old path is gone and there is
 	// nothing to fall back to. A server's probe of a migrated client is
-	// never fatal — the idle timer owns that silence.
+	// never fatal: it returns to the last validated path (§9.3.2).
 	fatal bool
 	// target and targetCID are set while a client probes the server's
 	// preferred address (§9.6.2): the challenge goes there, under that
@@ -1371,8 +1371,8 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 // in a datagram expanded to the 1200-byte minimum (§8.2.1 — the probe is
 // also an MTU probe) or as far toward it as the amplification budget allows,
 // never through loss recovery: a stale challenge proves nothing, so the
-// timer loop retransmits a fresh send of the same bytes on a probe-timeout
-// backoff instead. Callers hold mu.
+// timer loop sends another, of fresh data, on a probe-timeout backoff
+// instead (newPathDeadlineLocked). Callers hold mu.
 func (c *Conn) startPathChallengeLocked(now time.Time) {
 	data, err := randomID(8)
 	if err != nil {
@@ -2190,10 +2190,13 @@ func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
 
 // newPathDeadlineLocked drives the challenge retransmission from the timer
 // loop: fires a fresh send on a probe-timeout backoff while the path stays
-// unvalidated, and after [pathProbeMaxRetransmits] unanswered resends stops
-// probing — the limit stays armed and the idle timer owns what happens to a
-// peer that never answers. Returns the next deadline, zero when none is
-// armed. Callers hold mu.
+// unvalidated, and after [pathProbeMaxRetransmits] unanswered resends gives
+// it up. A server then returns to the last validated path (§9.3.2). A probe
+// of the preferred address leaves the connection on the path in use, as does
+// a server's from that address's socket when the path in use is proven
+// (abandonViaProbeLocked). A client's Rebind has no path to return to: the
+// connection ends.
+// Returns the next deadline, zero when none is armed. Callers hold mu.
 func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 	if !c.pathProbe.pending {
 		return time.Time{}

@@ -238,11 +238,12 @@ func (a *ackTracker) encodeAck(dst []byte, now time.Time) []byte {
 }
 
 // maxAckDelayMicros is the longest delay encodeAck writes, over two hours:
-// the last whose field, in units of 8 µs, takes four bytes. An ACK waits
-// that long only behind a spent amplification budget, and saturating the
-// field costs nothing: once the handshake is confirmed, the peer takes at
-// most this end's max_ack_delay of it (RFC 9002 §5.3), and no handshake
-// lasts two hours.
+// the last whose field, in units of 8 µs, takes four bytes. Up to there the
+// delay is the one measured, past this end's max_ack_delay too (RFC 9000
+// §13.2.5). An ACK waits longer only behind a spent amplification budget,
+// and saturating the field costs nothing: once the handshake is confirmed,
+// the peer takes at most this end's max_ack_delay of it (RFC 9002 §5.3),
+// and no handshake lasts two hours.
 const maxAckDelayMicros = (1<<30 - 1) << 3
 
 // encodeAckDelayed writes the ACK owed with a delay of micros microseconds.
