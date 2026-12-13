@@ -13,8 +13,8 @@ import (
 // to the next when its rule, its documentation and its text match once the
 // numbers in the text are set aside — "somaxconn = 128" and "somaxconn =
 // 4096" are one setting that moved, not one finding resolved and another
-// raised. An advisory's identifier is kept whole: two CVEs of one rule are
-// two findings.
+// raised. A name keeps its digits: two CVEs of one rule are two findings,
+// and so are a port open through eth0 and one open through eth1.
 
 // Report is the JSON form of a run: the findings always, and the system
 // table when the comparative profile asked for it.
@@ -62,16 +62,29 @@ type SettingChange struct {
 var (
 	advisoryID = regexp.MustCompile(`\b(CVE|GO|GHSA)-[0-9A-Za-z-]+`)
 	numbers    = regexp.MustCompile(`\d+`)
+	// placeOrWord is a path, or a word with what dots and dashes join to it:
+	// eth0.100, IPv6, 1.5, 512MiB.
+	placeOrWord = regexp.MustCompile(`[\w.-]*/[\w./-]*|\w+(?:[.-]\w+)*`)
+	// named is a word whose digits are a name's, a release aside: v1.2.0.
+	named   = regexp.MustCompile(`^[A-Za-z][^/]*$`)
+	release = regexp.MustCompile(`^(?:v|go)\d`)
 )
 
 // identity is what a finding is called from one report to the next: its
-// rule, its documentation, and its text with every number but an
-// advisory's identifier set aside. Those it gathers ([Finding.Advisories])
-// may change, and it is the same.
+// rule, its documentation, and its text with its numbers set aside. A name
+// keeps its digits, an interface's, a protocol's, an advisory's identifier;
+// a release, a path and the line of a log that the text cites do not. Those
+// it gathers ([Finding.Advisories]) may change, and it is the same.
 func identity(f *Finding) string {
 	ids := advisoryID.FindAllString(f.Current, -1)
-	text := numbers.ReplaceAllString(advisoryID.ReplaceAllString(f.Current, "\x01"), "#")
-	return f.Rule + "\x00" + f.Doc + "\x00" + text + "\x00" + strings.Join(ids, ",")
+	said, cited, _ := strings.Cut(advisoryID.ReplaceAllString(f.Current, "\x01"), citing)
+	said = placeOrWord.ReplaceAllStringFunc(said, func(w string) string {
+		if named.MatchString(w) && !release.MatchString(w) {
+			return w
+		}
+		return numbers.ReplaceAllString(w, "#")
+	})
+	return f.Rule + "\x00" + f.Doc + "\x00" + said + "\x00" + numbers.ReplaceAllString(cited, "#") + "\x00" + strings.Join(ids, ",")
 }
 
 // advisories are the identifiers a finding is about.

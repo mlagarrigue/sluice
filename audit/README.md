@@ -256,19 +256,21 @@ several inputs, the `fed` field names those it had, and a finding is
 resolved when all of them were given again: a report written without that
 field leaves them all possible. A line of the system
 table that one report lacks is "not in the report", never "absent", which is
-a value looked for and not found. A finding is the
-same from one report to the next when its rule, its documentation and its
-text match with the numbers set aside; an advisory's identifier is kept
-whole, so two CVEs of one rule stay two findings.
+a value looked for and not found. A finding is the same from one report to
+the next when its rule, its documentation and its text match with the
+numbers set aside. A name keeps its digits — an advisory's identifier, IPv4
+and IPv6, an interface — so two CVEs of one rule stay two findings, and a
+port closed on `eth1` and opened on `eth0` is a new one.
 
 `-fail-on` turns the run into a gate: `new` trips on any finding that
 appeared, `cve` on an advisory that appeared with the verdict *applies* —
 or whose verdict became *applies* — and `security` on a new finding of
 that goal. An advisory more in a finding that gathers several is new as a
-finding is, and trips `cve` when the configuration reaches it. A finding that counts events (processes killed for memory,
-connections refused, lines of a log) carries their number in `count`, and is
-new again when it grew; no other number that moved is, nor a count the
-earlier report did not write. The run then exits with **2**, one line per
+finding is, and trips `cve` when the configuration reaches it. A finding
+that counts events (processes killed for memory, connections refused, lines
+of a log) carries their number in `count`, and is new again when it grew; no
+other number that moved is, nor a count the earlier report did not write.
+The run then exits with **2**, one line per
 cause, where a run that could not read what it was given exits with 1.
 Without `-compare`, every finding of the report counts as new. A file that
 could not be read trips none of them: run by a user other than root, the
