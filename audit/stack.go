@@ -416,6 +416,10 @@ func limitOf(limits map[string]json.RawMessage, name string, def time.Duration) 
 	return timeout{setting: setting, d: d, set: true, known: known}
 }
 
+// init registers the rules on the ceilings a stack keeps by default,
+// in this order: Tomcat's threads, its connections and HikariCP's pool,
+// uvicorn's settings, Node's keep-alive and node-postgres's pool, Npgsql's
+// pool. Each is one call, read on its own.
 func init() {
 	Register(Rule{
 		Name:  "app/tomcat-threads",

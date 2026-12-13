@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -51,19 +52,43 @@ func parseChain(path string, b []byte) (*TLSChain, error) {
 	return c, nil
 }
 
-// served are the certificates a client's path goes through: the leaf, and
-// every intermediate after it. A self-signed certificate past the leaf is
-// a root sent along, which the client replaces with the one in its own
-// store, so it is not judged.
+// issued says whether child names parent as its issuer: the issuer's name,
+// and its key when child says which. The signature is not asked: Go refuses
+// to check a SHA-1 one, which an old root still carries.
+func issued(parent, child *x509.Certificate) bool {
+	return bytes.Equal(child.RawIssuer, parent.RawSubject) &&
+		(len(child.AuthorityKeyId) == 0 || bytes.Equal(child.AuthorityKeyId, parent.SubjectKeyId))
+}
+
+// served are the certificates a client's path may go through: the leaf, and
+// every intermediate after it. A certificate past the leaf that is its own
+// issuer is a root sent along, which the client replaces with the one in its
+// own store, so it is not judged.
 func (c *TLSChain) served() []*x509.Certificate {
 	out := c.Certs[:1:1]
 	for _, cert := range c.Certs[1:] {
-		if bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil {
-			continue
+		if !issued(cert, cert) {
+			out = append(out, cert)
 		}
-		out = append(out, cert)
 	}
 	return out
+}
+
+// needed says whether every path through the chain as served takes the
+// intermediate cert: it signs another certificate that no other valid one
+// served signs. The last certificate never is: what stands above it is in
+// the client's trust store, which may hold the same CA as a root — the case
+// of a cross-certificate.
+func (c *TLSChain) needed(cert *x509.Certificate, now time.Time) bool {
+	if cert == c.Certs[len(c.Certs)-1] {
+		return false
+	}
+	return slices.ContainsFunc(c.Certs, func(child *x509.Certificate) bool {
+		return child != cert && issued(cert, child) &&
+			!slices.ContainsFunc(c.Certs, func(o *x509.Certificate) bool {
+				return o != cert && o != child && issued(o, child) && !now.Before(o.NotBefore) && now.Before(o.NotAfter)
+			})
+	})
 }
 
 // describe names a served certificate: the leaf, or an intermediate.
@@ -77,6 +102,34 @@ func describe(i int, cert *x509.Certificate) string {
 // expiryMargin is how long before its end a certificate is reported: a
 // renewal that fails gets a month to be noticed and done by hand.
 const expiryMargin = 30 * 24 * time.Hour
+
+// validity is the finding on a certificate named what, judged as a leaf,
+// when it is not valid yet, has expired or is about to; false when it is
+// neither.
+func validity(what string, cert *x509.Certificate, now time.Time) (Finding, bool) {
+	switch {
+	case now.Before(cert.NotBefore):
+		return Finding{
+			Current:  fmt.Sprintf("%s is valid from %s only", what, cert.NotBefore.UTC().Format(time.DateOnly)),
+			Proposed: "a certificate valid now: the host's clock, or the one it was issued with",
+			Why:      "a client refuses a certificate before its validity starts, as it refuses one after it ends",
+		}, true
+	case !now.Before(cert.NotAfter):
+		return Finding{
+			Current:  fmt.Sprintf("%s expired on %s", what, cert.NotAfter.UTC().Format(time.DateOnly)),
+			Proposed: "a new certificate, and its renewal automated",
+			Why:      "every client that checks it refuses the handshake: the service is down for them",
+		}, true
+	case cert.NotAfter.Sub(now) < expiryMargin:
+		days := int(cert.NotAfter.Sub(now).Hours() / 24)
+		return Finding{
+			Current:  fmt.Sprintf("%s expires on %s, in %d day(s)", what, cert.NotAfter.UTC().Format(time.DateOnly), days),
+			Proposed: "renewed now, and its renewal automated with a margin of a month or more",
+			Why:      "past that date every client that checks it refuses the handshake; a month is the time a failed renewal needs to be noticed and done by hand",
+		}, true
+	}
+	return Finding{}, false
+}
 
 // init registers the rules on the served chain, in this order: when the
 // leaf stops being valid, how strong its key is, whether the chain holds
@@ -100,28 +153,20 @@ func init() {
 		func(c *TLSChain, now time.Time) []Finding {
 			var out []Finding
 			for i, cert := range c.served() {
-				what := describe(i, cert)
-				switch {
-				case now.Before(cert.NotBefore):
-					out = append(out, Finding{
-						Current:  fmt.Sprintf("%s of %s is valid from %s only", what, c.Path, cert.NotBefore.UTC().Format(time.DateOnly)),
-						Proposed: "a certificate valid now: the host's clock, or the one it was issued with",
-						Why:      "a client refuses a certificate before its validity starts, as it refuses one after it ends",
-					})
-				case !now.Before(cert.NotAfter):
-					out = append(out, Finding{
-						Current:  fmt.Sprintf("%s of %s expired on %s", what, c.Path, cert.NotAfter.UTC().Format(time.DateOnly)),
-						Proposed: "a new certificate, and its renewal automated",
-						Why:      "every client that checks it refuses the handshake: the service is down for them",
-					})
-				case cert.NotAfter.Sub(now) < expiryMargin:
-					days := int(cert.NotAfter.Sub(now).Hours() / 24)
-					out = append(out, Finding{
-						Current:  fmt.Sprintf("%s of %s expires on %s, in %d day(s)", what, c.Path, cert.NotAfter.UTC().Format(time.DateOnly), days),
-						Proposed: "renewed now, and its renewal automated with a margin of a month or more",
-						Why:      "past that date every client that checks it refuses the handshake; a month is the time a failed renewal needs to be noticed and done by hand",
-					})
+				f, found := validity(describe(i, cert)+" of "+c.Path, cert, now)
+				if !found {
+					continue
 				}
+				if i > 0 {
+					f.Why = "a client whose path goes through this intermediate refuses the handshake outside its validity"
+					f.Proposed = "the intermediate the CA hands out today, or the chain without this one when no client needs it"
+					if !c.needed(cert, now) {
+						f.Verdict = VerdictUndetermined
+						f.Why += "; one that trusts its CA as a root, or has another path to the leaf, never uses it, " +
+							"and the audit does not see the clients' trust stores"
+					}
+				}
+				out = append(out, f)
 			}
 			return out
 		})
@@ -155,16 +200,30 @@ func init() {
 
 	register("cert-chain", "https://www.rfc-editor.org/rfc/rfc9846#section-4.5.1",
 		func(c *TLSChain, _ time.Time) []Finding {
+			var unchecked []Finding
 			for i := 0; i+1 < len(c.Certs); i++ {
-				if err := c.Certs[i].CheckSignatureFrom(c.Certs[i+1]); err != nil {
+				cert, next := c.Certs[i], c.Certs[i+1]
+				err := cert.CheckSignatureFrom(next)
+				if _, insecure := errors.AsType[x509.InsecureAlgorithmError](err); insecure && issued(next, cert) {
+					unchecked = append(unchecked, Finding{
+						Current: fmt.Sprintf("in %s, certificate %d (%q) names certificate %d (%q) as its issuer, by a %s signature the audit does not check",
+							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, cert.SignatureAlgorithm),
+						Proposed: "a certificate signed with SHA-256 or better",
+						Verdict:  VerdictUndetermined,
+						Why: "SHA-1 and MD5 signatures can be forged, and a client that has to check one refuses the handshake; " +
+							"one that trusts the certificate itself as a root never checks it",
+					})
+					continue
+				}
+				if err != nil {
 					return []Finding{{
 						Current: fmt.Sprintf("in %s, certificate %d (%q) is not signed by certificate %d (%q): %v",
-							c.Path, i+1, c.Certs[i].Subject.CommonName, i+2, c.Certs[i+1].Subject.CommonName, err),
+							c.Path, i+1, cert.Subject.CommonName, i+2, next.Subject.CommonName, err),
 						Proposed: "the chain served in order, each certificate followed by its issuer's",
 						Why:      "TLS 1.3 wants each certificate to certify the one before it; a client that cannot build the path refuses the handshake, or fetches what is missing and pays a round trip",
 					}}
 				}
 			}
-			return nil
+			return unchecked
 		})
 }
