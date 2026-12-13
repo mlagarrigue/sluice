@@ -1859,7 +1859,7 @@ func (c *Conn) sendProbeLocked(space int) {
 	left := c.amplLeftLocked()
 	over := 0 // known only when the budget binds: nothing reads it otherwise
 	if left < probeDatagrams*c.maxDatagram {
-		over = c.probeOverheadLocked(space, time.Now())
+		over = c.probeOverheadLocked(space)
 	}
 	// room is the payload the next datagram may carry, and spend takes a
 	// datagram carrying n bytes of payload off the budget.
@@ -1971,20 +1971,19 @@ func probeCapacity(space, left int) int {
 // probeOverheadLocked is what a probe of space carries besides its payload:
 // header and tag, and the ACK that rides it (sendPacketLocked) — every
 // packet of a handshake space once anything was received there, one with an
-// acknowledgement due in the application space — with four bytes for its
-// delay field to grow by the time it is encoded again. A 1-RTT packet is
+// acknowledgement due in the application space — at its longest
+// (longestAck), so that a probe decided on still fits the same budget when
+// it is sent, whatever the clock did meanwhile. A 1-RTT packet is
 // counted long enough for one byte of payload to reach the length
 // writePacketLocked pads it to (RFC 9000 §10.3). Callers hold mu.
-func (c *Conn) probeOverheadLocked(space int, now time.Time) int {
+func (c *Conn) probeOverheadLocked(space int) int {
 	n := c.packetOverhead(space)
 	if space == spaceApplication {
 		n = max(n, 21+len(c.scid))
 	}
 	ack := &c.spaces[space].ack
-	if space != spaceApplication || ack.owes(now) || ack.pending() {
-		if a := len(ack.encodeAck(nil, now)); a > 0 {
-			n += a + 4
-		}
+	if space != spaceApplication || ack.immediate || ack.pending() {
+		n += ack.longestAck()
 	}
 	return n
 }
@@ -1995,7 +1994,7 @@ func (c *Conn) probeOverheadLocked(space int, now time.Time) int {
 func (c *Conn) probeFitsLocked(space int) bool {
 	left := c.amplLeftLocked()
 	return left >= c.maxDatagram ||
-		probeCapacity(space, left) > c.probeOverheadLocked(space, time.Now())
+		probeCapacity(space, left) > c.probeOverheadLocked(space)
 }
 
 // takeProbeLocked takes space's next payload to probe with, cut to room
@@ -2069,13 +2068,12 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 		ping    bool
 	}
 	var plan []probe
-	now := time.Now()
 	// The datagram being filled: the bytes laid out in it, the most it may
 	// hold, and what it costs the budget, §14.1's padding included. left is
 	// the budget behind it.
 	left := c.amplLeftLocked()
 	used, fill, limit, cost := 0, 0, 0, 0
-	over := func(space int) int { return c.probeOverheadLocked(space, now) }
+	over := c.probeOverheadLocked
 	// fresh is the size a datagram opened by a packet of space may have.
 	fresh := func(space int) int {
 		if used >= probeDatagrams {

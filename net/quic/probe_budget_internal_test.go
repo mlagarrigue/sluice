@@ -3,6 +3,7 @@ package quic
 import (
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -395,4 +396,56 @@ func checkApplicationProbe(t *testing.T, dcid string, acked, granted bool, n int
 		t.Fatalf("budget %d: no probe left, and a PING fits", left)
 	}
 	_ = c.Close()
+}
+
+// A probe is measured when its timeout is decided and again when it is sent
+// (probeFitsLocked, sendProbeLocked), and the ACK that rides it encodes a
+// delay that grows meanwhile: 512 µs is the first value of two bytes at the
+// scale this end announces, 2^17 µs the first of four, 2^33 µs the first of
+// eight. A probe that fits the amplification budget before one of these
+// fits it after, and leaves.
+func TestAProbeFitsTheSameBudgetWhateverTheAckDelay(t *testing.T) {
+	for _, space := range []int{spaceHandshake, spaceApplication} {
+		for _, longer := range []time.Duration{512 * time.Microsecond, 1 << 17 * time.Microsecond, 1 << 33 * time.Microsecond} {
+			t.Run(fmt.Sprintf("space %d, %v", space, longer), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					pc := &recordingPC{addr: "ack-delay:self"}
+					c := assembleConn(pc, fakeFuzzAddr("ack-delay:peer"), []byte("dcid0000"), []byte("scid0000"), false, DefaultConfig())
+					defer func() { _ = c.Close() }()
+					installAppSealer(t, c)
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					sp := &c.spaces[space]
+					sp.sealer = c.spaces[spaceApplication].sealer
+					sp.ack.record(0, time.Now())
+					sp.ack.onAckEliciting(space, time.Now(), false)
+					c.amplActive, c.amplRecv = true, 1000
+					least := func() int64 {
+						for left := range int64(1200) {
+							if c.amplSent = 3000 - left; c.probeFitsLocked(space) {
+								return left
+							}
+						}
+						t.Fatal("no budget under 1200 bytes holds a PING")
+						return 0
+					}
+
+					time.Sleep(longer - time.Microsecond)
+					before := least()
+					time.Sleep(time.Microsecond)
+					if after := least(); after != before {
+						t.Errorf("a PING needs a budget of %d bytes just before the delay grows and %d just after", before, after)
+					}
+					if space == spaceApplication && before > 60 {
+						t.Errorf("a 1-RTT PING needs a budget of %d bytes, want 60 at most", before)
+					}
+					c.amplSent = 3000 - before
+					c.sendProbeLocked(space)
+					if w := pc.recorded(); len(w) != 1 || int64(len(w[0].data)) > before {
+						t.Errorf("%d datagrams left after the delay grew, want one within the %d bytes decided on", len(w), before)
+					}
+				})
+			})
+		}
+	}
 }

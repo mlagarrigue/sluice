@@ -234,7 +234,30 @@ func (a *ackTracker) encodeAck(dst []byte, now time.Time) []byte {
 	if !a.largestAt.IsZero() && now.After(a.largestAt) {
 		delay = uint64(now.Sub(a.largestAt).Microseconds()) //nolint:gosec // G115: positive, now is after largestAt
 	}
-	return appendAckFrame(dst, a.ranges, delay, [3]uint64{a.ecn[ecnECT0], a.ecn[ecnECT1], a.ecn[ecnCE]})
+	return a.encodeAckDelayed(dst, min(delay, maxAckDelayMicros))
+}
+
+// maxAckDelayMicros is the longest delay encodeAck writes, over two hours:
+// the last whose field, in units of 8 µs, takes four bytes. An ACK waits
+// that long only behind a spent amplification budget, and saturating the
+// field costs nothing: once the handshake is confirmed, the peer takes at
+// most this end's max_ack_delay of it (RFC 9002 §5.3), and no handshake
+// lasts two hours.
+const maxAckDelayMicros = (1<<30 - 1) << 3
+
+// encodeAckDelayed writes the ACK owed with a delay of micros microseconds.
+func (a *ackTracker) encodeAckDelayed(dst []byte, micros uint64) []byte {
+	return appendAckFrame(dst, a.ranges, micros, [3]uint64{a.ecn[ecnECT0], a.ecn[ecnECT1], a.ecn[ecnCE]})
+}
+
+// longestAck is the length of the ACK owed at any instant, its delay field
+// at the longest: what a budget decided now and spent later has to count.
+// Zero when nothing was received.
+func (a *ackTracker) longestAck() int {
+	if len(a.ranges) == 0 {
+		return 0
+	}
+	return len(a.encodeAckDelayed(nil, maxAckDelayMicros))
 }
 
 // settle clears the debt an encoded ACK paid.
