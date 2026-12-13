@@ -20,8 +20,9 @@ permissions:
 jobs:
   # Targets are discovered, not listed by hand: a fuzz target added without
   # touching this file is fuzzed the next night rather than never.
-  # The study's module, comparison/sluice, is listed beside the root's: its
-  # packages are outside the root's ./... and carry a target of their own.
+  # The study's module, comparison/sluice, and the audit's are listed beside
+  # the root's: their packages are outside the root's ./... and carry targets
+  # of their own.
   discover:
     runs-on: ubuntu-latest
     env:
@@ -39,9 +40,11 @@ jobs:
         run: |
           {
             scripts/fuzz.sh --list | cut -d' ' -f1 | sort -u | jq -R '{module: ".", package: .}'
-            MODULE=comparison/sluice scripts/fuzz.sh --list | cut -d' ' -f1 | sort -u |
-              jq -R '{module: "comparison/sluice", package: .}'
-          } | jq -sc . > targets.json
+            for module in comparison/sluice audit; do
+              MODULE=$module scripts/fuzz.sh --list | cut -d' ' -f1 | sort -u |
+                jq -R --arg in "$module" '{module: $in, package: .}'
+            done
+          }| jq -sc . > targets.json
           echo "targets=$(cat targets.json)" >> "$GITHUB_OUTPUT"
           cat targets.json
 
