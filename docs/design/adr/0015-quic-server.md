@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-13 (a return without a fresh identifier; the server's original address still read, its challenges answered; new identifiers with an unanswered `Conn.Rebind`); 23 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-13 (a return without a fresh identifier; the server's original address still read, its challenges answered; new identifiers in the challenges of an unanswered `Conn.Rebind`); 23 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -185,13 +185,22 @@ that wants to move issues a spare identifier first (§5.1.1); a real one
 found moving without any is the signal to revisit.
 
 The silence costs the peer only a failed validation, on the path it keeps. A
-client that called `Conn.Rebind` keeps none: from the first resend of its
-challenge, it sends new identifiers along, which let the server follow it
-(§9.5). They ask for every earlier one back without waiting for the
+client that called `Conn.Rebind` keeps none: from the second resend of its
+challenge, about three seconds in, it joins new identifiers to the challenge
+itself, which let the server follow it (§9.5), and repeats them with each
+resend. They ask for every earlier one back without waiting for the
 retirements already asked for, against a SHOULD NOT of §5.1.2: those lost
 were on their way to the address left, and waiting for them would leave the
 server with no identifier. Two sets at most stay to come back, the bound the
 same section asks the peer to allow.
+
+Sent earlier, they could cross the answer of a server that had an identifier
+left. A server that goes on sending on that path under the one asked back, as
+lsquic does (4.13.0), loses the connection: it retires the identifier in a
+packet that names it, which §19.16 lets this end close on, and has no valid one
+there afterwards. A round trip of more than two seconds stays exposed to it:
+only the answer to the latest challenge counts, and the one before the new
+identifiers leaves a second in.
 
 ## Rationale
 
