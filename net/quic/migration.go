@@ -315,23 +315,19 @@ func (c *Conn) localCIDSeqFor(dcid []byte) (uint64, bool) {
 // NEW_CONNECTION_ID then carries Retire Prior To at the sequence in use
 // (§5.1.2), which §5.1.1 lets exceed the peer's limit for as long as the
 // retirements take; the entries below it stop counting as active but keep
-// routing until the peer retires them. The value is raised again only
-// once those have all left, as §5.1.2 asks, so at most one set waits. A
-// spare is any active identifier the peer has not sent under, not only a
-// higher sequence: lsquic moves to the newest first, and a Retire Prior To
-// sent while it still holds unused ones retires the identifier of the path
-// it is leaving, which its own retirement then trips over (an assertion in
-// its maybe_retire_dcid).
+// routing until the peer retires them. The value is raised again here only
+// once those have all left, as §5.1.2 asks (renewLocalCIDsLocked is the one
+// exception). A spare is any active identifier the peer has not sent under,
+// not only a higher sequence: lsquic moves to the newest first, and a Retire
+// Prior To sent while it still holds unused ones retires the identifier of
+// the path it is leaving, which its own retirement then trips over (an
+// assertion in its maybe_retire_dcid).
 // Callers hold mu.
 func (c *Conn) issueLocalCIDsLocked() {
 	if c.registrar == nil || !c.handshakeConfirmed {
 		return
 	}
-	limit := uint64(2) // the RFC 9000 §18.2 default when the peer announced nothing
-	if c.hasPeerParams && c.peerParams.ActiveConnIDLimit != 0 {
-		limit = c.peerParams.ActiveConnIDLimit
-	}
-	limit = min(limit, c.params.ActiveConnIDLimit)
+	limit := c.localCIDLimitLocked()
 	if c.peerLocalSeq > c.localRetirePrior && c.activeLocalCIDsLocked() >= limit {
 		spare, pending := false, false
 		for _, e := range c.localCIDs {
@@ -361,6 +357,40 @@ func (c *Conn) issueLocalCIDsLocked() {
 		c.control = append(c.control, token[:]...)
 		c.controlNewCIDs++
 	}
+}
+
+// localCIDLimitLocked is how many identifiers this end keeps active at its
+// peer: the smaller of the two ends' active_connection_id_limit
+// (issueLocalCIDsLocked). Callers hold mu.
+func (c *Conn) localCIDLimitLocked() uint64 {
+	limit := uint64(2) // the RFC 9000 §18.2 default when the peer announced nothing
+	if c.hasPeerParams && c.peerParams.ActiveConnIDLimit != 0 {
+		limit = c.peerParams.ActiveConnIDLimit
+	}
+	return min(limit, c.params.ActiveConnIDLimit)
+}
+
+// renewLocalCIDsLocked replaces every identifier the server holds of a client
+// whose Rebind goes unanswered. The server may have none left to answer the
+// new address under, and what would bring it others, its retirements, goes to
+// the address left. RFC 9000 §9.5: "If a peer might have exhausted available
+// connection IDs, a migrating endpoint could include a NEW_CONNECTION_ID
+// frame in all packets sent on a new network path" — loss recovery sends
+// again the ones lost. The Retire Prior To they carry asks for every earlier
+// one back, which keeps the set within the peer's limit (§5.1.1).
+//
+// The retirements an earlier Retire Prior To asked for may be among those
+// lost to the address left, so this one does not wait for them, against a
+// SHOULD NOT of §5.1.2. It holds to the bound the same section lets the peer
+// set, "at least twice the value of the active_connection_id_limit transport
+// parameter": with two sets still to come back, a third is not asked for, and
+// the Rebind goes on with the identifiers sent. Callers hold mu.
+func (c *Conn) renewLocalCIDsLocked() {
+	if c.registrar == nil || uint64(len(c.localCIDs)) > 2*c.localCIDLimitLocked() {
+		return
+	}
+	c.localRetirePrior = c.nextLocalSeq
+	c.issueLocalCIDsLocked()
 }
 
 // activeLocalCIDsLocked counts the identifiers the peer may still hold
@@ -2321,8 +2351,9 @@ func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
 // it up. A server then returns to the last validated path (§9.3.2). A probe
 // of the preferred address leaves the connection on the path in use, as does
 // a server's from that address's socket when the path in use is proven
-// (abandonViaProbeLocked). A client's Rebind has no path to return to: the
-// connection ends.
+// (abandonViaProbeLocked). A client's Rebind has no path to return to: its
+// first resend brings the server new identifiers to answer under
+// (renewLocalCIDsLocked), and the connection ends with the last.
 // Returns the next deadline, zero when none is armed. Callers hold mu.
 func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 	if !c.pathProbe.pending {
@@ -2366,6 +2397,11 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 			c.endSilentlyLocked(fmt.Errorf("quic: the path Rebind moved to never validated (%d PATH_CHALLENGEs unanswered)", pathProbeMaxRetransmits+1))
 		}
 		return time.Time{}
+	}
+	if c.pathProbe.fatal && c.pathProbe.retransmits == 0 {
+		// Once a Rebind, and not with its first challenge, which most servers
+		// can answer: they leave ahead of this one (sendPathChallengeLocked).
+		c.renewLocalCIDsLocked()
 	}
 	c.pathProbe.retransmits++
 	c.pathProbe.sentAt = now
