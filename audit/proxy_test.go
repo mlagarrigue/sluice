@@ -587,3 +587,109 @@ func TestAWordIsReadAsNginxReadsIt(t *testing.T) {
 		t.Errorf("a file cut in a directive: err = %v", err)
 	}
 }
+
+// TestTheRequestsPathIsNoPartOfTheAddress: a target that ends on the
+// request's own path names its upstream block all the same; another
+// variable after the name may change it.
+func TestTheRequestsPathIsNoPartOfTheAddress(t *testing.T) {
+	for target, want := range map[string]int{
+		"http://app$request_uri":       0,
+		"http://app$uri$is_args$args":  0,
+		"http://app${request_uri}":     0,
+		"http://app$document_uri":      0,
+		"http://app$uri_suffix":        1,
+		"http://app${request_uri_map}": 1,
+		"http://$uri":                  1,
+	} {
+		config := strings.Replace(nginxTuned, "http://app;", target+";", 1)
+		got := proxyFindings(t, config, "", Selection{Components: {"proxy"}})
+		if len(got) != want || want == 1 && got[0].Verdict != VerdictUndetermined {
+			t.Errorf("%s: %+v, want %d undetermined", target, got, want)
+		}
+	}
+}
+
+// TestAStreamIsNotJudgedAsHTTP: a stream block passes connections on, so it
+// has no request to keep alive, no response to buffer and no header to set,
+// and its upstream is none of the HTTP servers'. Its TLS is judged.
+func TestAStreamIsNotJudgedAsHTTP(t *testing.T) {
+	sel := Selection{Components: {"proxy"}}
+	const stream = "stream { upstream pg { server 10.0.0.2:5432; } server { listen 5432 ssl; proxy_pass pg; } server { listen 6432; proxy_pass $target; } }\n"
+	const fragment = "upstream pg { server 10.0.0.2:5432; }\nserver { listen 5432; proxy_pass pg; }\n"
+	for name, config := range map[string]string{"beside HTTP": nginxTuned + stream, "alone": stream, "in its own file": fragment} {
+		if got := proxyFindings(t, config, "", sel); len(got) != 0 {
+			t.Errorf("a stream %s: %+v", name, got)
+		}
+	}
+	old := strings.Replace(stream, "listen 5432 ssl;", "listen 5432 ssl; ssl_protocols TLSv1;", 1)
+	if got := ruleNames(proxyFindings(t, nginxTuned+old, "", sel)); !slices.Equal(got, []string{"proxy/tls-protocols"}) {
+		t.Errorf("a stream over TLS 1.0: %v", got)
+	}
+	named := strings.Replace(nginxTuned, "upstream app {", "upstream other {", 1) + "stream { upstream app { server 10.0.0.2:1; keepalive 8; } }\n"
+	if got := proxyFindings(t, named, "", sel); len(got) != 1 || !strings.Contains(got[0].Current, "which no upstream block with keepalive names") {
+		t.Errorf("an upstream of the stream block named by an HTTP server: %+v", got)
+	}
+}
+
+// TestAConnectionHeaderIsReadForWhatItSays: only "close" closes. A WebSocket
+// proxy sends "upgrade", often through a map, and is a sound configuration;
+// a variable the file does not settle is undetermined.
+func TestAConnectionHeaderIsReadForWhatItSays(t *testing.T) {
+	const upgrade = " proxy_set_header Upgrade $http_upgrade;"
+	const closing = "map $http_upgrade $connection_upgrade { default upgrade; '' close; }\n"
+	const keeping = "map $http_upgrade $connection_upgrade { default upgrade; '' ''; }\n"
+	for _, c := range []struct{ name, before, header, verdict string }{
+		{"upgrade", "", `"upgrade";`, "none"},
+		{"keep-alive, TE", "", `"keep-alive, TE";`, "none"},
+		{"close", "", "close;", ""},
+		{"close among others", "", `"TE, Close";`, ""},
+		{"a WebSocket's variable", "", "$connection_upgrade;" + upgrade, "none"},
+		{"a WebSocket's map", closing, "$connection_upgrade;" + upgrade, "none"},
+		{"a map that keeps", keeping, "$connection_upgrade;", "none"},
+		{"a map that closes some", closing, "${connection_upgrade};", VerdictUndetermined},
+		{"a map of a file not given", strings.Replace(keeping, "''", "include m; ''", 1), "$connection_upgrade;", VerdictUndetermined},
+		{"the client's own", "", "$http_connection;", VerdictUndetermined},
+	} {
+		config := c.before + strings.Replace(nginxTuned, `Connection "";`, "Connection "+c.header, 1)
+		got := proxyFindings(t, config, "", Selection{Components: {"proxy"}, Goals: {"performance"}})
+		switch {
+		case c.verdict == "none" && len(got) != 0:
+			t.Errorf("%s: %+v, want nothing", c.name, got)
+		case c.verdict != "none" && (len(got) == 0 || got[0].Rule != "proxy/upstream-keepalive" || got[0].Verdict != c.verdict ||
+			!strings.Contains(got[0].Current, "line ") || !strings.Contains(got[0].Current, "with Connection: ")):
+			t.Errorf("%s: %+v, want the verdict %q", c.name, got, c.verdict)
+		}
+	}
+	http2 := strings.Replace(nginxTuned, "proxy_http_version 1.1;", "proxy_http_version 2;", 1)
+	if got := proxyFindings(t, http2, "", Selection{Components: {"proxy"}}); len(got) != 0 {
+		t.Errorf("HTTP/2 to the application: %+v", got)
+	}
+
+	// Under a load whose connections close, the WebSocket map may be why.
+	config := closing + strings.Replace(nginxTuned, `Connection "";`, "Connection $connection_upgrade;"+upgrade, 1)
+	load := reconnections(t, 2500, Spec{ProxyConfig: seedFile(t, "nginx.conf", config)}, "10000")
+	if len(load) != 1 || load[0].Verdict != VerdictUndetermined || !strings.Contains(load[0].Current, "Connection: $connection_upgrade") {
+		t.Errorf("reconnections behind a WebSocket map: %+v, want them undetermined", load)
+	}
+}
+
+// TestAValueSetAboveAnUnreadIncludeIsUndetermined: the server sets what
+// closes its connections, and a file its location includes may set it back.
+func TestAValueSetAboveAnUnreadIncludeIsUndetermined(t *testing.T) {
+	for name, c := range map[string]struct{ from, to, want string }{
+		"the version": {"proxy_http_version 1.1;", "proxy_http_version 1.0;", "HTTP/1.0"},
+		"the header":  {`Connection "";`, "Connection close;", "Connection: close"},
+	} {
+		set := strings.Replace(nginxTuned, c.from, c.to, 1)
+		for _, config := range []string{set, strings.Replace(set, "proxy_pass http", "include proxy_params;\n            proxy_pass http", 1)} {
+			verdict := ""
+			if config != set {
+				verdict = VerdictUndetermined
+			}
+			got := proxyFindings(t, config, "", Selection{Components: {"proxy"}, Goals: {"performance"}})
+			if len(got) == 0 || got[0].Verdict != verdict || !strings.Contains(got[0].Current, c.want) {
+				t.Errorf("%s, include %v: %+v, want the verdict %q on %q", name, config != set, got, verdict, c.want)
+			}
+		}
+	}
+}

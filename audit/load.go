@@ -103,7 +103,9 @@ func init() {
 			var proposed, why, verdict string
 			var gaps, maybe []string
 			if t.Proxy != nil {
-				gaps, maybe = t.Proxy.keepaliveGaps()
+				var websocket []string
+				gaps, maybe, websocket = t.Proxy.keepaliveGaps()
+				maybe = append(maybe, websocket...)
 			}
 			switch {
 			case t.App != nil && t.App.httpstream() && atoi(t.App.Flags["max-requests-per-conn"]) > 0 &&
@@ -123,7 +125,7 @@ func init() {
 				why = "what closes the connections, the proxy or the clients, may be in a file not read"
 			case len(maybe) > 0:
 				current += "; the proxy may close its connections to the application: " + strings.Join(maybe, "; ")
-				proposed = "each address the variable takes checked by hand, see proxy/upstream-keepalive"
+				proposed = "each value the variable takes checked by hand, see proxy/upstream-keepalive"
 				verdict = VerdictUndetermined
 				why = "what closes the connections, the proxy or the clients, hangs on a variable of the proxy's configuration"
 			default:

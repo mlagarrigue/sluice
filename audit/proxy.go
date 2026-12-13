@@ -3,6 +3,7 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -252,6 +253,28 @@ func (b *ngxBlock) all(name string) []*ngxBlock {
 	return out
 }
 
+// http returns every directive named name that an HTTP server may use, in
+// order: a stream or a mail block proxies connections, not requests, and
+// its upstream and proxy_pass are another module's. A proxy_pass to a bare
+// name, with neither a scheme nor a variable, is a stream's in a file saved
+// without the block that includes it.
+func (b *ngxBlock) http(name string) []*ngxBlock {
+	var out []*ngxBlock
+	for _, k := range b.Kids {
+		if k.Name == "stream" || k.Name == "mail" {
+			continue
+		}
+		bare := k.Name == "proxy_pass" && !slices.ContainsFunc(k.Args, func(a string) bool {
+			return strings.Contains(a, "://") || strings.Contains(a, "$")
+		})
+		if k.Name == name && !bare {
+			out = append(out, k)
+		}
+		out = append(out, k.http(name)...)
+	}
+	return out
+}
+
 // own returns the directives named name directly in b.
 func (b *ngxBlock) own(name string) []*ngxBlock {
 	var out []*ngxBlock
@@ -366,6 +389,10 @@ type seen struct {
 	set      []string
 	absent   []string
 	variable []string
+	// websocket are the proxy_pass that forward a client's Upgrade header
+	// with a Connection header of a variable: a sound WebSocket proxy, whose
+	// requests that ask no upgrade may close their connection all the same.
+	websocket []string
 }
 
 // add puts what under set when the configuration sets it for sure, under
@@ -395,11 +422,12 @@ func (p *Proxy) split(s seen) (wrong, maybe []string) {
 func (p *Proxy) unsure(what string) Finding {
 	if len(p.Unread) == 0 {
 		return Finding{
-			Current:  what + " in " + p.Path,
-			Proposed: "check by hand each address the variable takes: an upstream block with keepalive for it",
-			Verdict:  VerdictUndetermined,
+			Current: what + " in " + p.Path,
+			Proposed: "check by hand each value the variable takes: for an address, an upstream block with keepalive; " +
+				"for the Connection header, anything but close",
+			Verdict: VerdictUndetermined,
 			Why: "the variable is given its value for each request: the audit does not know which address, " +
-				"or which upstream block, the connection goes to",
+				"or which upstream block, the connection goes to, nor whether it is closed after the request",
 		}
 	}
 	return Finding{
@@ -440,7 +468,7 @@ func init() {
 	register("upstream-keepalive", "performance",
 		"https://nginx.org/en/docs/http/ngx_http_upstream_module.html#keepalive",
 		func(p *Proxy) []Finding {
-			bad, maybe := p.keepaliveGaps()
+			bad, maybe, _ := p.keepaliveGaps()
 			var out []Finding
 			if len(maybe) > 0 {
 				out = append(out, p.unsure("connections to the application not seen kept alive: "+strings.Join(maybe, "; ")))
@@ -468,7 +496,7 @@ func init() {
 				return nil
 			}
 			var s seen
-			for _, l := range p.Nginx.all("proxy_pass") {
+			for _, l := range p.Nginx.http("proxy_pass") {
 				d, sure := l.Parent.inherited("proxy_buffering")
 				if len(d) == 0 || (len(d[0].Args) > 0 && d[0].Args[0] == "on") {
 					s.add(len(d) > 0 && sure, strconv.Itoa(l.Line))
@@ -564,7 +592,7 @@ func init() {
 		func(p *Proxy) []Finding {
 			var s seen
 			if p.Kind == "nginx" {
-				for _, l := range p.Nginx.all("proxy_pass") {
+				for _, l := range p.Nginx.http("proxy_pass") {
 					if _, set, _ := l.Parent.header("X-Forwarded-For"); !set {
 						s.add(false, fmt.Sprintf("the proxy_pass of line %d", l.Line))
 					}
@@ -595,26 +623,65 @@ func init() {
 		})
 }
 
+// ngxPath is a target whose variable holds the request's path and nothing of
+// the address before it: "http://app$request_uri".
+var ngxPath = regexp.MustCompile(`^([^$/]+)\$(?:\{(?:request_uri|document_uri|uri)\}|(?:request_uri|document_uri|uri)(?:\W|$))`)
+
+// ngxHost is the address a proxy_pass names: what stands between its scheme
+// and the path.
+func ngxHost(target string) string {
+	if _, after, ok := strings.Cut(target, "://"); ok {
+		target = after
+	}
+	if m := ngxPath.FindStringSubmatch(target); m != nil {
+		return m[1]
+	}
+	host, _, _ := strings.Cut(target, "/")
+	return host
+}
+
+// closes says whether a value of the Connection header closes the
+// connection after the request, and whether that is known: a variable is
+// looked up in the map that gives it its values, all of them read or none.
+func (b *ngxBlock) closes(value string) (closing, known bool) {
+	if !strings.Contains(value, "$") {
+		return slices.ContainsFunc(strings.Split(value, ","), func(option string) bool {
+			return strings.EqualFold(strings.TrimSpace(option), "close")
+		}), true
+	}
+	for _, m := range b.http("map") {
+		if len(m.Args) != 2 || m.Args[1] != strings.NewReplacer("{", "", "}", "").Replace(value) {
+			continue
+		}
+		for _, k := range m.Kids {
+			if k.Name == "include" || len(k.Args) == 1 && strings.Contains(k.Args[0], "$") {
+				return false, false
+			}
+			if len(k.Args) == 1 {
+				closing, _ = b.closes(k.Args[0])
+			}
+			if closing {
+				return false, false // on some requests
+			}
+		}
+		return false, true
+	}
+	return false, false
+}
+
 // nginxKeepalive lists what keeps the connections to the application from
 // being reused: an upstream block without keepalive, a proxy_pass to an
 // address no upstream block names, HTTP/1.0 towards it (nginx's default),
 // or a Connection header left at "close".
 func nginxKeepalive(p *Proxy) (gaps seen) {
 	upstreams := map[string]*ngxBlock{}
-	for _, u := range p.Nginx.all("upstream") {
+	for _, u := range p.Nginx.http("upstream") {
 		if len(u.Args) > 0 {
 			upstreams[u.Args[0]] = u
 		}
 	}
-	for _, l := range p.Nginx.all("proxy_pass") {
-		if len(l.Args) == 0 {
-			continue
-		}
-		host := l.Args[0]
-		if _, after, ok := strings.Cut(host, "://"); ok {
-			host = after
-		}
-		host, _, _ = strings.Cut(host, "/")
+	for _, l := range p.Nginx.http("proxy_pass") {
+		host := ngxHost(l.Args[0])
 		u, named := upstreams[host]
 		switch {
 		case strings.Contains(host, "$"):
@@ -629,10 +696,20 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 			continue
 		}
 		v, sure := l.Parent.inherited("proxy_http_version")
-		if len(v) == 0 || len(v[0].Args) == 0 || v[0].Args[0] != "1.1" {
+		if len(v) == 0 || slices.Equal(v[0].Args, []string{"1.0"}) {
 			gaps.add(len(v) > 0 && sure, fmt.Sprintf("line %d: proxy_pass over HTTP/1.0 (proxy_http_version not 1.1)", l.Line))
 		}
-		if c, set, sure := l.Parent.header("Connection"); c != "" || !set {
+		value, set, sure := l.Parent.header("Connection")
+		switch closing, known := p.Nginx.closes(value); {
+		case !known:
+			what, list := fmt.Sprintf("line %d: proxy_pass with Connection: %s, a variable", l.Line, value), &gaps.variable
+			if _, forwarded, _ := l.Parent.header("Upgrade"); forwarded {
+				list = &gaps.websocket
+			}
+			if !slices.Contains(*list, what) {
+				*list = append(*list, what)
+			}
+		case closing || !set:
 			gaps.add(set && sure, fmt.Sprintf("line %d: proxy_pass with Connection: close (proxy_set_header Connection \"\" absent)", l.Line))
 		}
 	}
@@ -641,13 +718,16 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 
 // keepaliveGaps lists what closes the proxy's connections to the
 // application after each request, empty when nothing does, and what may,
-// for want of an included file or of a variable's value.
-func (p *Proxy) keepaliveGaps() (bad, maybe []string) {
+// for want of an included file or of a variable's value; apart, the sound
+// WebSocket proxies that may too.
+func (p *Proxy) keepaliveGaps() (bad, maybe, websocket []string) {
 	if p.JSON != nil {
-		return p.jsonKeepaliveGaps(), nil
+		return p.jsonKeepaliveGaps(), nil, nil
 	}
 	if p.Kind == "nginx" {
-		return p.split(nginxKeepalive(p))
+		gaps := nginxKeepalive(p)
+		bad, maybe = p.split(gaps)
+		return bad, maybe, gaps.websocket
 	}
 	for i, s := range p.HAProxy {
 		if s.Kind == "frontend" || s.Kind == "global" {
@@ -662,5 +742,5 @@ func (p *Proxy) keepaliveGaps() (bad, maybe []string) {
 			bad = append(bad, fmt.Sprintf("%s (line %d): http-reuse never", s.label(), s.Line))
 		}
 	}
-	return bad, nil
+	return bad, nil, nil
 }
