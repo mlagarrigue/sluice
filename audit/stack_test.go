@@ -335,6 +335,32 @@ func TestASettingNotReadIsNotSaidMissing(t *testing.T) {
 	}
 }
 
+// TestAPropertyIsReadAsSpringReadsIt: true has four spellings, whatever
+// their case, and a key is parted from its value by '=', ':' or blanks.
+func TestAPropertyIsReadAsSpringReadsIt(t *testing.T) {
+	const pool = "spring.datasource.hikari.maximum-pool-size\t16\n"
+	for line, want := range map[string]string{
+		"spring.threads.virtual.enabled=TRUE":    "none",
+		"spring.threads.virtual.enabled=on":      "none",
+		"spring.threads.virtual.enabled=Yes":     "none",
+		"spring.threads.virtual.enabled=1":       "none",
+		"spring.threads.virtual.enabled true":    "none",
+		"spring.threads.virtual.enabled   true ": "none",
+		"spring.threads.virtual.enabled\t: true": "none",
+		"spring.threads.virtual.enabled = true":  "none",
+		"spring.threads.virtual.enabled=OFF":     "",
+		"spring.threads.virtual.enabled=":        "",
+		"spring.threads.virtual.enabled=@vt@":    VerdictUndetermined,
+		"spring.application.name: a=b":           "",
+		"server.tomcat.threads.max: 64":          "none",
+	} {
+		got := stackFindings(t, Spec{StackConfig: seedFile(t, "application.properties", line+"\n"+pool)})["app/tomcat-threads"]
+		if want == "none" && len(got) != 0 || want != "none" && (len(got) != 1 || got[0].Verdict != want) {
+			t.Errorf("%q: %+v, want %q", line, got, want)
+		}
+	}
+}
+
 // TestEachPoolOfANodeServerIsJudged: a max given to one pool says nothing of
 // the others, and each is named by its line.
 func TestEachPoolOfANodeServerIsJudged(t *testing.T) {

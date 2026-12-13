@@ -164,7 +164,9 @@ var (
 	springLine  = regexp.MustCompile(`(?mi)^\s*(spring|server)[._]`)
 )
 
-// add reads one file over those before it.
+// add reads one file over those before it. A key ends at the first '=', ':'
+// or blank, and blanks may stand around the one that parts it from its value
+// (Spring Boot's OriginTrackedPropertiesLoader).
 func (s *springConfig) add(path, text string) {
 	if s.Path != "" {
 		s.Path += ", "
@@ -175,14 +177,31 @@ func (s *springConfig) add(path, text string) {
 		if line == "" || line[0] == '#' || line[0] == '!' {
 			continue
 		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			k, v, ok = strings.Cut(line, ":")
+		const blanks = " \t\f"
+		end := strings.IndexAny(line, "=:"+blanks)
+		if end < 0 {
+			continue
 		}
-		if ok {
-			s.props[springKey(k)] = springProp{strings.TrimSpace(v), path}
+		value := strings.TrimLeft(line[end:], blanks)
+		if value[0] == '=' || value[0] == ':' {
+			value = value[1:]
 		}
+		s.props[springKey(line[:end])] = springProp{strings.TrimSpace(value), path}
 	}
+}
+
+// enabled reads a property that is true or false as Spring does
+// (StringToBooleanConverter), false when it is left out; known is false for
+// a value the audit does not evaluate, a placeholder.
+func (s *springConfig) enabled(key string) (on, known bool) {
+	v, _ := s.get(key)
+	switch strings.ToLower(v) {
+	case "true", "on", "yes", "1":
+		return true, true
+	case "", "false", "off", "no", "0":
+		return false, true
+	}
+	return false, false
 }
 
 // idleTimeout is --timeout-keep-alive, in seconds.
@@ -308,7 +327,7 @@ func init() {
 				return nil
 			}
 			var out []Finding
-			if v, _ := s.get("spring.threads.virtual.enabled"); v != "true" {
+			if on, known := s.enabled("spring.threads.virtual.enabled"); !on {
 				if _, set := s.get("server.tomcat.threads.max"); !set {
 					f := Finding{
 						Current: "server.tomcat.threads.max left at 200 and virtual threads off, in " + s.Path,
@@ -318,7 +337,8 @@ func init() {
 							"database included: past 200 requests in flight the others queue in Tomcat " +
 							"before any code runs, a wait the server's own timings never show",
 					}
-					if strings.Contains(v, "${") {
+					if !known {
+						v, _ := s.get("spring.threads.virtual.enabled")
 						f.Verdict = VerdictUndetermined
 						f.Current = "server.tomcat.threads.max left at 200 and spring.threads.virtual.enabled set to " + v +
 							", which the audit does not evaluate, in " + s.Path
