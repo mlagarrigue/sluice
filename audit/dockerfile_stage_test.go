@@ -135,3 +135,22 @@ func TestManyStagesOfManyNames(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// TestAnEscapeEscapesWhereTheBuilderSaysSo: two escapes at the end of a line
+// are one character and continue nothing, an escape between apostrophes is a
+// character like another, for the builder and for a here-document's shell,
+// and a here-document opened without "-" ends on no indented line.
+func TestAnEscapeEscapesWhereTheBuilderSaysSo(t *testing.T) {
+	const root = " no USER in the runtime stage, so root\n"
+	for _, c := range []struct{ name, body, rule, want string }{
+		{"two escapes at the end", "FROM scratch\nRUN echo a\\\\\nUSER root\n", "docker/user", " USER root\n"},
+		{"one between apostrophes, then a secret", `FROM scratch` + "\n" + `ENV A='\' API_TOKEN=hunter2` + "\n", "docker/no-secret", " ENV API_TOKEN carries a value\n"},
+		{"one inside a user's name", `FROM scratch` + "\n" + `USER 'ro\ot'` + "\n", "docker/user", ""},
+		{"one before a here-document", "FROM scratch\nRUN echo '\\' <<EOF\nUSER nobody\nEOF\n", "docker/user", root},
+		{"an indented end", "FROM scratch\nRUN cat <<EOF\n\tEOF\nUSER nobody\nEOF\n", "docker/user", root},
+	} {
+		if got := saidOf(t, c.body)[c.rule]; got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

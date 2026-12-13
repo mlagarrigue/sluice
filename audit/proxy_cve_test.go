@@ -217,4 +217,8 @@ func TestNoReleaseNamesTheAdvisoriesReached(t *testing.T) {
 		!strings.Contains(got[0].Current, "CVE-2026-32647") || strings.Contains(got[0].Current, "CVE-2026-42530") {
 		t.Errorf("%+v", got)
 	}
+	got = proxyFindings(t, "http { server { listen 443 ssl; } }\n", "", Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"yes"}})
+	if !slices.ContainsFunc(got, func(f Finding) bool { return strings.Contains(f.Current, "CVE-2026-141128") }) {
+		t.Errorf("TLS 1.3 left to a release not given: %+v", got)
+	}
 }

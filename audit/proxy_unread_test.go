@@ -38,6 +38,21 @@ func TestAnIncludeMattersWhereItStands(t *testing.T) {
 	}
 }
 
+// TestAnIncludeOfAStreamDoubtsNoHTTPServer: what the http block lacks is
+// lacking, whatever a stream block includes.
+func TestAnIncludeOfAStreamDoubtsNoHTTPServer(t *testing.T) {
+	got := proxyFindings(t, "http { server { location / { proxy_pass http://127.0.0.1:1; } } }\nstream { include a.conf; }\n", "nginx/1.28.3",
+		Selection{Components: {"proxy"}, Goals: {"performance", "reliability"}})
+	if names := ruleNames(got); !slices.Equal(names, []string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/forwarded-for"}) {
+		t.Errorf("%v", names)
+	}
+	for i := range got {
+		if got[i].Verdict != "" {
+			t.Errorf("%+v, want it said for sure", got[i])
+		}
+	}
+}
+
 // TestAFragmentIsNoWholeConfiguration: a server saved without the http block
 // that includes it inherits what that block sets: what the file lacks is not
 // said to be lacking, what it sets is judged.

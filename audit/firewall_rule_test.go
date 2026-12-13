@@ -139,6 +139,8 @@ func TestAStateIsJudgedAsTheKernelDoes(t *testing.T) {
 		{"a status not told", nftInput("drop", "ct status confirmed accept"), "not known", true},
 		{"a state before the kernel looks it up", "table inet raw {\n\tchain pre {\n\t\ttype filter hook prerouting priority raw; policy accept;\n\t\tct state invalid drop\n\t}\n}\n" +
 			nftInput("accept"), "not known", true},
+		{"the direction of the answer", nftInput("accept") + "table inet out {\n\tchain out {\n\t\ttype filter hook output priority filter; policy drop;\n\t\tct direction reply accept\n\t}\n}\n", "from any address", false},
+		{"an answer refused by its direction", nftInput("accept") + "table inet out {\n\tchain out {\n\t\ttype filter hook output priority filter; policy accept;\n\t\tct direction reply drop\n\t}\n}\n", "", false},
 	})
 }
 
