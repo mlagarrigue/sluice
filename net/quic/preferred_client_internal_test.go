@@ -207,6 +207,9 @@ func TestARebindTakesBackTheIdentifierOfAnAnswer(t *testing.T) {
 		if got := retiredSeqs(t, c); !slices.Contains(got, 2) {
 			t.Fatalf("identifiers %v retired, want 2 among them, for the server to replace", got)
 		}
+		if waiting := controlFrames(t, c); len(waiting) != 0 {
+			t.Errorf("%d control frames wait for a packet this idle client has no reason to send", len(waiting))
+		}
 		issueCIDs(t, c, 0, time.Now(), 4)
 		if err := c.Rebind(fresh); err != nil {
 			t.Errorf("Rebind with the replacement issued: %v", err)
