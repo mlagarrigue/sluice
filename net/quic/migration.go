@@ -881,6 +881,7 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	c.pathProbe.viaNonProbing, c.pathProbe.viaLocalSeq = true, c.rxLocalCIDSeq
 	if c.pathProbe.viaValidated {
 		c.movePreferredLocked(now)
+		c.retireUnusedPeerCIDsLocked()
 	}
 }
 
@@ -888,12 +889,14 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 // socket, once §9.6.2's two conditions hold (maybeMigrate,
 // handlePathResponse): the identifier the probe went under is the new
 // path's from here on (§9.5), and the path is new even if the peer is not,
-// so §9.4's reset applies. Callers hold mu.
+// so §9.4's reset applies. The caller retires the identifier left
+// (retireUnusedPeerCIDsLocked) once it has started the second validation an
+// answer to a short probe calls for (§8.2.1), which decides what is kept.
+// Callers hold mu.
 func (c *Conn) movePreferredLocked(now time.Time) {
 	c.pc = c.pathProbe.via
 	c.pathLocalSeq = c.pathProbe.viaLocalSeq
 	c.adoptProbedCIDLocked()
-	c.retireUnusedPeerCIDsLocked()
 	c.migrations++
 	c.resetPathStateLocked(now)
 }

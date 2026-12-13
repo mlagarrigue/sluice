@@ -306,3 +306,48 @@ func TestReplacingEveryIdentifierDoesNotEndAnUnprovenMigration(t *testing.T) {
 		t.Errorf("identifiers %v serve no path and were never retired", s)
 	}
 }
+
+// A challenge cut short may be the preferred socket's: its answer
+// moves the server there (RFC 9000 §9.6.2) and starts the validation at full
+// size on that path, which falls back like any other when it fails.
+func TestAShortAnswerOnThePreferredSocketKeepsTheIdentifierOfTheFallback(t *testing.T) {
+	c, _ := newMigratableServer(t, "short-pref")
+	now := time.Now()
+	b, pref := fakeFuzzAddr("short-pref:peerB"), &recordingPC{addr: "short-pref:preferred"}
+	issueCIDs(t, c, 0, now, 1, 2)
+	moveTo(t, c, b, 300, now)
+	challengeOnPreferred(t, c, pref, now)
+	now = now.Add(time.Hour)
+	c.mu.Lock()
+	c.amplRecv += 300 // more from B: room for a resend of at most 900 bytes
+	c.pathProbeDeadlineLocked(now)
+	c.mu.Unlock()
+	sent := writesTo(pref.recorded(), b)
+	last := sent[len(sent)-1].data
+	probe := openShort(t, last, 8)
+	if len(last) >= 1200 || len(probe) != 1 || probe[0].Type != framePathChallenge {
+		t.Fatalf("setup: the resend left in %d bytes with %d frames, want a PATH_CHALLENGE cut short", len(last), len(probe))
+	}
+	c.maybeMigrate([]Frame{{Type: framePing}}, now) // still from B on the preferred socket
+	if err := c.frames(spaceApplication, pathResponse([8]byte(probe[0].Data)), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	moved, unproven, gone := c.pc == pref, c.pathUnprovenLocked(), retired(c, 0)
+	c.mu.Unlock()
+	if !moved || !unproven {
+		t.Fatalf("setup: moved to the preferred socket %v, its validation under way %v; want both", moved, unproven)
+	}
+	if gone {
+		t.Error("the identifier of the validated path was retired while the new one is unproven")
+	}
+	runProbeTimers(c, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a := fakeFuzzAddr("short-pref:peerA"); c.closeErr != nil || !sameAddr(c.peer, a) || string(c.dcid) != "peercid0" {
+		t.Errorf("after the full-size validation failed: on %v under %q, ended with %v; want %v under peercid0", c.peer, c.dcid, c.closeErr, a)
+	}
+	if s := stranded(c); len(s) != 0 {
+		t.Errorf("identifiers %v serve no path and were never retired", s)
+	}
+}
