@@ -548,3 +548,155 @@ func TestAnUnusedPreferredPathGivesItsIdentifierToAMove(t *testing.T) {
 		})
 	}
 }
+
+// onShortPath is a server on B, whose address answered a challenge cut short
+// by the amplification limit: the full-size validation is under way.
+func onShortPath(t *testing.T, name string, now time.Time) (*Conn, *recordingPC, fakeFuzzAddr) {
+	t.Helper()
+	c, pc := newMigratableServer(t, name)
+	b := fakeFuzzAddr(name + ":B")
+	issueCIDs(t, c, 0, now, 1, 2, 3)
+	moveTo(t, c, b, 40, now)
+	answerProbe(t, c, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.amplActive || !c.pathProbe.pending || !c.pathUnprovenLocked() {
+		t.Fatal("setup: no full-size validation of B under way")
+	}
+	return c, pc, b
+}
+
+// answerProbe has the client echo the challenge in flight.
+func answerProbe(t *testing.T, c *Conn, now time.Time) {
+	t.Helper()
+	c.mu.Lock()
+	data := c.pathProbe.data
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, pathResponse(data), now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// RFC 9000 §8.2.1: "the endpoint MUST perform a second path validation by
+// sending a PATH_CHALLENGE frame in a datagram of at least 1200 bytes." A
+// probe from the preferred socket takes its place, not its purpose: the path
+// in use stays unproven, its fallback kept, and when that probe ends with
+// nothing moved, the validation starts again.
+func TestAPreferredProbeLeavesTheFullSizeValidationOwed(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		t.Run("B answers "+strconv.FormatBool(answered), func(t *testing.T) {
+			now := time.Now()
+			c, pc, b := onShortPath(t, "owed", now)
+			challengeOnPreferred(t, c, &recordingPC{addr: "owed:preferred"}, now)
+			c.mu.Lock()
+			unproven, gone := c.pathUnprovenLocked(), retired(c, 0)
+			c.mu.Unlock()
+			if !unproven || gone {
+				t.Errorf("with the preferred socket probed: B unproven %v, the fallback's identifier retired %v; want only the first", unproven, gone)
+			}
+			n := len(writesTo(pc.recorded(), b))
+			c.mu.Lock()
+			for range 1 + pathProbeMaxRetransmits {
+				now = now.Add(time.Hour)
+				if c.pathProbeDeadlineLocked(now).IsZero() {
+					t.Error("no path timer is armed while B awaits its validation")
+				}
+			}
+			c.mu.Unlock()
+			sent := writesTo(pc.recorded(), b)[n:]
+			if len(sent) == 0 || len(sent[len(sent)-1].data) < 1200 {
+				t.Fatalf("%d datagrams to B once the preferred socket's probe was given up, want its challenge again, at 1200 bytes", len(sent))
+			}
+			want, under := fakeFuzzAddr("owed:peerA"), "peercid0"
+			if answered {
+				want, under = b, "cli-cid1"
+				answerProbe(t, c, now)
+			}
+			runProbeTimers(c, now)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if !sameAddr(c.peer, want) || string(c.dcid) != under || c.pathUnprovenLocked() || c.closeErr != nil {
+				t.Errorf("on %v under %q, unproven %v, ended with %v; want %v under %q, proven", c.peer, c.dcid, c.pathUnprovenLocked(), c.closeErr, want, under)
+			}
+		})
+	}
+}
+
+// The same rule for the preferred socket's own probe: it rides in the answer
+// to the client's challenge, cut short with it, and its echo then proves the
+// address alone. The second validation goes from that socket, under the same
+// identifier, whether the client moves there before it, or after.
+func TestAPreferredProbeCutShortIsFollowedByOneAtFullSize(t *testing.T) {
+	for _, movesFirst := range []bool{false, true} {
+		t.Run("the client moves first "+strconv.FormatBool(movesFirst), func(t *testing.T) {
+			now := time.Now()
+			c, _ := newMigratableServer(t, "cut")
+			b, pref := fakeFuzzAddr("cut:B"), &recordingPC{addr: "cut:preferred"}
+			issueCIDs(t, c, 0, now, 1, 2, 3)
+			moveTo(t, c, b, 40, now)
+			c.mu.Lock()
+			c.amplRecv += 100 // the client's challenge, from B
+			c.mu.Unlock()
+			challengeOnPreferred(t, c, pref, now)
+			if w := pref.recorded(); len(w) != 1 || len(w[0].data) >= 1200 {
+				t.Fatalf("setup: %d datagrams from the preferred socket, want one, under 1200 bytes", len(w))
+			}
+			move := func() { c.maybeMigrate([]Frame{{Type: framePing}}, now) }
+			if movesFirst {
+				move()
+			}
+			answerProbe(t, c, now)
+			w := pref.recorded()[1:]
+			if len(w) == 0 {
+				t.Fatal("no second validation follows the answer to a challenge cut short")
+			}
+			if last := w[len(w)-1].data; len(last) < 1200 || string(last[1:9]) != "cli-cid2" {
+				t.Fatalf("the second challenge left the preferred socket in %d bytes under %q, want 1200 under cli-cid2", len(last), last[1:9])
+			}
+			if !movesFirst {
+				move()
+			}
+			c.mu.Lock()
+			moved, unproven, gone := c.pc == pref, c.pathUnprovenLocked(), retired(c, 0)
+			c.mu.Unlock()
+			if !moved || !unproven || gone {
+				t.Fatalf("on the preferred socket %v, unproven %v, the fallback's identifier retired %v; want the first two", moved, unproven, gone)
+			}
+			answerProbe(t, c, now)
+			runProbeTimers(c, now)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.pc != pref || !sameAddr(c.peer, b) || c.pathUnprovenLocked() {
+				t.Errorf("after the full-size answer: on the preferred socket %v toward %v, unproven %v; want it toward %v, proven", c.pc == pref, c.peer, c.pathUnprovenLocked(), b)
+			}
+			if s := stranded(c); len(s) != 0 {
+				t.Errorf("identifiers %v serve no path and were never retired", s)
+			}
+		})
+	}
+}
+
+// The same data goes out again when the client repeats its challenge: one
+// datagram cut short among those that carried it, and its echo proves no
+// size.
+func TestAPreferredProbeRepeatedShortIsNotAFullSizeOne(t *testing.T) {
+	now := time.Now()
+	c, _ := newMigratableServer(t, "repeat")
+	issueCIDs(t, c, 0, now, 1, 2, 3)
+	moveTo(t, c, fakeFuzzAddr("repeat:B"), 1200, now)
+	pref := &recordingPC{addr: "repeat:preferred"}
+	challengeOnPreferred(t, c, pref, now)
+	c.mu.Lock()
+	c.amplSent = 3*c.amplRecv - 300
+	c.mu.Unlock()
+	challengeOnPreferred(t, c, pref, now)
+	if w := pref.recorded(); len(w) != 2 || len(w[0].data) < 1200 || len(w[1].data) >= 1200 {
+		t.Fatalf("setup: %d datagrams from the preferred socket, want one of 1200 bytes, then a shorter one", len(w))
+	}
+	answerProbe(t, c, now)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.pathProbe.pending || !c.pathUnprovenLocked() {
+		t.Error("no validation at full size follows")
+	}
+}

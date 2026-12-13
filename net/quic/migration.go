@@ -172,9 +172,12 @@ type pathProbe struct {
 	// never fatal while a validated path is known: the server returns to it
 	// (§9.3.2, revertToValidatedLocked).
 	fatal bool
-	// owed says the path in use is unproven and nothing is sent to prove it:
-	// its validation failed while no identifier of the peer's could go to
-	// the path to return to. The peer's next packet starts it again
+	// owed says the path in use is unproven and no challenge of its own is
+	// in flight. Either a probe from the preferred socket (via) took its
+	// place: an answer at full size serves for both, and the end of that
+	// probe without one starts the path's own again (abandonViaProbeLocked).
+	// Or its validation failed while no identifier of the peer's could go to
+	// the path to return to, and the peer's next packet starts it again
 	// (resumeValidationLocked).
 	owed bool
 	// target and targetCID are set while a client probes the server's
@@ -903,6 +906,7 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 func (c *Conn) movePreferredLocked(now time.Time) {
 	c.pc = c.pathProbe.via
 	c.pathLocalSeq = c.pathProbe.viaLocalSeq
+	c.pathProbe.owed = false // what was owed was the path left's
 	c.adoptProbedCIDLocked()
 	c.migrations++
 	c.resetPathStateLocked(now)
@@ -1423,7 +1427,7 @@ func (c *Conn) sendPathChallengeLocked() {
 	// never retransmitted, and grants riding it would be lost with it.
 	// Before full is decided: both draw on one amplification budget.
 	c.flushControlLocked()
-	full := c.pathProbe.target != nil || !c.amplActive || 3*c.amplRecv-c.amplSent >= 1200
+	full := c.pathProbe.target != nil || c.fullProbeFitsLocked()
 	if c.pathProbe.sent {
 		// A resend carries fresh data: RFC 9000 §8.2.1 wants unpredictable
 		// data in every PATH_CHALLENGE frame, and §13.3 "a different
@@ -1446,6 +1450,13 @@ func (c *Conn) sendPathChallengeLocked() {
 	if c.preferredCandidate.sent {
 		c.sendPreferredCandidateLocked() // the resend of §9.6.3's second validation
 	}
+}
+
+// fullProbeFitsLocked reports whether the peer's address may be sent the
+// 1200 bytes of a challenge that proves the path MTU too (§8.2.1): it is
+// validated, or its §8.1 budget holds them. Callers hold mu.
+func (c *Conn) fullProbeFitsLocked() bool {
+	return !c.amplActive || 3*c.amplRecv-c.amplSent >= 1200
 }
 
 // answerPathChallengesLocked sends the PATH_RESPONSE frames one packet's
@@ -1644,7 +1655,9 @@ func (c *Conn) countOffPathAnswerLocked() bool {
 // shares (§5.1.1). A probe from this socket already pending has its data
 // repeated, since the client's repeat means the first answer was lost. One
 // answered already leaves nothing to probe: without an unused identifier for
-// another, the answer goes alone, under the one that path has.
+// another, the answer goes alone, under the one that path has. The probe is
+// cut short with the datagram it rides in (pathProbe.full), and takes the
+// place of the path in use's own, which stays owed (pathProbe.owed).
 // Callers hold mu.
 func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) {
 	if c.isClient || !c.handshakeConfirmed || c.rxVia == nil || c.rxVia == c.pc ||
@@ -1652,6 +1665,7 @@ func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) 
 		return nil, nil
 	}
 	if c.pathProbe.pending && c.pathProbe.via == c.rxVia {
+		c.pathProbe.full = c.pathProbe.full && c.fullProbeFitsLocked()
 		return append(varint.Append(nil, framePathChallenge), c.pathProbe.data[:]...), c.pathProbe.targetCID
 	}
 	data, err := randomID(8)
@@ -1665,9 +1679,10 @@ func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) 
 		}
 		return nil, nil
 	}
+	c.pathProbe.owed = c.pathUnprovenLocked()
 	c.startPathChallengeDataLocked(data, now)
 	c.pathProbe.via, c.pathProbe.targetCID = c.rxVia, cid
-	c.pathProbe.sent, c.pathProbe.full = true, true
+	c.pathProbe.sent, c.pathProbe.full = true, c.fullProbeFitsLocked()
 	c.retireUnusedPeerCIDsLocked()
 	return append(varint.Append(nil, framePathChallenge), data...), cid
 }
@@ -2061,7 +2076,9 @@ func (c *Conn) revertToValidatedLocked(now time.Time) {
 	}
 	pick := c.returnCIDLocked()
 	if pick < 0 && len(c.dcid) != 0 {
-		c.pathProbe.owed = !c.pathProbe.pending
+		if !c.pathProbe.pending {
+			c.pathProbe.owed = true
+		}
 		c.reclaimAnsweredLocked()
 		// Now: on the timer's call no packet follows to carry the
 		// retirement, and the replacement waits for it.
@@ -2124,13 +2141,16 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		c.rxProgress = true
 		// A probe from the preferred socket answers for the path in use only
 		// when it replaced that path's own: the peer's address is the same.
-		proves := c.pathProbe.via == nil || c.amplActive
+		proves := c.pathProbe.via == nil || c.pathUnprovenLocked()
 		c.pathProbe.pending = false
 		c.pathProbe.fatal = false
 		c.amplActive = false
 		if proves {
 			// The new path answers: the challenge of the old one has served.
 			c.pathProbe.oldPending = false
+		}
+		if c.pathProbe.full {
+			c.pathProbe.owed = false
 		}
 		if c.pathProbe.via != nil {
 			// A server's probe from its preferred socket, answered: §9.6.2's
@@ -2145,6 +2165,12 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		switch {
 		case c.pathProbe.target != nil:
 			c.adoptPreferredPathLocked(now)
+		case !c.pathProbe.full && c.pathProbe.via != nil:
+			// The same second validation, from the preferred socket: the
+			// client may still move there.
+			c.pathProbe.pending, c.pathProbe.retransmits, c.pathProbe.sentAt = true, 0, now
+			c.sendPathChallengeLocked()
+			c.kickTimer()
 		case !c.pathProbe.full:
 			// The address is validated, the path MTU is not: §8.2.1's
 			// second validation, now that no budget stands in the way.
@@ -2192,14 +2218,21 @@ func (c *Conn) dropProbeLocked() {
 // challenge from the peer's new address), so its abandonment is that
 // migration's, and §9.3.2 falls back to the last validated path. Left
 // there, the server stayed on the new address under the amplification
-// limit with no probe left to lift it. Callers hold mu.
+// limit with no probe left to lift it. When that address has answered, and
+// only the size of the path is unproven, the silence of another socket's
+// path says nothing of this one: its own validation, replaced, starts again
+// (§8.2.1). Callers hold mu.
 func (c *Conn) abandonViaProbeLocked(now time.Time) {
 	c.dropProbeLocked()
-	if c.amplActive {
+	switch {
+	case c.amplActive:
 		c.revertToValidatedLocked(now)
-		return
+	case c.pathProbe.owed:
+		c.startPathChallengeLocked(now)
+		c.kickTimer()
+	default:
+		c.retireUnusedPeerCIDsLocked()
 	}
-	c.retireUnusedPeerCIDsLocked()
 }
 
 // pathProbeDeadlineLocked runs the two path challenges that may be pending,
@@ -2273,9 +2306,11 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 			// A server's probe from its preferred socket that the client
 			// never answered, while the client never moved either: the
 			// connection is where it always was, on the socket in use,
-			// and nothing is wrong (§9.6.2 lets the client stay).
+			// and nothing is wrong (§9.6.2 lets the client stay). The
+			// path in use may be owed its own validation, which then has
+			// its first deadline.
 			c.abandonViaProbeLocked(now)
-			return time.Time{}
+			return c.newPathDeadlineLocked(now)
 		}
 		if !c.isClient {
 			// A migrated path that never validated, or validated its
