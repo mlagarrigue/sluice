@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -218,6 +219,68 @@ func TestEveryFindingOfTheCodeSaysItsCase(t *testing.T) {
 		name, named := e.(*ast.Ident)
 		if (!ok || text.Kind != token.STRING || len(text.Value) <= 2) && (!named || !constants[name.Name]) {
 			t.Errorf("%s: a case that is no constant", files.Position(e.Pos()))
+		}
+	}
+}
+
+// TestTwoReportsArePairedInOnePass: what is looked at follows the size of the
+// reports, not its square, whatever moved in them.
+func TestTwoReportsArePairedInOnePass(t *testing.T) {
+	const n = 4000
+	of := func(text func(i int) string, names func(i int) []string) []Finding {
+		out := make([]Finding, n)
+		for i := range out {
+			out[i] = about(text(i), names(i)...)
+		}
+		return out
+	}
+	before := func(i int) string { return fmt.Sprintf("FROM debian:12.%d", i) }
+	after := func(i int) string { return fmt.Sprintf("FROM debian:13.%d", i) }
+	one := func(int) []string { return []string{"debian"} }
+	own := func(i int) []string { return []string{"debian", fmt.Sprint("x", i)} }
+	other := func(i int) []string { return []string{"debian", fmt.Sprint("y", i)} }
+	for name, c := range map[string]struct{ was, is []Finding }{
+		"nothing moved":        {of(before, one), of(before, one)},
+		"every text moved":     {of(before, one), of(after, one)},
+		"one name is the same": {of(before, own), of(after, other)},
+		"no name is the same":  {of(before, own), of(after, func(i int) []string { return other(i)[1:] })},
+	} {
+		p := pairFindings(c.was, c.is)
+		if p.looked > 20*n+maxLikened {
+			t.Errorf("%s: %d findings looked at for %d", name, p.looked, n)
+		}
+		paired := 0
+		for _, o := range p.of {
+			if o >= 0 {
+				paired++
+			}
+		}
+		if want := map[bool]int{true: 0, false: n}[name == "no name is the same"]; paired != want {
+			t.Errorf("%s: %d paired, want %d", name, paired, want)
+		}
+	}
+	// Many names in common are one pair.
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("role%05d", i)
+	}
+	two := []Finding{about("one, the other", names...), about("far", names[1:]...)}
+	is := []Finding{about("far away", names[2:]...), about("one, the other, and more", append(slices.Clone(names), "z")...)}
+	if p := pairFindings(two, is); p.looked > 40*n || !slices.Equal(p.of, []int{1, 0}) {
+		t.Errorf("%d names: %d looked at, paired %v", n, p.looked, p.of)
+	}
+	compared := 0
+	compare := func(a, b string) int { compared++; return strings.Compare(a, b) }
+	if more := beyond(append(slices.Clone(names), "z"), names, compare); !slices.Equal(more, []string{"z"}) || compared > 4*n {
+		t.Errorf("gained %q, %d names compared", more, compared)
+	}
+}
+
+// TestBeyondCountsWhatIsThereTwice: a name one more time than before is more.
+func TestBeyondCountsWhatIsThereTwice(t *testing.T) {
+	for _, c := range [][3]string{{"a b", "a b", ""}, {"a a", "a", "a"}, {"a", "a a", ""}, {"a c", "b", "a c"}, {"b", "a b c", ""}, {"", "a", ""}, {"a", "", "a"}} {
+		if got := beyond(strings.Fields(c[0]), strings.Fields(c[1]), strings.Compare); strings.Join(got, " ") != c[2] {
+			t.Errorf("%q beyond %q: %q, want %q", c[0], c[1], got, c[2])
 		}
 	}
 }

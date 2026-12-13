@@ -101,28 +101,9 @@ func (f *Finding) cites(of *Finding) bool {
 	})
 }
 
-// How near two findings of one kind are, the nearest last. Two that name
-// nothing in common are two findings.
-const (
-	apart = iota
-	oneName
-	sameNames
-	identical
-)
-
-func nearness(was, is *Finding) int {
-	switch {
-	case !was.cites(is):
-		return apart
-	case !slices.Equal(was.Names, is.Names):
-		if len(is.gained(was)) == len(is.Names) {
-			return apart
-		}
-		return oneName
-	case was.Current == is.Current && was.Verdict == is.Verdict && slices.Equal(was.Advisories, is.Advisories):
-		return identical
-	}
-	return sameNames
+// same says whether two findings of one kind say the same of the same things.
+func (f *Finding) same(g *Finding) bool {
+	return f.Current == g.Current && f.Verdict == g.Verdict && slices.Equal(f.Names, g.Names) && slices.Equal(f.Advisories, g.Advisories)
 }
 
 // likeness counts the words two texts share. One with a letter in it, a
@@ -148,39 +129,122 @@ func likeness(a, b string) int {
 }
 
 // paired gives, for each finding of is, the index of the one of was it is,
-// -1 for none. The nearest of all are paired first, so that the order of a
-// report changes nothing.
-func paired(was, is []Finding) []int {
-	type pair struct{ was, is, near, like int }
-	olds := map[[3]string][]int{}
-	for i := range was {
-		olds[was[i].kind()] = append(olds[was[i].kind()], i)
+// -1 for none: the same one, then one of the same names, then one that shares a
+// name. Two that name nothing in common are two findings.
+func paired(was, is []Finding) []int { return pairFindings(was, is).of }
+
+// maxLikened bounds the pairs of findings whose texts are compared, for the
+// findings of one kind.
+const maxLikened = 4096
+
+// pairing is the work of pairing two reports.
+type pairing struct {
+	was, is []Finding
+	of      []int  // what paired returns
+	taken   []bool // those of was that are paired
+	looked  int    // the findings looked at, each time one is
+}
+
+func pairFindings(was, is []Finding) *pairing {
+	p := &pairing{was: was, is: is, of: slices.Repeat([]int{-1}, len(is)), taken: make([]bool, len(was))}
+	type lists struct{ was, is []int }
+	kinds := map[[3]string]*lists{}
+	of := func(f *Finding) *lists {
+		if kinds[f.kind()] == nil {
+			kinds[f.kind()] = &lists{}
+		}
+		return kinds[f.kind()]
 	}
-	var pairs []pair
-	out := make([]int, len(is))
+	for i := range was {
+		l := of(&was[i])
+		l.was = append(l.was, i)
+	}
 	for i := range is {
-		out[i] = -1
-		for _, o := range olds[is[i].kind()] {
-			if near := nearness(&was[o], &is[i]); near != apart {
-				pairs = append(pairs, pair{o, i, near, likeness(was[o].Current, is[i].Current)})
+		l := of(&is[i])
+		l.is = append(l.is, i)
+	}
+	for _, l := range kinds {
+		// The order of a report changes nothing.
+		slices.SortStableFunc(l.was, func(a, b int) int { return was[a].compare(&was[b]) })
+		slices.SortStableFunc(l.is, func(a, b int) int { return is[a].compare(&is[b]) })
+		p.by(l.was, l.is, func(f *Finding) []string {
+			return []string{fmt.Sprintf("%q %q %q %v", f.Names, f.Current, f.Verdict, f.Advisories)}
+		})
+		p.by(l.was, l.is, func(f *Finding) []string { return []string{fmt.Sprintf("%q", f.Names)} })
+		p.by(l.was, l.is, func(f *Finding) []string { return f.Names })
+	}
+	return p
+}
+
+// by pairs the findings left of one kind that have a key in common: those whose
+// texts are the nearest first, or, when there are too many to compare each with
+// each, in the order of their texts.
+func (p *pairing) by(was, is []int, keys func(*Finding) []string) {
+	olds := map[string][]int{}
+	before := 0
+	for _, o := range was {
+		if p.taken[o] {
+			continue
+		}
+		before++
+		for _, key := range keys(&p.was[o]) {
+			p.looked++
+			olds[key] = append(olds[key], o)
+		}
+	}
+	var left []int
+	pairs := 0
+	for _, i := range is {
+		if p.of[i] >= 0 {
+			continue
+		}
+		left = append(left, i)
+		for _, key := range keys(&p.is[i]) {
+			p.looked++
+			pairs += len(olds[key])
+		}
+	}
+	pairs = min(pairs, before*len(left))
+	if pairs > maxLikened {
+		for _, i := range left {
+			for _, key := range keys(&p.is[i]) {
+				for p.looked++; len(olds[key]) > 0 && p.taken[olds[key][0]]; p.looked++ {
+					olds[key] = olds[key][1:]
+				}
+				if p.of[i] < 0 && len(olds[key]) > 0 && p.is[i].cites(&p.was[olds[key][0]]) {
+					p.of[i], p.taken[olds[key][0]] = olds[key][0], true
+				}
+			}
+		}
+		return
+	}
+	type pair struct{ was, is, like int }
+	near := make([]pair, 0, pairs)
+	for _, i := range left {
+		met := map[int]bool{} // by another key
+		for _, key := range keys(&p.is[i]) {
+			for _, o := range olds[key] {
+				p.looked++
+				if !met[o] && p.is[i].cites(&p.was[o]) {
+					met[o] = true
+					near = append(near, pair{o, i, likeness(p.was[o].Current, p.is[i].Current)})
+				}
 			}
 		}
 	}
-	slices.SortFunc(pairs, func(a, b pair) int {
+	slices.SortStableFunc(near, func(a, b pair) int {
 		return cmp.Or(
-			cmp.Compare(b.near, a.near), cmp.Compare(b.like, a.like),
-			was[a.was].compare(&was[b.was]), is[a.is].compare(&is[b.is]),
+			cmp.Compare(b.like, a.like),
+			p.was[a.was].compare(&p.was[b.was]), p.is[a.is].compare(&p.is[b.is]),
 			// What is left is equal in all that is written.
 			cmp.Compare(a.was, b.was), cmp.Compare(a.is, b.is),
 		)
 	})
-	taken := make([]bool, len(was))
-	for _, p := range pairs {
-		if out[p.is] < 0 && !taken[p.was] {
-			out[p.is], taken[p.was] = p.was, true
+	for _, n := range near {
+		if p.of[n.is] < 0 && !p.taken[n.was] {
+			p.of[n.is], p.taken[n.was] = n.was, true
 		}
 	}
-	return out
 }
 
 // compare orders two findings of one kind by what they say.
@@ -209,7 +273,14 @@ func hostName(address string) string {
 func Compare(was, is Report) Diff {
 	d := Diff{Appeared: []Finding{}, Resolved: []Finding{}, Modified: []Modified{}}
 	found := make([]bool, len(was.Findings))
-	var doubts []*Finding
+	// What each rule left in doubt: one advisory, or all it finds, under "".
+	doubts := map[string]map[string]bool{}
+	doubt := func(rule, id string) {
+		if doubts[rule] == nil {
+			doubts[rule] = map[string]bool{}
+		}
+		doubts[rule][id] = true
+	}
 	for i, o := range paired(was.Findings, is.Findings) {
 		f := &is.Findings[i]
 		var old *Finding
@@ -218,21 +289,28 @@ func Compare(was, is Report) Diff {
 			d.Appeared = append(d.Appeared, *f)
 		default:
 			found[o], old = true, &was.Findings[o]
-			if nearness(old, f) == identical {
+			if old.same(f) {
 				d.Unchanged++
 			} else {
 				d.Modified = append(d.Modified, Modified{Was: *old, Is: *f})
 			}
 		}
 		if f.leavesInDoubt(old) {
-			doubts = append(doubts, f)
+			if len(f.Advisories) == 0 {
+				doubt(f.Rule, "")
+			}
+			for _, a := range f.Advisories {
+				doubt(f.Rule, a.ID)
+			}
 		}
 	}
 	for i := range was.Findings {
 		f := &was.Findings[i]
+		left := doubts[f.Rule]
+		inDoubt := left[""] || slices.ContainsFunc(f.Advisories, func(a Advisory) bool { return left[a.ID] })
 		switch {
 		case found[i]:
-		case is.judged(&was, f.Rule) && !slices.ContainsFunc(doubts, func(g *Finding) bool { return g.Rule == f.Rule && (len(g.Advisories) == 0 || g.cites(f)) }):
+		case is.judged(&was, f.Rule) && !inDoubt:
 			d.Resolved = append(d.Resolved, *f)
 		default:
 			d.NotReadAnyMore = append(d.NotReadAnyMore, *f)
