@@ -49,7 +49,10 @@ func parseImageRef(s string) (imageRef, error) {
 	rest := s
 	if i := strings.Index(rest, "/"); i > 0 {
 		if first := rest[:i]; strings.ContainsAny(first, ".:") || first == "localhost" {
-			r.host, rest = first, rest[i+1:]
+			rest = rest[i+1:]
+			if first != "docker.io" && first != "index.docker.io" { // Docker Hub's other names
+				r.host = first
+			}
 		}
 	}
 	name, digest, hasDigest := strings.Cut(rest, "@")

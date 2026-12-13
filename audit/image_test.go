@@ -132,6 +132,9 @@ func TestImageReferencesAreReadAsDockerDoes(t *testing.T) {
 	for in, want := range map[string]imageRef{
 		"nginx":                        {"registry-1.docker.io", "library/nginx", "latest"},
 		"bitnami/postgresql:17":        {"registry-1.docker.io", "bitnami/postgresql", "17"},
+		"docker.io/nginx":              {"registry-1.docker.io", "library/nginx", "latest"},
+		"docker.io/library/nginx:1.29": {"registry-1.docker.io", "library/nginx", "1.29"},
+		"index.docker.io/org/app":      {"registry-1.docker.io", "org/app", "latest"},
 		"ghcr.io/org/app:v1@" + d:      {"ghcr.io", "org/app", d},
 		"localhost/app":                {"localhost", "app", "latest"},
 		"127.0.0.1:5000/team/app:edge": {"127.0.0.1:5000", "team/app", "edge"},
