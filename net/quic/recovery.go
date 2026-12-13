@@ -375,10 +375,11 @@ func skipGap(window uint64) uint64 {
 
 // ackOutcome is what processing one ACK frame yields.
 type ackOutcome struct {
-	// largestMarked is the highest packet the frame newly acknowledged;
-	// prevLargest the largest acknowledged before the frame, if hadPrev
-	// (detectLost's persistent-congestion span).
-	largestMarked    uint64
+	// largestOnPath is the highest packet of the current path the frame
+	// newly acknowledged, zero when it has none; prevLargest the largest
+	// acknowledged before the frame, if hadPrev (detectLost's
+	// persistent-congestion span).
+	largestOnPath    uint64
 	prevLargest      uint64
 	hadPrev          bool
 	declared         int  // packets detectLost marked, for release
@@ -539,17 +540,14 @@ func (s *sentTracker) below(i int, hi uint64) int {
 	return lo - 1
 }
 
-// mark books one newly acknowledged packet. The merge walks down, so the
-// first packet booked is the frame's highest.
+// mark books one newly acknowledged packet.
 func (out *ackOutcome) mark(p *sentPacket, onPath bool, largest uint64) {
-	if out.newlyAckedCount == 0 {
-		out.largestMarked = p.pn
-	}
 	out.newlyAckedCount++
 	if p.ect0 {
 		out.newlyAckedECT0++
 	}
 	if onPath {
+		out.largestOnPath = max(out.largestOnPath, p.pn)
 		out.newlyAcked += p.size
 		if p.size > pmtuBaseSize {
 			out.largeAcked = true
@@ -697,9 +695,10 @@ func (s *sentTracker) release(now time.Time, rtt *rttEstimator, cc congestionCon
 				ev.txInFlight, ev.lost = p.txInFlight, est.lost-p.lost
 				ev.sendElapsed, ev.sinceDelivered, ev.appLimited = p.sendElapsed, p.sinceDelivered, p.appLimited
 				// Sent times rise with numbers: the highest newly
-				// marked is the frame's newest, on this path if any
-				// is, and its sample is the frame's (ackEvent.rated).
-				ev.rated = p.pn == out.largestMarked && ev.rateSample().reliable(rtt.min)
+				// marked of this path is the newest the estimator
+				// counts, and its sample is the frame's
+				// (ackEvent.rated). One off the path may stand above it.
+				ev.rated = p.pn == out.largestOnPath && ev.rateSample().reliable(rtt.min)
 			}
 			cc.onAcked(ev)
 		}
@@ -1052,7 +1051,7 @@ type ackEvent struct {
 	// (§5.5.10.2).
 	txInFlight int
 	lost       int
-	// rated marks the newest packet the frame delivered when the frame's
+	// rated marks the newest packet the frame delivered on the path when its
 	// sample is reliable (rateSample.reliable): the one sample per
 	// acknowledgement the draft defines (§4.1.2.3), and the only one BBR's
 	// max filter reads (§5.5.5). The frame's older packets yield samples of

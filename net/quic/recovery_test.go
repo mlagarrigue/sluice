@@ -1018,6 +1018,41 @@ func TestProcessAckRatesTheNewestPacket(t *testing.T) {
 	}
 }
 
+// The frame's sample is its newest packet's on the path in use, wherever an
+// off-path packet — a PATH_RESPONSE toward another address — stands among
+// the numbers: rated by the highest number alone, a frame topped by one
+// handed the controller its packets and no sample.
+func TestProcessAckRatesTheNewestPacketOfThePath(t *testing.T) {
+	for _, offPath := range []uint64{0, 1, 2} {
+		var s sentTracker
+		rtt := rttEstimator{min: 20 * time.Millisecond}
+		now := time.Now()
+		var peer ackTracker
+		newest := uint64(0)
+		for pn := range uint64(3) {
+			s.record(sentPacket{pn: pn, sentAt: now.Add(time.Duration(pn)*time.Millisecond - 30*time.Millisecond), size: 1200, ackEliciting: true, offPath: pn == offPath})
+			peer.record(pn, now)
+			if pn != offPath {
+				newest = pn
+			}
+		}
+		spy := &eventSpy{congestionController: newNewReno(1200)}
+		f := ackFrameFor(t, &peer)
+		if _, err := s.processAck(now, f.largest, f.Data, &rtt, spy, &deliveryEstimator{}); err != nil {
+			t.Fatal(err)
+		}
+		if len(spy.events) != 2 {
+			t.Fatalf("packet %d off the path: %d events, want the two others'", offPath, len(spy.events))
+		}
+		newestSent := now.Add(time.Duration(newest)*time.Millisecond - 30*time.Millisecond)
+		for _, ev := range spy.events {
+			if want := ev.sentAt.Equal(newestSent); ev.rated != want {
+				t.Errorf("packet %d off the path: the one sent %v ago is rated %v, want %v", offPath, now.Sub(ev.sentAt), ev.rated, want)
+			}
+		}
+	}
+}
+
 // eventSpy records the acknowledgements a controller is handed.
 type eventSpy struct {
 	congestionController
