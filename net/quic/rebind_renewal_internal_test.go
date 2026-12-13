@@ -76,6 +76,19 @@ func (e *renewalEnd) say(t *testing.T) {
 	}
 }
 
+// fillWindow has e send small packets until its congestion window has no room
+// for one more.
+func (e *renewalEnd) fillWindow(t *testing.T) {
+	t.Helper()
+	e.c.mu.Lock()
+	defer e.c.mu.Unlock()
+	for e.c.canSendLocked(100) {
+		if err := e.c.sendPacketLocked(spaceApplication, append([]byte{framePing}, make([]byte, 30)...), sendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // renewalPair is a client and its server, each at its limit of identifiers.
 func renewalPair(t *testing.T, limit uint64) (client, server *renewalEnd) {
 	t.Helper()
@@ -111,27 +124,93 @@ func (e *renewalEnd) resendChallenge() {
 	e.c.pathProbeDeadlineLocked(e.c.pathProbe.sentAt.Add(time.Hour))
 }
 
-// renewals reads what the client sent from its socket: the Retire Prior To of
-// each set of identifiers issued there. It fails on more identifiers active
-// at once than limit, which the peer would close on (RFC 9000 §5.1.1).
-func (e *renewalEnd) renewals(t *testing.T, limit uint64, active []uint64) (sets []uint64) {
+// exhaust has a server send under every identifier of its client's, and lose
+// the retirements that ask for others.
+func (e *renewalEnd) exhaust() {
+	e.c.mu.Lock()
+	defer e.c.mu.Unlock()
+	for _, _, ok := e.c.pickFreshPeerCIDLocked(); ok; _, _, ok = e.c.pickFreshPeerCIDLocked() {
+	}
+	e.c.retireUnusedPeerCIDsLocked()
+}
+
+// wantFollowed fails unless the client's path is proven and its server has
+// followed it there.
+func wantFollowed(t *testing.T, client, server *renewalEnd) {
+	t.Helper()
+	client.c.mu.Lock()
+	defer client.c.mu.Unlock()
+	if client.c.pathProbe.pending || client.c.closeErr != nil {
+		t.Errorf("the client's path is still unproven, ended with %v", client.c.closeErr)
+	}
+	if got := server.c.RemoteAddr(); !sameAddr(got, client.pc.addr) {
+		t.Errorf("the server sends to %v, want %v", got, client.pc.addr)
+	}
+	server.c.mu.Lock()
+	defer server.c.mu.Unlock()
+	if server.c.pathUnprovenLocked() {
+		t.Error("the server has not validated its client's new path")
+	}
+}
+
+// heldCIDs is what a server counts of its client's identifiers, frame by
+// frame (RFC 9000 §5.1.1), from every datagram the client sent.
+type heldCIDs struct {
+	limit  uint64
+	active []uint64
+	prior  uint64
+	frames map[uint64]string // each sequence, and what the frame said of it
+	sets   []uint64          // each Retire Prior To, once
+}
+
+// newHeldCIDs starts with the identifiers a server at its limit holds.
+func newHeldCIDs(limit uint64) *heldCIDs {
+	h := &heldCIDs{limit: limit, frames: make(map[uint64]string)}
+	for seq := range limit {
+		h.active = append(h.active, seq)
+	}
+	return h
+}
+
+// read counts the NEW_CONNECTION_ID frames e sent from its socket, and
+// returns how many each datagram brought, those without any left out. It
+// fails on more identifiers active at once than the limit, which the server
+// would close on (§5.1.1), and on a sequence repeated with anything changed
+// (§19.15).
+func (h *heldCIDs) read(t *testing.T, e *renewalEnd) (perDatagram []int) {
 	t.Helper()
 	for _, w := range e.pc.recorded() {
+		if len(w.data) > 1200 {
+			t.Errorf("a datagram of %d bytes on a path not proven to carry more than 1200", len(w.data))
+		}
+		n := 0
 		for _, f := range openShort(t, slices.Clone(w.data), 8) {
 			if f.Type != frameNewConnectionID {
 				continue
 			}
-			if retire := f.offset; !slices.Contains(sets, retire) {
-				sets = append(sets, retire)
+			n++
+			said := fmt.Sprintf("%d %x", f.offset, f.Data)
+			if before, ok := h.frames[f.value]; ok {
+				if said != before {
+					t.Errorf("sequence %d repeated as %s, first sent as %s", f.value, said, before)
+				}
+				continue
 			}
-			active = append(active, f.value)
-			active = slices.DeleteFunc(active, func(seq uint64) bool { return seq < f.offset })
-			if uint64(len(active)) > limit {
-				t.Errorf("identifiers %v active at once, over the peer's limit of %d", active, limit)
+			h.frames[f.value] = said
+			if !slices.Contains(h.sets, f.offset) {
+				h.sets = append(h.sets, f.offset)
+			}
+			h.prior = max(h.prior, f.offset)
+			h.active = slices.DeleteFunc(append(h.active, f.value), func(seq uint64) bool { return seq < h.prior })
+			if uint64(len(h.active)) > h.limit {
+				t.Errorf("identifiers %v active at once, over the peer's limit of %d", h.active, h.limit)
 			}
 		}
+		if n > 0 {
+			perDatagram = append(perDatagram, n)
+		}
 	}
-	return sets
+	return perDatagram
 }
 
 // RFC 9000 §9.5: "If a peer might have exhausted available connection IDs, a
@@ -144,11 +223,7 @@ func TestARebindReachesAServerWithNoIdentifierLeft(t *testing.T) {
 	for _, limit := range []uint64{2, 3, 4} {
 		t.Run(fmt.Sprintf("limit %d", limit), func(t *testing.T) {
 			client, server := renewalPair(t, limit)
-			server.c.mu.Lock()
-			for _, _, ok := server.c.pickFreshPeerCIDLocked(); ok; _, _, ok = server.c.pickFreshPeerCIDLocked() {
-			}
-			server.c.retireUnusedPeerCIDsLocked()
-			server.c.mu.Unlock()
+			server.exhaust()
 
 			client.rebindTo(t, "new")
 			client.say(t)
@@ -163,44 +238,113 @@ func TestARebindReachesAServerWithNoIdentifierLeft(t *testing.T) {
 			client.say(t)
 			for client.carry(t, server)+server.carry(t, client) > 0 {
 			}
-
-			client.c.mu.Lock()
-			defer client.c.mu.Unlock()
-			if client.c.pathProbe.pending || client.c.closeErr != nil {
-				t.Errorf("the client's path is still unproven, ended with %v", client.c.closeErr)
-			}
-			if got := server.c.RemoteAddr(); !sameAddr(got, client.pc.addr) {
-				t.Errorf("the server sends to %v, want %v", got, client.pc.addr)
-			}
-			server.c.mu.Lock()
-			defer server.c.mu.Unlock()
-			if server.c.pathUnprovenLocked() {
-				t.Error("the server has not validated its client's new path")
-			}
+			wantFollowed(t, client, server)
 		})
 	}
 }
 
-// One set of identifiers a Rebind, on the first challenge left unanswered and
-// never again, toward a server that says nothing: the series ends, and the
-// connection with it.
+// Nothing is acknowledged on the new path, so what the client writes there
+// fills its congestion window, and only a server that can answer opens it
+// again: the identifiers it needs for that do not wait for the window. Nor
+// does the loss of the datagram that brings them end anything: the next
+// challenge brings the same.
+func TestNewIdentifiersDoNotWaitForTheWindow(t *testing.T) {
+	for _, limit := range []uint64{2, 3, 4} {
+		for _, lost := range []bool{false, true} {
+			t.Run(fmt.Sprintf("limit %d, first lost %v", limit, lost), func(t *testing.T) {
+				client, server := renewalPair(t, limit)
+				server.exhaust()
+
+				client.rebindTo(t, "new")
+				client.fillWindow(t)
+				client.carry(t, server)
+				if server.carry(t, client) != 0 {
+					t.Fatal("setup: the server had an identifier to answer under")
+				}
+				client.resendChallenge()
+				if lost {
+					client.n = len(client.pc.recorded())
+					client.resendChallenge()
+				}
+				client.c.mu.Lock()
+				if n := client.c.controlNewCIDs; n != 0 {
+					t.Errorf("%d identifiers wait in the control queue as well", n)
+				}
+				client.c.mu.Unlock()
+				for range 8 { // the probe timeouts of both, which no window holds
+					client.carry(t, server)
+					server.carry(t, client)
+					client.say(t)
+					server.say(t)
+				}
+				wantFollowed(t, client, server)
+			})
+		}
+	}
+}
+
+// A limit past what one datagram brings leaves the rest to the control queue:
+// each identifier by one way only, and the challenge no larger for it.
+func TestNewIdentifiersPastADatagramGoByTheQueue(t *testing.T) {
+	const limit = 64
+	client, server := renewalPair(t, limit)
+	held := newHeldCIDs(limit)
+	client.rebindTo(t, "new")
+	client.resendChallenge()
+	client.resendChallenge()
+	client.c.mu.Lock()
+	riding := 0
+	for _, e := range client.c.localCIDs {
+		if e.frame != nil {
+			riding++
+		}
+	}
+	client.c.mu.Unlock()
+	if want := limit / 2; riding < want || riding == limit {
+		t.Fatalf("%d of %d identifiers ride the challenge, want %d at least and not all", riding, limit, want)
+	}
+	if got, want := held.read(t, client), []int{limit - riding, riding, riding}; !slices.Equal(got, want) {
+		t.Errorf("identifiers in each datagram %v, want %v: the queue once, then the challenge and its resend", got, want)
+	}
+	if got, want := held.sets, []uint64{limit}; !slices.Equal(got, want) {
+		t.Errorf("Retire Prior To %v, want %v", got, want)
+	}
+	client.c.mu.Lock()
+	if n, queued := client.c.controlNewCIDs, len(client.c.control); n != 0 || queued != 0 {
+		t.Errorf("%d identifiers counted in a queue of %d bytes, want an empty one", n, queued)
+	}
+	client.c.mu.Unlock()
+	for client.carry(t, server)+server.carry(t, client) > 0 {
+	}
+	client.c.mu.Lock()
+	defer client.c.mu.Unlock()
+	for _, e := range client.c.localCIDs {
+		if e.frame != nil {
+			t.Errorf("identifier %d would ride the next challenge, after the answer to one that brought it", e.seq)
+		}
+	}
+}
+
+// One set of identifiers a Rebind, once a challenge was left unanswered
+// and never again, toward a server that says nothing: each challenge after
+// that repeats it, the series ends, and the connection with it.
 func TestARebindRenewsItsIdentifiersOnce(t *testing.T) {
 	for _, limit := range []uint64{2, 3, 4} {
 		t.Run(fmt.Sprintf("limit %d", limit), func(t *testing.T) {
 			client, _ := renewalPair(t, limit)
-			var active []uint64
-			for seq := range limit {
-				active = append(active, seq)
-			}
 			client.rebindTo(t, "silent")
-			if got := client.renewals(t, limit, active); len(got) != 0 {
-				t.Errorf("identifiers renewed at once, before any challenge went unanswered: Retire Prior To %v", got)
+			if got := newHeldCIDs(limit).read(t, client); len(got) != 0 {
+				t.Errorf("identifiers renewed at once, before any challenge went unanswered: %v", got)
 			}
 			for range 2 * (pathProbeMaxRetransmits + 1) {
 				client.resendChallenge()
 			}
-			if got := client.renewals(t, limit, active); !slices.Equal(got, []uint64{limit}) {
-				t.Errorf("Retire Prior To %v over the whole series, want %d once", got, limit)
+			held := newHeldCIDs(limit)
+			if got, want := held.read(t, client), []int{int(limit), int(limit), int(limit)}; !slices.Equal(got, want) {
+				t.Errorf("identifiers in each datagram %v, want %v: each challenge resent", got, want)
+			}
+			if !slices.Equal(held.sets, []uint64{limit}) {
+				t.Errorf("Retire Prior To %v over the whole series, want %d once", held.sets, limit)
 			}
 			if err := client.c.Err(); err == nil {
 				t.Error("the connection outlived its last challenge")
@@ -209,22 +353,46 @@ func TestARebindRenewsItsIdentifiersOnce(t *testing.T) {
 	}
 }
 
+// A server's challenge left unanswered renews nothing: it has the last
+// validated path to return to, and its client's retirements come by it.
+func TestAServersChallengeRenewsNoIdentifier(t *testing.T) {
+	_, server := renewalPair(t, 2)
+	server.c.mu.Lock()
+	defer server.c.mu.Unlock()
+	server.c.startPathChallengeLocked(time.Now())
+	next, prior := server.c.nextLocalSeq, server.c.localRetirePrior
+	for range pathProbeMaxRetransmits {
+		server.c.newPathDeadlineLocked(server.c.pathProbe.sentAt.Add(time.Hour))
+	}
+	if got := server.c.pathProbe.retransmits; got != pathProbeMaxRetransmits {
+		t.Fatalf("setup: %d resends, want %d", got, pathProbeMaxRetransmits)
+	}
+	if server.c.nextLocalSeq != next || server.c.localRetirePrior != prior {
+		t.Errorf("next identifier %d and Retire Prior To %d, want %d and %d", server.c.nextLocalSeq, server.c.localRetirePrior, next, prior)
+	}
+}
+
 // RFC 9000 §5.1.2 has a peer track retirements up to "at least twice the
 // value of the active_connection_id_limit transport parameter", and lets it
 // close past that: Rebinds that follow one another, nothing coming back, ask
 // for two sets at most, and for a third once the first two have come back.
+// What an earlier one issued goes along with the next one's challenges, from
+// the first: the server may have heard none of it, and would never retire an
+// identifier it was not given.
 func TestRebindsInARowAskForTwoSetsAtMost(t *testing.T) {
 	const limit = 4
 	client, _ := renewalPair(t, limit)
-	var got []uint64
-	for _, name := range []string{"first", "second", "third"} {
+	held := newHeldCIDs(limit)
+	for i, name := range []string{"first", "second", "third"} {
 		client.rebindTo(t, name)
 		client.resendChallenge()
-		client.resendChallenge()
-		got = append(got, client.renewals(t, limit, nil)...)
+		want := [][]int{{limit}, {limit, 2 * limit}, {2 * limit, 2 * limit}}[i]
+		if got := held.read(t, client); !slices.Equal(got, want) {
+			t.Errorf("%s Rebind: identifiers in each datagram %v, want %v", name, got, want)
+		}
 	}
-	if want := []uint64{limit, 2 * limit}; !slices.Equal(got, want) {
-		t.Fatalf("Retire Prior To %v over three Rebinds, want %v", got, want)
+	if want := []uint64{limit, 2 * limit}; !slices.Equal(held.sets, want) {
+		t.Fatalf("Retire Prior To %v over three Rebinds, want %v", held.sets, want)
 	}
 	client.c.mu.Lock()
 	client.c.rxLocalCIDSeq = 2 * limit
@@ -241,7 +409,8 @@ func TestRebindsInARowAskForTwoSetsAtMost(t *testing.T) {
 	}
 	client.rebindTo(t, "fourth")
 	client.resendChallenge()
-	if got, want := client.renewals(t, limit, nil), []uint64{3 * limit}; !slices.Equal(got, want) {
-		t.Errorf("Retire Prior To %v once the sets asked for have come back, want %v", got, want)
+	held.read(t, client)
+	if want := []uint64{limit, 2 * limit, 3 * limit}; !slices.Equal(held.sets, want) {
+		t.Errorf("Retire Prior To %v once the sets asked for have come back, want %v", held.sets, want)
 	}
 }

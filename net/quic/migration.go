@@ -145,6 +145,11 @@ type localCID struct {
 	// an active identifier not used yet is the peer's spare, whatever its
 	// sequence — a peer may move to the newest first.
 	used bool
+	// frame is the NEW_CONNECTION_ID that issued it, for as long as it
+	// rides every challenge of a client's Rebind (renewLocalCIDsLocked):
+	// until one is answered. Nil for an identifier issued by the control
+	// queue, where loss recovery has charge of it.
+	frame []byte
 }
 
 // peerCID is one identifier the peer issued for itself, pooled until this
@@ -320,8 +325,8 @@ func (c *Conn) localCIDSeqFor(dcid []byte) (uint64, bool) {
 // exception). A spare is any active identifier the peer has not sent under,
 // not only a higher sequence: lsquic moves to the newest first, and a Retire
 // Prior To sent while it still holds unused ones retires the identifier of
-// the path it is leaving, which its own retirement then trips over (an
-// assertion in its maybe_retire_dcid).
+// the path it is leaving, which its own retirement then trips over (up to
+// its 4.12.0, an assertion in its maybe_retire_dcid).
 // Callers hold mu.
 func (c *Conn) issueLocalCIDsLocked() {
 	if c.registrar == nil || !c.handshakeConfirmed {
@@ -339,24 +344,38 @@ func (c *Conn) issueLocalCIDsLocked() {
 		}
 	}
 	for c.activeLocalCIDsLocked() < limit && uint64(c.controlNewCIDs) < limit { //nolint:gosec // G115: a count, never negative
-		cid, err := c.registrar.addLocalCID(c)
-		if err != nil {
+		queue, ok := c.appendLocalCIDLocked(c.control)
+		if !ok {
 			return // a full table or a dying listener; the connection works without
 		}
-		// Derived from the registrar's key, so the listener can honour the
-		// token in a stateless reset long after this connection is gone.
-		token := c.registrar.resetTokenFor(cid)
-		seq := c.nextLocalSeq
-		c.nextLocalSeq++
-		c.localCIDs = append(c.localCIDs, localCID{seq: seq, cid: cid})
-		c.control = varint.Append(c.control, frameNewConnectionID)
-		c.control = varint.Append(c.control, seq)
-		c.control = varint.Append(c.control, c.localRetirePrior)
-		c.control = append(c.control, byte(len(cid))) //nolint:gosec // G115: a connection ID is at most 20 bytes
-		c.control = append(c.control, cid...)
-		c.control = append(c.control, token[:]...)
+		c.control = queue
 		c.controlNewCIDs++
 	}
+}
+
+// maxNewConnectionIDFrame is the longest NEW_CONNECTION_ID frame (RFC 9000
+// §19.15): a one-byte type, two integers of eight, the length, an identifier
+// of twenty bytes and the reset token.
+const maxNewConnectionIDFrame = 1 + 8 + 8 + 1 + 20 + 16
+
+// appendLocalCIDLocked issues one identifier more and appends its
+// NEW_CONNECTION_ID to dst, with the Retire Prior To in force. ok is false,
+// and dst untouched, when the registrar gives none. Callers hold mu.
+func (c *Conn) appendLocalCIDLocked(dst []byte) (_ []byte, ok bool) {
+	cid, err := c.registrar.addLocalCID(c)
+	if err != nil {
+		return dst, false
+	}
+	// Derived from the registrar's key, so the listener can honour the
+	// token in a stateless reset long after this connection is gone.
+	token := c.registrar.resetTokenFor(cid)
+	seq := c.nextLocalSeq
+	c.nextLocalSeq++
+	c.localCIDs = append(c.localCIDs, localCID{seq: seq, cid: cid})
+	dst = appendFrame(dst, frameNewConnectionID, seq, c.localRetirePrior)
+	dst = append(dst, byte(len(cid))) //nolint:gosec // G115: a connection ID is at most 20 bytes
+	dst = append(dst, cid...)
+	return append(dst, token[:]...), true
 }
 
 // localCIDLimitLocked is how many identifiers this end keeps active at its
@@ -373,11 +392,18 @@ func (c *Conn) localCIDLimitLocked() uint64 {
 // renewLocalCIDsLocked replaces every identifier the server holds of a client
 // whose Rebind goes unanswered. The server may have none left to answer the
 // new address under, and what would bring it others, its retirements, goes to
-// the address left. RFC 9000 §9.5: "If a peer might have exhausted available
-// connection IDs, a migrating endpoint could include a NEW_CONNECTION_ID
-// frame in all packets sent on a new network path" — loss recovery sends
-// again the ones lost. The Retire Prior To they carry asks for every earlier
-// one back, which keeps the set within the peer's limit (§5.1.1).
+// the address left. The Retire Prior To the new ones carry asks for every
+// earlier one back, which keeps the set within the peer's limit (§5.1.1).
+//
+// They ride the challenge itself and every one after it, until one is
+// answered (appendChallengeLocked). RFC 9000 §9.5: "If a peer might have
+// exhausted available connection IDs, a migrating endpoint could include a
+// NEW_CONNECTION_ID frame in all packets sent on a new network path." The
+// control queue would hold them back: a few small writes fill the congestion
+// window of a path nothing is acknowledged on, and only a server that can
+// answer opens it again. A challenge waits for no window, and the next one
+// makes up for its loss. Those a datagram has no room for, at limits far over
+// the default, do go by the queue (issueLocalCIDsLocked).
 //
 // The retirements an earlier Retire Prior To asked for may be among those
 // lost to the address left, so this one does not wait for them, against a
@@ -390,7 +416,45 @@ func (c *Conn) renewLocalCIDsLocked() {
 		return
 	}
 	c.localRetirePrior = c.nextLocalSeq
+	room := c.maxStreamChunk() - pathChallengeLen
+	for _, e := range c.localCIDs {
+		room -= len(e.frame) // an earlier Rebind's, never answered
+	}
+	for limit := c.localCIDLimitLocked(); room >= maxNewConnectionIDFrame && c.activeLocalCIDsLocked() < limit; {
+		frame, ok := c.appendLocalCIDLocked(nil)
+		if !ok {
+			return
+		}
+		c.localCIDs[len(c.localCIDs)-1].frame = frame
+		room -= len(frame)
+	}
 	c.issueLocalCIDsLocked()
+}
+
+// pathChallengeLen is a PATH_CHALLENGE frame's size: type and data.
+const pathChallengeLen = 1 + 8
+
+// appendChallengeLocked appends a PATH_CHALLENGE of this data, behind the
+// identifiers a client's unanswered Rebind has renewed, the same frames each
+// time: the same sequences, the same tokens (§19.15). They come first, for
+// the peer to have them when it answers. They are probing frames like the
+// challenge (§9.1), and take the place of padding. Callers hold mu.
+func (c *Conn) appendChallengeLocked(dst []byte, data [8]byte) []byte {
+	for _, e := range c.localCIDs {
+		dst = append(dst, e.frame...)
+	}
+	dst = varint.Append(dst, framePathChallenge)
+	return append(dst, data[:]...)
+}
+
+// challengeAnsweredLocked notes that a challenge was answered: the peer has
+// the identifiers it carried, which are sent no more. The answer is matched
+// on the latest data, so it speaks for a datagram that carried them all.
+// Callers hold mu.
+func (c *Conn) challengeAnsweredLocked() {
+	for i := range c.localCIDs {
+		c.localCIDs[i].frame = nil
+	}
 }
 
 // activeLocalCIDsLocked counts the identifiers the peer may still hold
@@ -1273,7 +1337,7 @@ func (c *Conn) sendPreferredCandidateLocked() {
 		}
 	}
 	p.sent = true
-	payload := append(varint.Append(nil, framePathChallenge), p.data[:]...)
+	payload := c.appendChallengeLocked(nil, p.data)
 	_ = c.sendPacketLocked(spaceApplication, payload, sendOpts{noRetrans: true, to: p.to, dcid: p.cid, padTo: 1200})
 }
 
@@ -1491,7 +1555,9 @@ func (c *Conn) resumeValidationLocked(now time.Time) {
 // probe, not a 1200-byte one; padding past the budget would withhold the
 // probe outright and leave the path unvalidated for good. Every resend
 // carries fresh challenge data, so only an answer to the latest probe —
-// full-size once the budget allows — counts. Callers hold mu.
+// full-size once the budget allows — counts. A client whose Rebind goes
+// unanswered joins new identifiers to it (appendChallengeLocked). Callers
+// hold mu.
 func (c *Conn) sendPathChallengeLocked() {
 	// The control queue leaves first, in its own packet: the probe is
 	// never retransmitted, and grants riding it would be lost with it.
@@ -1512,8 +1578,7 @@ func (c *Conn) sendPathChallengeLocked() {
 	}
 	c.pathProbe.full = full
 	c.pathProbe.sent = true
-	payload := varint.Append(nil, framePathChallenge)
-	payload = append(payload, c.pathProbe.data[:]...)
+	payload := c.appendChallengeLocked(nil, c.pathProbe.data)
 	_ = c.sendPacketLocked(spaceApplication, payload, sendOpts{
 		noRetrans: true, to: c.pathProbe.target, via: c.pathProbe.via, dcid: c.pathProbe.targetCID, padTo: 1200,
 	})
@@ -2188,6 +2253,7 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 	}
 	if p := &c.preferredCandidate; p.pending && bytes.Equal(f.Data, p.data[:]) {
 		c.rxProgress = true
+		c.challengeAnsweredLocked()
 		c.adoptPreferredCandidateLocked(now)
 		c.mu.Unlock()
 		return
@@ -2208,6 +2274,7 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 	}
 	if c.pathProbe.pending && bytes.Equal(f.Data, c.pathProbe.data[:]) {
 		c.rxProgress = true
+		c.challengeAnsweredLocked()
 		// A probe from the preferred socket answers for the path in use only
 		// when it replaced that path's own: the peer's address is the same.
 		proves := c.pathProbe.via == nil || c.pathUnprovenLocked()
@@ -2358,9 +2425,9 @@ func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
 // it up. A server then returns to the last validated path (§9.3.2). A probe
 // of the preferred address leaves the connection on the path in use, as does
 // a server's from that address's socket when the path in use is proven
-// (abandonViaProbeLocked). A client's Rebind has no path to return to: its
-// first resend brings the server new identifiers to answer under
-// (renewLocalCIDsLocked), and the connection ends with the last.
+// (abandonViaProbeLocked). A client's Rebind has no path to return to: from
+// its first resend, its challenges bring the server new identifiers to
+// answer under (renewLocalCIDsLocked), and the connection ends with the last.
 // Returns the next deadline, zero when none is armed. Callers hold mu.
 func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 	if !c.pathProbe.pending {
@@ -2407,7 +2474,7 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 	}
 	if c.pathProbe.fatal && c.pathProbe.retransmits == 0 {
 		// Once a Rebind, and not with its first challenge, which most servers
-		// can answer: they leave ahead of this one (sendPathChallengeLocked).
+		// can answer.
 		c.renewLocalCIDsLocked()
 	}
 	c.pathProbe.retransmits++
