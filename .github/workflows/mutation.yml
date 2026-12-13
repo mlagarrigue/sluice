@@ -8,7 +8,7 @@ name: Mutation
 
 on:
   schedule:
-    # Saturday, after the nightly fuzzing (02:43, fourteen jobs): the two
+    # Saturday, after the nightly fuzzing (02:43, sixteen jobs): the two
     # together would pass the twenty jobs a free account runs at once.
     - cron: '17 5 * * 6'
   workflow_dispatch:

@@ -44,7 +44,7 @@ jobs:
               MODULE=$module scripts/fuzz.sh --list | cut -d' ' -f1 | sort -u |
                 jq -R --arg in "$module" '{module: $in, package: .}'
             done
-          }| jq -sc . > targets.json
+          } | jq -sc . > targets.json
           echo "targets=$(cat targets.json)" >> "$GITHUB_OUTPUT"
           cat targets.json
 
