@@ -196,7 +196,7 @@ func run(args []string, out *os.File) error {
 	if findings == nil {
 		findings = []audit.Finding{} // "findings": [] says nothing was found; null would say nothing was asked
 	}
-	current := audit.Report{Findings: findings, System: system, NotRead: audit.NotRead(sel, audit.Answers(answers), target)}
+	current := audit.Report{Findings: findings, System: system, NotRead: audit.NotRead(sel, audit.Answers(answers), target), Rules: audit.Selected(sel)}
 	var diff *audit.Diff
 	if *compare != "" {
 		b, err := os.ReadFile(*compare) //nolint:gosec // G304: the path is the caller's

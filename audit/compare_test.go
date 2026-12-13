@@ -52,7 +52,7 @@ func TestTwoReportsAreCompared(t *testing.T) {
 	if d.Unchanged != 1 {
 		t.Errorf("unchanged %d, want the second advisory", d.Unchanged)
 	}
-	want := []SettingChange{{"net.core.somaxconn", "128", "512"}, {"host smt active", "absent", "1"}}
+	want := []SettingChange{{"net.core.somaxconn", "128", "512"}, {"host smt active", "not in the report", "1"}}
 	if !slices.Equal(d.System, want) {
 		t.Errorf("system %+v, want %+v", d.System, want)
 	}
@@ -257,4 +257,124 @@ func rulesOf(findings []Finding) (out []string) {
 		out = append(out, findings[i].Rule)
 	}
 	return out
+}
+
+// TestAFindingGoneForWantOfAnAnswerIsNotResolved: each pair of runs on one
+// system, the second given less or able to conclude less.
+func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
+	type run struct {
+		spec Spec
+		sel  Selection
+		ans  Answers
+	}
+	report := func(r run) Report {
+		target := hostTarget(t, r.spec)
+		findings, err := Run(r.sel, r.ans, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Report{Findings: findings, NotRead: NotRead(r.sel, r.ans, target), Rules: Selected(r.sel), System: System(target)}
+	}
+	cve := Selection{CVEs: {"yes"}}
+	file := func(text string) string { return seedFile(t, "saved", text) }
+	const rows = "name,setting,unit\nserver_version,14.0,\nssl,off,\nmax_connections,50,\nautovacuum,off,\nshared_buffers,16384,8kB\npassword_encryption,md5,\n"
+	settings, hba := file(rows), file("hostssl all all 0.0.0.0/0 cert\nhost all all 0.0.0.0/0 scram-sha-256\n")
+	const queues = "TcpExt: ListenOverflows ListenDrops\nTcpExt: 0 0\n"
+	counters := func(before, after string) Spec { return Spec{NetstatBefore: file(before), NetstatAfter: file(after)} }
+	opened := counters(queues+"Tcp: PassiveOpens\nTcp: 0\n", queues+"Tcp: PassiveOpens\nTcp: 900\n")
+	requests := Answers{"requests": "1000"}
+	filter := func(rules ...string) Spec { return Spec{Firewall: file(iptablesInput("DROP", rules...))} }
+	const accepts = "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT"
+	stack := func(name, text string) Spec { return Spec{StackConfig: seedFile(t, name, text)} }
+	nginx := func(text string) Spec { return Spec{ProxyConfig: file(text)} }
+	small, healthy := healthyRoot(), healthyRoot()
+	small["proc/sys/net/core/somaxconn"] = "128\n"
+	for _, c := range []struct {
+		name              string
+		was, is           run
+		resolved, notRead string
+	}{
+		{
+			"other rules selected",
+			run{Spec{PGSettings: settings, PGHBA: hba}, Selection{Components: {"postgres"}, CVEs: {"no"}}, nil},
+			run{Spec{PGSettings: settings}, Selection{Components: {"docker"}}, nil},
+			"",
+			"postgres/shared-buffers postgres/autovacuum postgres/password-encryption postgres/ssl",
+		},
+		{
+			"advisories not asked for",
+			run{Spec{PGSettings: settings, PGHBA: hba}, Selection{Components: {"postgres"}, CVEs: {"yes"}}, nil},
+			run{Spec{PGSettings: settings, PGHBA: hba}, Selection{Components: {"postgres"}, CVEs: {"no"}}, nil},
+			"", "postgres/cve",
+		},
+		{
+			"the release not given",
+			run{Spec{PGSettings: settings, PGHBA: hba}, cve, nil},
+			run{Spec{PGSettings: file(strings.Replace(rows, "server_version,14.0,\n", "", 1)), PGHBA: hba}, cve, nil},
+			"", "postgres/cve",
+		},
+		{
+			"the release fixed",
+			run{Spec{PGSettings: settings, PGHBA: hba}, cve, nil},
+			run{Spec{PGSettings: file(strings.Replace(rows, "14.0", "14.9", 1)), PGHBA: hba}, cve, nil},
+			"postgres/cve", "",
+		},
+		{
+			"pg_hba.conf not given",
+			run{Spec{PGSettings: settings, PGHBA: hba}, cve, nil},
+			run{Spec{PGSettings: settings}, cve, nil},
+			"", "postgres/ssl",
+		},
+		{
+			"lines of pg_settings left out",
+			run{Spec{PGSettings: settings, PGHBA: hba}, Selection{CVEs: {"no"}}, nil},
+			run{Spec{PGSettings: file("name,setting,unit\nmax_connections,50,\n"), PGHBA: hba}, Selection{CVEs: {"no"}}, nil},
+			"",
+			"postgres/shared-buffers postgres/autovacuum postgres/password-encryption postgres/ssl",
+		},
+		{"the pools not answered", run{Spec{PGSettings: settings}, cve, Answers{"pools": "60"}}, run{Spec{PGSettings: settings}, cve, nil}, "", "postgres/max-connections"},
+		{"the connections opened not counted", run{opened, cve, requests}, run{counters(queues, queues), cve, requests}, "", "linux/reconnections"},
+		{"the requests not answered", run{opened, cve, requests}, run{opened, cve, nil}, "", "linux/reconnections"},
+		{"another stack's file", run{stack("application.properties", "server.port=80\n"), cve, nil}, run{stack("server.js", "s.keepAliveTimeout = 75000\n"), cve, nil}, "", "app/tomcat-threads app/tomcat-threads"},
+		{"a proxy's file not read", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { include conf.d/*.conf; }\n"), cve, nil}, "", "proxy/tls-protocols"},
+		{"a proxy corrected", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { ssl_protocols TLSv1.3; }\n"), cve, nil}, "proxy/tls-protocols", ""},
+		{"a firewall not known", run{filter(accepts), cve, nil}, run{filter(strings.Replace(accepts, "-j", "-m mark --mark 0x1 -j", 1)), cve, nil}, "", "firewall/postgres-exposed"},
+		{"a firewall closed, IPv6 given neither time", run{filter(accepts), cve, nil}, run{filter(), cve, nil}, "firewall/postgres-exposed", ""},
+		{
+			"a Dockerfile cut short",
+			run{Spec{Dockerfile: file("FROM scratch\nUSER root\n")}, cve, nil},
+			run{Spec{Dockerfile: file("FROM scratch\nRUN <<EOF\n")}, cve, nil},
+			"", "docker/multi-stage docker/user",
+		},
+		{"the host not given", run{Spec{Root: seedRoot(t, small)}, cve, nil}, run{Spec{PGSettings: settings}, cve, nil}, "", "linux/somaxconn"},
+		{"the host corrected", run{Spec{Root: seedRoot(t, small)}, cve, nil}, run{Spec{Root: seedRoot(t, healthy)}, cve, nil}, "linux/somaxconn", ""},
+	} {
+		d := Compare(report(c.was), report(c.is))
+		if got := strings.Join(rulesOf(d.Resolved), " "); got != c.resolved {
+			t.Errorf("%s: resolved %q, want %q", c.name, got, c.resolved)
+		}
+		if got := strings.Join(rulesOf(d.NotReadAnyMore), " "); got != c.notRead {
+			t.Errorf("%s: not read any more %q, want %q", c.name, got, c.notRead)
+		}
+		for _, s := range d.System {
+			if strings.HasPrefix(s.Name, "net.core.") && c.notRead != "" && s.Is != "not in the report" {
+				t.Errorf("%s: the system table says %+v", c.name, s)
+			}
+		}
+	}
+}
+
+// TestAnAdvisoryNotDeterminedHidesItselfAlone: one that could not be judged
+// this time says nothing of another that was fixed.
+func TestAnAdvisoryNotDeterminedHidesItselfAlone(t *testing.T) {
+	was := Report{Findings: []Finding{
+		finding("deps/cve", "GO-2024-0001 in example.com/m v1.0.0", VerdictApplies),
+		finding("deps/cve", "GO-2024-0002 in example.com/m v1.0.0", VerdictApplies),
+	}}
+	is := Report{Findings: []Finding{finding("deps/cve", "GO-2024-0002 in example.com/m v1.0.0, linked", VerdictUndetermined)}}
+	d := Compare(was, is)
+	if len(d.Resolved) != 1 || !strings.HasPrefix(d.Resolved[0].Current, "GO-2024-0001") ||
+		len(d.NotReadAnyMore) != 1 || !strings.HasPrefix(d.NotReadAnyMore[0].Current, "GO-2024-0002") {
+		t.Errorf("resolved %+v, not read any more %+v", d.Resolved, d.NotReadAnyMore)
+	}
 }

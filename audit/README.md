@@ -234,9 +234,11 @@ with another value, `somaxconn = 128` become `512` — what was
 **resolved**, what is **not read any more**, and which lines of the system
 table moved. A finding gone is resolved when its rule read its input again
 and no longer found it; when the input was not given this time, could not
-be read or could not be judged, the finding may still stand, and the
-comparison says so. Compare runs of the same selection: a rule left out of
-the second one is not in its report, not even as not read. A finding is the
+be read or left the rule *undetermined*, or when the selection left the
+rule out — the `rules` field of the JSON report names those it ran — the
+finding may still stand, and the comparison says so. A line of the system
+table that one report lacks is "not in the report", never "absent", which is
+a value looked for and not found. A finding is the
 same from one report to the next when its rule, its documentation and its
 text match with the numbers set aside; an advisory's identifier is kept
 whole, so two CVEs of one rule stay two findings.

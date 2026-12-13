@@ -165,6 +165,17 @@ func NotRead(sel Selection, answers Answers, t *Target) []NotReadRule {
 	return out
 }
 
+// Selected names the rules a selection covers, in registration order.
+func Selected(sel Selection) []string {
+	out := []string{}
+	for i := range rules {
+		if sel.Covers(rules[i].Needs) {
+			out = append(out, rules[i].Name)
+		}
+	}
+	return out
+}
+
 // A MissingInput is one thing a run was not given, and the rules that
 // needed it.
 type MissingInput struct {

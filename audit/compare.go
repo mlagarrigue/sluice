@@ -22,6 +22,9 @@ type Report struct {
 	System   []Setting `json:"system,omitempty"`
 	// NotRead are the rules selected whose input the run was not given.
 	NotRead []NotReadRule `json:"not_read,omitempty"`
+	// Rules are the names of the rules selected ([Selected]), nil when the
+	// report does not say: one left out says nothing of what it found before.
+	Rules []string `json:"rules,omitempty"`
 }
 
 // Diff is what changed between two reports.
@@ -29,13 +32,13 @@ type Diff struct {
 	Appeared []Finding  `json:"appeared"`
 	Resolved []Finding  `json:"resolved"`
 	Modified []Modified `json:"modified"`
-	// NotReadAnyMore are the findings gone because their rule did not read,
-	// this time, what it read: they may still stand.
+	// NotReadAnyMore are the findings gone because their rule did not judge,
+	// this time, what it judged: they may still stand.
 	NotReadAnyMore []Finding `json:"not_read_any_more,omitempty"`
 	// Unchanged counts the findings found again as they were.
 	Unchanged int `json:"unchanged"`
 	// System holds the lines of the system table whose value moved, or
-	// that one report has and the other has not ("absent").
+	// that one report has and the other has not ("not in the report").
 	System []SettingChange `json:"system,omitempty"`
 }
 
@@ -93,7 +96,7 @@ func Compare(was, is Report) Diff {
 		}
 		pending[k] = slices.Delete(olds, i, i+1)
 	}
-	blind := is.blind()
+	blind := is.blind(d.Appeared)
 	for i := range was.Findings {
 		k := identity(&was.Findings[i])
 		if len(pending[k]) == 0 {
@@ -101,7 +104,7 @@ func Compare(was, is Report) Diff {
 		}
 		f := pending[k][0]
 		pending[k] = pending[k][1:]
-		if blind[f.Rule] {
+		if blind.hides(&is, &f) {
 			d.NotReadAnyMore = append(d.NotReadAnyMore, f)
 		} else {
 			d.Resolved = append(d.Resolved, f)
@@ -111,21 +114,49 @@ func Compare(was, is Report) Diff {
 	return d
 }
 
-// blind returns the rules whose silence in the report proves nothing: they
-// were not given their input, could not read a part of it, or judged
-// nothing.
-func (r *Report) blind() map[string]bool {
-	out := map[string]bool{}
+// A blindness is what a report cannot say of the findings of an earlier one
+// that it lacks: it did not judge again what they were judged on.
+type blindness struct {
+	rules      map[string]bool
+	advisories map[string]bool // a rule and an advisory's identifier
+}
+
+// blind says which rules did not judge as they did for the earlier report:
+// those the selection left out, those whose input was not given, and those
+// that could not read it whole or conclude, when the earlier report did not
+// say the same. fresh are the findings of r that the earlier report lacks.
+// One that is not determined on an advisory says nothing of the others.
+func (r *Report) blind(fresh []Finding) blindness {
+	b := blindness{rules: map[string]bool{}, advisories: map[string]bool{}}
 	for _, n := range r.NotRead {
-		out[n.Rule] = true
+		b.rules[n.Rule] = true
 	}
-	for i := range r.Findings {
-		if f := &r.Findings[i]; f.Unread || f.Unjudged {
-			out[f.Rule] = true
+	for i := range fresh {
+		f := &fresh[i]
+		ids := advisoryID.FindAllString(f.Current, -1)
+		switch {
+		case f.Unread || f.Unjudged, f.Verdict == VerdictUndetermined && len(ids) == 0:
+			b.rules[f.Rule] = true
+		case f.Verdict == VerdictUndetermined:
+			for _, id := range ids {
+				b.advisories[f.Rule+"\x00"+id] = true
+			}
 		}
 	}
-	return out
+	return b
 }
+
+// hides says whether f may still stand, unseen by r.
+func (b *blindness) hides(r *Report, f *Finding) bool {
+	if b.rules[f.Rule] || r.Rules != nil && !slices.Contains(r.Rules, f.Rule) {
+		return true
+	}
+	return slices.ContainsFunc(advisoryID.FindAllString(f.Current, -1), func(id string) bool { return b.advisories[f.Rule+"\x00"+id] })
+}
+
+// noLine is the value of a line that one report lacks: what it would read
+// was not given, or is not there. "absent" is a value that was looked for.
+const noLine = "not in the report"
 
 func compareSystem(was, is []Setting) []SettingChange {
 	old := map[string]string{}
@@ -138,15 +169,15 @@ func compareSystem(was, is []Setting) []SettingChange {
 		seen[s.Name] = true
 		v, ok := old[s.Name]
 		if !ok {
-			v = "absent"
+			v = noLine
 		}
-		if v != s.Value {
+		if v != s.Value && (ok || s.Value != "absent") {
 			out = append(out, SettingChange{Name: s.Name, Was: v, Is: s.Value})
 		}
 	}
 	for _, s := range was {
 		if !seen[s.Name] && s.Value != "absent" {
-			out = append(out, SettingChange{Name: s.Name, Was: s.Value, Is: "absent"})
+			out = append(out, SettingChange{Name: s.Name, Was: s.Value, Is: noLine})
 		}
 	}
 	return out
