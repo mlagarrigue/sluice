@@ -938,8 +938,15 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 // path (reclaimAnsweredLocked). It reports whether a probe left. Without an
 // identifier for it one is asked for, and the client's next packet there
 // tries again: one series of challenges a packet at most, none while one is
-// under way. Callers hold mu.
+// under way. None either before the path in use is proven, whose own
+// challenge it would take the place of: the packet may be a copy, its client
+// deaf to the preferred address, and the failure of that probe would send the
+// server back to an address the client has left (abandonViaProbeLocked).
+// Callers hold mu.
 func (c *Conn) startPreferredProbeLocked(now time.Time) bool {
+	if c.pathUnprovenLocked() {
+		return false
+	}
 	c.flushControlLocked() // before the probe's size is decided, as in sendPathChallengeLocked
 	probe, dcid := c.preferredPathChallengeLocked(now)
 	if probe == nil {

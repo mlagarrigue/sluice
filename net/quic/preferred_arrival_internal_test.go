@@ -2,6 +2,7 @@ package quic
 
 import (
 	"net"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -139,8 +140,8 @@ func TestAProbeStartedByDataStaysBounded(t *testing.T) {
 		c.amplRecv += 100 // the packet below
 		c.mu.Unlock()
 		dataOnPreferred(t, c, pref, b, 100)
-		if len(pref.recorded()) != 1 {
-			t.Fatalf("%d datagrams left the preferred socket, want the challenge", len(pref.recorded()))
+		if n := len(pref.recorded()); n != 0 {
+			t.Fatalf("%d datagrams left the preferred socket, want none before the path in use is proven", n)
 		}
 		runProbeTimers(c, time.Now())
 		sent := 0
@@ -167,6 +168,41 @@ func TestAProbeStartedByDataStaysBounded(t *testing.T) {
 			t.Errorf("%d datagrams left the preferred socket on a late packet and a probing one, want none", n)
 		}
 	})
+}
+
+// A copy of the client's packet that reaches the preferred socket takes
+// nothing from the validation of the address the client has just moved to: the
+// client never reads the probe it would draw from there, and the server would
+// go back to an address the client has left (RFC 9000 §9.3.2). The client's
+// next packet there, once its address is proven, starts the probe.
+func TestDataOnThePreferredSocketWaitsForThePathInUse(t *testing.T) {
+	for _, limit := range []uint64{3, 4} {
+		t.Run(strconv.FormatUint(limit, 10), func(t *testing.T) {
+			c, main := limited(t, "wait", limit)
+			pref, b := &recordingPC{addr: "wait:preferred"}, fakeFuzzAddr("wait:B")
+			moveTo(t, c, b, 1200, time.Now())
+			c.mu.Lock()
+			challenge := c.pathProbe.data
+			c.mu.Unlock()
+			dataOnPreferred(t, c, pref, b, 1200)
+			if err := c.frames(spaceApplication, pathResponse(challenge), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			runProbeTimers(c, time.Now())
+			c.mu.Lock()
+			if c.pc != main || !sameAddr(c.peer, b) || c.pathUnprovenLocked() {
+				t.Errorf("toward %v from %v, unproven %v; want %v, which answered", c.peer, c.pc.LocalAddr(), c.pathUnprovenLocked(), b)
+			}
+			c.mu.Unlock()
+			if n := len(pref.recorded()); n != 0 {
+				t.Errorf("%d datagrams left the preferred socket before the path in use was proven", n)
+			}
+			dataOnPreferred(t, c, pref, b, 1200)
+			if n := len(pref.recorded()); n != 1 {
+				t.Errorf("%d datagrams left the preferred socket on the client's next packet there, want the challenge", n)
+			}
+		})
+	}
 }
 
 // §9.6.2: once moved, "the server begins sending non-probing packets to the
