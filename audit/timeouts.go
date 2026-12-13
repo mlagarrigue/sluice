@@ -65,15 +65,15 @@ func (st *Stack) idleSettings() (out []idleSetting, unread []string) {
 	add := func(server, path string, o timeout, fix string) {
 		switch {
 		case !o.known:
-			unread = append(unread, server+": "+o.String()+", in "+path)
+			unread = append(unread, server+": "+o.String()+", "+o.in(path))
 		case o.d > 0:
 			out = append(out, idleSetting{server: server, setting: o.String() + ", " + o.where(path), d: o.d, fix: fix})
 		}
 	}
-	if n := st.Node; n != nil {
+	for _, n := range st.Node {
 		add("Node's http server", n.Path, n.keepAlive, "server.keepAliveTimeout")
 	}
-	if u := st.Uvicorn; u != nil {
+	for _, u := range st.Uvicorn {
 		add("uvicorn", u.Path, u.idleTimeout(), "--timeout-keep-alive")
 	}
 	if s := st.Spring; s != nil {
@@ -129,14 +129,14 @@ func (st *Stack) readGuards() (off, unread []string) {
 	judge := func(o timeout, isOff bool, path string) {
 		switch {
 		case o.set && !o.known:
-			unread = append(unread, fmt.Sprintf("%s, in %s", o, path))
+			unread = append(unread, fmt.Sprintf("%s, %s", o, o.in(path)))
 		case o.known && isOff && o.d == 0: // Node writes no limit 0
-			off = append(off, fmt.Sprintf("%s 0 (no limit), in %s", o.setting, path))
+			off = append(off, fmt.Sprintf("%s 0 (no limit), %s", o.setting, o.in(path)))
 		case o.known && isOff:
-			off = append(off, fmt.Sprintf("%s, in %s", o, path))
+			off = append(off, fmt.Sprintf("%s, %s", o, o.in(path)))
 		}
 	}
-	if n := st.Node; n != nil {
+	for _, n := range st.Node {
 		for _, o := range []timeout{n.headers, n.request, n.keepAlive} {
 			judge(o, o.d == 0, n.Path)
 		}

@@ -42,13 +42,16 @@ type npgsqlConfig struct {
 	Path    string
 	Name    string // the key of the connection string under ConnectionStrings
 	maxPool string // Maximum Pool Size, empty when left out
-	sure    bool   // Npgsql's for sure; false when SQL Server's client would take it too
+	sure    bool   // Npgsql's for sure
+	others  string // whose clients would take it too, when it is not sure
 }
 
 // parseNpgsql reads a connection string, nil when it is not one of
 // Npgsql's: no host, a key Npgsql refuses, or the spelling of another
 // driver — MySQL's port, or Server beside MySQL's Uid or SQL Server's
-// Integrated Security, with nothing that says PostgreSQL.
+// Integrated Security, with nothing that says PostgreSQL. A port of neither
+// leaves MySQL's clients, which take Server, Port, Database, User Id and
+// Password as Npgsql does; SQL Server's has no Port.
 func parseNpgsql(cs string) *npgsqlConfig {
 	keys, ok := connectionKeys(cs)
 	if !ok {
@@ -71,7 +74,9 @@ func parseNpgsql(cs string) *npgsqlConfig {
 	case has("uid", "integrated security", "integratedsecurity"):
 		return nil
 	case has("port"):
-		n.sure = true
+		n.others = "MySQL's client takes"
+	default:
+		n.others = "SQL Server's and MySQL's clients take"
 	}
 	return n
 }

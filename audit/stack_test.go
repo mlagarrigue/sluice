@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func stackFindings(t *testing.T, spec Spec) map[string][]Finding {
@@ -114,7 +115,8 @@ func TestEveryNpgsqlConnectionStringIsJudgedInAFixedOrder(t *testing.T) {
 // TestAConnectionStringIsJudgedByItsDriver: SQL Server's and MySQL's
 // clients read the same key=value form. A string with a key Npgsql refuses,
 // or in their own spelling, is none of its; Npgsql's synonyms are its own;
-// and one that SQL Server's client would take as well is left undetermined.
+// and one that SQL Server's or MySQL's client would take as well is left
+// undetermined, naming them.
 func TestAConnectionStringIsJudgedByItsDriver(t *testing.T) {
 	for cs, want := range map[string]string{
 		`Server=(localdb)\\mssqllocaldb;Database=app;Trusted_Connection=True;MultipleActiveResultSets=true`: "none",
@@ -132,6 +134,7 @@ func TestAConnectionStringIsJudgedByItsDriver(t *testing.T) {
 		`Host=h;Username=u;Password=\"a;b=c\"\"d\";Include Error Detail=true`:                               "",
 		`Host=h;Username=u;Password='x;Trusted_Connection=y' ; Application Name = a `:                       "",
 		`Server=h;Database=z;User Id=u;Password=p`:                                                          VerdictUndetermined,
+		`Server=db;Port=3307;Database=x;User Id=u;Password=p`:                                               VerdictUndetermined,
 		`Host=h;Password=\"a;Maximum Pool Size=3\"`:                                                         "",
 		`Host=h;Password=\"never closed;Database=z`:                                                         "none",
 	} {
@@ -142,20 +145,21 @@ func TestAConnectionStringIsJudgedByItsDriver(t *testing.T) {
 			t.Errorf("%s: %+v, want nothing", cs, got)
 		case want != "none" && (len(got) != 1 || got[0].Verdict != want):
 			t.Errorf("%s: %+v, want one finding of verdict %q", cs, got, want)
+		case want == VerdictUndetermined && (!strings.Contains(got[0].Why, "MySQL") || strings.Contains(got[0].Why, "SQL Server") == strings.Contains(cs, "Port")):
+			t.Errorf("%s: %q does not name the drivers that take it", cs, got[0].Why)
 		}
 	}
 }
 
-// TestTwoKeysOfOneNameAreRefused: .NET ignores the case of a key and
-// refuses a file that gives one twice; so does the audit, naming both, on
-// every read and at every level it reads.
-func TestTwoKeysOfOneNameAreRefused(t *testing.T) {
+// TestAValueGivenTwiceIsRefused: .NET ignores the case of a key and refuses
+// a file that gives one value twice; so does the audit in the sections it
+// reads, naming both keys, on every read.
+func TestAValueGivenTwiceIsRefused(t *testing.T) {
 	for doc, want := range map[string]string{
-		`{"ConnectionStrings":{"pg":"Host=h"},"connectionstrings":{}}`:                         `"ConnectionStrings" and "connectionstrings"`,
-		`{"ConnectionStrings":{"pg":"Host=h","PG":"Host=h;Maximum Pool Size=3"}}`:              `"pg" and "PG"`,
-		`{"Kestrel":{"Limits":{},"limits":{"KeepAliveTimeout":"00:00:01"}}}`:                   `"Limits" and "limits"`,
-		`{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:00:01","keepalivetimeout":"00:00:02"}}}`: `"KeepAliveTimeout" and "keepalivetimeout"`,
-		`{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:00:01"}},"Kestrel":{}}`:                  `"Kestrel" and "Kestrel"`,
+		`{"ConnectionStrings":{"pg":"Host=h","PG":"Host=h;Maximum Pool Size=3"}}`:                                 `"pg" and "PG"`,
+		`{"ConnectionStrings":{"pg":"Host=h"},"connectionstrings":{"pg":"Host=g"}}`:                               `"pg" and "pg"`,
+		`{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:00:01","keepalivetimeout":"00:00:02"}}}`:                    `"KeepAliveTimeout" and "keepalivetimeout"`,
+		`{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:00:01"}},"Kestrel:Limits":{"KeepAliveTimeout":"00:00:02"}}`: `"KeepAliveTimeout" and "KeepAliveTimeout"`,
 	} {
 		path := seedFile(t, "appsettings.json", doc)
 		for range 100 {
@@ -163,6 +167,144 @@ func TestTwoKeysOfOneNameAreRefused(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want+" are one key") {
 				t.Fatalf("%s: err = %v, want one naming %s", doc, err, want)
 			}
+		}
+	}
+}
+
+// TestAnAppsettingsIsReadAsDotNetReadsIt: two objects of one name are one
+// section, a fault in a section the audit does not read is none of its, and
+// a UTF-8 mark, comments and a last comma are no fault at all.
+func TestAnAppsettingsIsReadAsDotNetReadsIt(t *testing.T) {
+	const limits = `"Kestrel":{"Limits":{"KeepAliveTimeout":"00:01:15"}}`
+	const strs = `"ConnectionStrings":{"pg":"Host=h;Application Name=//a,}"}`
+	for name, doc := range map[string]string{
+		"two Logging objects":   `{` + limits + `,` + strs + `,"Logging":{"LogLevel":{"Default":"Warning"}},"Logging":{"Console":{}}}`,
+		"a value twice, unread": `{` + limits + `,` + strs + `,"AllowedHosts":"*","allowedhosts":"*"}`,
+		"a section in two":      `{"Kestrel":{"Endpoints":{}},` + strs + `,"kestrel":{"limits":{}},` + limits + `,"connectionSTRINGS":{"cache":"redis:6379"}}`,
+		"paths as keys":         `{"Kestrel:Limits:KeepAliveTimeout":"00:01:15","ConnectionStrings:pg":"Host=h"}`,
+		"a UTF-8 mark":          "\xef\xbb\xbf{" + limits + "," + strs + "}",
+		"comments":              "{ // the \"limits\"\n" + limits + ", /* , } */ " + strs + ", // last\n}",
+		"last commas":           `{"Kestrel":{"Limits":{"KeepAliveTimeout":"00:01:15", },},` + strs + " ,\n}",
+	} {
+		target, err := Open(Spec{StackConfig: seedFile(t, "appsettings.json", doc)})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		st := target.Stack
+		if st.Kestrel.keepAlive.d != 75*time.Second || len(st.Npgsql) != 1 || st.Npgsql[0].Name != "pg" {
+			t.Errorf("%s: keep-alive %v, %d connection strings", name, st.Kestrel.keepAlive, len(st.Npgsql))
+		}
+	}
+}
+
+// TestEveryStackFileGivenIsJudged: appsettings files are one configuration,
+// the last value given in effect and named by its file; so are Spring
+// Boot's; two Node sources and two uvicorn command lines are two servers
+// each.
+func TestEveryStackFileGivenIsJudged(t *testing.T) {
+	first := seedFile(t, "appsettings.json", `{"Kestrel":{"Limits":{"KeepAliveTimeout":"-00:00:01","RequestHeadersTimeout":"-00:00:01"}},`+
+		`"ConnectionStrings":{"pg":"Host=h","reports":"Host=r"}}`)
+	logging := seedFile(t, "appsettings.Production.json", `{"Logging":{}}`)
+	over := seedFile(t, "appsettings.Production.json", `{"kestrel":{"limits":{"keepalivetimeout":"-00:00:02"}},"ConnectionStrings":{"PG":"Host=h;Maximum Pool Size=9"}}`)
+	off := func(name, file string) string { return "Kestrel:Limits:" + name + " with no limit, in " + file }
+	for name, c := range map[string]struct {
+		files   []string
+		strings int
+		want    string
+	}{
+		"nothing over it": {[]string{first, logging}, 2, off("RequestHeadersTimeout", first) + "; " + off("KeepAliveTimeout", first)},
+		"two values over": {[]string{first, over}, 1, off("RequestHeadersTimeout", first) + "; " + off("KeepAliveTimeout", over)},
+		"the other order": {[]string{over, first}, 2, off("RequestHeadersTimeout", first) + "; " + off("KeepAliveTimeout", first)},
+	} {
+		got := stackFindings(t, Spec{StackConfig: strings.Join(c.files, ",")})
+		if guards := got["app/read-timeouts"]; len(guards) != 1 || guards[0].Current != c.want {
+			t.Errorf("%s: %+v, want %q", name, guards, c.want)
+		}
+		if pools := got["app/npgsql-pool"]; len(pools) != c.strings || !mentions(pools, "in "+first+" (connection string") {
+			t.Errorf("%s: %+v, want %d connection strings of %s", name, pools, c.strings, first)
+		}
+	}
+	load := seedFile(t, "stage.jsonl", idleLine(100000, 250, 100000, 100000))
+	idle := stackFindings(t, Spec{StackConfig: logging + "," + seedFile(t, "appsettings.json", "{}"), LoadLine: load})["app/idle-timeout"]
+	if len(idle) != 1 || !mentions(idle, "appsettings.json leave it out") {
+		t.Errorf("a default of two files: %+v", idle)
+	}
+
+	one, two := seedFile(t, "one.js", "new Pool()"), seedFile(t, "two.mjs", "server.keepAliveTimeout = 0;")
+	got := stackFindings(t, Spec{StackConfig: one + "," + two})
+	if !mentions(got["app/node-defaults"], "node-postgres's 10, in "+one) || !mentions(got["app/read-timeouts"], "in "+two) {
+		t.Errorf("two Node sources: %+v", got)
+	}
+	a, b := seedFile(t, "a.txt", "uvicorn a:app --workers 2\n"), seedFile(t, "b.txt", "uvicorn b:app --no-access-log\n")
+	lines := stackFindings(t, Spec{StackConfig: a + "," + b})["app/uvicorn-defaults"]
+	if !mentions(lines, "the access log on (no --no-access-log), in "+a) || !mentions(lines, "--workers left at 1 (or $WEB_CONCURRENCY), in "+b) {
+		t.Errorf("two uvicorn command lines: %+v", lines)
+	}
+	base := seedFile(t, "application.properties", "server.tomcat.threads.max=64\nserver.tomcat.keep-alive-timeout=-1\nserver.tomcat.connection-timeout=-1\n")
+	prod := seedFile(t, "application-prod.properties", "spring.datasource.hikari.maximum-pool-size=16\nserver.tomcat.connection-timeout=5s\n")
+	got = stackFindings(t, Spec{StackConfig: base + "," + prod})
+	if guards := got["app/read-timeouts"]; len(got["app/tomcat-threads"]) != 0 || len(guards) != 1 ||
+		guards[0].Current != "server.tomcat.keep-alive-timeout with no limit, in "+base {
+		t.Errorf("a profile over its application.properties: %+v", got)
+	}
+}
+
+// TestAPoolIsJudgedByTheKeysItIsGiven: max is a key of the object a Pool is
+// given, quoted, alone or with a value, whatever its neighbours hold; a word
+// of a string, of a comment or of an object inside is none.
+func TestAPoolIsJudgedByTheKeysItIsGiven(t *testing.T) {
+	for js, want := range map[string]string{
+		"new Pool({ connectionString, max })":                         "none",
+		`new Pool({ "max": 20 })`:                                     "none",
+		"new Pool({ 'max' : 20, host })":                              "none",
+		"new Pool({ password: 'a)b', max: 20 })":                      "none",
+		"new Pool({ password: `${a}) b`, max: 20 })":                  "none",
+		"new pg.Pool({ connectionString: url(), max: 16 })":           "none",
+		"new Pool({ host, poolSize: 20 })":                            "none",
+		"new Pool(Object.assign({ max: 4 }, base))":                   "none",
+		"new Pool({ host, /* max: 5 */ })":                            "",
+		"new Pool({ host, // max: 5\n })":                             "",
+		"new Pool({ host: 'max: 5' })":                                "",
+		"new Pool({ ssl: { max: 1 } })":                               "",
+		"new Pool({ max_lifetime: 5, lifetime: max })":                "",
+		"new Pool({ host } as PoolConfig)":                            "",
+		"new Pool({ host }, Client)":                                  "",
+		"new Pool({ [size]: 5 })":                                     VerdictUndetermined,
+		"new Pool({ host }.with(x))":                                  VerdictUndetermined,
+		"new Pool(Object.assign({ host }, base))":                     VerdictUndetermined,
+		"new Pool({ host":                                             VerdictUndetermined,
+		"// new Pool({ host })\nconst p = new pg.Pool({ max: 2 })":    "none",
+		"null; const u = 'http://a/*'; new Pool({ host: '*/', max })": "none",
+	} {
+		doc := seedFile(t, "server.js", "server.keepAliveTimeout = 75000;\nconst pool = "+js+";\n")
+		if strings.HasSuffix(js, "host") {
+			doc = seedFile(t, "server.js", "server.keepAliveTimeout = 75000;\nconst pool = "+js)
+		}
+		got := stackFindings(t, Spec{StackConfig: doc})["app/node-defaults"]
+		if want == "none" && len(got) != 0 || want != "none" && (len(got) != 1 || got[0].Verdict != want) {
+			t.Errorf("%s: %+v, want %q", js, got, want)
+		}
+	}
+}
+
+// TestATimeoutIsFoundHoweverItsNameIsWritten: quoted, alone or between
+// brackets, a timeout the source sets is never said left at its default;
+// one in a comment is not set.
+func TestATimeoutIsFoundHoweverItsNameIsWritten(t *testing.T) {
+	for js, want := range map[string]string{
+		`http.createServer({ "keepAliveTimeout": 75000 }, app);`:   "",
+		"http.createServer({ keepAliveTimeout, host }, app);":      "",
+		"server['keepAliveTimeout'] = 75_000;":                     "",
+		"// server.keepAliveTimeout = 75000;\nserver.listen(1);\n": "server.keepAliveTimeout left at 5 seconds",
+		"/* server.keepAliveTimeout = 0; */ server.listen(1);\n":   "server.keepAliveTimeout left at 5 seconds",
+	} {
+		got := stackFindings(t, Spec{StackConfig: seedFile(t, "server.js", js)})
+		if found := got["app/node-defaults"]; (want == "") != (len(found) == 0) || want != "" && !mentions(found, want) {
+			t.Errorf("%s: %+v, want %q", js, found, want)
+		}
+		if mentions(got["app/read-timeouts"], "no limit") {
+			t.Errorf("%s: %+v", js, got["app/read-timeouts"])
 		}
 	}
 }

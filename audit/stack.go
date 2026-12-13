@@ -1,14 +1,10 @@
 package audit
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,11 +19,14 @@ import (
 // left out is the stack's default, which the rules below name with the
 // place it is documented.
 
-// Stack is the settings files read, by kind.
+// Stack is the settings files read, by kind. Several files of one Spring
+// Boot or ASP.NET Core application are one configuration, each over those
+// given before it, as a profile's file or an environment's is over the
+// first; each Node source and each uvicorn command line is a server.
 type Stack struct {
 	Spring  *springConfig
-	Uvicorn *uvicornConfig
-	Node    *nodeConfig
+	Uvicorn []*uvicornConfig
+	Node    []*nodeConfig
 	Kestrel *kestrelConfig
 	Npgsql  []*npgsqlConfig // every Npgsql connection string, by name
 }
@@ -39,12 +38,25 @@ type timeout struct {
 	d       time.Duration // negative: no limit
 	set     bool          // the file sets it; false is the stack's default
 	known   bool          // d was read; false for an expression the audit does not evaluate
+	path    string        // the file that sets it, empty for a server of one file
 }
 
-// where says where a timeout's value comes from.
+// in is the file that sets a timeout, path being the files of its server.
+func (o timeout) in(path string) string {
+	if o.path != "" {
+		path = o.path
+	}
+	return "in " + path
+}
+
+// where says where a timeout's value comes from, path being the files of
+// its server.
 func (o timeout) where(path string) string {
-	if o.set {
-		return "in " + path
+	switch {
+	case o.set:
+		return o.in(path)
+	case strings.Contains(path, ", "):
+		return "the default, " + path + " leave it out"
 	}
 	return "the default, " + path + " leaves it out"
 }
@@ -65,9 +77,12 @@ func defaultTimeout(setting string, d time.Duration) timeout {
 }
 
 type springConfig struct {
-	Path  string
-	props map[string]string // canonical key → value
+	Path  string                // the files, in the order given
+	props map[string]springProp // by canonical key
 }
+
+// springProp is a property's value, and the file that gives it.
+type springProp struct{ value, path string }
 
 // springKey is Spring Boot's relaxed binding reduced to one form: case,
 // dots, dashes and underscores dropped, so that server.tomcat.threads.max
@@ -77,34 +92,14 @@ func springKey(k string) string {
 }
 
 func (s *springConfig) get(key string) (string, bool) {
-	v, ok := s.props[springKey(key)]
-	return v, ok
+	p, ok := s.props[springKey(key)]
+	return p.value, ok
 }
 
 type uvicornConfig struct {
 	Path  string
 	flags map[string]string // --name → value, "" for a switch
 }
-
-type nodeConfig struct {
-	Path      string
-	keepAlive timeout // server.keepAliveTimeout, 5 s
-	headers   timeout // server.headersTimeout, 60 s
-	request   timeout // server.requestTimeout, 300 s
-	// requestOption: requestTimeout given to createServer, where it also
-	// sets the default of headersTimeout, "the minimum between
-	// server.requestTimeout or 60000".
-	requestOption bool
-	pools         []string // every pg Pool built, by what is known of its max
-}
-
-// What a pg Pool is given: its max, none, or an argument that may hold one —
-// a variable, a spread — which the audit does not evaluate.
-const (
-	poolMax    = "max"
-	poolNoMax  = "none"
-	poolUnread = "unread"
-)
 
 // kestrelConfig is the Kestrel:Limits section of an appsettings.json,
 // which ASP.NET Core binds onto KestrelServerOptions.
@@ -128,9 +123,10 @@ const (
 	uvicornKeepAliveDflt  = 5 * time.Second
 )
 
-// openStack reads every file named, comma-separated.
+// openStack reads every file named, comma-separated, in that order.
 func openStack(paths string) (*Stack, error) {
 	st := &Stack{}
+	var dotnet dotnetConfig
 	for _, path := range strings.Split(paths, ",") {
 		path = strings.TrimSpace(path)
 		b, err := os.ReadFile(path) //nolint:gosec // G304: the path is the caller's
@@ -140,19 +136,25 @@ func openStack(paths string) (*Stack, error) {
 		text := string(b)
 		switch ext := strings.ToLower(filepath.Ext(path)); {
 		case ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".ts":
-			st.Node = parseNode(path, text)
+			st.Node = append(st.Node, parseNode(path, text))
 		case ext == ".json":
-			if st.Kestrel, st.Npgsql, err = parseAppSettings(path, b); err != nil {
+			if err := dotnet.add(path, b); err != nil {
 				return nil, err
 			}
 		case uvicornLine.MatchString(text):
-			st.Uvicorn = parseUvicorn(path, text)
+			st.Uvicorn = append(st.Uvicorn, parseUvicorn(path, text))
 		case springLine.MatchString(text):
-			st.Spring = parseSpring(path, text)
+			if st.Spring == nil {
+				st.Spring = &springConfig{props: map[string]springProp{}}
+			}
+			st.Spring.add(path, text)
 		default:
 			return nil, fmt.Errorf("%s: not a stack's settings this audit reads: want application.properties, "+
 				"the command line that starts uvicorn, a Node server's source or an appsettings.json", path)
 		}
+	}
+	if len(dotnet.paths) > 0 {
+		st.Kestrel, st.Npgsql = dotnet.kestrel(), dotnet.npgsqls()
 	}
 	return st, nil
 }
@@ -162,8 +164,12 @@ var (
 	springLine  = regexp.MustCompile(`(?mi)^\s*(spring|server)[._]`)
 )
 
-func parseSpring(path, text string) *springConfig {
-	s := &springConfig{Path: path, props: map[string]string{}}
+// add reads one file over those before it.
+func (s *springConfig) add(path, text string) {
+	if s.Path != "" {
+		s.Path += ", "
+	}
+	s.Path += path
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == '!' {
@@ -174,10 +180,9 @@ func parseSpring(path, text string) *springConfig {
 			k, v, ok = strings.Cut(line, ":")
 		}
 		if ok {
-			s.props[springKey(k)] = strings.TrimSpace(v)
+			s.props[springKey(k)] = springProp{strings.TrimSpace(v), path}
 		}
 	}
-	return s
 }
 
 // idleTimeout is --timeout-keep-alive, in seconds.
@@ -205,70 +210,6 @@ func parseUvicorn(path, text string) *uvicornConfig {
 		u.flags[name] = value
 	}
 	return u
-}
-
-var (
-	nodePool    = regexp.MustCompile(`new\s+(pg\.)?Pool\s*\(`)
-	nodePoolMax = regexp.MustCompile(`\bmax\s*:`)
-)
-
-// nodeTimeout reads a timeout of Node's http.Server, assigned to the
-// server (server.name = …) or given to createServer (name: …); the last
-// in the file wins, as it would when the code runs. The value is in
-// milliseconds: a literal, 75_000, or a product of literals, 75 * 1000.
-func nodeTimeout(text, name string, def time.Duration) (o timeout, option bool) {
-	o = defaultTimeout("server."+name, def)
-	re := regexp.MustCompile(`(\.` + name + `\s*=|\b` + name + `\s*:)\s*([^=,;)}\n][^,;)}\n]*)`)
-	ms := re.FindAllStringSubmatch(text, -1)
-	if len(ms) == 0 {
-		return o, false
-	}
-	m := ms[len(ms)-1]
-	o.d, o.set, o.known = 0, true, false
-	product := int64(1)
-	for _, f := range strings.Split(strings.ReplaceAll(m[2], "_", ""), "*") {
-		n, err := strconv.ParseInt(strings.TrimSpace(f), 10, 64)
-		if err != nil {
-			return o, strings.HasSuffix(m[1], ":")
-		}
-		product *= n
-	}
-	o.d, o.known = time.Duration(product)*time.Millisecond, true
-	return o, strings.HasSuffix(m[1], ":")
-}
-
-func parseNode(path, text string) *nodeConfig {
-	n := &nodeConfig{Path: path}
-	n.keepAlive, _ = nodeTimeout(text, "keepAliveTimeout", nodeKeepAliveDefault)
-	n.headers, _ = nodeTimeout(text, "headersTimeout", nodeHeadersDefault)
-	n.request, n.requestOption = nodeTimeout(text, "requestTimeout", nodeRequestDefault)
-	for _, m := range nodePool.FindAllStringIndex(text, -1) {
-		n.pools = append(n.pools, poolArgument(text[m[1]:]))
-	}
-	return n
-}
-
-// poolArgument says what a pg Pool is given, from the text that follows its
-// opening parenthesis: an object written in place is read to its end.
-func poolArgument(s string) string {
-	depth := 1
-	end := strings.IndexFunc(s, func(r rune) bool {
-		switch r {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		}
-		return depth == 0
-	})
-	arg := strings.TrimSpace(s[:max(end, 0)])
-	switch {
-	case nodePoolMax.MatchString(arg):
-		return poolMax
-	case end < 0, arg != "" && arg[0] != '{', strings.Contains(arg, "..."):
-		return poolUnread
-	}
-	return poolNoMax
 }
 
 // springDuration reads a Spring Boot Duration: a number of milliseconds
@@ -302,7 +243,7 @@ func (s *springConfig) tomcatTimeout(key string, def timeout) timeout {
 		return def
 	}
 	d, ok := springDuration(v)
-	return timeout{setting: key, d: d, set: true, known: ok}
+	return timeout{setting: key, d: d, set: true, known: ok, path: s.props[springKey(key)].path}
 }
 
 // idleTimeout is how long Tomcat keeps a connection idle between two
@@ -350,122 +291,6 @@ func timeSpan(v string) (time.Duration, bool) {
 		d = -d
 	}
 	return d, true
-}
-
-// section is one object of a .NET configuration file, in the file's order.
-type section []member
-
-type member struct {
-	key   string
-	value json.RawMessage
-}
-
-// readSection reads a JSON object, null being an empty one. .NET ignores
-// the case of a key, so two keys equal but for it are one given twice, and
-// are refused: either could be the value in effect.
-func readSection(raw json.RawMessage) (section, error) {
-	var all map[string]json.RawMessage // refuses what is no object
-	if err := json.Unmarshal(raw, &all); err != nil || all == nil {
-		return nil, err
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := d.Token(); err != nil { // the opening brace
-		return nil, err
-	}
-	var out section
-	given := map[string]string{}
-	for d.More() {
-		key, err := d.Token()
-		if err != nil {
-			return nil, err
-		}
-		m := member{key: fmt.Sprint(key)}
-		if err := d.Decode(&m.value); err != nil {
-			return nil, err
-		}
-		folded := strings.ToLower(m.key)
-		if first, twice := given[folded]; twice {
-			return nil, fmt.Errorf("%q and %q are one key to .NET, given twice", first, m.key)
-		}
-		given[folded] = m.key
-		out = append(out, m)
-	}
-	return out, nil
-}
-
-// lookup returns a key's value, its case ignored.
-func (s section) lookup(key string) (json.RawMessage, bool) {
-	for _, m := range s {
-		if strings.EqualFold(m.key, key) {
-			return m.value, true
-		}
-	}
-	return nil, false
-}
-
-// parseAppSettings reads an ASP.NET Core appsettings.json: the
-// Kestrel:Limits section, and the Npgsql connection string under
-// ConnectionStrings, either left out. A JSON file is taken for one by its
-// name (appsettings*.json) or by one of the two sections.
-func parseAppSettings(path string, b []byte) (*kestrelConfig, []*npgsqlConfig, error) {
-	doc, err := readSection(b)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: not appsettings.json: %w", path, err)
-	}
-	var kestrel, limits, strs section
-	raw, hasKestrel := doc.lookup("Kestrel")
-	if hasKestrel {
-		if kestrel, err = readSection(raw); err != nil {
-			return nil, nil, fmt.Errorf("%s: Kestrel: %w", path, err)
-		}
-	}
-	if raw, ok := kestrel.lookup("Limits"); ok {
-		if limits, err = readSection(raw); err != nil {
-			return nil, nil, fmt.Errorf("%s: Kestrel:Limits: %w", path, err)
-		}
-	}
-	raw, hasStrings := doc.lookup("ConnectionStrings")
-	if hasStrings {
-		if strs, err = readSection(raw); err != nil {
-			return nil, nil, fmt.Errorf("%s: ConnectionStrings: %w", path, err)
-		}
-	}
-	if !hasKestrel && !hasStrings && !strings.HasPrefix(strings.ToLower(filepath.Base(path)), "appsettings") {
-		return nil, nil, errors.New(path + ": neither Kestrel nor ConnectionStrings: not an appsettings.json")
-	}
-	k := &kestrelConfig{
-		Path:      path,
-		keepAlive: limitOf(limits, "KeepAliveTimeout", kestrelKeepAliveDflt),
-		headers:   limitOf(limits, "RequestHeadersTimeout", kestrelHeadersDefault),
-	}
-	var npgsqls []*npgsqlConfig
-	slices.SortFunc(strs, func(a, b member) int { return strings.Compare(a.key, b.key) })
-	for _, m := range strs {
-		var cs string
-		if json.Unmarshal(m.value, &cs) != nil {
-			continue
-		}
-		if n := parseNpgsql(cs); n != nil {
-			n.Path, n.Name = path, m.key
-			npgsqls = append(npgsqls, n)
-		}
-	}
-	return k, npgsqls, nil
-}
-
-// limitOf is one of Kestrel's limits, its default when left out.
-func limitOf(limits section, name string, def time.Duration) timeout {
-	setting := "Kestrel:Limits:" + name
-	raw, ok := limits.lookup(name)
-	if !ok {
-		return defaultTimeout(setting, def)
-	}
-	var v string
-	if json.Unmarshal(raw, &v) != nil {
-		return timeout{setting: setting, set: true}
-	}
-	d, known := timeSpan(v)
-	return timeout{setting: setting, d: d, set: true, known: known}
 }
 
 // init registers the rules on the ceilings a stack keeps by default,
@@ -527,36 +352,9 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"performance"}, Sources: {"config"}},
 		Doc:   "https://uvicorn.dev/settings/",
 		Check: func(t *Target, _ Answers) []Finding {
-			u := stackOf(t).Uvicorn
-			if u == nil {
-				return nil
-			}
 			var out []Finding
-			if _, set := u.flags["--timeout-keep-alive"]; !set {
-				out = append(out, Finding{
-					Current:  "--timeout-keep-alive left at 5 seconds, in " + u.Path,
-					Proposed: "--timeout-keep-alive above the longest pause of the clients, and above a proxy's own keep-alive towards it",
-					Why: "uvicorn closes a connection idle for 5 s: a client that pauses longer, or a " +
-						"proxy that keeps its connections for 60 s, sends its next request on a closed " +
-						"one and pays a new handshake, or an error when the close crosses it",
-				})
-			}
-			_, off := u.flags["--no-access-log"]
-			if _, logging := u.flags["--access-log"]; logging || !off {
-				out = append(out, Finding{
-					Current:  "the access log on (no --no-access-log), in " + u.Path,
-					Proposed: "--no-access-log, and the access log taken at a proxy if it is needed",
-					Why: "uvicorn writes a line for every request from the event loop that serves them: " +
-						"the formatting and the write are taken from the requests, see app/access-log",
-				})
-			}
-			if _, set := u.flags["--workers"]; !set {
-				out = append(out, Finding{
-					Current:  "--workers left at 1 (or $WEB_CONCURRENCY), in " + u.Path,
-					Proposed: "--workers set to the cores the server is given",
-					Why: "one uvicorn process runs its event loop on one core: the others the server " +
-						"is given stay idle, whatever the load",
-				})
+			for _, u := range stackOf(t).Uvicorn {
+				out = append(out, u.defaults()...)
 			}
 			return out
 		},
@@ -567,31 +365,9 @@ func init() {
 		Needs: Selection{Components: {"app"}, Goals: {"performance"}, Sources: {"config"}},
 		Doc:   "https://nodejs.org/api/http.html#serverkeepalivetimeout",
 		Check: func(t *Target, _ Answers) []Finding {
-			n := stackOf(t).Node
-			if n == nil {
-				return nil
-			}
 			var out []Finding
-			if !n.keepAlive.set {
-				out = append(out, Finding{
-					Current:  "server.keepAliveTimeout left at 5 seconds, in " + n.Path,
-					Proposed: "server.keepAliveTimeout above the longest pause of the clients, and above a proxy's own keep-alive towards it",
-					Why: "Node closes a connection idle for 5 s: a client or a proxy that keeps it longer " +
-						"sends its next request on a closed one and pays a new handshake, or a reset",
-				})
-			}
-			if len(n.pools) > 0 && !slices.Contains(n.pools, poolMax) {
-				f := Finding{
-					Current:  "a pg Pool without max, node-postgres's 10, in " + n.Path,
-					Proposed: "max set from the database's cores and max_connections",
-					Why: "ten connections serve the queries ten at a time: the others wait in the pool " +
-						"while the database has cores to spare (https://node-postgres.com/apis/pool)",
-				}
-				if !slices.Contains(n.pools, poolNoMax) {
-					f.Verdict = VerdictUndetermined
-					f.Current = "a pg Pool given an argument the audit does not evaluate, so its max is not read, in " + n.Path
-				}
-				out = append(out, f)
+			for _, n := range stackOf(t).Node {
+				out = append(out, n.defaults()...)
 			}
 			return out
 		},
@@ -624,7 +400,7 @@ func init() {
 				}
 				if !n.sure {
 					f.Verdict = VerdictUndetermined
-					f.Why += "; SQL Server's client takes the same keys, and the string does not say which driver reads it"
+					f.Why += "; " + n.others + " the same keys, and the string does not say which driver reads it"
 				}
 				out = append(out, f)
 			}
@@ -639,4 +415,36 @@ func stackOf(t *Target) *Stack {
 		return &Stack{}
 	}
 	return t.Stack
+}
+
+// defaults are the settings a uvicorn command line leaves out.
+func (u *uvicornConfig) defaults() []Finding {
+	var out []Finding
+	if _, set := u.flags["--timeout-keep-alive"]; !set {
+		out = append(out, Finding{
+			Current:  "--timeout-keep-alive left at 5 seconds, in " + u.Path,
+			Proposed: "--timeout-keep-alive above the longest pause of the clients, and above a proxy's own keep-alive towards it",
+			Why: "uvicorn closes a connection idle for 5 s: a client that pauses longer, or a " +
+				"proxy that keeps its connections for 60 s, sends its next request on a closed " +
+				"one and pays a new handshake, or an error when the close crosses it",
+		})
+	}
+	_, off := u.flags["--no-access-log"]
+	if _, logging := u.flags["--access-log"]; logging || !off {
+		out = append(out, Finding{
+			Current:  "the access log on (no --no-access-log), in " + u.Path,
+			Proposed: "--no-access-log, and the access log taken at a proxy if it is needed",
+			Why: "uvicorn writes a line for every request from the event loop that serves them: " +
+				"the formatting and the write are taken from the requests, see app/access-log",
+		})
+	}
+	if _, set := u.flags["--workers"]; !set {
+		out = append(out, Finding{
+			Current:  "--workers left at 1 (or $WEB_CONCURRENCY), in " + u.Path,
+			Proposed: "--workers set to the cores the server is given",
+			Why: "one uvicorn process runs its event loop on one core: the others the server " +
+				"is given stay idle, whatever the load",
+		})
+	}
+	return out
 }

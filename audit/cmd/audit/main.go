@@ -93,7 +93,7 @@ func run(args []string, out *os.File) error {
 	metricsAfter := fs.String("metrics-after", "", "the same at its end")
 	ss := fs.String("ss", "", "what ss -tan printed during a load")
 	loadLine := fs.String("load-line", "", "the study load generator's line for a stage, saved (stage.jsonl)")
-	stackConfig := fs.String("stack-config", "", "a contender's configuration files, comma-separated: application.properties, the uvicorn command line, a Node server's source, appsettings.json")
+	stackConfig := fs.String("stack-config", "", "a contender's configuration files, comma-separated: application.properties, the uvicorn command line, a Node server's source, appsettings.json; the files of one Spring Boot or ASP.NET Core application in the order it reads them, each over those before it")
 	statBefore := fs.String("stat-before", "", "a copy of /proc/stat taken before a load")
 	statAfter := fs.String("stat-after", "", "a copy of /proc/stat taken after it")
 	modcache := fs.String("modcache", defaultModCache(), "the module cache a binary's modules are read from for their licences (go env GOMODCACHE)")

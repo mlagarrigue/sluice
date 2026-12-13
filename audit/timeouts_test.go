@@ -28,14 +28,14 @@ func TestStackTimeoutsAreRead(t *testing.T) {
 	}
 
 	n := openStackOf(t, "server.js", "const server = http.createServer({ requestTimeout: 120_000 }, app);\n"+
-		"server.keepAliveTimeout = 65 * 1000;\nserver.headersTimeout = cfg.headers;\nif (server.headersTimeout == 0) {}\n").Node
+		"server.keepAliveTimeout = 65 * 1000;\nserver.headersTimeout = cfg.headers;\nif (server.headersTimeout == 0) {}\n").Node[0]
 	check("node keepAliveTimeout", n.keepAlive, 65*time.Second, true, true)
 	check("node headersTimeout", n.headers, 0, true, false)
 	check("node requestTimeout", n.request, 120*time.Second, true, true)
 	if !n.requestOption {
 		t.Error("requestTimeout given to createServer, not seen as an option")
 	}
-	n = openStackOf(t, "server.js", "http.createServer(app).listen(8443);\n").Node
+	n = openStackOf(t, "server.js", "http.createServer(app).listen(8443);\n").Node[0]
 	check("node keepAliveTimeout default", n.keepAlive, 5*time.Second, false, true)
 	check("node headersTimeout default", n.headers, 60*time.Second, false, true)
 	check("node requestTimeout default", n.request, 300*time.Second, false, true)
@@ -71,7 +71,7 @@ func TestStackTimeoutsAreRead(t *testing.T) {
 	}
 
 	u := openStackOf(t, "start.txt", "uvicorn main:app --timeout-keep-alive 75\n").Uvicorn
-	check("uvicorn", u.idleTimeout(), 75*time.Second, true, true)
+	check("uvicorn", u[0].idleTimeout(), 75*time.Second, true, true)
 }
 
 // idleLine is a stage of the given rate whose budget the server ended

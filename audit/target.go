@@ -235,7 +235,9 @@ type Spec struct {
 
 	// StackConfig is a contender's configuration files, comma-separated:
 	// a Spring Boot application.properties, the command line that starts
-	// uvicorn, a Node server's source, an appsettings.json.
+	// uvicorn, a Node server's source, an appsettings.json. Several of one
+	// Spring Boot or ASP.NET Core application are read in the order given,
+	// each over those before it.
 	StackConfig string
 
 	// StatBefore and StatAfter are two copies of /proc/stat, before and
