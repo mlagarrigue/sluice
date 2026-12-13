@@ -489,43 +489,63 @@ func (b *HBALine) place() string {
 	return at + " (names of " + strings.Join(lists, " and ") + " not read)"
 }
 
-// name is the record as it names itself in a finding: its type, databases,
-// users, address and method, wherever it stands and in whatever order its
-// lists are.
-func (b *HBALine) name() string {
-	list := func(field []hbaToken) string {
-		var words []string
+// maxHBANames bounds the names of one record: the databases it lists times the
+// users.
+const maxHBANames = 100
+
+// An hbaName is a record as it names itself in a finding, for one database and
+// one user it lists. One that stands for the names of a file is that of the
+// directory it is in: another's may hold others.
+type hbaName struct{ text, dir string }
+
+// names are the record's: its type, a database, a user, its address and its
+// method, wherever it stands and in whatever order its lists are, so that a user
+// fewer is a name fewer. One that lists too many has a single name.
+func (b *HBALine) names() []hbaName {
+	words := func(field []hbaToken) []string {
+		var out []string
 		for _, t := range field {
 			if t.quoted {
 				t.text = strconv.Quote(t.text)
 			}
-			words = append(words, t.text)
+			out = append(out, t.text)
 		}
-		return strings.Join(distinct(words), ",")
+		return distinct(out)
 	}
-	return strings.Join(strings.Fields(b.Type+" "+list(b.databases)+" "+list(b.users)+" "+b.Address+" "+b.Method), " ")
+	databases, users := words(b.databases), words(b.users)
+	if len(databases)*len(users) > maxHBANames {
+		databases, users = []string{strings.Join(databases, ",")}, []string{strings.Join(users, ",")}
+	}
+	var out []hbaName
+	for _, database := range databases {
+		for _, user := range users {
+			parts := []string{b.Type, database, user, b.Address, b.Method}
+			name := hbaName{text: bounded(strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " "))}
+			if strings.Contains(database+","+user, "@") {
+				name.dir = b.dir
+			}
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // hbaWhere returns the places and the names of the records in use that are
 // asked for, a record a connection never reaches left out: an earlier one
-// decides it. Two records of one name are one, unless the names of a file are
-// in it, which another directory's may not hold.
+// decides it. What two records admit alike is named once.
 func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) (places, names []string) {
-	type record struct{ name, dir string }
-	named := map[record]bool{}
+	named := map[hbaName]bool{}
 	for i := range pg.HBA {
 		l := &pg.HBA[i]
 		if l.reach == 0 || !asked(l) {
 			continue
 		}
 		places = append(places, l.place())
-		r := record{name: l.name()}
-		if slices.ContainsFunc(slices.Concat(l.databases, l.users), hbaToken.list) {
-			r.dir = l.dir
-		}
-		if !named[r] {
-			named[r] = true
-			names = append(names, r.name)
+		for _, n := range l.names() {
+			if !named[n] {
+				named[n] = true
+				names = append(names, n.text)
+			}
 		}
 	}
 	return places, names

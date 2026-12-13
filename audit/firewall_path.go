@@ -500,12 +500,12 @@ func (a *fwAsk) family(family string, names []string) (how string, by, doubts []
 		not := append(closed, unknown...)
 		switch {
 		case len(not) == 0:
-			return "from any address: " + other.by, []string{"any"}, nil
+			return "from any address: " + other.by, []string{anyInterface}, nil
 		case other.named && len(refused) == 0:
-			return "through every interface but " + listed(not, names) + ": " + other.by, []string{"all but " + strings.Join(distinct(not), ", ")}, doubts
+			return "through every interface but " + listed(not, names) + ": " + other.by, []string{allBut + strings.Join(distinct(not), ", ")}, doubts
 		case len(closed) > 0:
 			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
-			doubted = append(doubted, closed...)
+			doubted = append(doubted, otherNames, allBut+strings.Join(distinct(closed), ", "))
 		default:
 			doubts = append(doubts, "on the other interfaces, "+other.by)
 			doubted = append(doubted, otherNames)
@@ -524,8 +524,40 @@ func (a *fwAsk) family(family string, names []string) (how string, by, doubts []
 	return "", by, doubts
 }
 
-// otherNames stands for the interfaces that no rule names.
-const otherNames = "the others"
+// otherNames stands for the interfaces that no rule names, anyInterface and
+// allBut for those and the ones they do, as no interface is named: by a word.
+const (
+	otherNames   = "the others"
+	anyInterface = "any interface"
+	allBut       = "all but "
+)
+
+// held leaves out of the names a finding gained those that a wider one it had
+// held: a port closed on one interface more is open on none that it was not.
+func held(gained, was []string) []string {
+	parts := func(name string) (family, through string) {
+		name = strings.TrimSuffix(name, "?")
+		for _, f := range []string{"ip", "ip6"} {
+			if rest, ok := strings.CutPrefix(name, f+" "); ok {
+				return f, rest
+			}
+		}
+		return "", name
+	}
+	whole, shut := map[string]bool{}, map[string][]string{} // by family
+	for _, name := range was {
+		family, through := parts(name)
+		if but, some := strings.CutPrefix(through, allBut); some {
+			shut[family] = strings.Split(but, ", ")
+		}
+		whole[family] = whole[family] || through == anyInterface
+	}
+	return slices.DeleteFunc(gained, func(name string) bool {
+		family, through := parts(name)
+		but, some := strings.CutPrefix(through, allBut)
+		return whole[family] || some && shut[family] != nil && len(beyond(shut[family], strings.Split(but, ", "), strings.Compare)) == 0
+	})
+}
 
 // listed joins the interfaces of list; a family of them, br-*, is told from
 // those of its members that the rules name and list leaves out.
@@ -556,7 +588,8 @@ func (r *fwRule) takes(name string) bool {
 // empty when none is shown to, and what is left not known, empty when all
 // is answered. IPv4 and IPv6 are asked apart, and each is named when the
 // two do not say the same. through is the interfaces of the answer, each with
-// its family.
+// its family, and the port itself over a family it is open in: it is the same
+// port, whatever interface it is open on.
 func (fw *Firewall) exposed(port int) (how string, through, unknown []string) {
 	if len(fw.Unread) > 0 {
 		return "", nil, fw.Unread
@@ -574,6 +607,9 @@ func (fw *Firewall) exposed(port int) (how string, through, unknown []string) {
 		slices.Sort(doubts)
 		all = append(all, told{h, slices.Compact(doubts)})
 		same = same && h == all[0].how && slices.Equal(all[0].doubts, all[len(all)-1].doubts)
+		if h != "" {
+			through = append(through, "the port"+overFamily(family))
+		}
 		for _, name := range by {
 			through = append(through, strings.TrimSpace(family+" "+name))
 		}

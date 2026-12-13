@@ -325,6 +325,7 @@ func TestWhatIsSaidTwiceIsOneThing(t *testing.T) {
 		"a base that two stages start from":        {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:12 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
 		"a setting given twice":                    {"go/godebug", Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, "tlsrsakex=1,", "x509sha1=1,", 1))}, []string{"the container x509sha1=1"}},
 		"a process killed twice, which is counted": {"linux/oom-kill", Spec{KernelLog: seedFile(t, "k.log", strings.Repeat("Killed process 42 (app) total-vm:1kB\n", 2))}, []string{"app"}},
+		"a user that two records admit alike":      {"postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "host all a 10.0.0.0/8 trust\nhost all b,a 10.0.0.0/8 trust\n")}, []string{"host all a 10.0.0.0/8 trust", "host all b 10.0.0.0/8 trust"}},
 	} {
 		r := reportOf(t, hostTarget(t, c.spec), nil)
 		i := slices.IndexFunc(r.Findings, func(f Finding) bool { return f.Rule == c.rule })
@@ -374,5 +375,105 @@ func TestWhatIsNotUTF8IsComparedAsItIsWritten(t *testing.T) {
 	r.System = System(target)
 	if d := Compare(asRead(t, r), r); d.Unchanged != len(r.Findings) || len(d.System) > 0 {
 		t.Errorf("the same report, read back: %+v", d)
+	}
+}
+
+// TestAListNamesEachOfItsMembers: a defect that lists what it is about is the
+// same one when the list is longer or shorter, new for what is more, and never
+// resolved while some of it stands.
+func TestAListNamesEachOfItsMembers(t *testing.T) {
+	nginx := func(text string) Spec {
+		return Spec{ProxyConfig: seedFile(t, "nginx.conf", "http { "+text+" }\n"), ProxyVersion: "1.26.2"}
+	}
+	server := func(names, locations string) Spec {
+		return nginx("server { listen 443 ssl; server_name " + names + "; ssl_protocols TLSv1 TLSv1.2; " + locations + " }")
+	}
+	hba := func(users string) Spec {
+		return Spec{PGHBA: seedFile(t, "hba.conf", "host all "+users+" 0.0.0.0/0 trust\n")}
+	}
+	bind := func(addresses string) Spec {
+		return Spec{ProxyConfig: seedFile(t, "haproxy.cfg", "frontend a\n  bind "+addresses+" ssl ssl-min-ver TLSv1.1\n")}
+	}
+	const port = " -p tcp -m tcp --dport 5432 -j "
+	ruleset := func(policy string, rules ...string) Spec {
+		return Spec{Firewall: seedFile(t, "rules", iptablesInput(policy, append([]string{"-A INPUT -i lo -j ACCEPT"}, rules...)...))}
+	}
+	refusedOn := func(policy string, interfaces []string, last ...string) Spec {
+		var rules []string
+		for _, name := range interfaces {
+			rules = append(rules, "-A INPUT -i "+name+port+"DROP")
+		}
+		return ruleset(policy, append(rules, last...)...)
+	}
+	refused := func(interfaces ...string) Spec { return refusedOn("DROP", interfaces, "-A INPUT"+port+"ACCEPT") }
+	// Nothing says which network the policy lets in: a doubt.
+	byPolicy := func(interfaces ...string) Spec { return refusedOn("ACCEPT", interfaces) }
+	many := func(n int, more ...string) string {
+		for i := range n {
+			more = append(more, fmt.Sprintf("app%03d", i))
+		}
+		return strings.Join(more, ",")
+	}
+	const buffered, streamed = "location %s { proxy_pass http://a; } ", "location %s { proxy_pass http://a; proxy_buffering off; } "
+	deep := strings.Repeat("/a-long-path", 100)
+	for _, c := range []struct {
+		what, rule string
+		was, is    Spec
+		more       bool // it is about one thing more
+	}{
+		{"an alias more", "proxy/tls-protocols", server("a", ""), server("a www.a", ""), false},
+		{"an alias fewer", "proxy/tls-protocols", server("a www.a", ""), server("a", ""), false},
+		{"an alias more, of a location", "proxy/buffering", server("a", "location / { proxy_pass http://a; }"), server("a www.a", "location / { proxy_pass http://a; }"), false},
+		{"another server's alias", "proxy/tls-protocols", server("a www.a", ""), server("b www.a", ""), true},
+		{
+			"the other of two long locations", "proxy/buffering",
+			server("a", fmt.Sprintf(buffered+streamed, deep+"/v1", deep+"/v2")), server("a", fmt.Sprintf(buffered+streamed, deep+"/v2", deep+"/v1")), true,
+		},
+		{"a user fewer", "postgres/hba-trust", hba("alice,bob"), hba("alice"), false},
+		{"a user more", "postgres/hba-trust", hba("alice"), hba("alice,bob"), true},
+		{"the users of a long list in another order", "postgres/hba-trust", hba(many(maxHBANames + 1)), hba(many(maxHBANames, fmt.Sprintf("app%03d", maxHBANames))), false},
+		{"another user of a long list", "postgres/hba-trust", hba(many(300, "alice")), hba(many(300, "bob")), true},
+		{"an address fewer", "proxy/tls-protocols", bind(":443,:8443"), bind(":443"), false},
+		{"an address more", "proxy/tls-protocols", bind(":443"), bind(":443,:8443"), true},
+		{"refused on one interface", portExposed, refused(), refused("eth0"), false},
+		{"refused on one interface more", portExposed, refused("eth0"), refused("eth0", "eth1"), false},
+		{"refused on one interface fewer", portExposed, refused("eth0", "eth1"), refused("eth0"), true},
+		{"refused on another interface", portExposed, refused("eth0"), refused("eth1"), true},
+		{"refused nowhere any more", portExposed, refused("eth0"), refused(), true},
+		{"refused by default, one interface aside", portExposed, refused(), ruleset("DROP", "-A INPUT -i eth0"+port+"ACCEPT"), false},
+		{"accepted by default", portExposed, ruleset("DROP", "-A INPUT -i eth0"+port+"ACCEPT"), refused(), true},
+		{"refused on one interface more, the others by the policy", portExposed, byPolicy("eth0"), byPolicy("eth0", "eth1"), false},
+		{"refused on one interface fewer, the others by the policy", portExposed, byPolicy("eth0", "eth1"), byPolicy("eth0"), true},
+		{"refused on another interface, the others by the policy", portExposed, byPolicy("eth0"), byPolicy("eth1"), true},
+	} {
+		was, is := reportOf(t, hostTarget(t, c.was), nil), reportOf(t, hostTarget(t, c.is), nil)
+		causes, d := compared(t, c.rule, was, is)
+		if found := func(f Finding) bool { return f.Rule == c.rule && len(f.Names) > 0 }; !slices.ContainsFunc(was.Findings, found) || !slices.ContainsFunc(is.Findings, found) {
+			t.Errorf("%s: nothing named, %+v then %+v", c.what, was.Findings, is.Findings)
+		}
+		// A record of too many users, or a location, is named as a whole.
+		replaced := c.what == "another server's alias" || c.what == "the other of two long locations" || c.what == "another user of a long list"
+		if (len(causes) > 0) != c.more || len(d.Resolved) > 0 && !replaced {
+			t.Errorf("%s: the gate says %.300q, resolved %+v, want it tripped: %t", c.what, causes, d.Resolved, c.more)
+		}
+	}
+}
+
+// TestALongNameIsCutWithItsDigest: two that start alike are two, and neither is
+// longer than the bound but for the digest.
+func TestALongNameIsCutWithItsDigest(t *testing.T) {
+	long := strings.Repeat("café", maxName)
+	a, b := bounded(long+"/v1"), bounded(long+"/v2")
+	if a == b || len(a) > maxName+17 || !strings.HasPrefix(long, a[:maxName-1]) || asWritten(a) != a {
+		t.Errorf("%q and %q", a, b)
+	}
+	if name := strings.Repeat("a", maxName); bounded(name) != name {
+		t.Errorf("a name at the bound is cut: %q", bounded(name))
+	}
+	// What each server of a JSON configuration repeats is bounded too.
+	in := ""
+	jwalk(map[string]any{"name": long, "servers": map[string]any{"a": map[string]any{"x": true}}}, "", func(_ map[string]any, at string) { in = at })
+	if len(in) > maxName+17 {
+		t.Errorf("a place of %d bytes", len(in))
 	}
 }

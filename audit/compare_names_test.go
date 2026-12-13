@@ -198,7 +198,7 @@ func TestAnotherNameIsAnotherFinding(t *testing.T) {
 		}},
 		{"proxy/forwarded-for", "the section", func(n string) *Target { return proxy("", "backend app"+n+"\n  mode http\n") }},
 		{"proxy/forwarded-for", "the server", func(n string) *Target {
-			return nginx("server { server_name www app" + n + "; location / { proxy_pass http://a; } }")
+			return nginx("server { server_name app" + n + " www; location / { proxy_pass http://a; } }")
 		}},
 		{"proxy/forwarded-for", "the server, what may set it not read", func(n string) *Target {
 			return nginx("include conf.d/*.conf; server { server_name app" + n + "; location / { proxy_pass http://a; } }")
@@ -718,7 +718,9 @@ func TestTheNamesOfAFindingAreASet(t *testing.T) {
 	if got := names("docker/user", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM scratch\nUSER root\n")}); len(got) != 0 {
 		t.Errorf("a USER without a variable names %q", got)
 	}
-	if got := names("postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "host b,\"all\",a z,y 10.0.0.5 255.0.0.0 trust\n")}); !slices.Equal(got, []string{`host "all",a,b y,z 10.0.0.5/8 trust`}) {
+	if got := names("postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "host b,\"all\",a z,y 10.0.0.5 255.0.0.0 trust\n")}); !slices.Equal(got, []string{
+		`host "all" y 10.0.0.5/8 trust`, `host "all" z 10.0.0.5/8 trust`, "host a y 10.0.0.5/8 trust", "host a z 10.0.0.5/8 trust", "host b y 10.0.0.5/8 trust", "host b z 10.0.0.5/8 trust",
+	}) {
 		t.Errorf("a record names %q", got)
 	}
 }

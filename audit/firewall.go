@@ -184,9 +184,12 @@ func atMost(n int, list []string) string {
 	return fmt.Sprintf("%s; and %d more", strings.Join(list[:n], "; "), len(list)-n)
 }
 
+// portExposed is the one rule on the firewall.
+const portExposed = "firewall/postgres-exposed"
+
 func init() {
 	Register(Rule{
-		Name:  "firewall/postgres-exposed",
+		Name:  portExposed,
 		Needs: Selection{Components: {"firewall"}, Goals: {"security"}, Sources: {"config"}},
 		Doc:   "https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-LISTEN-ADDRESSES",
 		Check: func(t *Target, _ Answers) []Finding {

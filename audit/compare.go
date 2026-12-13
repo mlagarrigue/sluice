@@ -65,9 +65,29 @@ type SettingChange struct {
 // case ([Finding.Case]).
 func (f *Finding) kind() [3]string { return [3]string{f.Rule, f.Doc, f.Case} }
 
-// gained are the names of f that was has not.
+// beyond is what a has and b has not, both being sorted: one pass on the two.
+func beyond[T any](a, b []T, compare func(T, T) int) []T {
+	var out []T
+	for _, x := range a {
+		for len(b) > 0 && compare(b[0], x) < 0 {
+			b = b[1:]
+		}
+		if len(b) > 0 && compare(b[0], x) == 0 {
+			b = b[1:]
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// gained are the names of f that was has not, nor holds in a wider one.
 func (f *Finding) gained(was *Finding) []string {
-	return slices.DeleteFunc(slices.Clone(f.Names), func(n string) bool { return slices.Contains(was.Names, n) })
+	more := beyond(f.Names, was.Names, strings.Compare)
+	if f.Rule == portExposed {
+		return held(more, was.Names)
+	}
+	return more
 }
 
 // cites says whether two findings have an advisory in common, or neither has

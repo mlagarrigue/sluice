@@ -58,14 +58,9 @@ func jget(v any, keys ...string) any {
 
 // jwalk calls fn on every object under v, v included, depth first, with the
 // place it stands in: the names of the objects around it and its own, and the
-// keys of Caddy's servers, each cut as a place is. in is v's, empty at the top.
+// keys of Caddy's servers, bounded as a place is. in is v's, empty at the top.
 func jwalk(v any, in string, fn func(m map[string]any, in string)) {
-	within := func(name string) string {
-		if name = strings.TrimSpace(in + " " + name); len(name) > maxPlace {
-			return name[:maxPlace]
-		}
-		return name
-	}
+	within := func(name string) string { return bounded(strings.TrimSpace(in + " " + name)) }
 	switch x := v.(type) {
 	case map[string]any:
 		if name, ok := x["name"].(string); ok {

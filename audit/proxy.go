@@ -485,12 +485,10 @@ func (s *said) names() []string {
 	return out
 }
 
-// maxPlace bounds the name of a place, which each directive there repeats.
-const maxPlace = 1000
-
-// place names where a directive of b stands: its server, by its names or, when
-// it has none, by what it listens on, and its locations; or the context above
-// the servers.
+// place names where a directive of b stands: its server, by the first of its
+// names, the one nginx calls its own, or by the first address it listens on when
+// it has none, and its locations; or the context above the servers. An alias
+// more makes no other server.
 func (b *ngxBlock) place() string {
 	if b.at != "" {
 		return b.at
@@ -500,20 +498,19 @@ func (b *ngxBlock) place() string {
 	case "location", "if", "limit_except":
 		at = strings.TrimSpace(b.Parent.place() + " " + strings.Join(append([]string{b.Name}, b.Args...), " "))
 	case "server":
-		var names, listens []string
-		for _, d := range b.own("server_name") {
-			names = append(names, d.Args...)
+		first := func(directive string) string {
+			for _, d := range b.own(directive) {
+				for _, arg := range d.Args {
+					if arg != "" && arg != "_" { // no name
+						return arg
+					}
+				}
+			}
+			return ""
 		}
-		for _, d := range b.own("listen") {
-			listens = append(listens, d.Args[:min(1, len(d.Args))]...)
-		}
-		names = slices.DeleteFunc(distinct(names), func(n string) bool { return n == "_" }) // no name
-		if len(names) == 0 {
-			names = distinct(listens)
-		}
-		at = strings.Join(append([]string{"server"}, names...), " ")
+		at = strings.TrimSpace("server " + cmp.Or(first("server_name"), first("listen")))
 	}
-	b.at = at[:min(len(at), maxPlace)]
+	b.at = bounded(at)
 	return b.at
 }
 
@@ -712,11 +709,13 @@ func init() {
 				for j, l := range s.Lines {
 					// on a bind line, or in ssl-default-bind-options
 					if k := slices.Index(l, "ssl-min-ver"); k >= 0 && k+1 < len(l) && old(l[k+1]) {
-						at := l[0]
-						if at == "bind" {
-							at = l[1]
+						on := []string{l[0]}
+						if l[0] == "bind" {
+							on = strings.Split(l[1], ",")
 						}
-						bad.add(statement{s.label() + ": " + strings.Join(l, " "), [2]int{i, j}, s.label() + " " + at + " " + l[k+1]})
+						for _, at := range on {
+							bad.add(statement{s.label() + ": " + strings.Join(l, " "), [2]int{i, j}, s.label() + " " + at + " " + l[k+1]})
+						}
 					}
 				}
 			}

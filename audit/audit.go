@@ -18,6 +18,8 @@
 package audit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -443,6 +445,19 @@ func named(names []string) []string {
 
 // distinct is a list sorted, each of its words once.
 func distinct(words []string) []string { return slices.Compact(slices.Sorted(slices.Values(words))) }
+
+// maxName bounds the names that each of many things below one place repeats.
+const maxName = 1000
+
+// bounded is a name, or when it is too long its start and a digest of it
+// whole: what it ends with is often what tells it from another.
+func bounded(name string) string {
+	if len(name) <= maxName {
+		return name
+	}
+	whole := sha256.Sum256([]byte(name))
+	return strings.ToValidUTF8(name[:maxName], "") + " " + hex.EncodeToString(whole[:8])
+}
 
 // asWritten is a text as a report in JSON holds it, which has no byte that is
 // not UTF-8: the report of this run is compared with one read back.
