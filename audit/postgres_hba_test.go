@@ -341,7 +341,7 @@ func TestAFileGivenStandsForOneInclude(t *testing.T) {
 func TestACopyOfAnIncludeIsNotOneOfADirectory(t *testing.T) {
 	const trust = "host all all 0.0.0.0/0 trust\n"
 	records, _, unread, err := readHBA(hbaGiven(t, map[string]string{"pg_hba.conf": "include a/x.conf\ninclude_dir b\n", "c/x.conf": trust}, "c/x.conf"))
-	if want := []string{"include_dir b (line 2)"}; err != nil || len(records) != 1 || !slices.Equal(unread, want) {
+	if want := []notRead{{"include_dir b (line 2)", "include_dir b"}}; err != nil || len(records) != 1 || !slices.Equal(unread, want) {
 		t.Errorf("%d records, not read %q, %v, want one record and %q", len(records), unread, err, want)
 	}
 }

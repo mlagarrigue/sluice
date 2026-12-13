@@ -24,7 +24,7 @@ type dockerfile struct {
 	// unread are the places the audit did not understand, each by its line
 	// and never by its text, which may hold a secret. What stands there, and
 	// after a here-document that nothing ends, is in no other field.
-	unread []string
+	unread []notRead
 
 	users map[int][]dockerUser // what usersOf found, by stage
 }
@@ -78,7 +78,7 @@ func readDockerfile(text string) *dockerfile {
 		}
 		line = strings.Join(parts, "")
 		if !dockerInstruction.MatchString(line) || (fromWord.MatchString(line) && !fromLine.MatchString(line)) {
-			d.unread = append(d.unread, "line "+strconv.Itoa(at)+", which is no instruction it knows")
+			d.unread = append(d.unread, notRead{"line " + strconv.Itoa(at) + ", which is no instruction it knows", "a line that is no instruction"})
 			continue
 		}
 		d.instructions = append(d.instructions, line)
@@ -93,7 +93,7 @@ func readDockerfile(text string) *dockerfile {
 				ended = body == end.word
 			}
 			if !ended {
-				d.unread = append(d.unread, "what follows line "+strconv.Itoa(at)+", a here-document that no line ends")
+				d.unread = append(d.unread, notRead{"what follows line " + strconv.Itoa(at) + ", a here-document that no line ends", "a here-document that no line ends"})
 				break
 			}
 		}
@@ -281,7 +281,7 @@ func (d *dockerfile) cut() {
 	}
 	d.global = before.vars
 	if len(d.stages) == 0 {
-		d.unread = append(d.unread, "no line of it is a FROM")
+		d.unread = append(d.unread, notRead{"no line of it is a FROM", "no FROM"})
 	}
 }
 

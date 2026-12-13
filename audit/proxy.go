@@ -543,11 +543,17 @@ func (p *Proxy) unsure(what string, contexts ...string) Finding {
 				"or which upstream block, the connection goes to, nor whether it is closed after the request",
 		}
 	}
-	// Named by itself before what it may set, so that it is the same finding
-	// once nothing is left that it may.
+	// Named by itself before what it may set and each file, so that it is the
+	// same finding once nothing is left that it may.
+	names := []string{"a file not read"}
+	for _, u := range p.unread {
+		if u.holds(contexts) {
+			names = append(names, u.name)
+		}
+	}
 	return Finding{
 		Case:     "a file not read",
-		Names:    []string{"a file not read"},
+		Names:    names,
 		Unjudged: true,
 		Current:  what + " in " + p.Path + ", without what the audit did not read: " + strings.Join(unread, ", "),
 		Proposed: "give the audit the whole configuration (nginx -T prints it with every include)",

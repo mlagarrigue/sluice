@@ -258,7 +258,7 @@ func unreadInclude(d *ngxBlock) bool {
 // ngxUnread is a file of an nginx configuration the audit did not read, and
 // the blocks whose directives it may hold.
 type ngxUnread struct {
-	text     string
+	notRead
 	contexts []string // of ngxContexts, or ngxTable
 	above    bool     // it includes the configuration, and may set what this one lacks
 }
@@ -329,16 +329,19 @@ func parseNginx(text string, dump *ngxDump) (root *ngxBlock, unread []ngxUnread,
 	}
 	for _, d := range root.all("include") {
 		if unreadInclude(d) {
-			unread = append(unread, ngxUnread{fmt.Sprintf("include %s (line %d)", d.Args[0], d.Line), d.mayHold(), false})
+			what := "include " + d.Args[0]
+			unread = append(unread, ngxUnread{notRead{fmt.Sprintf("%s (line %d)", what, d.Line), bounded(what)}, d.mayHold(), false})
 		}
 	}
 	if context, is := root.fragment(); is {
-		unread = append(unread, ngxUnread{"the file whose " + context + " block includes this one", []string{context}, true})
+		what := "the file whose " + context + " block includes this one"
+		unread = append(unread, ngxUnread{notRead{what, what}, []string{context}, true})
 	}
 	if dump != nil {
 		for _, name := range dump.names {
 			if !p.read[name] {
-				unread = append(unread, ngxUnread{fmt.Sprintf("%s (line %d), which no include read names", name, dump.files[name].line-1), ngxContexts, false})
+				what := notRead{fmt.Sprintf("%s (line %d), which no include read names", name, dump.files[name].line-1), bounded("file " + name)}
+				unread = append(unread, ngxUnread{what, ngxContexts, false})
 			}
 		}
 	}

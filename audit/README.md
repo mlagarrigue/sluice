@@ -271,20 +271,22 @@ found.
 the JSON report say it: `case`, which of the rule's defects this is, in words
 that never change, and `names`, what it is about — a role, an interface with
 IPv4 or IPv6, an image without its tag, a record of `pg_hba.conf` for one
-database and one user, a server by its first name with its location, a module.
-With the rule, its documentation and the advisories it cites, they make the
-finding; the text, which holds paths, lines and dates, is only shown. So a
-port closed on `eth1` and opened on `eth0` is new for `eth0`, and a user taken
-out of a record, an alias added to a server, a log under another date, a
-comment added above a line, or roles listed in another order are not. A
-finding is paired with the same one, then with one of the same names, then
+database and one user, a server by its first name with its location, a module,
+an include or a line that was not read, without its number. With the rule, its
+documentation and the advisories it cites, they make the finding; the text,
+which holds paths, lines and dates, is only shown. So a port closed on `eth1`
+and opened on `eth0` is new for `eth0`, and a user taken out of a record, an
+alias added to a server, a log under another date, a comment added above a
+line, or roles listed in another order are not. A finding is paired with the same one, then with one of the same names, then
 with one that shares a name, the nearest text first. Two defects of one name
 are two, the second written `x (2)`: one `new Pool()` more in a file is new.
 Two files of one role, `s1/server.js` and `s2/server.js`, have no name to tell
 them apart, nor have two nginx servers of one `server_name` on two ports: one
-corrected while the same defect appears in the other reads as "changed". The
-first comparison with a report written without these fields gives every
-finding as new, once.
+corrected while the same defect appears in the other reads as "changed". A line
+of a Dockerfile or of `pg_hba.conf` whose first word the audit does not know is
+counted and never quoted, as it may hold a password: one more is new, one for
+another is not told. The first comparison with a report written without these
+fields gives every finding as new, once.
 
 `-fail-on` turns the run into a gate: `new` trips on any finding that
 appeared, `cve` on an advisory that appeared with the verdict *applies* —

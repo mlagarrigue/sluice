@@ -593,3 +593,67 @@ func TestADoubtIsSaidBesideWhatIsSure(t *testing.T) {
 		}
 	}
 }
+
+// TestAPartNotReadIsNamed: a file or a line that the audit did not read, beside
+// one it did not read before either, is new, wherever it stands and whatever
+// counts in it. Its name quotes no word that may be a secret.
+func TestAPartNotReadIsNamed(t *testing.T) {
+	hba := func(text string) Spec { return Spec{PGHBA: seedFile(t, "pg_hba.conf", text)} }
+	nginx := func(text string) Spec {
+		return Spec{ProxyConfig: seedFile(t, "nginx.conf", text), ProxyVersion: "1.26.2"}
+	}
+	docker := func(text string) Spec { return Spec{Dockerfile: seedFile(t, "Dockerfile", text)} }
+	ruleset := func(text string) Spec { return Spec{Firewall: seedFile(t, "rules", text)} }
+	const (
+		records    = "host all all 0.0.0.0/0 scram-sha-256\ninclude a.conf\n"
+		servers    = "http { server_tokens off; include a.conf;\nserver { listen 443 ssl; location / { proxy_pass http://app:80; } } %s }\n"
+		dockerfile = "FROM app:12\nRUNN a\n"
+	)
+	hbaRules := []string{"postgres/hba-trust", "postgres/hba-md5"}
+	nginxRules := []string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/tls-protocols", "proxy/forwarded-for"}
+	dockerRules := []string{"docker/pinned-base", "docker/multi-stage", "docker/minimal-runtime", "docker/user", "docker/no-secret"}
+	for what, c := range map[string]struct {
+		rules     []string
+		of        func(string) Spec
+		was, more string
+	}{
+		"an include of pg_hba.conf":                {hbaRules, hba, records, records + "include b.conf\n"},
+		"a directory of pg_hba.conf":               {hbaRules, hba, records, records + "include_dir a.conf\n"},
+		"a record of no known type":                {hbaRules, hba, records, records + "hosts all all 0.0.0.0/0 trust ldapbindpasswd=hunter2\n"},
+		"a record without its mask":                {hbaRules, hba, records, records + "host all all 10.0.0.1 ldap ldapbindpasswd=hunter2\n"},
+		"a record without its mask, for another":   {hbaRules, hba, records + "host all a 10.0.0.1 trust\n", records + "host all b 10.0.0.1 trust\n"},
+		"a record whose address is in a file":      {hbaRules, hba, records, records + "host all all @hosts trust\n"},
+		"a record without its address":             {hbaRules, hba, records, records + "host all all ldapbindpasswd=hunter2\n"},
+		"an include of nginx":                      {nginxRules, nginx, fmt.Sprintf(servers, ""), fmt.Sprintf(servers, "include b.conf;")},
+		"an include of nginx, in the place of one": {nginxRules, nginx, fmt.Sprintf(servers, "include b.conf;"), fmt.Sprintf(servers, "include c.conf;")},
+		"a file of a dump that nothing names": {
+			nginxRules, nginx, "# configuration file /n/nginx.conf:\n" + fmt.Sprintf(servers, ""),
+			"# configuration file /n/nginx.conf:\n" + fmt.Sprintf(servers, "") + "# configuration file /n/b.conf:\nserver { }\n",
+		},
+		"an instruction of a Dockerfile":     {dockerRules, docker, dockerfile, dockerfile + "hunter2 b\n"},
+		"a here-document that nothing ends":  {dockerRules, docker, dockerfile, dockerfile + "RUN <<EOF\nhunter2\n"},
+		"a Dockerfile without a stage":       {dockerRules, docker, "FROM app:12\nRUNN hunter2\n", "RUNN hunter2\n"},
+		"a line of iptables-save":            {[]string{portExposed}, ruleset, iptablesInput("DROP") + ":A B [0:0]\n", iptablesInput("DROP") + ":A B [0:0]\n:C D [0:0]\n"},
+		"a line of nft list ruleset":         {[]string{portExposed}, ruleset, nftInput("drop") + "include \"a.nft\"\n", nftInput("drop") + "include \"a.nft\"\ninclude \"b.nft\"\n"},
+		"a line of nft, in the place of one": {[]string{portExposed}, ruleset, nftInput("drop") + "include \"a.nft\"\n", nftInput("drop") + "include \"b.nft\"\n"},
+	} {
+		was, more := reportOf(t, hostTarget(t, c.of(c.was)), nil), reportOf(t, hostTarget(t, c.of(c.more)), nil)
+		moved := reportOf(t, hostTarget(t, c.of(strings.ReplaceAll("# kept by hand\n"+c.more, "[0:0]", "[17:1700]"))), nil)
+		if strings.HasPrefix(c.more, "# configuration file") {
+			moved = more
+		}
+		for _, rule := range c.rules {
+			if causes, _ := compared(t, rule, was, more); len(causes) == 0 {
+				t.Errorf("%s: %s says nothing new", what, rule)
+			}
+			if causes, d := compared(t, rule, more, moved); len(causes)+len(d.Appeared)+len(d.NotReadAnyMore)+len(d.Resolved) > 0 {
+				t.Errorf("%s, a line lower: %s says %q, %+v", what, rule, causes, d)
+			}
+		}
+		for _, f := range more.Findings {
+			if strings.Contains(fmt.Sprint(f), "hunter2") {
+				t.Errorf("%s: %s quotes it: %+v", what, f.Rule, f)
+			}
+		}
+	}
+}

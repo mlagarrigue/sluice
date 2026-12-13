@@ -21,9 +21,14 @@ func isUIDZero(s string) bool {
 // notWhole is the finding of a rule that the parts of the file not
 // understood may have answered otherwise.
 func (d *dockerfile) notWhole() Finding {
+	var texts, names []string
+	for _, u := range d.unread {
+		texts, names = append(texts, u.text), append(names, u.name)
+	}
 	return Finding{
 		Case:     "a file not read whole",
-		Current:  "the Dockerfile was not read whole: " + atMost(3, d.unread),
+		Names:    names,
+		Current:  "the Dockerfile was not read whole: " + atMost(3, texts),
 		Proposed: "docker build --check says what is wrong there; an instruction of another syntax is to be read by hand",
 		Verdict:  VerdictUndetermined,
 		Unjudged: true,

@@ -3,6 +3,7 @@ package audit
 import (
 	"cmp"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -462,7 +463,7 @@ func (a *fwAsk) by(family, iif string) fwReach {
 // A fwExposure is what the rules say of a port: how a connection from another
 // machine reaches it, empty when none is shown to, and through which
 // interfaces; and what is left not known, empty when all is answered, of which
-// interfaces.
+// interfaces, or of which lines when the ruleset was not read whole.
 type fwExposure struct {
 	how     string
 	through []string
@@ -620,6 +621,10 @@ func (r *fwRule) takes(name string) bool {
 	return !slices.ContainsFunc(r.Matches, func(m fwMatch) bool { return m.only(keyIif) && m.holds(&p) == fwNo })
 }
 
+// fwCounters are the packets and bytes that a line counts, which move by
+// themselves.
+var fwCounters = regexp.MustCompile(`\s*(?:\[\d+:\d+\]|packets \d+ bytes \d+)`)
+
 // exposed asks whether a new connection from another machine reaches port.
 // IPv4 and IPv6 are asked apart, and each is named when the two do not say the
 // same. The interfaces are named with their family, and with them the port
@@ -627,7 +632,12 @@ func (r *fwRule) takes(name string) bool {
 // it is open on.
 func (fw *Firewall) exposed(port int) fwExposure {
 	if len(fw.Unread) > 0 {
-		return fwExposure{doubts: fw.Unread}
+		out := fwExposure{doubts: fw.Unread}
+		for _, line := range fw.Unread {
+			_, text, _ := strings.Cut(line, ": ") // after its number
+			out.of = append(out.of, bounded("the line "+fwCounters.ReplaceAllString(text, "")))
+		}
+		return out
 	}
 	a := fw.ask(port)
 	names := fw.interfaces()

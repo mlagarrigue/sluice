@@ -105,7 +105,7 @@ func FuzzPgHBA(f *testing.F) {
 		if size > maxHBASize {
 			t.Errorf("%d bytes of words read", size)
 		}
-		runAll(t, &Target{Postgres: &Postgres{HBA: records, HBAPath: path, HBAUnread: unread}})
+		runAll(t, hostTarget(t, Spec{PGHBA: path}))
 	})
 }
 

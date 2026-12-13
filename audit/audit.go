@@ -222,8 +222,9 @@ type Finding struct {
 
 	// Case says in a few words which of the rule's defects this is, a constant
 	// of the code, and Names what the finding is about — roles, interfaces,
-	// images, locations, modules — sorted; none is the whole machine, or the
-	// whole run. Two defects of one name are two names, the second numbered:
+	// images, locations, modules, files not read — sorted; none is the whole
+	// machine, or the whole run. Two defects of one name are two names, the
+	// second numbered:
 	// "x", "x (2)". A rule that meets one thing twice names it once. With the
 	// rule, the documentation and the advisories they are what tells a finding
 	// from another when two reports are compared ([Compare]), Current being text
@@ -442,6 +443,11 @@ func named(names []string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// A notRead is a part of what was given that the audit did not read or
+// understand: where it stands, and what names it, which no line added above it
+// moves and which quotes nothing that may be a secret.
+type notRead struct{ text, name string }
 
 // distinct is a list sorted, each of its words once.
 func distinct(words []string) []string { return slices.Compact(slices.Sorted(slices.Values(words))) }

@@ -98,14 +98,14 @@ type hbaReader struct {
 	named, namedDirs []string
 	reads, size      int
 	records          []HBALine
-	unread           []string
+	unread           []notRead
 }
 
 // readHBA reads pg_hba.conf, the first of paths, comma-separated, and the
 // files and directories it includes among the others. unread is what the
 // result lacks: each include whose file was not given, each line that is no
 // record.
-func readHBA(paths string) (records []HBALine, main string, unread []string, err error) {
+func readHBA(paths string) (records []HBALine, main string, unread []notRead, err error) {
 	r := &hbaReader{}
 	for i, path := range strings.Split(paths, ",") {
 		path = strings.TrimSpace(path)
@@ -285,12 +285,12 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		directive, name := hbaInclude(l.fields)
 		if directive == "" {
 			if hbaFromFile(l.fields) {
-				r.unread = append(r.unread, "line "+place+", which takes more than names from a file")
+				r.unread = append(r.unread, notRead{"line " + place + ", which takes more than names from a file", hbaLineName(l.fields)})
 			} else if record, ok := hbaRecord(l.fields); ok {
 				record.File, record.Line, record.dir = file, l.line, filepath.Dir(at)
 				r.records = append(r.records, record)
 			} else {
-				r.unread = append(r.unread, "line "+place+", which is no record PostgreSQL knows")
+				r.unread = append(r.unread, notRead{"line " + place + ", which is no record PostgreSQL knows", hbaLineName(l.fields)})
 			}
 			continue
 		}
@@ -299,7 +299,8 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		}
 		included, whole := r.included(directive, filepath.Clean(name))
 		if !whole {
-			missing := directive + " " + l.fields[1][0].text + " (line " + place + ")"
+			what := directive + " " + l.fields[1][0].text
+			missing := what + " (line " + place + ")"
 			if len(included) > 0 {
 				var given []string
 				for _, g := range included {
@@ -307,7 +308,7 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 				}
 				missing += ", given only " + strings.Join(given, " and ")
 			}
-			r.unread = append(r.unread, missing)
+			r.unread = append(r.unread, notRead{missing, bounded(what)})
 		}
 		for _, g := range included {
 			inner := name
@@ -380,6 +381,22 @@ func hbaFromFile(f [][]hbaToken) bool {
 		}
 	}
 	return false
+}
+
+// hbaLineName names a line that is not read: by its type, its databases, its
+// users and its address when its type is known, and by none of its words
+// otherwise. An option, which has a "=", may hold a password.
+func hbaLineName(f [][]hbaToken) string {
+	if _, known := hbaTypes[f[0][0].text]; !known {
+		return "a line of no known type"
+	}
+	var name []string
+	for _, field := range f[:min(len(f), 4)] {
+		if !slices.ContainsFunc(field, func(t hbaToken) bool { return strings.Contains(t.text, "=") }) {
+			name = append(name, strings.Join(hbaWords(field), ","))
+		}
+	}
+	return bounded(strings.Join(name, " "))
 }
 
 // hbaRecord reads a record from its fields; false for what PostgreSQL would
@@ -498,21 +515,23 @@ const maxHBANames = 100
 // directory it is in: another's may hold others.
 type hbaName struct{ text, dir string }
 
+// hbaWords are the words of a field, sorted, those quoted told from keywords.
+func hbaWords(field []hbaToken) []string {
+	var out []string
+	for _, t := range field {
+		if t.quoted {
+			t.text = strconv.Quote(t.text)
+		}
+		out = append(out, t.text)
+	}
+	return distinct(out)
+}
+
 // names are the record's: its type, a database, a user, its address and its
 // method, wherever it stands and in whatever order its lists are, so that a user
 // fewer is a name fewer. One that lists too many has a single name.
 func (b *HBALine) names() []hbaName {
-	words := func(field []hbaToken) []string {
-		var out []string
-		for _, t := range field {
-			if t.quoted {
-				t.text = strconv.Quote(t.text)
-			}
-			out = append(out, t.text)
-		}
-		return distinct(out)
-	}
-	databases, users := words(b.databases), words(b.users)
+	databases, users := hbaWords(b.databases), hbaWords(b.users)
 	if len(databases)*len(users) > maxHBANames {
 		databases, users = []string{strings.Join(databases, ",")}, []string{strings.Join(users, ",")}
 	}
@@ -559,6 +578,7 @@ func (pg *Postgres) hbaUnsure(what string) []Finding {
 	}
 	return []Finding{{
 		Case:     "a file not read",
+		Names:    pg.hbaUnread,
 		Unjudged: true,
 		Current:  what + " in what was read of " + pg.HBAPath + "; not read: " + strings.Join(pg.HBAUnread, "; "),
 		Proposed: "give the included files too, -pg-hba pg_hba.conf,<file or directory>,…",
