@@ -958,6 +958,41 @@ func TestBBRCountsPastTwoGibibytesDelivered(t *testing.T) {
 	}
 }
 
+// The application-limited mark is a delivered count too: set on a connection
+// past four gibibytes, it stands until the flight it was set over is
+// delivered. Cut to 32 bits it would fall far below the count, and the first
+// acknowledgement would lift it, with the bubble still in the pipeline.
+func TestBBRMarkStandsForItsFlightPastFourGibibytes(t *testing.T) {
+	const size, flight = 1000, 3
+	est := &deliveryEstimator{delivered: 5 << 30}
+	var s sentTracker
+	var rtt rttEstimator
+	now := time.Now()
+	send := func(pn uint64, inFlight int) (limited bool) {
+		p := sentPacket{pn: pn, sentAt: now, size: size, ackEliciting: true}
+		est.onSent(&p, inFlight)
+		s.record(p)
+		return p.appLimited
+	}
+	for pn := range uint64(flight) {
+		send(pn, int(pn)*size)
+	}
+	est.markAppLimited(flight * size)
+	for pn := range uint64(flight + 1) {
+		if !send(flight+pn, flight*size) {
+			t.Errorf("the mark lifted with %d of the %d packets it was set over delivered", pn, flight)
+		}
+		now = now.Add(time.Millisecond)
+		f := ackCovering(t, now, pn)
+		if _, err := s.processAck(now, f.largest, f.Data, &rtt, nil, est); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if send(2*flight+1, flight*size) {
+		t.Error("the mark stands with its flight delivered and one packet more")
+	}
+}
+
 // What the estimate predicts since the aggregation interval began passes two
 // gibibytes too, on a fast path gone quiet: the acknowledgement that
 // follows has fallen behind it, and starts the interval over.
