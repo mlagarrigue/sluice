@@ -503,3 +503,38 @@ func TestAnAdvisoryNotDeterminedHidesItselfAlone(t *testing.T) {
 		t.Errorf("resolved %+v, not read any more %+v", d.Resolved, d.NotReadAnyMore)
 	}
 }
+
+// TestTheAdvisoriesOfAFindingAreCompared: a finding that gathers several has
+// the same text whichever they are.
+func TestTheAdvisoriesOfAFindingAreCompared(t *testing.T) {
+	group := func(text string, gathered ...Advisory) Report {
+		f := finding("proxy/cve", text, VerdictUndetermined)
+		f.Advisories = gathered
+		return Report{Findings: []Finding{f}}
+	}
+	const ranged, unknown = "nginx 1.26.2, in the range of 2 advisories", "nginx release not given"
+	one, two, three := Advisory{"CVE-1-1", true}, Advisory{"CVE-1-2", true}, Advisory{"CVE-1-3", true}
+	doubted := Advisory{ID: two.ID}
+	for _, c := range []struct {
+		name                 string
+		was, is              Report
+		gate                 string
+		tripped              int
+		unchanged, notReadIt int
+	}{
+		{"the same two", group(ranged, one, two), group(ranged, one, two), "new", 0, 1, 0},
+		{"one for another", group(ranged, one, two), group(ranged, one, three), "cve", 1, 0, 0},
+		{"one no longer sure", group(ranged, one, two), group(ranged, one, doubted), "new", 0, 0, 0},
+		{"one now sure", group(ranged, one, doubted), group(ranged, one, two), "cve", 1, 0, 0},
+		{"in doubt under another text", group(ranged, one, two), group(unknown + ": CVE-1-2"), "cve", 0, 0, 1},
+		{"others in doubt", group(ranged, one, two), group(unknown, Advisory{ID: three.ID}), "cve", 0, 0, 0},
+	} {
+		d := Compare(c.was, c.is)
+		if got, err := Gate([]string{c.gate}, c.is.Findings, &d); err != nil || len(got) != c.tripped {
+			t.Errorf("%s: the gate %s trips on %q, %v, want %d", c.name, c.gate, got, err, c.tripped)
+		}
+		if d.Unchanged != c.unchanged || len(d.NotReadAnyMore) != c.notReadIt {
+			t.Errorf("%s: %d unchanged, %d not read any more, want %d and %d", c.name, d.Unchanged, len(d.NotReadAnyMore), c.unchanged, c.notReadIt)
+		}
+	}
+}

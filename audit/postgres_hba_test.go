@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -332,6 +333,16 @@ func TestAFileGivenStandsForOneInclude(t *testing.T) {
 		if !strings.Contains(got, c.want) || strings.HasPrefix(got, VerdictUndetermined) != strings.HasPrefix(c.want, "include") {
 			t.Errorf("%s: postgres/hba-trust said %q, want it to name %q", name, got, c.want)
 		}
+	}
+}
+
+// TestACopyOfAnIncludeIsNotOneOfADirectory: a file given alone that an
+// include names is not taken for one of the only include_dir as well.
+func TestACopyOfAnIncludeIsNotOneOfADirectory(t *testing.T) {
+	const trust = "host all all 0.0.0.0/0 trust\n"
+	records, _, unread, err := readHBA(hbaGiven(t, map[string]string{"pg_hba.conf": "include a/x.conf\ninclude_dir b\n", "c/x.conf": trust}, "c/x.conf"))
+	if want := []string{"include_dir b (line 2)"}; err != nil || len(records) != 1 || !slices.Equal(unread, want) {
+		t.Errorf("%d records, not read %q, %v, want one record and %q", len(records), unread, err, want)
 	}
 }
 
