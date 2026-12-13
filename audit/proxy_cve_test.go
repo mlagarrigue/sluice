@@ -261,13 +261,21 @@ func TestTheAdvisoriesOfAReleaseAreOneFinding(t *testing.T) {
 		was, is Report
 		trips   string // of the gates new, cve and security
 	}{
-		"the first report":          {Report{}, debian, "new cve security"},
-		"the same one":              {debian, debian, ""},
-		"none reached for sure":     {Report{}, plain, "new security"},
-		"a directive added":         {plain, debian, "new cve security"},
-		"a directive taken away":    {debian, plain, ""},
-		"a release with fewer":      {debian, report(video, "nginx/1.26.2"), ""},
-		"a release with none":       {debian, report(video, "nginx/1.31.11"), ""},
+		"the first report":       {Report{}, debian, "new cve security"},
+		"the same one":           {debian, debian, ""},
+		"none reached for sure":  {Report{}, plain, "new security"},
+		"a directive added":      {plain, debian, "new cve security"},
+		"a directive taken away": {debian, plain, ""},
+		"a release with fewer":   {debian, report(video, "nginx/1.26.2"), ""},
+		"a release with none":    {debian, report(video, "nginx/1.31.11"), ""},
+		"one fewer, no release": {
+			report("http { server { listen 80; location / { mp4; } location /d { dav_methods PUT; } } }\n", ""),
+			report("http { server { listen 80; location / { root /x; } location /d { dav_methods PUT; } } }\n", ""), "",
+		},
+		"one more, no release": {
+			report("http { server { listen 80; location / { root /x; } location /d { dav_methods PUT; } } }\n", ""),
+			report("http { server { listen 80; location / { mp4; } location /d { dav_methods PUT; } } }\n", ""), "new security",
+		},
 		"the release not given now": {debian, report("http { server { listen 80; } }\n", ""), "new security"},
 	} {
 		d := Compare(c.was, c.is)
@@ -296,13 +304,16 @@ func TestTheAdvisoriesOfAReleaseAreOneFinding(t *testing.T) {
 // TestNoReleaseNamesTheAdvisoriesReached: without nginx's release, one
 // finding names the flaws the configuration reaches on some release.
 func TestNoReleaseNamesTheAdvisoriesReached(t *testing.T) {
+	names := func(f Finding, id string) bool {
+		return strings.Contains(f.Why, id) && slices.Contains(f.Advisories, Advisory{ID: id})
+	}
 	got := proxyFindings(t, "http { server { location / { mp4; } } }\n", "", Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"yes"}})
-	if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !strings.Contains(got[0].Current, "CVE-2026-27784") ||
-		!strings.Contains(got[0].Current, "CVE-2026-32647") || strings.Contains(got[0].Current, "CVE-2026-42530") {
+	if len(got) != 1 || got[0].Verdict != VerdictUndetermined || !names(got[0], "CVE-2026-27784") ||
+		!names(got[0], "CVE-2026-32647") || strings.Contains(got[0].Why, "CVE-2026-42530") {
 		t.Errorf("%+v", got)
 	}
 	got = proxyFindings(t, "http { server { listen 443 ssl; } }\n", "", Selection{Components: {"proxy"}, Goals: {"security"}, CVEs: {"yes"}})
-	if !slices.ContainsFunc(got, func(f Finding) bool { return strings.Contains(f.Current, "CVE-2026-141128") }) {
+	if !slices.ContainsFunc(got, func(f Finding) bool { return names(f, "CVE-2026-141128") }) {
 		t.Errorf("TLS 1.3 left to a release not given: %+v", got)
 	}
 }

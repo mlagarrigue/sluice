@@ -360,7 +360,7 @@ func TestAFindingGoneForWantOfAnAnswerIsNotResolved(t *testing.T) {
 		{"the connections opened not counted", run{opened, cve, requests}, run{counters(queues, queues), cve, requests}, "", "linux/reconnections"},
 		{"the requests not answered", run{opened, cve, requests}, run{opened, cve, nil}, "", "linux/reconnections"},
 		{"another stack's file", run{stack("application.properties", "server.port=80\n"), cve, nil}, run{stack("server.js", "s.keepAliveTimeout = 75000\n"), cve, nil}, "", "app/tomcat-threads app/tomcat-threads"},
-		{"a proxy's file not read", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { include conf.d/*.conf; }\n"), cve, nil}, "", "proxy/tls-protocols proxy/cve"},
+		{"a proxy's file not read", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { include conf.d/*.conf; }\n"), cve, nil}, "", "proxy/tls-protocols"},
 		{"a proxy corrected", run{nginx("http { ssl_protocols TLSv1; }\n"), cve, nil}, run{nginx("http { ssl_protocols TLSv1.3; }\n"), cve, nil}, "proxy/tls-protocols", ""},
 		{
 			"nginx's release not given",

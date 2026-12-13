@@ -153,23 +153,26 @@ func releaseName(v [3]int) string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v
 // affect.
 func (p *Proxy) advisoriesOfNoRelease() []Finding {
 	var ids []string
+	var may []Advisory
 	index := newNgxIndex(p)
 	for i := range ngxAdvisories {
 		if where, doubt := index.reach(&ngxAdvisories[i]); where != "" || doubt != "" {
 			ids = append(ids, ngxAdvisories[i].ID)
+			may = append(may, Advisory{ID: ngxAdvisories[i].ID})
 		}
 	}
 	if len(ids) == 0 {
 		return nil
 	}
-	why := "what " + p.Path + " sets reaches these flaws, or may, on the releases that have them"
+	why := "what " + p.Path + " sets reaches these flaws, or may, on the releases that have them: " + strings.Join(ids, ", ")
 	if len(p.Unread) > 0 {
-		why += ", and so may what the audit did not read: " + strings.Join(p.Unread, ", ")
+		why += "; so may what the audit did not read: " + strings.Join(p.Unread, ", ")
 	}
 	return []Finding{{
-		Current:  "nginx release not given, whether it has the flaw is not known: " + strings.Join(ids, ", "),
-		Proposed: "the release, what nginx -v printed (-proxy-version)",
-		Verdict:  VerdictUndetermined,
-		Why:      why,
+		Current:    fmt.Sprintf("nginx release not given, whether it has the flaws of %d advisories is not known", len(ids)),
+		Proposed:   "the release, what nginx -v printed (-proxy-version)",
+		Verdict:    VerdictUndetermined,
+		Advisories: may,
+		Why:        why,
 	}}
 }
