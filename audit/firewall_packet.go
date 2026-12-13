@@ -212,9 +212,9 @@ func (p *fwPacket) has(c fwCond) fwAnswer {
 	case keyOif:
 		return by(p.oif, c.Value)
 	case keyDstType:
-		return p.dst.kind(v)
+		return p.dst.kind(c.Value, p.family)
 	case keySrcType:
-		return p.src.kind(v)
+		return p.src.kind(c.Value, p.family)
 	case keyFlags:
 		return yesNo(p.flags&c.Mask == c.Want)
 	case keyPktType:
@@ -410,11 +410,18 @@ var neverReached = []netip.Prefix{
 
 // kind judges what an address is to the host's routes ("fib … type",
 // --dst-type): its own, another machine's, or neither, as a broadcast is.
-func (e fwPlace) kind(v string) fwAnswer {
-	if e.host {
-		return numbered(v, 2, "local")
+// UNICAST, in capitals as iptables writes it, is any IPv6 address that is no
+// group's, the host's too (net/netfilter/xt_addrtype.c, match_type6).
+func (e fwPlace) kind(v, family string) fwAnswer {
+	switch {
+	case !e.host:
+		return numbered(strings.ToLower(v), 1, "unicast")
+	case v == "UNICAST" && family == "ip6":
+		return fwYes
+	case v == "UNICAST" && family == "":
+		return fwUnknown
 	}
-	return numbered(v, 1, "unicast")
+	return numbered(strings.ToLower(v), 2, "local")
 }
 
 // addressRange reads an address, a network or "10.0.0.1-10.0.0.9".

@@ -123,6 +123,9 @@ func parseIptablesSave(text string) *Firewall {
 		case f[0] == "-A" && len(f) >= 2 && p.fw.Chains[p.prefix()+f[1]] != nil:
 			r := iptablesRule(f[2:])
 			r.Line, r.Text = n+1, line
+			if p.family != "ip" {
+				r.typesOfIPv6()
+			}
 			p.fw.Rules = append(p.fw.Rules, r)
 			p.tables[r] = p.prefix()
 			c := p.fw.Chains[p.prefix()+f[1]]
@@ -240,6 +243,17 @@ func iptablesRule(f []string) *fwRule {
 		r.Matches = append(r.Matches, m)
 	}
 	return r
+}
+
+// typesOfIPv6 takes several types of address asked for at once for a
+// condition not known: ip6tables wants some of them together, where iptables
+// wants one of them.
+func (r *fwRule) typesOfIPv6() {
+	for i := range r.Matches {
+		if m := &r.Matches[i]; len(m.Any) > 1 && (m.only(keyDstType) || m.only(keySrcType)) {
+			m.Any = unknownMatch().Any
+		}
+	}
 }
 
 // iptablesMatch is the condition that key takes one of the values of arg.
