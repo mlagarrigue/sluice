@@ -505,6 +505,180 @@ func TestAMachineThatHasNotChangedShowsNothingNew(t *testing.T) {
 	}
 }
 
+// TestAnInputNotGivenAgainIsNoAnswer: the machine has not changed and the
+// second run is given one thing less, or a file that says less. Nothing of it
+// is resolved, and nothing is new but what says that it was not read.
+func TestAnInputNotGivenAgainIsNoAnswer(t *testing.T) {
+	m := newMachine(t)
+	without := func(name string, lines ...string) func(*Spec) {
+		return func(s *Spec) {
+			text := defaultSettings
+			for _, line := range lines {
+				if !strings.Contains(text, line+"\n") {
+					t.Fatalf("%s: no line %q", name, line)
+				}
+				text = strings.Replace(text, line+"\n", "", 1)
+			}
+			s.PGSettings = seedFile(t, "settings.csv", text)
+		}
+	}
+	was := reportOf(t, m.saved(t, 12, "20060102", m.iptables(12), nil), machineAnswers)
+	for name, change := range map[string]func(*Spec){
+		"the root": func(s *Spec) { s.Root, s.PID = "", 0 }, "the process": func(s *Spec) { s.PID = 0 },
+		"the CPU's time": func(s *Spec) { s.StatBefore, s.StatAfter = "", "" }, "the kernel's log": func(s *Spec) { s.KernelLog = "" },
+		"the application's log": func(s *Spec) { s.AppLog = "" }, "PostgreSQL's log": func(s *Spec) { s.PGLog = "" },
+		"its settings": func(s *Spec) { s.PGSettings = "" }, "pg_hba.conf": func(s *Spec) { s.PGHBA = "" },
+		"its roles": func(s *Spec) { s.PGRoles = "" }, "its sessions": func(s *Spec) { s.PGActivity = "" },
+		"the ruleset": func(s *Spec) { s.Firewall = "" }, "the proxy": func(s *Spec) { s.ProxyConfig, s.ProxyVersion = "", "" },
+		"the server's start": func(s *Spec) { s.AppArgs = "" }, "the counters": func(s *Spec) { s.NetstatBefore, s.NetstatAfter = "", "" },
+		"the load": func(s *Spec) { s.LoadLine = "" }, "the metrics": func(s *Spec) { s.MetricsBefore, s.MetricsAfter = "", "" },
+		"the Dockerfile": func(s *Spec) { s.Dockerfile = "" }, "the certificates": func(s *Spec) { s.TLSChain = "" },
+		"the handshake": func(s *Spec) { s.TLSHandshake = "" }, "the container": func(s *Spec) { s.ContainerJSON = "" },
+		"the stacks":                   func(s *Spec) { s.StackConfig = "" },
+		"one stack":                    func(s *Spec) { _, s.StackConfig, _ = strings.Cut(s.StackConfig, ",") },
+		"max_wal_size":                 without("max_wal_size", "max_wal_size,1024,MB"),
+		"the limit of the connections": without("max_connections", "max_connections,100,"),
+		"the slots reserved":           without("superuser_reserved_connections", "superuser_reserved_connections,3,"),
+	} {
+		is := reportOf(t, m.saved(t, 13, "20060102", m.iptables(13), change), machineAnswers)
+		d := Compare(was, is)
+		for _, f := range d.Resolved {
+			t.Errorf("without %s: resolved: %s: %s", name, f.Rule, f.Current)
+		}
+		if got, err := Gate([]string{"new", "security"}, is.Findings, &d); err != nil || len(got) > 0 {
+			t.Errorf("without %s: the gate trips: %q %v", name, got, err)
+		}
+	}
+	is := reportOf(t, m.saved(t, 13, "20060102", m.iptables(13), func(s *Spec) { s.ProxyVersion = "" }), machineAnswers)
+	d := Compare(was, is)
+	if len(d.Resolved) > 0 {
+		t.Errorf("without nginx's release: resolved %+v", d.Resolved)
+	}
+	if len(d.Appeared) != 1 || !strings.Contains(d.Appeared[0].Current, "nginx release not given") {
+		t.Errorf("without nginx's release: new %+v", d.Appeared)
+	}
+	unanswered := reportOf(t, m.saved(t, 13, "20060102", m.iptables(13), nil), Answers{"requests": "1000"})
+	d = Compare(was, unanswered)
+	if got := rulesOf(d.Resolved); len(got) > 0 || len(d.Appeared) > 0 {
+		t.Errorf("without the answers: resolved %v, new %+v", got, d.Appeared)
+	}
+	if got := rulesOf(d.NotReadAnyMore); !slices.Contains(got, "app/tls-off") {
+		t.Errorf("without the answers: not read any more %v, want app/tls-off", got)
+	}
+}
+
+// TestAFindingThatHungOnWhatIsNotGivenAgainStands: an input that a rule runs
+// without, given the first time and not the second, the machine being the same.
+// The finding it made may stand still; given again, it is the same one.
+func TestAFindingThatHungOnWhatIsNotGivenAgainStands(t *testing.T) {
+	saved := func(name, text string) string { return seedFile(t, name, text) }
+	settings := func(lines ...string) string {
+		return saved("settings.csv", "name,setting,unit\n"+strings.Join(lines, "\n")+"\n")
+	}
+	const limit, reserved, more = "max_connections,100,", "superuser_reserved_connections,3,", "reserved_connections,3,"
+	load := func(conns int) string { return saved("stage.jsonl", stageLine(100_000, conns, 0, 90_000)) }
+	node := func(ms string) string { return saved("server.js", "http.createServer(f).keepAliveTimeout = "+ms+";\n") }
+	start := saved("start.txt", appR+"-tls=false\n")
+	// The records of an included file, beside some of pg_hba.conf itself and
+	// another file that neither run is given.
+	hba := func(record, included string) (whole, less Spec) {
+		main := "pg_hba.conf"
+		path := saved(main, record+"\ninclude never.conf\ninclude inc.conf\n")
+		return Spec{PGHBA: path + "," + saved("inc.conf", included+"\n")}, Spec{PGHBA: path}
+	}
+	quota := healthyRoot()
+	quota["sys/fs/cgroup/cgroup.controllers"] = "cpu"
+	quota["proc/42/cgroup"] = "0::/app\n"
+	quota["sys/fs/cgroup/app/cpu.max"] = "200000 100000\n"
+	module := t.TempDir()
+	seed(t, module, map[string]string{"go.mod": "module example.org/app\n\ngo 1.24\n"})
+	root := seedRoot(t, quota)
+	trusts, noTrusts := hba("host all all 10.0.0.0/8 trust", "host all all 11.0.0.0/8 trust")
+	sockets, noSockets := hba("local a all trust", "local b all trust")
+	weak, noWeak := hba("host all all 10.0.0.0/8 md5", "host all all 11.0.0.0/8 md5")
+	_, otherWeak := hba("host all all 12.0.0.0/8 md5", "")
+	for rule, c := range map[string]struct {
+		was, is  Spec
+		ans, not Answers
+	}{
+		"app/db-conns": {
+			was: Spec{AppArgs: saved("start.txt", appR+"-db-conns 97\n"), PGSettings: settings(limit, reserved)},
+			is:  Spec{AppArgs: saved("start.txt", appR+"-db-conns 97\n"), PGSettings: settings(limit)},
+		},
+		"app/idle-timeout":               {was: Spec{LoadLine: load(3000), StackConfig: node("1000")}, is: Spec{LoadLine: load(3000)}},
+		"app/requests-per-connection":    {was: Spec{LoadLine: load(6000), StackConfig: node("75000")}, is: Spec{LoadLine: load(6000)}},
+		"app/tls-off":                    {was: Spec{AppArgs: start}, is: Spec{AppArgs: start}, ans: Answers{"exposure": "internet"}},
+		"go/gomaxprocs":                  {was: Spec{Root: root, PID: 42, Module: module}, is: Spec{Root: root, Module: module}},
+		"postgres/connections-saturated": {was: Spec{PGActivity: saved("a.csv", activity(97, 0, 0)), PGSettings: settings(limit, reserved)}, is: Spec{PGActivity: saved("a.csv", activity(97, 0, 0)), PGSettings: settings(limit)}},
+		"postgres/hba-md5":               {was: weak, is: noWeak},
+		"postgres/hba-md5 ":              {was: weak, is: otherWeak},
+		"postgres/hba-trust":             {was: trusts, is: noTrusts},
+		"postgres/hba-trust ":            {was: sockets, is: noSockets},
+		"postgres/max-connections": {
+			was: Spec{PGSettings: settings(limit, reserved, more)}, is: Spec{PGSettings: settings(limit, reserved)},
+			ans: Answers{"pools": "92"}, not: Answers{"pools": "92"},
+		},
+		"postgres/ssl": {
+			was: Spec{PGSettings: settings("ssl,off,"), PGHBA: saved("hba.conf", "host all all 127.0.0.1/32 md5\n")},
+			is:  Spec{PGSettings: settings("ssl,off,"), PGHBA: saved("hba.conf", "host all all 127.0.0.1/32 md5\n")}, ans: Answers{"exposure": "internet"},
+		},
+	} {
+		rule = strings.TrimSpace(rule)
+		was, again, is := reportOf(t, hostTarget(t, c.was), c.ans), reportOf(t, hostTarget(t, c.was), c.ans), reportOf(t, hostTarget(t, c.is), c.not)
+		ofRule := func(f Finding) bool { return f.Rule == rule }
+		for _, r := range []*Report{&was, &again, &is} {
+			r.Findings = slices.DeleteFunc(r.Findings, func(f Finding) bool { return !ofRule(f) })
+		}
+		if len(was.Findings) == 0 {
+			t.Errorf("%s: no finding to begin with", rule)
+			continue
+		}
+		d := Compare(was, is)
+		if len(d.Resolved) > 0 || len(d.NotReadAnyMore)+len(d.Modified) == 0 {
+			t.Errorf("%s: resolved %+v, not read any more %+v", rule, d.Resolved, d.NotReadAnyMore)
+		}
+		if d := Compare(was, again); d.Unchanged != len(was.Findings) {
+			t.Errorf("%s, given again: %+v", rule, d)
+		}
+	}
+}
+
+// TestARecordOfAFileNotGivenAgainStands: what an included file held is not read
+// any more, and not resolved, when the rule finds another record to report.
+func TestARecordOfAFileNotGivenAgainStands(t *testing.T) {
+	for _, records := range [][2]string{
+		{"host all all 10.0.0.0/8 trust", "local all all trust"}, {"local all all trust", "host all all 11.0.0.0/8 trust"},
+	} {
+		path := seedFile(t, "pg_hba.conf", records[0]+"\ninclude inc.conf\ninclude never.conf\n")
+		was := reportOf(t, hostTarget(t, Spec{PGHBA: path + "," + seedFile(t, "inc.conf", records[1]+"\n")}), nil)
+		d := Compare(was, reportOf(t, hostTarget(t, Spec{PGHBA: path}), nil))
+		if got := rulesOf(d.NotReadAnyMore); len(d.Resolved) > 0 || !slices.Equal(got, []string{"postgres/hba-trust"}) {
+			t.Errorf("%q: resolved %+v, not read any more %v", records, d.Resolved, got)
+		}
+	}
+}
+
+// TestALicenceAdmittedByDefaultStandsWithoutTheAnswer: the run that admitted
+// fewer found it outside, the one that does not say looks at another list.
+func TestALicenceAdmittedByDefaultStandsWithoutTheAnswer(t *testing.T) {
+	m := newMachine(t)
+	target := &Target{BinaryPath: "app", ModCache: m.modules, Build: &debug.BuildInfo{
+		Main: debug.Module{Path: "example.org/app"}, Deps: []*debug.Module{{Path: "example.org/m/v2", Version: "v2.0.0"}},
+	}}
+	ans := Answers{"licenses": "GPL-3.0,GPL-2.0"}
+	is := reportOf(t, target, ans)
+	if d := Compare(reportOf(t, target, Answers{"licenses": "MIT"}), is); !slices.Contains(rulesOf(d.Resolved), "deps/license") {
+		t.Errorf("admitted: %+v, want it resolved", d)
+	}
+	is.Fed["deps/license"] = map[string]int{}
+	if d := Compare(reportOf(t, target, nil), is); len(d.Resolved) == 0 {
+		t.Errorf("answered neither time: %+v, want it resolved", d)
+	}
+	if d := Compare(reportOf(t, target, Answers{"licenses": "MIT"}), is); slices.Contains(rulesOf(d.Resolved), "deps/license") {
+		t.Errorf("not answered: %+v, want it left in doubt", d)
+	}
+}
+
 // TestWhatClosesTheConnectionsMakesNoOtherFinding: the connections opened are
 // one defect, whether what closes them is read or not.
 func TestWhatClosesTheConnectionsMakesNoOtherFinding(t *testing.T) {

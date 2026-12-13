@@ -132,20 +132,30 @@ var inPart = map[string]input{
 // feeds are what a rule judges each of apart, one being enough to run, or
 // what a finding of it hangs on and it runs without: what it said of one is
 // not judged again by a run given fewer. Two ways to give one same figure are
-// not here.
+// not here, nor what changes the text of a finding and not whether it is there.
 var feeds = map[string]map[string]feed{
-	"go/godebug":                   {"container": one(inContainer), "process": one(inProcess("environment", "environ"))},
-	"app/read-timeouts":            {"spring": springFiles, "node": nodeFiles, "kestrel": dotnetFiles},
-	"app/tomcat-threads":           {"spring": springFiles, "load line": one(inLoad)},
-	"app/uvicorn-defaults":         {"uvicorn": uvicornFiles},
-	"app/node-defaults":            {"node": nodeFiles},
-	"app/npgsql-pool":              {"appsettings": dotnetFiles},
-	"firewall/postgres-exposed":    {"PostgreSQL's port": one(inNumber("port", (*Postgres).integer))},
-	"tls/legacy-version":           {"before tls1.2": shakenBefore12},
-	"tls/version-in-comparison":    {"tls1.2": shaken12},
-	"tls/weak-cipher":              {"tls1.2": shaken12, "before tls1.2": shakenBefore12},
-	"tls/resumption-off":           {"reconnect": reconnected},
-	"tls/resumption-in-comparison": {"reconnect": reconnected},
+	"deps/license":                   {"licences": answer("licenses")},
+	"go/gomaxprocs":                  {"process": one(inProcess("cgroup", "cgroup"))},
+	"app/db-conns":                   {"reserved slots": reserved},
+	"app/idle-timeout":               {"stack": stackFiles},
+	"app/requests-per-connection":    {"stack": stackFiles},
+	"app/tls-off":                    {"exposure": answer("exposure")},
+	"postgres/connections-saturated": {"reserved slots": reserved},
+	"postgres/max-connections":       {"reserved slots": reserved},
+	"postgres/ssl":                   {"exposure": answer("exposure")},
+	"proxy/cve":                      {"release": one(given("nginx's release", func(t *Target) bool { _, known := t.Proxy.since(nginxTLS12); return known }))},
+	"go/godebug":                     {"container": one(inContainer), "process": one(inProcess("environment", "environ"))},
+	"app/read-timeouts":              {"spring": springFiles, "node": nodeFiles, "kestrel": dotnetFiles},
+	"app/tomcat-threads":             {"spring": springFiles, "load line": one(inLoad)},
+	"app/uvicorn-defaults":           {"uvicorn": uvicornFiles},
+	"app/node-defaults":              {"node": nodeFiles},
+	"app/npgsql-pool":                {"appsettings": dotnetFiles},
+	"firewall/postgres-exposed":      {"PostgreSQL's port": one(inNumber("port", (*Postgres).integer))},
+	"tls/legacy-version":             {"before tls1.2": shakenBefore12},
+	"tls/version-in-comparison":      {"tls1.2": shaken12},
+	"tls/weak-cipher":                {"tls1.2": shaken12, "before tls1.2": shakenBefore12},
+	"tls/resumption-off":             {"reconnect": reconnected},
+	"tls/resumption-in-comparison":   {"reconnect": reconnected},
 }
 
 // Fed counts, for each rule of feeds that ran, what it was given of each
@@ -159,7 +169,7 @@ func Fed(sel Selection, answers Answers, t *Target) map[string]map[string]int {
 		}
 		out[r.Name] = map[string]int{}
 		for kind, count := range feeds[r.Name] {
-			if n := count(t); n > 0 {
+			if n := count(t, answers); n > 0 {
 				out[r.Name][kind] = n
 			}
 		}

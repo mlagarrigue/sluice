@@ -318,6 +318,7 @@ func init() {
 				out = append(out, Finding{
 					Case:     "trust over the network",
 					Names:    hosts,
+					Unjudged: len(pg.HBAUnread) > 0,
 					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", ") + pg.hbaLacks(),
 					Proposed: "scram-sha-256 on every host rule",
 					Why: "trust lets whoever reaches the port connect as any role it names, the " +
@@ -329,6 +330,7 @@ func init() {
 				out = append(out, Finding{
 					Case:     "trust on the socket",
 					Names:    sockets,
+					Unjudged: len(pg.HBAUnread) > 0,
 					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", ") + pg.hbaLacks(),
 					Proposed: "peer, so that a system user connects as the role of the same name only",
 					Why: "any user of the machine may connect as any role through the socket; the " +
@@ -354,6 +356,7 @@ func init() {
 			return []Finding{{
 				Case:     "a weak password method",
 				Names:    names,
+				Unjudged: len(pg.HBAUnread) > 0,
 				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", ") + pg.hbaLacks(),
 				Proposed: "scram-sha-256",
 				Why: "password sends the password in clear; md5 sends a hash that a captured " +

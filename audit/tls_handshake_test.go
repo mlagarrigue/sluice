@@ -127,6 +127,9 @@ func TestSessionResumption(t *testing.T) {
 	if got := handshakeFindings(t, "comparative", on); len(got["tls/resumption-in-comparison"]) != 1 {
 		t.Errorf("resumed in a comparison: %+v", got)
 	}
+	if got := handshakeFindings(t, "comparative", sClient("Reused"+suite)); len(got["tls/resumption-in-comparison"]) != 1 {
+		t.Errorf("the one connection resumes a session kept from before: %+v", got)
+	}
 	if got := handshakeFindings(t, "production", on); len(got) != 0 {
 		t.Errorf("resumed in production: %+v", got)
 	}

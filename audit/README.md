@@ -256,11 +256,11 @@ rule out — the `rules` field of the JSON report names those it ran — the
 finding may still stand, and the comparison says so. A rule that lacks an
 input resolves nothing, even one it lacked before: without nginx's release,
 a setting taken out of the file is left to that release. Where one rule judges
-several inputs, or several files of one kind, the `fed` field counts those it
-had of each, and a finding is resolved when it had as many again: a report
-written without that field leaves them all possible. A line of the system
-table that one report lacks is "not in the report", never "absent", which is
-a value looked for and not found.
+several inputs, several files of one kind, or an input or an answer it can do
+without, the `fed` field counts those it had of each, and a finding is resolved
+when it had as many again: a report written without that field leaves them all
+possible. A line of the system table that one report lacks is "not in the
+report", never "absent", which is a value looked for and not found.
 
 **A finding is known by what it declares, not by its sentence.** Two fields of
 the JSON report say it: `case`, which of the rule's defects this is, in words

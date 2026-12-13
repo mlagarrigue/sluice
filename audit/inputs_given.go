@@ -101,26 +101,53 @@ func inStack(what string, has func(*Stack) bool) input {
 
 // A feed counts what a run was given of one kind, the files of it when a flag
 // takes several.
-type feed func(*Target) int
+type feed func(*Target, Answers) int
 
 // one is an input there is one of.
 func one(in input) feed {
-	return func(t *Target) int {
-		if in(t, nil) != "" {
+	return func(t *Target, ans Answers) int {
+		if in(t, ans) != "" {
 			return 0
 		}
 		return 1
 	}
 }
 
-func springFiles(t *Target) int {
+// answer is a question answered: what its default says is no answer.
+func answer(key string) feed {
+	return func(_ *Target, ans Answers) int {
+		if _, given := ans[key]; given {
+			return 1
+		}
+		return 0
+	}
+}
+
+// reserved counts the lines of PostgreSQL's settings that take slots from the
+// clients.
+func reserved(t *Target, _ Answers) int {
+	n := 0
+	for _, name := range []string{"superuser_reserved_connections", "reserved_connections"} {
+		if _, ok := t.Postgres.integer(name); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// stackFiles counts the files of every stack.
+func stackFiles(t *Target, ans Answers) int {
+	return springFiles(t, ans) + dotnetFiles(t, ans) + nodeFiles(t, ans) + uvicornFiles(t, ans)
+}
+
+func springFiles(t *Target, _ Answers) int {
 	if s := stackOf(t).Spring; s != nil {
 		return filesOf(s.Path)
 	}
 	return 0
 }
 
-func dotnetFiles(t *Target) int {
+func dotnetFiles(t *Target, _ Answers) int {
 	if k := stackOf(t).Kestrel; k != nil {
 		return filesOf(k.Path)
 	}
@@ -131,11 +158,11 @@ func dotnetFiles(t *Target) int {
 // by commas, so none has one in its name.
 func filesOf(paths string) int { return strings.Count(paths, ",") + 1 }
 
-func nodeFiles(t *Target) int      { return len(stackOf(t).Node) }
-func uvicornFiles(t *Target) int   { return len(stackOf(t).Uvicorn) }
-func shaken12(t *Target) int       { return t.TLSHandshake.transcripts(only12) }
-func shakenBefore12(t *Target) int { return t.TLSHandshake.transcripts(before12) }
-func reconnected(t *Target) int    { return t.TLSHandshake.reconnects() }
+func nodeFiles(t *Target, _ Answers) int      { return len(stackOf(t).Node) }
+func uvicornFiles(t *Target, _ Answers) int   { return len(stackOf(t).Uvicorn) }
+func shaken12(t *Target, _ Answers) int       { return t.TLSHandshake.transcripts(only12) }
+func shakenBefore12(t *Target, _ Answers) int { return t.TLSHandshake.transcripts(before12) }
+func reconnected(t *Target, _ Answers) int    { return t.TLSHandshake.reconnects() }
 
 // after is b, asked only when a is there.
 func after(a, b input) input {
