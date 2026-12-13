@@ -124,7 +124,7 @@ func init() {
 			}
 			return []Finding{{
 				Case:     "one stage",
-				Current:  "one stage:the image carries whatever built it",
+				Current:  "one stage: the image carries whatever built it",
 				Proposed: "a build stage, then a runtime stage that copies only the artefact",
 				Why: "the compiler, the module cache and the sources stay in the shipped image: " +
 					"every one of them is attack surface and bytes to pull, for something the " +

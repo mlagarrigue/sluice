@@ -273,3 +273,25 @@ func TestADirectoryHoldingTheSocketIsTheSocketMounted(t *testing.T) {
 		})
 	}
 }
+
+// TestWhatIsLackingIsToldFromWhatFollows: a sentence that says what is not set,
+// then what stands instead, has a space after its colon.
+func TestWhatIsLackingIsToldFromWhatFollows(t *testing.T) {
+	target := hostTarget(t, Spec{ContainerJSON: seedFile(t, "web.json", `[{"Config":{},"HostConfig":{}}]`), Dockerfile: seedFile(t, "Dockerfile", "FROM scratch\n")})
+	findings, err := Run(Selection{Components: {"docker"}}, nil, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := map[string]string{}
+	for i := range findings {
+		said[findings[i].Rule] = findings[i].Current
+	}
+	for rule, want := range map[string]string{
+		"container/nofile": "no --ulimit nofile: the daemon's", "container/cpuset": "no --cpuset-cpus: the server",
+		"container/memory": "no --memory: the container", "docker/multi-stage": "one stage: the image",
+	} {
+		if !strings.HasPrefix(said[rule], want) {
+			t.Errorf("%s said %q, want %q", rule, said[rule], want)
+		}
+	}
+}

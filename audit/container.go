@@ -178,7 +178,7 @@ func init() {
 			if !ok {
 				return []Finding{{
 					Case:     "the daemon's limit",
-					Current:  "no --ulimit nofile:the daemon's default applies, whose soft limit may be 1024",
+					Current:  "no --ulimit nofile: the daemon's default applies, whose soft limit may be 1024",
 					Proposed: "--ulimit nofile=65536:65536",
 					Why: "a connection is a file, so this is the ceiling on connections the server " +
 						"can hold. Go raises its soft limit to the hard one by itself (since Go " +
@@ -206,7 +206,7 @@ func init() {
 			}
 			return []Finding{{
 				Case:     "no cpuset",
-				Current:  "no --cpuset-cpus:the server runs on whichever cores the scheduler picks",
+				Current:  "no --cpuset-cpus: the server runs on whichever cores the scheduler picks",
 				Proposed: "--cpuset-cpus with the same cores for every implementation compared, apart from the database's and the load generator's",
 				Why: "a comparison holds the cores fixed or it measures the neighbours: a load " +
 					"generator or a database sharing a core with the server takes its time and " +
@@ -222,7 +222,7 @@ func init() {
 			}
 			return []Finding{{
 				Case:     "no memory bound",
-				Current:  "no --memory:the container may take all the host's memory",
+				Current:  "no --memory: the container may take all the host's memory",
 				Proposed: "--memory with a bound the server stays under at its peak, and for a Go server GOMEMLIMIT a little below it",
 				Why: "unbounded, a leak or a burst grows until the kernel's OOM killer picks a " +
 					"process on the host — maybe another one. Bounded, it is this container that " +
