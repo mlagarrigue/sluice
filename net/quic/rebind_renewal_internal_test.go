@@ -420,3 +420,68 @@ func TestRebindsInARowAskForTwoSetsAtMost(t *testing.T) {
 		t.Errorf("Retire Prior To %v once the sets asked for have come back, want %v", held.sets, want)
 	}
 }
+
+// A client that moves while it probes its server's preferred address
+// challenges both addresses (RFC 9000 §9.6.3), and the answer to either ends
+// the series: whichever of the two the server was reached at, the new
+// identifiers came with the challenge it answers.
+func TestNewIdentifiersGoToThePreferredAddressToo(t *testing.T) {
+	const limit = 4
+	client, _ := renewalPair(t, limit)
+	client.c.mu.Lock()
+	client.c.preferred = fakeFuzzAddr("renew:preferred")
+	client.c.probePreferredAddressLocked(time.Now())
+	client.c.mu.Unlock()
+	client.rebindTo(t, "new")
+	client.resendChallenge()
+	client.resendChallenge()
+
+	carried := map[string]int{}
+	for _, w := range client.pc.recorded() {
+		for _, f := range openShort(t, slices.Clone(w.data), 8) {
+			if f.Type == frameNewConnectionID {
+				carried[w.to.String()]++
+			}
+		}
+	}
+	for _, to := range []string{"renew:server", "renew:preferred"} {
+		if carried[to] != limit {
+			t.Errorf("%d new identifiers went to %s, want %d", carried[to], to, limit)
+		}
+	}
+	client.c.mu.Lock()
+	answer := client.c.preferredCandidate.data
+	client.c.mu.Unlock()
+	client.c.handlePathResponse(Frame{Type: framePathResponse, Data: answer[:]}, time.Now())
+	client.c.mu.Lock()
+	defer client.c.mu.Unlock()
+	if got := client.c.peer; !sameAddr(got, client.c.preferred) {
+		t.Fatalf("setup: the client sends to %v after the answer, want %v", got, client.c.preferred)
+	}
+	for _, e := range client.c.localCIDs {
+		if e.frame != nil {
+			t.Errorf("identifier %d would ride the next challenge, after the answer to one that brought it", e.seq)
+		}
+	}
+}
+
+// The identifiers of an earlier Rebind, never answered, take their room in
+// the challenges of the next: of its own set only what there is room for goes
+// along, and the datagram stays at the size the path is owed.
+func TestTwoSetsOfNewIdentifiersShareOneDatagram(t *testing.T) {
+	const limit = 24
+	client, _ := renewalPair(t, limit)
+	held := newHeldCIDs(limit)
+	for _, name := range []string{"first", "second"} {
+		client.rebindTo(t, name)
+		client.resendChallenge()
+		client.resendChallenge()
+		got := held.read(t, client)
+		if len(got) == 0 || got[len(got)-1] < limit {
+			t.Errorf("%s Rebind: identifiers in each datagram %v, want %d at least in the last challenge", name, got, limit)
+		}
+	}
+	if want := 3 * limit; len(held.frames)+limit != want {
+		t.Errorf("%d identifiers issued in all, want %d: each set whole, by one way or the other", len(held.frames)+limit, want)
+	}
+}
