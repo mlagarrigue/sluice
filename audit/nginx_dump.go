@@ -37,13 +37,20 @@ const (
 	maxNginxMasks = 64 << 20 // bytes of mask tried on the names of the dump
 )
 
-// ngxSaid is a line a saved output holds before the first file: nginx's own
-// words on the test, a message of its error log, or what the scripts of the
-// official image print as they start it.
-var ngxSaid = regexp.MustCompile(`^(?:nginx: |\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[|\S+\.(?:sh|envsh): )`)
+var (
+	// ngxWords are nginx's own words on the test and the messages of its
+	// error log. They come by another output than the files: a capture of
+	// both may hold them anywhere, and no directive starts so.
+	ngxWords = regexp.MustCompile(`(?m)^(?:nginx: |\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[).*$`)
+	// ngxStart is what the scripts of the official image print as they start
+	// it, before the first file.
+	ngxStart = regexp.MustCompile(`^\S+\.(?:sh|envsh): `)
+)
 
 // nginxDump cuts a dump into its files, and says whether text is one: a
-// dump has nothing before its first file but what was said of the run. A
+// dump has nothing before its first file but what was said of the run, and
+// names each by the absolute path nginx opened, where a comment may say
+// anything. A
 // file included under two spellings of its path is printed under each, and
 // is one file here; a name printed twice, or two contents under one path,
 // are two dumps.
@@ -58,13 +65,14 @@ func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
 		head, isHead := strings.CutPrefix(strings.TrimRight(l, "\r\n"), "# configuration file ")
 		head, colon := strings.CutSuffix(head, ":")
 		n := len(sections)
+		isHead = isHead && path.IsAbs(head) && (n > 0 || !strings.ContainsAny(head, " \t"))
 		switch {
 		case isHead && colon:
 			if n > 0 {
 				sections[n-1].end = at
 			}
 			sections = append(sections, section{name: head, line: line, start: at + len(l)})
-		case n == 0 && strings.TrimSpace(l) != "" && l[0] != '#' && !ngxSaid.MatchString(l):
+		case n == 0 && strings.TrimSpace(l) != "" && l[0] != '#' && !ngxWords.MatchString(l) && !ngxStart.MatchString(l):
 			return nil, false, nil // an ordinary file
 		}
 		at += len(l)
@@ -78,7 +86,7 @@ func nginxDump(text string) (d *ngxDump, isDump bool, err error) {
 	d = &ngxDump{main: path.Clean(sections[0].name), files: map[string]ngxFile{}}
 	printed := map[string]bool{}
 	for _, s := range sections {
-		name, body := path.Clean(s.name), text[s.start:s.end]
+		name, body := path.Clean(s.name), ngxWords.ReplaceAllString(text[s.start:s.end], "")
 		first, again := d.files[name]
 		if printed[s.name] || again && strings.TrimSpace(first.text) != strings.TrimSpace(body) {
 			return nil, false, fmt.Errorf("line %d: an nginx -T dump with %s twice, first on line %d: give one dump", s.line, name, first.line-1)

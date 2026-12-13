@@ -272,19 +272,20 @@ func (b *ngxBlock) all(name string) []*ngxBlock {
 
 // http returns every directive named name that an HTTP server may use, in
 // order: a stream or a mail block proxies connections, not requests, and
-// its upstream and proxy_pass are another module's. A proxy_pass to a bare
-// name, with neither a scheme nor a variable, is a stream's in a file saved
-// without the block that includes it.
+// its upstream and proxy_pass are another module's. In a file saved without
+// the block that includes it, a stream's proxy_pass is the one that stands in
+// a server, where HTTP wants a location, or goes to a bare name, with neither
+// a scheme nor a variable.
 func (b *ngxBlock) http(name string) []*ngxBlock {
 	var out []*ngxBlock
 	for _, k := range b.Kids {
 		if k.Name == "stream" || k.Name == "mail" {
 			continue
 		}
-		bare := k.Name == "proxy_pass" && !slices.ContainsFunc(k.Args, func(a string) bool {
+		stream := k.Name == "proxy_pass" && (b.Name == "server" || !slices.ContainsFunc(k.Args, func(a string) bool {
 			return strings.Contains(a, "://") || strings.Contains(a, "$")
-		})
-		if k.Name == name && !bare {
+		}))
+		if k.Name == name && !stream {
 			out = append(out, k)
 		}
 		out = append(out, k.http(name)...)

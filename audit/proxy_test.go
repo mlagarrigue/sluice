@@ -487,6 +487,33 @@ func TestADumpIsKnownBehindTheLogOfItsRun(t *testing.T) {
 			t.Errorf("%s: not read: %q", name, unread)
 		}
 	}
+	// A capture of both outputs may put nginx's own words after the files it
+	// prints, or between two of them.
+	const tested = "nginx: configuration file /etc/nginx/nginx.conf test is successful\n"
+	const warned = "nginx: [warn] the \"listen ... http2\" directive is deprecated in /etc/nginx/conf.d/app.conf:3\n"
+	before, after, _ := strings.Cut(soundDump, "\n# configuration file /etc/nginx/mime.types:")
+	for name, dump := range map[string]string{
+		"its words last":          strings.Replace(soundDump, tested, "", 1) + tested,
+		"its words in the middle": strings.Replace(before, tested, "", 1) + warned + tested + "\n# configuration file /etc/nginx/mime.types:" + after,
+	} {
+		got := proxyFindings(t, strings.Replace(dump, "proxy_buffering off;", "", 1), "nginx/1.28.0", Selection{Components: {"proxy"}, CVEs: {"no"}})
+		above, _, _ := strings.Cut(dump, "proxy_pass")
+		line := strings.Count(above, "\n") + 1
+		if len(got) != 1 || got[0].Verdict != "" || !strings.Contains(got[0].Current, fmt.Sprintf("line %d in", line)) {
+			t.Errorf("%s: %+v, want the one directive left out, on line %d", name, got, line)
+		}
+	}
+	// A comment that only looks like a header names no file nginx opened.
+	for _, comment := range []string{"for example.com", "nginx.conf", "/etc/nginx/nginx.conf for example.com"} {
+		config := "# configuration file " + comment + ":\n" + strings.Replace(nginxTuned, "    server {\n", "    include conf.d/*.conf;\n    server {\n", 1)
+		target, err := Open(Spec{ProxyConfig: seedFile(t, "nginx.conf", config)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"include conf.d/*.conf (line 8)"}; !slices.Equal(target.Proxy.Unread, want) {
+			t.Errorf("a comment on %q: not read %q, want %q", comment, target.Proxy.Unread, want)
+		}
+	}
 	quoted := strings.Replace(nginxTuned, "    server {\n", "    # configuration file x:\n    include conf.d/*.conf;\n    server {\n# configuration file y:\n", 1)
 	target, err := Open(Spec{ProxyConfig: seedFile(t, "nginx.conf", quoted)})
 	if err != nil {
@@ -619,7 +646,12 @@ func TestAStreamIsNotJudgedAsHTTP(t *testing.T) {
 	sel := Selection{Components: {"proxy"}, CVEs: {"no"}}
 	const stream = "stream { upstream pg { server 10.0.0.2:5432; } server { listen 5432 ssl; proxy_pass pg; } server { listen 6432; proxy_pass $target; } }\n"
 	const fragment = "upstream pg { server 10.0.0.2:5432; }\nserver { listen 5432; proxy_pass pg; }\n"
-	for name, config := range map[string]string{"beside HTTP": nginxTuned + stream, "alone": stream, "in its own file": fragment} {
+	const byName = "map $ssl_preread_server_name $name { default web; db.example.com db; }\nupstream web { server a:443; }\nupstream db { server b:443; }\n" +
+		"server { listen 443; ssl_preread on; proxy_pass $name; }\n"
+	for name, config := range map[string]string{
+		"beside HTTP": nginxTuned + stream, "alone": stream, "in its own file": fragment, "in its own file, to a variable": byName,
+		"cut to its directives": "proxy_pass pg;\nproxy_timeout 1h;\nmap $a $b { }\n",
+	} {
 		if got := proxyFindings(t, config, "nginx/1.30.11", sel); len(got) != 0 {
 			t.Errorf("a stream %s: %+v", name, got)
 		}
