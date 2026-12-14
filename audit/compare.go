@@ -120,13 +120,12 @@ func (m *Modified) NoLongerExcepted() []string {
 }
 
 // readSince are, of the exceptions that a finding of rule no longer has, those
-// made for an include that r read and was did not: read once more, since two
-// files may write the same directive, each for its own directory.
-func (r *Report) readSince(was *Report, rule string, gone []string) []string {
+// made for an include that r read.
+func (r *Report) readSince(rule string, gone []string) []string {
 	var out []string
 	for _, e := range gone {
-		for directive, times := range r.Fed[rule] {
-			if times > was.Fed[rule][directive] && strings.HasSuffix(e, exceptFor+asWritten(hbaDecides(directive))) {
+		for directive := range r.Fed[rule] {
+			if strings.HasSuffix(e, exceptFor+asWritten(hbaDecides(directive))) {
 				out = append(out, e)
 				break
 			}
@@ -338,7 +337,7 @@ func Compare(was, is Report) Diff {
 			if old.same(f) {
 				d.Unchanged++
 			} else {
-				d.Modified = append(d.Modified, Modified{Was: *old, Is: *f, Read: is.readSince(&was, f.Rule, f.bared(old))})
+				d.Modified = append(d.Modified, Modified{Was: *old, Is: *f, Read: is.readSince(f.Rule, f.bared(old))})
 			}
 		}
 		if f.leavesInDoubt(old) {

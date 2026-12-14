@@ -179,7 +179,7 @@ func readHBA(paths string) (*hbaReader, error) {
 		}
 	}
 	main := r.files[0].path
-	if err := r.read(r.files[0], main, 0); err != nil {
+	if err := r.read(r.files[0], filepath.Base(main), 0); err != nil {
 		return nil, fmt.Errorf("%s: %w", main, err)
 	}
 	for _, f := range r.files {
@@ -313,9 +313,18 @@ func hbaInclude(fields [][]hbaToken) (directive, name string) {
 	return "", ""
 }
 
+// under is the path that name has, from the directory of pg_hba.conf.
+func (r *hbaReader) under(name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	return filepath.Join(filepath.Dir(r.files[0].path), name)
+}
+
 // read adds the records of a file, and of those it includes, in order. at is
-// the path PostgreSQL has the file under, which a copy saved elsewhere has
-// not: what the file names is taken from there.
+// the path PostgreSQL has the file under, from the directory of pg_hba.conf,
+// which a copy saved elsewhere has not: what the file names is taken from
+// there.
 func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 	f.used = true
 	r.reads++
@@ -335,7 +344,7 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		if directive == "" {
 			if hbaFromFile(l.fields) {
 				r.unread = append(r.unread, notRead{"line " + place + ", which takes more than names from a file", hbaLineName(l.fields)})
-			} else if record, ok := hbaRecord(l.fields, filepath.Dir(at)); ok {
+			} else if record, ok := hbaRecord(l.fields, filepath.Dir(r.under(at))); ok {
 				record.File, record.Line, record.gaps, record.unread = file, l.line, len(r.unread), r.decided
 				r.records = append(r.records, record)
 			} else {
@@ -346,8 +355,8 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(filepath.Dir(at), name)
 		}
-		included, whole := r.included(directive, filepath.Clean(name))
-		what := bounded(directive + " " + l.fields[1][0].text)
+		included, whole := r.included(directive, r.under(name))
+		what := bounded(directive + " " + filepath.Clean(name)) // two files may write one name, each for its own directory
 		if whole {
 			r.whole[what]++
 		} else {

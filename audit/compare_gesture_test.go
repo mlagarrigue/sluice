@@ -759,22 +759,32 @@ func TestAnIncludeNotReadIsAnException(t *testing.T) {
 }
 
 // TestTwoIncludesOfOneTextAreTwo: each stands for a file of its own directory,
-// so that one read from the start hides nothing of the other.
+// so that neither hides what becomes of the other.
 func TestTwoIncludesOfOneTextAreTwo(t *testing.T) {
-	given := func(second string, more ...string) Report {
-		return reportOf(t, hostTarget(t, Spec{PGHBA: hbaGiven(t, map[string]string{
-			"pg_hba.conf": "include a/site.conf\ninclude b/site.conf\nhost all all 10.0.0.0/8 trust\n",
-			"a/site.conf": "include deny.conf\n", "a/deny.conf": "host all bob 10.0.0.0/8 reject\n",
-			"b/site.conf": second, "b/deny.conf": "",
-		}, append([]string{"a/site.conf", "b/site.conf", "a/deny.conf"}, more...)...)}), nil)
-	}
-	const directive = "include deny.conf\n"
-	was := given(directive)
-	if causes, _ := compared(t, "postgres/hba-trust", was, given("")); len(causes) == 0 {
-		t.Error("the one not read taken out: the gate says nothing")
-	}
-	if causes, _ := compared(t, "postgres/hba-trust", was, given(directive, "b/deny.conf")); len(causes) > 0 {
-		t.Errorf("its file given: the gate says %q", causes)
+	const none, a, b = "", "a/deny.conf", "b/deny.conf"
+	for _, directive := range []string{"include deny.conf\n", "include_if_exists deny.conf\n"} {
+		given := func(second string, names ...string) Report {
+			return reportOf(t, hostTarget(t, Spec{PGHBA: hbaGiven(t, map[string]string{
+				"pg_hba.conf": "include a/site.conf\ninclude b/site.conf\nhost all all 10.0.0.0/8 trust\n",
+				"a/site.conf": directive, a: "host all bob 10.0.0.0/8 reject\n", "b/site.conf": second, b: "",
+			}, append([]string{"a/site.conf", "b/site.conf"}, names...)...)}), nil)
+		}
+		for _, c := range []struct {
+			what    string
+			was, is Report
+			trips   bool
+		}{
+			{"one read, the other taken out", given(directive, a), given(none, a), true},
+			{"neither read, one taken out", given(directive), given(none), true},
+			{"one given as the other is taken out", given(directive), given(none, a), true},
+			{"one read, the other given", given(directive, a), given(directive, a, b), false},
+			{"neither read, one given", given(directive), given(directive, b), false},
+			{"the one read taken out, the other not", given(directive, b), given(none), false},
+		} {
+			if causes, _ := compared(t, "postgres/hba-trust", c.was, c.is); (len(causes) > 0) != c.trips {
+				t.Errorf("%s, %s: the gate says %q, want it tripped: %t", directive, c.what, causes, c.trips)
+			}
+		}
 	}
 }
 

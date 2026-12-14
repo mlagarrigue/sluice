@@ -321,9 +321,10 @@ are read the other way round from names:
 Two things other than an earlier record make an exception:
 
 - **An include not read.** Its file may refuse what the records after it let in,
-  so each of them excepts "what include deny.conf decides". The directive taken
-  out, or put after the record, is new. Its file given is not: the `fed` field
-  then says that the include was read, and its records say what they change.
+  so each of them excepts "what include deny.conf decides", the file named from
+  the directory of `pg_hba.conf`. The directive taken out, or put after the
+  record, is new. Its file given is not: the `fed` field then says that the
+  include was read, and its records say what they change.
   Where an include not read stands among the records before the wide one is not
   compared: one put above a `reject` it stood below is not said. Give the file.
 - **A client certificate.** A `hostssl` record with `clientcert=verify-full`
