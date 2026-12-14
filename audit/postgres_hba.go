@@ -3,6 +3,7 @@ package audit
 import (
 	"cmp"
 	"fmt"
+	"hash/fnv"
 	"math/bits"
 	"net/netip"
 	"os"
@@ -506,12 +507,13 @@ type hbaCell struct {
 	databases, users []hbaToken // sorted
 	address          hbaAddress
 	reach            hbaConns // as [HBALine.reach]
+	sum              uint64   // of its text
 }
 
 // What taking records apart is bounded by: maxHBANames is the names of one
 // record, the databases it lists times the users and the three transports of
-// TCP, and maxHBACells the cells of them all, each compared with those before
-// it.
+// TCP, or the exceptions to one of its cells; and maxHBACells the cells of them
+// all, each compared with those before it, or the exceptions of a finding.
 const (
 	maxHBANames = 300
 	maxHBACells = 10_000
@@ -528,15 +530,22 @@ func hbaCells(records []HBALine) []*hbaCell {
 	var out []*hbaCell
 	for i := range records {
 		l := &records[i]
-		address := hbaAddressOf(l.Address)
+		whole := hbaCell{line: l, databases: l.databases, users: l.users, address: hbaAddressOf(l.Address), reach: hbaTypes[l.Type]}
 		if 3*len(l.databases)*len(l.users) > maxHBANames || total > maxHBACells {
-			l.cells = []*hbaCell{{l, l.databases, l.users, address, hbaTypes[l.Type]}}
+			l.cells = []*hbaCell{&whole}
 		} else {
 			for d := range l.databases {
 				for u := range l.users {
-					l.cells = append(l.cells, &hbaCell{l, l.databases[d : d+1], l.users[u : u+1], address, hbaTypes[l.Type]})
+					c := whole
+					c.databases, c.users = l.databases[d:d+1], l.users[u:u+1]
+					l.cells = append(l.cells, &c)
 				}
 			}
+		}
+		for _, c := range l.cells {
+			h := fnv.New64a()
+			_, _ = h.Write([]byte(c.text()))
+			c.sum = h.Sum64()
 		}
 		out = append(out, l.cells...)
 	}
@@ -557,6 +566,117 @@ func (c *hbaCell) holds(d *hbaCell) bool {
 		})
 	}
 	return c.address.holds(d.address) && lists(c.databases, d.databases, true) && lists(c.users, d.users, false)
+}
+
+// unsure says whether the audit does not know the names the word stands for: a
+// file's, a group's, the connection's own, or those of a regular expression.
+func (t hbaToken) unsure() bool {
+	return strings.HasPrefix(t.text, "/") ||
+		!t.quoted && (t.list() || strings.HasPrefix(t.text, "+") || slices.Contains([]string{"sameuser", "samerole", "samegroup"}, t.text))
+}
+
+// hbaCommon is what two lists of databases, or of users, may both match: the
+// words of c, but those of d for "all".
+func hbaCommon(c, d []hbaToken, database bool) []hbaToken {
+	if len(c) == 1 && len(d) == 1 && c[0] == d[0] {
+		return c
+	}
+	replication := func(t hbaToken) bool { return database && t == hbaReplication }
+	anyone := slices.ContainsFunc(d, func(u hbaToken) bool { return u == hbaAll || u.unsure() }) // any name but replication
+	names := slices.ContainsFunc(d, func(u hbaToken) bool { return !replication(u) })
+	files := slices.ContainsFunc(d, hbaToken.list) // which may name replication
+	var out []hbaToken
+	for _, t := range c {
+		_, listed := slices.BinarySearchFunc(d, t, hbaToken.compare)
+		switch {
+		case t == hbaAll:
+			out = append(out, slices.DeleteFunc(slices.Clone(d), replication)...)
+		case listed, replication(t) && files, !replication(t) && anyone, t.unsure() && names, t.list():
+			out = append(out, t)
+		}
+	}
+	slices.SortFunc(out, hbaToken.compare)
+	return slices.Compact(out)
+}
+
+// common is what c and d may both match, over the transports where no earlier
+// record decides it first: c's words where it is not known. What is not known
+// is taken for something.
+func (c *hbaCell) common(d *hbaCell) (both *hbaCell, may bool) {
+	if c.reach&d.reach == 0 {
+		return nil, false
+	}
+	address := c.address
+	switch {
+	case c.address.holds(d.address):
+		address = d.address
+	case d.address.holds(c.address):
+	case c.address.network.IsValid() && d.address.network.IsValid():
+		return nil, false
+	}
+	databases := hbaCommon(c.databases, d.databases, true)
+	if len(databases) == 0 {
+		return nil, false
+	}
+	users := hbaCommon(c.users, d.users, false)
+	return &hbaCell{line: c.line, databases: databases, users: users, address: address, reach: c.reach & d.reach}, len(users) > 0
+}
+
+// alike says whether two records let in by the same method, under the same
+// options.
+func (b *HBALine) alike(l *HBALine) bool {
+	return b.Method == l.Method && slices.Equal(b.Options, l.Options)
+}
+
+// excepted are the parts of c that a record of before decides first, and not as
+// c's would, for each transport in the order of hbaOver: the widest alone, so
+// that a record which changes nothing of what c admits is no exception. When
+// there are too many, they are one, which another of them, or one fewer,
+// changes.
+func (c *hbaCell) excepted(before []*hbaCell) [][]string {
+	const most = maxHBANames / 3
+	var parts []*hbaCell
+	found, sums, out := 0, make([]uint64, len(hbaOver)), make([][]string, len(hbaOver))
+	for i, earlier := range before {
+		if earlier.line.alike(c.line) {
+			continue
+		}
+		part, may := earlier.common(c)
+		if !may {
+			continue
+		}
+		for k, over := range hbaOver {
+			if part.reach&over.conns != 0 {
+				sums[k] += earlier.sum // in whatever order they are
+			}
+		}
+		found++
+		if found > most {
+			continue
+		}
+		for _, b := range before[:i] {
+			if b.reach&part.reach != 0 && b.holds(part) {
+				part.reach &^= b.reach
+			}
+		}
+		parts = append(parts, part)
+	}
+	for k, over := range hbaOver {
+		if found > most {
+			if sums[k] != 0 {
+				out[k] = []string{fmt.Sprintf("more than %d others, %016x", most, sums[k])}
+			}
+			continue
+		}
+		for _, part := range parts {
+			if part.reach&over.conns != 0 && !slices.ContainsFunc(parts, func(p *hbaCell) bool {
+				return p != part && p.reach&over.conns != 0 && p.holds(part)
+			}) {
+				out[k] = append(out[k], bounded(part.text()))
+			}
+		}
+	}
+	return out
 }
 
 // loopback says whether a record admits the machine itself alone.
@@ -609,39 +729,58 @@ func hbaWords(field []hbaToken) []string {
 	return distinct(out)
 }
 
-// names are the record's: a database, a user, its address, its method and a
-// transport it decides, wherever it stands and in whatever order its lists are,
-// so that a user fewer is a name fewer, and hostssl in place of host is two
-// names fewer. One that lists too many has a single name for each transport.
-func (b *HBALine) names() []string {
-	var out []string
-	for _, c := range b.cells {
-		for _, over := range hbaOver {
-			if c.reach&over.conns != 0 {
-				out = append(out, bounded(c.text()+" "+b.Method+" "+over.text))
-			}
-		}
-	}
-	return out
-}
-
 // text is what c matches, as a name says it.
 func (c *hbaCell) text() string {
 	return strings.TrimSpace(strings.Join(hbaWords(c.databases), ",") + " " + strings.Join(hbaWords(c.users), ",") + " " + c.address.text)
 }
 
-// hbaWhere returns the places and the names of the records in use that are
-// asked for, a record a connection never reaches left out: an earlier one
-// decides it.
-func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) (places, names []string) {
+// hbaWhere returns the places of the records in use that are asked for, a
+// record a connection never reaches left out: an earlier one decides it.
+func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) []string {
+	var places []string
+	for i := range pg.HBA {
+		if l := &pg.HBA[i]; l.reach != 0 && asked(l) {
+			places = append(places, l.place())
+		}
+	}
+	return places
+}
+
+// hbaNames returns the names of the records in use that are asked for: a
+// database, a user, an address, a method and a transport each decides, wherever
+// it stands and in whatever order its lists are, so that a user fewer is a name
+// fewer, and hostssl in place of host is two names fewer. One that lists too
+// many has a single name for each transport. except are what earlier records
+// take from each name ([Finding.Except]), in one when all of them are too many.
+func (pg *Postgres) hbaNames(asked func(*HBALine) bool) (names, except []string) {
+	var before []*hbaCell
+	var taken [][]string // from each name
+	total := 0
 	for i := range pg.HBA {
 		l := &pg.HBA[i]
-		if l.reach == 0 || !asked(l) {
-			continue
+		for _, c := range l.cells {
+			if c.reach == 0 || !asked(l) {
+				continue
+			}
+			excepted := c.excepted(before)
+			for k, over := range hbaOver {
+				if c.reach&over.conns != 0 {
+					names, taken = append(names, bounded(c.text()+" "+l.Method+" "+over.text)), append(taken, excepted[k])
+					total += len(excepted[k])
+				}
+			}
 		}
-		places, names = append(places, l.place()), append(names, l.names()...)
+		before = append(before, l.cells...)
 	}
-	return places, names
+	for i, parts := range taken {
+		if total > maxHBACells && len(parts) > 1 {
+			parts = []string{"several others, " + digest(strings.Join(distinct(parts), "; "))}
+		}
+		for _, part := range parts {
+			except = append(except, names[i]+exceptFor+part)
+		}
+	}
+	return names, except
 }
 
 // hbaUnsure is what a rule leaves in doubt, whatever it found, when pg_hba.conf

@@ -291,7 +291,7 @@ func init() {
 			if s, ok := pg.setting("ssl"); !ok || s.Value != "off" {
 				return nil
 			}
-			remote, _ := pg.hbaWhere(func(l *HBALine) bool { return l.reach&hbaClear != 0 && l.Method != "reject" && !l.loopback() })
+			remote := pg.hbaWhere(func(l *HBALine) bool { return l.reach&hbaClear != 0 && l.Method != "reject" && !l.loopback() })
 			if len(remote) == 0 && a.Get("exposure") != "internet" {
 				// reached from the machine alone, or nothing says otherwise
 				return pg.hbaUnsure("ssl = off, and no record that admits other machines")
@@ -315,16 +315,19 @@ func init() {
 	register("hba-trust", "security", "config",
 		"https://www.postgresql.org/docs/current/auth-trust.html",
 		func(pg *Postgres, _ Answers) []Finding {
-			local, sockets := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type == "local" })
-			remote, hosts := pg.hbaWhere(func(l *HBALine) bool { return l.Method == "trust" && l.Type != "local" })
+			onSocket := func(l *HBALine) bool { return l.Method == "trust" && l.Type == "local" }
+			onNetwork := func(l *HBALine) bool { return l.Method == "trust" && l.Type != "local" }
+			local, remote := pg.hbaWhere(onSocket), pg.hbaWhere(onNetwork)
 			if len(local)+len(remote) == 0 {
 				return pg.hbaUnsure("no trust record")
 			}
 			var out []Finding
 			if len(remote) > 0 {
+				names, except := pg.hbaNames(onNetwork)
 				out = append(out, Finding{
 					Case:     "trust over the network",
-					Names:    hosts,
+					Names:    names,
+					Except:   except,
 					Current:  "trust over the network in " + pg.HBAPath + ", line " + strings.Join(remote, ", "),
 					Proposed: "scram-sha-256 on every host rule",
 					Why: "trust lets whoever reaches the port connect as any role it names, the " +
@@ -333,9 +336,11 @@ func init() {
 				})
 			}
 			if len(local) > 0 {
+				names, except := pg.hbaNames(onSocket)
 				out = append(out, Finding{
 					Case:     "trust on the socket",
-					Names:    sockets,
+					Names:    names,
+					Except:   except,
 					Current:  "trust on the Unix socket in " + pg.HBAPath + ", line " + strings.Join(local, ", "),
 					Proposed: "peer, so that a system user connects as the role of the same name only",
 					Why: "any user of the machine may connect as any role through the socket; the " +
@@ -350,8 +355,9 @@ func init() {
 		"https://www.postgresql.org/docs/current/auth-password.html",
 		func(pg *Postgres, _ Answers) []Finding {
 			var methods []string
-			weak, names := pg.hbaWhere(func(l *HBALine) bool {
-				if l.Method != "md5" && l.Method != "password" {
+			asked := func(l *HBALine) bool { return l.Method == "md5" || l.Method == "password" }
+			weak := pg.hbaWhere(func(l *HBALine) bool {
+				if !asked(l) {
 					return false
 				}
 				methods = append(methods, l.Method)
@@ -363,9 +369,11 @@ func init() {
 			if len(weak) == 0 {
 				return pg.hbaUnsure("no md5 or password record")
 			}
+			names, except := pg.hbaNames(asked)
 			return append([]Finding{{
 				Case:     "a weak password method",
 				Names:    names,
+				Except:   except,
 				Current:  "password methods weaker than SCRAM in " + pg.HBAPath + ", line " + strings.Join(weak, ", "),
 				Proposed: "scram-sha-256",
 				Why: "password sends the password in clear; md5 sends a hash that a captured " +

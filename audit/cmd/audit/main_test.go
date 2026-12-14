@@ -86,6 +86,12 @@ func TestTheComparisonReadsAsText(t *testing.T) {
 		!strings.Contains(out, "postgres ssl: off -> not in the report\n") || strings.Contains(out, "-> absent") {
 		t.Errorf("without the settings: %v\n%s", err, out)
 	}
+	const trust = "host all all 10.0.0.0/8 trust\n"
+	before, _ = runTo(t, "-components", "postgres", "-output", "json", "-pg-hba", write(t, "h", "host all postgres all reject\n"+trust))
+	out, err = runTo(t, "-components", "postgres", "-pg-hba", write(t, "h", trust), "-compare", write(t, "before.json", before))
+	if err != nil || !strings.Contains(out, "\n          no longer excepted: all all 10.0.0.0/8 trust in clear except all postgres 10.0.0.0/8, ") {
+		t.Errorf("an exception that went: %v\n%s", err, out)
+	}
 	if _, err := runTo(t, "-pg-settings", fixed, "-compare", write(t, "x.json", "[]")); err == nil {
 		t.Error("a file that is not a report was compared")
 	}

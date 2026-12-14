@@ -310,6 +310,9 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "postgres/hba-trust", what: "a record of the socket", of: hba("host all all all scram-sha-256\n%s\n"), one: "local all a trust", two: "local all b trust"},
 		{rule: "postgres/hba-md5", what: "a record", of: hba("local all all peer\n%s\n"), one: "host all a 0.0.0.0/0 md5", less: "hostssl all a 0.0.0.0/0 md5", two: "host all b 0.0.0.0/0 password"},
 		{rule: "postgres/hba-trust", what: "a record after one that takes TLS from it", of: hba("%s\n"), one: "host all a 0.0.0.0/0 trust", less: "hostssl all all 0.0.0.0/0 scram-sha-256\nhost all a 0.0.0.0/0 trust"},
+		{rule: "postgres/hba-trust", what: "a record after one that takes a user from it", of: hba("%s\n"), one: "host all all 10.0.0.0/8 trust", less: "host all postgres 10.0.0.0/8 scram-sha-256\nhost all all 10.0.0.0/8 trust"},
+		{rule: "postgres/hba-trust", what: "a record of the socket after one that takes a user from it", of: hba("%s\n"), one: "local all all trust", less: "local all postgres peer\nlocal all all trust"},
+		{rule: "postgres/hba-md5", what: "a record after one that refuses a user", of: hba("%s\n"), one: "host all all 0.0.0.0/0 md5", less: "host all postgres 0.0.0.0/0 reject\nhost all all 0.0.0.0/0 md5"},
 		{rule: "postgres/superusers", what: "a role", of: file(func(s *Spec, path string) { s.PGRoles = path }, "roles.csv", "\n", role), one: "a,t,t", two: "b,t,t"},
 		{rule: "proxy/buffering", what: "a location", of: nginx("server { listen 80; %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
 		{rule: "proxy/buffering", what: "a server of one name", of: nginx("%s"), one: location("a", ""), two: location("a", "proxy_redirect off; "), alike: true},
@@ -583,6 +586,98 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		if (len(causes) > 0) != c.more || len(d.Resolved) > 0 && !replaced {
 			t.Errorf("%s: the gate says %.300q, resolved %+v, want it tripped: %t", c.what, causes, d.Resolved, c.more)
 		}
+	}
+}
+
+// TestAnExceptionThatGoesIsNew: what an earlier record of pg_hba.conf takes
+// from a trust record. One that goes leaves it open, one more does not, and one
+// that takes nothing from it is none.
+func TestAnExceptionThatGoesIsNew(t *testing.T) {
+	const all = "host all all 10.0.0.0/8 trust"
+	many := func(n int) string {
+		users := make([]string, n)
+		for i := range users {
+			users[i] = fmt.Sprintf("u%03d", i)
+		}
+		return strings.Join(users, ",")
+	}
+	rejects := func(n int) string {
+		var out strings.Builder
+		for i := range n {
+			fmt.Fprintf(&out, "host all u%03d all reject\n", i)
+		}
+		return out.String()
+	}
+	for _, c := range []struct {
+		what, was, is string
+		goes, comes   bool // the gate trips from was to is, and back
+	}{
+		{"one of two", "host all a,b all reject\n" + all, "host all a all reject\n" + all, true, false},
+		{"one for another", "host all a all reject\n" + all, "host all b all reject\n" + all, true, true},
+		{"over TLS alone", "host all a all reject\n" + all, "hostnossl all a all reject\n" + all, true, false},
+		{"a narrower network", "host all all 10.0.0.0/12 reject\n" + all, "host all all 10.0.0.0/16 reject\n" + all, true, true},
+		{"of another database", "host web a all reject\nhost app all all trust", "host app all all trust", false, false},
+		{"of another network", "host all a 192.168.0.0/16 reject\n" + all, all, false, false},
+		{"of another transport", "local all a reject\n" + all, all, false, false},
+		{"of replication, which all does not name", "host replication a all reject\n" + all, all, false, false},
+		{"of replication", "host replication a all reject\nhost replication all all trust", "host replication all all trust", true, false},
+		{"of replication, which a file may name", "host replication a all reject\nhost @dbs all all trust", "host @dbs all all trust", true, false},
+		{"of a file, which may name replication", "host @dbs a all reject\nhost replication all all trust", "host replication all all trust", true, false},
+		{"of all, which does not name replication", "host all a all reject\nhost replication all all trust", "host replication all all trust", false, false},
+		{"that a wider one holds over TLS alone", "hostssl all a all reject\nhost app a all reject\n" + all, "hostssl all a all reject\n" + all, true, false},
+		{"one for another, of too many", "host all a all reject\n" + rejects(maxHBANames) + all, "host all b all reject\n" + rejects(maxHBANames) + all, true, true},
+		{"by the same method", "host app a all trust\n" + all, all, false, true},
+		{"under an option", "hostssl all a all trust clientcert=verify-full\n" + all, all, true, true},
+		{"never reached", "host all a all scram-sha-256\nhost app a all reject\n" + all, "host all a all scram-sha-256\n" + all, false, false},
+		{"that a wider one holds", "host app a all reject\nhost all a all scram-sha-256\n" + all, "host all a all scram-sha-256\n" + all, false, false},
+		{"of what is let in alike before it", "host all a 10.0.0.0/8 trust\nhost all a all reject\n" + all, "host all a 10.0.0.0/8 trust\n" + all, false, false},
+		{"as wide as the record, or wider", "host all a all reject\n" + all, "host all a 10.0.0.0/8 reject\n" + all, false, false},
+		{"of one record, that another has", "host all a all reject\n" + all + "\nhost all all 192.168.0.0/16 trust", all + "\nhost all a all reject\nhost all all 192.168.0.0/16 trust", true, false},
+		{"with the record it is made to", "host all a 10.0.0.0/8 reject\n" + all + "\nhost app b 192.168.0.0/16 trust", "host app b 192.168.0.0/16 trust", false, true},
+		{"with a transport of the record", "host all a all reject\n" + all, "host all a all reject\nhostssl all all 10.0.0.0/8 trust", false, true},
+		{"of a group", "host all +staff all reject\nhost all a all trust", "host all a all trust", true, false},
+		{"of the names of a file", "host all @staff all reject\nhost all a all trust", "host all a all trust", true, false},
+		{"of a regular expression", "host all /^a all reject\nhost all a all trust", "host all a all trust", true, false},
+		{"of the role's own database", "host samerole all all reject\nhost app all all trust", "host app all all trust", true, false},
+		{"of a network not known", "host all all samenet reject\n" + all, all, true, false},
+		{"of a user whose name holds the word", "host app all all reject\nhost all \"a except b\" all trust", "host all \"a except b\" all trust", true, false},
+		{"of one of too many", rejects(maxHBANames+2) + all, rejects(maxHBANames+1) + all, true, true},
+		{"of lists too long to be taken apart", "host all " + many(maxHBANames) + " all reject\nhost app all all trust", "host all " + many(maxHBANames-1) + " all reject\nhost app all all trust", true, true},
+		{"of lists too long, for another database", "host web " + many(maxHBANames) + " all reject\nhost app all all trust", "host app all all trust", false, false},
+	} {
+		given := func(text string) Report {
+			return reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", text+"\n")}), nil)
+		}
+		was, is := given(c.was), given(c.is)
+		for gesture, g := range map[string]struct {
+			was, is Report
+			trips   bool
+		}{"goes": {was, is, c.goes}, "comes": {is, was, c.comes}} {
+			if causes, d := compared(t, "postgres/hba-trust", g.was, g.is); (len(causes) > 0) != g.trips || len(d.Resolved) > 0 {
+				t.Errorf("an exception %s %s: the gate says %.500q, resolved %+v, want it tripped: %t", c.what, gesture, causes, d.Resolved, g.trips)
+			}
+		}
+	}
+	// What bounds the names bounds the exceptions.
+	r := reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", rejects(maxHBANames)+all+"\n")}), nil)
+	if except := r.Findings[0].Except; len(except) != 3 || !strings.HasPrefix(except[0], "all all 10.0.0.0/8 trust in clear except more than 100 others, ") {
+		t.Errorf("%d exceptions over three transports are said in %d: %.300q", maxHBANames, len(except), except)
+	}
+	// And those of a finding are bounded as the records compared are.
+	networks := func(n int) string {
+		var out strings.Builder
+		for i := range n {
+			fmt.Fprintf(&out, "host all all 10.%d.0.0/16 reject\n", i)
+		}
+		return out.String() + "host all " + many(99) + " 10.0.0.0/8 trust\n"
+	}
+	was := reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", networks(40))}), nil)
+	is := reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", networks(39))}), nil)
+	if except := was.Findings[0].Except; len(except) != 3*99 {
+		t.Errorf("%d exceptions are said in %d: %.300q", 40*3*99, len(except), except)
+	}
+	if causes, _ := compared(t, "postgres/hba-trust", was, is); len(causes) == 0 {
+		t.Error("one exception fewer of too many is not said")
 	}
 }
 

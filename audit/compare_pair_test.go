@@ -144,6 +144,40 @@ func TestTheGateTripsOnANameMore(t *testing.T) {
 	}
 }
 
+// TestAnExceptionLostIsReadAsANameGained: while what it was made to is named,
+// and it is said.
+func TestAnExceptionLostIsReadAsANameGained(t *testing.T) {
+	excepting := func(names, except []string, verdict string) Finding {
+		f := about("1 in f", names...)
+		f.Except, f.Verdict = except, verdict
+		return f
+	}
+	a, two := []string{"a"}, []string{"a except x", "a except y"}
+	for name, c := range map[string]struct {
+		was, is Finding
+		lost    string
+	}{
+		"one fewer":                          {excepting(a, two, ""), excepting(a, two[:1], ""), "a except y"},
+		"one more":                           {excepting(a, two[:1], ""), excepting(a, two, ""), ""},
+		"with its name":                      {excepting([]string{"a", "b"}, two, ""), excepting([]string{"b"}, nil, ""), ""},
+		"a name that holds another":          {excepting([]string{"a except x"}, []string{"a except x except y"}, ""), excepting([]string{"a except x"}, nil, ""), "a except x except y"},
+		"a report without the field, before": {excepting(a, nil, ""), excepting(a, two, ""), ""},
+	} {
+		r := Report{Findings: []Finding{c.was}}
+		d := Compare(asRead(t, r), Report{Findings: []Finding{c.is}})
+		got, err := Gate([]string{"new"}, nil, &d)
+		if err != nil || len(d.Modified) != 1 || strings.Join(d.Modified[0].NoLongerExcepted(), ", ") != c.lost ||
+			(len(got) == 1) != (c.lost != "") || c.lost != "" && !strings.HasSuffix(got[0], "no longer excepted: "+c.lost) {
+			t.Errorf("%s: the gate says %q, %v, want %q; %+v", name, got, err, c.lost, d)
+		}
+	}
+	// A doubt that covers more than it did leaves what went in doubt.
+	was := Report{Findings: []Finding{excepting(a, two, VerdictUndetermined), about("2 in f", "b")}}
+	if d := Compare(was, Report{Findings: []Finding{excepting(a, two[:1], VerdictUndetermined)}}); len(d.NotReadAnyMore) != 1 {
+		t.Errorf("beside a doubt that grew: %+v", d)
+	}
+}
+
 // TestEveryFindingOfTheCodeSaysItsCase: the case is written where the finding
 // is, as a constant, so that nothing read gets into it.
 func TestEveryFindingOfTheCodeSaysItsCase(t *testing.T) {

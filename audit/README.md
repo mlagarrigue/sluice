@@ -267,8 +267,8 @@ leaves the other as it was. A line of the system table that one report lacks
 is "not in the report", never "absent", which is a value looked for and not
 found.
 
-**A finding is known by what it declares, not by its sentence.** Two fields of
-the JSON report say it: `case`, which of the rule's defects this is, in words
+**A finding is known by what it declares, not by its sentence.** Fields of the
+JSON report say it: `case`, which of the rule's defects this is, in words
 that never change, and `names`, what it is about — a role, an interface with
 IPv4 or IPv6, an image without its tag, a record of `pg_hba.conf` for one
 database, one user and one transport, a server by its first name with its
@@ -286,6 +286,19 @@ interfaces, `br-*`, is named with its members that the rules answer another way,
 "br-* other than br-1": one refused no more is new, one refused more is not. What an
 improvement renames, a record for `all` become one for `alice` or a narrower
 address, is new once under its new name, and resolved under the old one.
+
+A third field, `except`, says what a name covers and the finding is not about.
+A record of `pg_hba.conf` that comes before a wider one takes from it some of
+its connections, by another method: `host all postgres all reject` ahead of
+`host all all all md5` gives "all all all md5 in clear except all postgres all",
+and as much over TLS and over GSSAPI. It is read the other way round: an
+exception that goes is new, and the line says "no longer excepted", one more is
+not. A record that takes nothing from the wider one is no exception, nor one
+that a wider exception holds; one whose words the audit cannot compare, a
+`+group`, an `@file`, a regular expression, is taken for one. Past a hundred
+for one name, or ten thousand in a finding, the exceptions are one that any
+change to them makes another. An exception that gives way to a wider one reads
+as gone, so as new.
 
 A finding is paired with the same one, then with one of the same names, then
 with one that shares a name, the nearest text first. Two defects of one name

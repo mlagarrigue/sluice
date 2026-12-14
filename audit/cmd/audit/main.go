@@ -332,6 +332,9 @@ func printDiff(out *os.File, d *audit.Diff) {
 	for i := range d.Modified {
 		m := &d.Modified[i]
 		_, _ = fmt.Fprintf(out, "changed   %s: %s\n          was: %s\n", m.Is.Rule, m.Is.Current, m.Was.Current)
+		if bared := m.NoLongerExcepted(); len(bared) > 0 {
+			_, _ = fmt.Fprintf(out, "          no longer excepted: %s\n", strings.Join(bared, ", "))
+		}
 	}
 	for i := range d.Resolved {
 		f := &d.Resolved[i]

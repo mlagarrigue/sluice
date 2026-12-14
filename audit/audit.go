@@ -234,6 +234,13 @@ type Finding struct {
 	Case  string   `json:"case,omitempty"`
 	Names []string `json:"names,omitempty"`
 
+	// Except is what the finding is not about although a name covers it, what an
+	// earlier record of pg_hba.conf decides in place of the one named: the name,
+	// " except " and the exception, sorted and numbered as Names is. It is read
+	// the other way round: an exception that goes while its name stays is new
+	// ([Compare], [Gate]), one more is not.
+	Except []string `json:"except,omitempty"`
+
 	// Verdict is [VerdictApplies], [VerdictUndetermined] or [VerdictAbsent]
 	// for an advisory, which is judged. A setting is proposed, not judged,
 	// and has none — unless the rule could not conclude from what it read:
@@ -402,7 +409,7 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 		for i := range found {
 			f := &found[i]
 			f.Rule = r.Name
-			f.Names = named(f.Names)
+			f.Names, f.Except = named(f.Names), named(f.Except)
 			f.Current, f.Proposed, f.Why = asWritten(f.Current), asWritten(f.Proposed), asWritten(f.Why)
 			if f.Doc == "" {
 				// The rule's link is the default, not the law: an advisory
@@ -461,8 +468,13 @@ func bounded(name string) string {
 	if len(name) <= maxName {
 		return name
 	}
-	whole := sha256.Sum256([]byte(name))
-	return strings.ToValidUTF8(name[:maxName], "") + " " + hex.EncodeToString(whole[:8])
+	return strings.ToValidUTF8(name[:maxName], "") + " " + digest(name)
+}
+
+// digest is a few letters that tell a text from another.
+func digest(s string) string {
+	whole := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(whole[:8])
 }
 
 // asWritten is a text as a report in JSON holds it, which has no byte that is

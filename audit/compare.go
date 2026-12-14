@@ -90,6 +90,28 @@ func (f *Finding) gained(was *Finding) []string {
 	return more
 }
 
+// exceptFor stands between a name and its exception ([Finding.Except]).
+const exceptFor = " except "
+
+// bared are the exceptions that was had and f has not, to the names f has: what
+// goes with its name leaves nothing open.
+func (f *Finding) bared(was *Finding) []string {
+	return slices.DeleteFunc(beyond(was.Except, f.Except, strings.Compare), func(e string) bool {
+		for i := range len(e) { // a name may hold the word itself
+			if strings.HasPrefix(e[i:], exceptFor) {
+				if _, named := slices.BinarySearch(f.Names, e[:i]); named {
+					return false
+				}
+			}
+		}
+		return true
+	})
+}
+
+// NoLongerExcepted are the exceptions ([Finding.Except]) that went while what
+// they were made to stayed: each is as new as a name more.
+func (m *Modified) NoLongerExcepted() []string { return m.Is.bared(&m.Was) }
+
 // cites says whether two findings have an advisory in common, or neither has
 // any.
 func (f *Finding) cites(of *Finding) bool {
@@ -103,7 +125,8 @@ func (f *Finding) cites(of *Finding) bool {
 
 // same says whether two findings of one kind say the same of the same things.
 func (f *Finding) same(g *Finding) bool {
-	return f.Current == g.Current && f.Verdict == g.Verdict && slices.Equal(f.Names, g.Names) && slices.Equal(f.Advisories, g.Advisories)
+	return f.Current == g.Current && f.Verdict == g.Verdict && slices.Equal(f.Names, g.Names) && slices.Equal(f.Except, g.Except) &&
+		slices.Equal(f.Advisories, g.Advisories)
 }
 
 // likeness counts the words two texts share. One with a letter in it, a
@@ -168,7 +191,7 @@ func pairFindings(was, is []Finding) *pairing {
 		slices.SortStableFunc(l.was, func(a, b int) int { return was[a].compare(&was[b]) })
 		slices.SortStableFunc(l.is, func(a, b int) int { return is[a].compare(&is[b]) })
 		p.by(l.was, l.is, func(f *Finding) []string {
-			return []string{fmt.Sprintf("%q %q %q %v", f.Names, f.Current, f.Verdict, f.Advisories)}
+			return []string{fmt.Sprintf("%q %q %q %q %v", f.Names, f.Except, f.Current, f.Verdict, f.Advisories)}
 		})
 		p.by(l.was, l.is, func(f *Finding) []string { return []string{fmt.Sprintf("%q", f.Names)} })
 		p.by(l.was, l.is, func(f *Finding) []string { return f.Names })
@@ -250,7 +273,7 @@ func (p *pairing) by(was, is []int, keys func(*Finding) []string) {
 // compare orders two findings of one kind by what they say.
 func (f *Finding) compare(g *Finding) int {
 	return cmp.Or(
-		cmp.Compare(f.Current, g.Current), slices.Compare(f.Names, g.Names),
+		cmp.Compare(f.Current, g.Current), slices.Compare(f.Names, g.Names), slices.Compare(f.Except, g.Except),
 		cmp.Compare(f.Verdict, g.Verdict), cmp.Compare(f.Count, g.Count), cmp.Compare(f.Why, g.Why),
 	)
 }
@@ -333,7 +356,7 @@ func (f *Finding) leavesInDoubt(was *Finding) bool {
 	case f.Unread:
 		return len(f.Names) == 0 && f.Current != was.Current
 	}
-	return f.Verdict == VerdictUndetermined && (was == nil || was.Verdict != VerdictUndetermined || len(f.gained(was)) > 0)
+	return f.Verdict == VerdictUndetermined && (was == nil || was.Verdict != VerdictUndetermined || len(f.gained(was)) > 0 || len(f.bared(was)) > 0)
 }
 
 // judged says whether rule ran in r on all that it had in was: the selection
@@ -396,8 +419,8 @@ var Gates = []string{"new", "cve", "security"}
 // it — a finding that appeared, an advisory whose verdict became
 // "applies", a finding whose count of events grew ([Finding.Count]; a
 // report written without counts trips nothing), that names one thing more
-// ([Finding.Names]) or gathers one advisory more ([Finding.Advisories]) —
-// and no other change; without one, every finding of the report counts as
+// ([Finding.Names]), excepts one fewer ([Finding.Except]) or gathers one
+// advisory more ([Finding.Advisories]) — and no other change; without one, every finding of the report counts as
 // new. A file that could not be read ([Finding.Unread]) trips none: it is in
 // the report, and says nothing of what was audited.
 func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
@@ -413,13 +436,16 @@ func Gate(gates []string, findings []Finding, d *Diff) ([]string, error) {
 			m := &d.Modified[i]
 			applies := m.Is.Verdict == VerdictApplies && m.Was.Verdict != VerdictApplies
 			f := m.Is
-			gained := f.gained(&m.Was)
+			gained, bared := f.gained(&m.Was), m.NoLongerExcepted()
 			f.Advisories = slices.DeleteFunc(slices.Clone(f.Advisories), func(a Advisory) bool {
 				return slices.Contains(m.Was.Advisories, a) || slices.Contains(m.Was.Advisories, Advisory{a.ID, true})
 			})
-			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count || len(gained) > 0 || len(f.Advisories) > 0 {
+			if applies || m.Was.Count > 0 && m.Is.Count > m.Was.Count || len(gained)+len(bared) > 0 || len(f.Advisories) > 0 {
 				if len(gained) > 0 {
 					f.Current += " — not named before: " + strings.Join(gained, ", ")
+				}
+				if len(bared) > 0 {
+					f.Current += " — no longer excepted: " + strings.Join(bared, ", ")
 				}
 				fresh = append(fresh, f)
 			}
