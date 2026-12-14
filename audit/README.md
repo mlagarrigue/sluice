@@ -337,8 +337,10 @@ another interface, is new for what it gained, and the line says which; a name
 fewer trips nothing. An advisory more in a finding that gathers several is new
 as a finding is, and trips `cve` when the configuration reaches it. A finding
 that counts events (processes killed for memory, connections refused, lines
-of a log) carries their number in `count`, and is new again when it grew; no
-other number that moved is, nor a count the earlier report did not write.
+of a log) carries their number in `count`, and is new again when it grew. So
+does one about the user of an image whose last stage starts from one of several,
+`FROM app-$TARGETARCH`: its `count` is how many of them run as that user. No
+other number that moved is new, nor a count the earlier report did not write.
 The run then exits with **2**, one line per
 cause, where a run that could not read what it was given exits with 1.
 Without `-compare`, every finding of the report counts as new. A file that

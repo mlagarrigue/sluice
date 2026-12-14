@@ -261,8 +261,10 @@ type Finding struct {
 	Unjudged bool `json:"unjudged,omitempty"`
 
 	// Count is how many events the finding counts — processes killed,
-	// connections refused, lines of a log — for a rule that counts some. One
-	// that grew is a new event, and the gate trips on it ([Gate]).
+	// connections refused, lines of a log — for a rule that counts some, and
+	// for docker/user how many stages that the last one may start from run as
+	// the user found. One that grew is a new event, and the gate trips on it
+	// ([Gate]).
 	Count int64 `json:"count,omitempty"`
 
 	// Advisories are those the finding is about: its own, or all that a rule

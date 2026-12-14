@@ -213,6 +213,7 @@ type dockerUser struct {
 	written string // the USER as written, empty when none is
 	name    string // its variables written out
 	base    string // the image that may set one, when none is written
+	stages  int64  // how many of those it may start from run as that one
 }
 
 var userLine = regexp.MustCompile(`(?i)^USER\s+(.*\S)`)
@@ -224,9 +225,13 @@ func (d *dockerfile) usersOf(i int) []dockerUser {
 		return out
 	}
 	var out []dockerUser
-	add := func(u dockerUser) {
-		if !slices.Contains(out, u) {
+	add := func(u dockerUser, own bool) {
+		at := slices.IndexFunc(out, func(v dockerUser) bool { return v.written == u.written && v.name == u.name && v.base == u.base })
+		switch {
+		case at < 0:
 			out = append(out, u)
+		case !own: // its own USER is one, whatever it starts from
+			out[at].stages += u.stages
 		}
 	}
 	from := d.parents(i)
@@ -242,12 +247,13 @@ func (d *dockerfile) usersOf(i int) []dockerUser {
 		switch {
 		case at >= 0:
 			written := userLine.FindStringSubmatch(lines[at])[1]
-			add(dockerUser{written: written, name: d.expand(written, d.scope(i, p, lines[:at]))})
+			own := at >= len(lines)-len(d.stages[i].lines)
+			add(dockerUser{written: written, name: d.expand(written, d.scope(i, p, lines[:at])), stages: 1}, own)
 		case p < 0:
-			add(dockerUser{base: d.stages[i].image})
+			add(dockerUser{base: d.stages[i].image, stages: 1}, true)
 		default:
 			for _, u := range d.usersOf(p) {
-				add(u)
+				add(u, false)
 			}
 		}
 	}

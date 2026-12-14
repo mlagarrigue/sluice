@@ -296,8 +296,50 @@ func TestRootInAnotherFormIsNoOtherUser(t *testing.T) {
 	if causes, _ := compared(t, "docker/user", given("1", "1"), given("1", "0")); len(causes) == 0 {
 		t.Error("a user become root is not said")
 	}
-	if got := saidOf(t, "FROM scratch AS s-1\nUSER root\nFROM scratch AS s-2\nUSER 0:0\nFROM s-$TARGETARCH\n")["docker/user"]; got != " USER 0:0; root\n" {
+	if got := saidOf(t, "FROM scratch AS s-1\nUSER root\nFROM scratch AS s-2\nUSER 0:0\nFROM s-$TARGETARCH\n")["docker/user"]; got != " USER 0:0; root (in 2 of the stages it may start from)\n" {
 		t.Errorf("two forms: %q, want both said once", got)
+	}
+	variable := "FROM scratch AS s-1\nUSER root\nFROM scratch AS s-2\nARG U=root\nUSER $U\nFROM s-$TARGETARCH\n"
+	if got := saidOf(t, variable)["docker/user"]; got != " USER $U, root by default\n USER root\n" {
+		t.Errorf("root beside a variable: %q, want two findings", got)
+	}
+}
+
+// TestOneMoreStageThatRunsAsRootIsNew: one of several that the last stage may
+// start from, beside another that did already.
+func TestOneMoreStageThatRunsAsRootIsNew(t *testing.T) {
+	const between, beside = "CMD x\nFROM m\n", "FROM scratch AS m-2\nUSER root\nFROM m$TARGETVARIANT\n"
+	two := func(one, other string) string {
+		return "FROM alpine:3 AS s-1\n" + one + "FROM alpine:3 AS s-2\n" + other + "FROM s-$TARGETARCH AS m\n"
+	}
+	for _, c := range []struct {
+		what, was, is string
+		trips         bool
+	}{
+		{"a user become root", two("USER 1\n", "USER root\n"), two("USER 0\n", "USER root\n"), true},
+		{"a user become root, in the same form", two("USER 1\n", "USER root\n"), two("USER root\n", "USER root\n"), true},
+		{"root in another form", two("USER 1\n", "USER root\n"), two("USER 1\n", "USER 0\n"), false},
+		{"root in another form, of two", two("USER 0\n", "USER root\n"), two("USER root\n", "USER root\n"), false},
+		{"a USER taken out", two("USER 1\n", ""), two("", ""), true},
+		{"a USER taken out, of another tag", two("USER 1\n", ""), strings.Replace(two("", ""), "alpine:3", "alpine:4", 1), true},
+		{"a USER become a variable not known", two("USER 1\n", "USER $U\n"), two("USER $U\n", "USER $U\n"), true},
+		{"a USER become root by default", two("USER 1\n", "ARG U=root\nUSER $U\n"), two("ARG U=root\nUSER $U\n", "ARG U=root\nUSER $U\n"), true},
+		{"a USER become root, under a stage between", two("USER 1\n", "USER root\n") + between, two("USER 0\n", "USER root\n") + between, true},
+		{"a USER become root, kept for the last", two("ONBUILD USER 1\n", "ONBUILD USER root\n"), two("ONBUILD USER root\n", "ONBUILD USER root\n"), true},
+		{"a USER become root, under one of several", two("USER 1\n", "USER root\n") + beside, two("USER root\n", "USER root\n") + beside, true},
+		{"one stage more of another user", two("", "USER root\n"), "FROM alpine:3 AS s-0\nUSER 1\n" + two("", "USER root\n"), false},
+		{"one stage more under a USER of the last", two("", "") + "USER root\n", "FROM alpine:3 AS s-0\n" + two("", "") + "USER root\n", false},
+	} {
+		given := func(text string) Report {
+			return reportOf(t, hostTarget(t, Spec{Dockerfile: seedFile(t, "Dockerfile", text)}), nil)
+		}
+		was, is := given(c.was), given(c.is)
+		if causes, _ := compared(t, "docker/user", was, is); (len(causes) > 0) != c.trips {
+			t.Errorf("%s: the gate says %q, want it tripped: %t", c.what, causes, c.trips)
+		}
+		if causes, _ := compared(t, "docker/user", is, was); c.trips && len(causes) > 0 {
+			t.Errorf("%s, then back: the gate says %q", c.what, causes)
+		}
 	}
 }
 

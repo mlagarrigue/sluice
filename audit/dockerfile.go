@@ -206,13 +206,16 @@ func init() {
 			users := d.usersOf(len(d.stages) - 1)
 			bases := map[string][]string{} // those that set no USER here, by name
 			var roots []string             // the forms root is written in, all of them one user
+			stages := map[string]int64{}   // how many have one of those, "" for root
 			for _, u := range users {
 				switch {
 				case u.written == "":
 					of := imageNames(u.base)[0]
 					bases[of] = append(bases[of], u.base)
+					stages[of] += u.stages
 				case isRoot(u.name) && !strings.Contains(u.written, "$"):
 					roots = append(roots, u.written)
+					stages[""] += u.stages
 				}
 			}
 			for _, u := range users {
@@ -231,6 +234,7 @@ func init() {
 					out = append(out, Finding{
 						Case:     "no USER",
 						Names:    imageNames(u.base),
+						Count:    stages[imageNames(u.base)[0]],
 						Current:  current,
 						Proposed: "USER nobody, or a numeric uid the filesystem allows",
 						Why: "root in the container is uid 0 on the host: a container escape, a mounted " +
@@ -241,17 +245,18 @@ func init() {
 					out = append(out, Finding{
 						Case:     "a USER not known",
 						Names:    []string{u.written},
+						Count:    u.stages,
 						Current:  current + ": the file does not say what its variable holds",
 						Proposed: "name the user, or give the ARG a default that is not root",
 						Verdict:  VerdictUndetermined,
 						Why:      "it may be root, the same uid 0 as the host's: docker image inspect says which the image built has",
 					})
 				case isRoot(u.name): // an empty one is none
-					variable := ""
+					variable, count := "", stages[""]
 					switch {
 					case strings.Contains(u.written, "$"):
 						current += ", root by default"
-						variable = u.written
+						variable, count = u.written, u.stages
 					case roots[0] != u.written:
 						continue // said with the first of them
 					default:
@@ -260,10 +265,16 @@ func init() {
 					out = append(out, Finding{
 						Case:     "USER root",
 						Names:    []string{variable},
+						Count:    count,
 						Current:  current,
 						Proposed: "a non-root user",
 						Why:      "the same uid 0 as the host's root, set on purpose rather than by omission",
 					})
+				}
+			}
+			for i := range out {
+				if n := out[i].Count; n > 1 {
+					out[i].Current += " (in " + strconv.FormatInt(n, 10) + " of the stages it may start from)"
 				}
 			}
 			return out
