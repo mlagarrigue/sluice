@@ -959,7 +959,7 @@ func TestAVariableIsTheSameDoubtOnceTheFileIsRead(t *testing.T) {
 	}
 }
 
-// TestADoubtIsSaidBesideWhatIsSure:in a finding of its own from the first
+// TestADoubtIsSaidBesideWhatIsSure: in a finding of its own from the first
 // report, so that it is nothing new once what was sure is set right.
 func TestADoubtIsSaidBesideWhatIsSure(t *testing.T) {
 	hba := func(text string) string { return seedFile(t, "pg_hba.conf", text+"\ninclude never.conf\n") }

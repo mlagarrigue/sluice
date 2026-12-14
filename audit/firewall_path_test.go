@@ -134,7 +134,7 @@ func TestAnInterfaceOfNoKernelLeavesItsLineUnread(t *testing.T) {
 	}
 }
 
-// TestOnlyRulesInForceAreJudged:a table asleep, a connection the kernel is
+// TestOnlyRulesInForceAreJudged: a table asleep, a connection the kernel is
 // told not to follow, a chain next to the device, a word about a table that
 // the audit does not know.
 func TestOnlyRulesInForceAreJudged(t *testing.T) {
