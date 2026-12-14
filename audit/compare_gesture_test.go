@@ -270,6 +270,7 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "proxy/tls-protocols", what: "a server beside a file not read", of: nginx(include + "%s"), one: serverTLS("a", "443"), two: serverTLS("b", "443"), doubt: true},
 		{rule: "proxy/tls-protocols", what: "a server that a file not read may set", of: nginx(include + "%s"), one: "server { listen 443 ssl; server_name a; }", two: "server { listen 443 ssl; server_name b; }", doubt: true},
 		{rule: "proxy/upstream-keepalive", what: "a host that a file not read may set", of: nginx(include + "%s"), one: "server { location / { proxy_pass http://app1:80; } }", two: "server { location / { proxy_pass http://app2:80; } }", doubt: true},
+		{rule: "proxy/upstream-keepalive", what: "a variable beside a file not read", of: nginx(include + "server { %s }"), one: "location /a { proxy_pass http://$a; " + kept + "}", two: "location /b { proxy_pass http://$b; " + kept + "}", doubt: true},
 		{rule: "tls/cert-chain", what: "a certificate followed by no issuer of its own", of: chain(365, sound), one: "a", two: "b"},
 	}
 	return append(beside, []gestured{
@@ -756,7 +757,28 @@ func TestAnIncludeNotGivenResolvesNothing(t *testing.T) {
 	}
 }
 
-// TestADoubtIsSaidBesideWhatIsSure: in a finding of its own from the first
+// TestAVariableIsTheSameDoubtOnceTheFileIsRead: the include that was missing,
+// given or taken out, leaves the doubt that no file answers as it was.
+func TestAVariableIsTheSameDoubtOnceTheFileIsRead(t *testing.T) {
+	const (
+		rule   = "proxy/upstream-keepalive"
+		server = "upstream a { server b:1; keepalive 9; } server { listen 80; location / { proxy_http_version 1.1; proxy_set_header Connection $http_connection; proxy_pass http://a; } }"
+	)
+	given := func(text string) Report {
+		return reportOf(t, hostTarget(t, Spec{ProxyConfig: seedFile(t, "n.conf", text), ProxyVersion: "1.26.2"}), nil)
+	}
+	was := given("http { include a.conf; " + server + " }\n")
+	for name, text := range map[string]string{
+		"given":     "# configuration file /n/nginx.conf:\nhttp { include /n/a.conf; " + server + " }\n# configuration file /n/a.conf:\ngzip on;\n",
+		"taken out": "http { " + server + " }\n",
+	} {
+		if causes, d := compared(t, rule, was, given(text)); len(causes) > 0 || len(d.Modified) != 1 {
+			t.Errorf("the file %s: the gate says %q, changed %+v", name, causes, d.Modified)
+		}
+	}
+}
+
+// TestADoubtIsSaidBesideWhatIsSure:in a finding of its own from the first
 // report, so that it is nothing new once what was sure is set right.
 func TestADoubtIsSaidBesideWhatIsSure(t *testing.T) {
 	hba := func(text string) string { return seedFile(t, "pg_hba.conf", text+"\ninclude never.conf\n") }

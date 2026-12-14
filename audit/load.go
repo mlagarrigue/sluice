@@ -105,7 +105,7 @@ func init() {
 			if t.Proxy != nil {
 				gaps = t.Proxy.keepaliveGaps()
 			}
-			maybe := slices.Concat(gaps.maybe.texts, gaps.websocket.texts)
+			maybe := slices.Concat(gaps.maybe.texts, gaps.variable.texts, gaps.websocket.texts)
 			switch {
 			case t.App != nil && t.App.httpstream() && atoi(t.App.Flags["max-requests-per-conn"]) > 0 &&
 				atoi(t.App.Flags["max-requests-per-conn"]) < 1024:

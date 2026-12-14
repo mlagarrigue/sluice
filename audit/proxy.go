@@ -514,35 +514,21 @@ func (b *ngxBlock) place() string {
 	return b.at
 }
 
-// split returns what is wrong and what may be: what is missing is wrong when
-// every file that may hold an HTTP directive was read.
+// split returns what is wrong and what a file not read may set: what is missing
+// is wrong when every file that may hold an HTTP directive was read.
 func (p *Proxy) split(s seen) (wrong, maybe said) {
-	wrong, maybe = s.set, s.variable
+	wrong = s.set
 	if len(p.unreadIn("http")) == 0 {
 		wrong.add(s.absent.statements...)
 		return wrong, maybe
 	}
-	maybe = s.absent
-	maybe.add(s.variable.statements...)
-	return wrong, maybe
+	return wrong, s.absent
 }
 
 // unsure is the finding of a rule that cannot conclude: what it did not see,
-// and the files that may hold it, or the variable it hangs on when every
-// file was read.
+// and the files not read that may hold it.
 func (p *Proxy) unsure(what string, contexts ...string) Finding {
 	unread := p.unreadIn(contexts...)
-	if len(unread) == 0 {
-		return Finding{
-			Case:    "a variable not known",
-			Current: what + " in " + p.Path,
-			Proposed: "check by hand each value the variable takes: for an address, an upstream block with keepalive; " +
-				"for the Connection header, anything but close",
-			Verdict: VerdictUndetermined,
-			Why: "the variable is given its value for each request: the audit does not know which address, " +
-				"or which upstream block, the connection goes to, nor whether it is closed after the request",
-		}
-	}
 	// Named by itself before what it may set and each file, so that it is the
 	// same finding once nothing is left that it may.
 	names := []string{"a file not read"}
@@ -584,7 +570,7 @@ func init() {
 				}
 				out := check(t.Proxy)
 				if !slices.ContainsFunc(t.Proxy.unread, func(u ngxUnread) bool { return !u.above && u.holds(contexts) }) ||
-					slices.ContainsFunc(out, func(f Finding) bool { return f.Verdict == VerdictUndetermined }) {
+					slices.ContainsFunc(out, func(f Finding) bool { return f.Unjudged }) {
 					return out
 				}
 				// what was found does not say what the files not read hold
@@ -606,6 +592,18 @@ func init() {
 				f := p.unsure("connections to the application not seen kept alive: "+strings.Join(gaps.maybe.texts, "; "), "http")
 				f.Names = append(f.Names, gaps.maybe.names()...)
 				out = append(out, f)
+			}
+			if len(gaps.variable.texts) > 0 { // a finding of its own: no file not read says its value
+				out = append(out, Finding{
+					Case:    "a variable not known",
+					Names:   gaps.variable.names(),
+					Current: "connections to the application not seen kept alive: " + strings.Join(gaps.variable.texts, "; ") + " in " + p.Path,
+					Proposed: "check by hand each value the variable takes: for an address, an upstream block with keepalive; " +
+						"for the Connection header, anything but close",
+					Verdict: VerdictUndetermined,
+					Why: "the variable is given its value for each request: the audit does not know which address, " +
+						"or which upstream block, the connection goes to, nor whether it is closed after the request",
+				})
 			}
 			if len(gaps.bad.texts) == 0 {
 				return out
@@ -1003,7 +1001,8 @@ func nginxKeepalive(p *Proxy) (gaps seen) {
 // being reused, one line each.
 type hopGaps struct {
 	bad       said // closes them after each request
-	maybe     said // may, for want of a file or of a variable's value
+	maybe     said // may, for want of a file
+	variable  said // may, by the value of a variable
 	release   said // does before nginx 1.29.7, and the release was not given
 	websocket said // may, in a sound WebSocket proxy
 }
@@ -1016,7 +1015,7 @@ func (p *Proxy) keepaliveGaps() (gaps hopGaps) {
 	}
 	if p.Kind == "nginx" {
 		found := nginxKeepalive(p)
-		gaps.websocket, gaps.release = found.websocket, found.release
+		gaps.variable, gaps.websocket, gaps.release = found.variable, found.websocket, found.release
 		if len(p.unreadIn("http")) > 0 { // which may set them, whatever the release
 			for _, st := range found.release.statements {
 				st.text += ", as it is before nginx 1.29.7"
