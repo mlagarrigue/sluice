@@ -420,13 +420,24 @@ func (fw *Firewall) interfaces() []string {
 	var out []string
 	seen := map[string]bool{"lo": true, "*": true}
 	for _, r := range fw.Rules {
-		for _, m := range r.Matches {
-			for _, all := range m.Any {
-				for _, c := range all {
-					if (c.Key == keyIif || c.Key == keyOif) && !seen[c.Value] {
-						seen[c.Value] = true
-						out = append(out, c.Value)
-					}
+		for _, name := range r.interfaces() {
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+// interfaces are those the conditions of r name.
+func (r *fwRule) interfaces() []string {
+	var out []string
+	for _, m := range r.Matches {
+		for _, all := range m.Any {
+			for _, c := range all {
+				if c.Key == keyIif || c.Key == keyOif {
+					out = append(out, c.Value)
 				}
 			}
 		}
@@ -697,9 +708,10 @@ var fwCounters = regexp.MustCompile(`\s*(?:\[\d+:\d+\]|packets \d+ bytes \d+)`)
 // it is open on.
 func (fw *Firewall) exposed(port int) fwExposure {
 	if len(fw.Unread) > 0 {
-		out := fwExposure{doubts: fw.Unread}
+		var out fwExposure
 		for _, line := range fw.Unread {
 			_, text, _ := strings.Cut(line, ": ") // after its number
+			out.doubts = append(out.doubts, bounded(line))
 			out.of = append(out.of, bounded("the line "+fwCounters.ReplaceAllString(text, "")))
 		}
 		return out

@@ -168,7 +168,9 @@ mark, a rate, the content of an ipset — and a refusal among the
 translations or next to the device, where not every packet passes.
 Wherever such a rule could turn the answer round, the finding is
 *undetermined* and names the line: never a port called open, nor a silence
-that would read as closed. A source restricted to some addresses closes the
+that would read as closed. A name of an interface longer than the fifteen bytes
+a kernel gives one leaves its line not read, and the whole answer with it. A
+source restricted to some addresses closes the
 port to the others, up to a network of 2^24 IPv4 addresses; a wider one is
 *undetermined*. So is an address of a network that the host translates, which
 may be its own, as a gateway's is: only a rule that excepts an interface

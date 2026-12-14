@@ -95,7 +95,46 @@ func TestAnInterfaceNotKnownIsSaid(t *testing.T) {
 	}
 }
 
-// TestOnlyRulesInForceAreJudged: a table asleep, a connection the kernel is
+// TestAnInterfaceOfNoKernelLeavesItsLineUnread: a name has fifteen bytes at
+// most, the star or the plus of a pattern aside. With a longer one the line is
+// not understood, whatever it does.
+func TestAnInterfaceOfNoKernelLeavesItsLineUnread(t *testing.T) {
+	const port, tcp = " -p tcp -m tcp --dport 5432 -j ", " tcp dport 5432 "
+	long, huge := strings.Repeat("e", 15), strings.Repeat("e", 100_000)
+	for rule, unread := range map[string]bool{
+		"-A INPUT -i " + long + port + "ACCEPT":                               false,
+		"-A INPUT -i " + long + "+" + port + "ACCEPT":                         false,
+		"-A INPUT -i " + long + "e" + port + "ACCEPT":                         true,
+		"-A INPUT -i " + long + "e+" + port + "DROP":                          true,
+		"-A INPUT -i " + huge + port + "ACCEPT":                               true,
+		`iifname "` + long + `"` + tcp + "accept":                             false,
+		`iifname "` + long + `*"` + tcp + "accept":                            false,
+		`iifname "` + long + `e"` + tcp + "accept":                            true,
+		`iifname != "` + long + `e*"` + tcp + "drop":                          true,
+		`iifname { "eth0", "` + long + `e" }` + tcp + "accept":                true,
+		`oifname "` + long + `e" accept`:                                      true,
+		`iifname vmap { "` + long + `e" : accept, "` + long + `f" : accept }`: true,
+	} {
+		ruleset := nftInput("drop", rule, "tcp dport 22 accept")
+		if strings.HasPrefix(rule, "-A") {
+			ruleset = iptablesInput("DROP", rule, "-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT")
+		}
+		got := reportOf(t, hostTarget(t, Spec{Firewall: seedFile(t, "rules", ruleset)}), nil).Findings
+		i := slices.IndexFunc(got, func(f Finding) bool { return f.Rule == portExposed && f.Goal == "security" && !f.Unread })
+		if i < 0 || strings.Contains(got[i].Current, "a line not read, line ") != unread || unread != (got[i].Verdict == VerdictUndetermined) {
+			t.Errorf("%.80s: %.300v, want the line not read: %t", rule, got, unread)
+			continue
+		}
+		if size := len(strings.Join(got[i].Names, "") + got[i].Current); size > 3*maxName {
+			t.Errorf("%.80s: %d bytes said of it", rule, size)
+		}
+		if unread && len(got[i].Names) != 1 {
+			t.Errorf("%.80s: named %d times", rule, len(got[i].Names))
+		}
+	}
+}
+
+// TestOnlyRulesInForceAreJudged:a table asleep, a connection the kernel is
 // told not to follow, a chain next to the device, a word about a table that
 // the audit does not know.
 func TestOnlyRulesInForceAreJudged(t *testing.T) {

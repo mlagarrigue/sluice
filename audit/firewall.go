@@ -128,14 +128,29 @@ func (r *fwRule) names() bool {
 var iptablesTable = regexp.MustCompile(`(?m)^\*[a-z]+`)
 
 func parseFirewall(text string) (*Firewall, error) {
+	var fw *Firewall
 	switch {
 	case iptablesTable.MatchString(text):
-		return parseIptablesSave(text), nil
+		fw = parseIptablesSave(text)
 	case strings.Contains(text, "table ") && strings.Contains(text, "{"):
-		return parseNft(text), nil
+		fw = parseNft(text)
+	default:
+		return nil, errors.New("neither nft list ruleset nor iptables-save output")
 	}
-	return nil, errors.New("neither nft list ruleset nor iptables-save output")
+	line := 0 // the last one said: a line may hold several rules
+	for _, r := range fw.Rules {
+		if r.Line != line && slices.ContainsFunc(r.interfaces(), func(name string) bool { return len(strings.TrimSuffix(name, "*")) > maxInterface }) {
+			line = r.Line
+			fw.unread(line, r.Text)
+		}
+	}
+	return fw, nil
 }
+
+// maxInterface is how many bytes an interface's name has at most, which the
+// kernel ends with a zero in the sixteen of IFNAMSIZ: no kernel printed a rule
+// with a longer one.
+const maxInterface = 15
 
 func newFirewall(format string) *Firewall {
 	return &Firewall{Format: format, Chains: map[string]*fwChain{}, Hooks: map[string][]*fwChain{}}
