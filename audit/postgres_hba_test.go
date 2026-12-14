@@ -287,6 +287,24 @@ func TestATrustIsNotHiddenByAListNotRead(t *testing.T) {
 	}
 }
 
+// TestAListIsTheSameByAnAbsolutePath: @n of a file included by its absolute
+// path is that of pg_hba.conf when both are in one directory.
+func TestAListIsTheSameByAnAbsolutePath(t *testing.T) {
+	dir := t.TempDir()
+	main, included := filepath.Join(dir, "pg_hba.conf"), filepath.Join(dir, "x.conf")
+	for path, body := range map[string]string{
+		main:     "host all @n all reject\ninclude " + included + "\n",
+		included: "host all @n 10.0.0.0/8 trust\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hbaSaid(t, main+","+included)["postgres/hba-trust"]; got != "" {
+		t.Errorf("a trust record that a reject before it decides: postgres/hba-trust said %q", got)
+	}
+}
+
 // TestAFileGivenStandsForOneInclude: a copy saved elsewhere is known by its
 // name only when no other include may be the one it is a copy of.
 func TestAFileGivenStandsForOneInclude(t *testing.T) {
