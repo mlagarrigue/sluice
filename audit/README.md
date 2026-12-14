@@ -324,6 +324,8 @@ Two things other than an earlier record make an exception:
   so each of them excepts "what include deny.conf decides". The directive taken
   out, or put after the record, is new. Its file given is not: the `fed` field
   then says that the include was read, and its records say what they change.
+  Where an include not read stands among the records before the wide one is not
+  compared: one put above a `reject` it stood below is not said. Give the file.
 - **A client certificate.** A `hostssl` record with `clientcert=verify-full`
   excepts "clients without a verified certificate" and "a certificate that names
   another user"; with `clientcert=verify-ca`, the first alone. The option taken
