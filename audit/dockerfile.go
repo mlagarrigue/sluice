@@ -205,10 +205,14 @@ func init() {
 			var out []Finding
 			users := d.usersOf(len(d.stages) - 1)
 			bases := map[string][]string{} // those that set no USER here, by name
+			var roots []string             // the forms root is written in, all of them one user
 			for _, u := range users {
-				if u.written == "" {
+				switch {
+				case u.written == "":
 					of := imageNames(u.base)[0]
 					bases[of] = append(bases[of], u.base)
+				case isRoot(u.name) && !strings.Contains(u.written, "$"):
+					roots = append(roots, u.written)
 				}
 			}
 			for _, u := range users {
@@ -242,11 +246,16 @@ func init() {
 						Verdict:  VerdictUndetermined,
 						Why:      "it may be root, the same uid 0 as the host's: docker image inspect says which the image built has",
 					})
-				case name == "", name == "root", isUIDZero(name): // an empty one is none
+				case isRoot(u.name): // an empty one is none
 					variable := ""
-					if strings.Contains(u.written, "$") {
+					switch {
+					case strings.Contains(u.written, "$"):
 						current += ", root by default"
 						variable = u.written
+					case roots[0] != u.written:
+						continue // said with the first of them
+					default:
+						current = "USER " + atMost(3, roots)
 					}
 					out = append(out, Finding{
 						Case:     "USER root",

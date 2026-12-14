@@ -140,7 +140,7 @@ func (c *Container) securityOpt(key, value string) bool {
 // record would then hold the image's USER.
 func isRoot(user string) bool {
 	name, _, _ := strings.Cut(user, ":")
-	return name == "" || name == "root" || name == "0"
+	return name == "" || name == "root" || isUIDZero(name)
 }
 
 func hasFold(list []string, want string) bool {

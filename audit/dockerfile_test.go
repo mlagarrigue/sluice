@@ -275,6 +275,32 @@ func TestRootIsRootInEveryForm(t *testing.T) {
 	}
 }
 
+// TestRootInAnotherFormIsNoOtherUser: alone, or in one of two stages that the
+// last one may start from.
+func TestRootInAnotherFormIsNoOtherUser(t *testing.T) {
+	given := func(one, two string) Report {
+		stages := "FROM scratch AS s-1\nUSER " + one + "\nFROM scratch AS s-2\nUSER " + two + "\nFROM s-$TARGETARCH\n"
+		return reportOf(t, hostTarget(t, Spec{Dockerfile: seedFile(t, "Dockerfile", stages)}), nil)
+	}
+	forms := []string{"root", "0", "root:root", "0:0"}
+	for _, was := range forms {
+		for _, is := range forms {
+			for _, beside := range []string{was, is, "1"} {
+				causes, d := compared(t, "docker/user", given(was, beside), given(is, beside))
+				if len(causes)+len(d.Resolved)+len(d.NotReadAnyMore) > 0 {
+					t.Errorf("USER %s, then %s, beside %s: the gate says %q, %+v", was, is, beside, causes, d)
+				}
+			}
+		}
+	}
+	if causes, _ := compared(t, "docker/user", given("1", "1"), given("1", "0")); len(causes) == 0 {
+		t.Error("a user become root is not said")
+	}
+	if got := saidOf(t, "FROM scratch AS s-1\nUSER root\nFROM scratch AS s-2\nUSER 0:0\nFROM s-$TARGETARCH\n")["docker/user"]; got != " USER 0:0; root\n" {
+		t.Errorf("two forms: %q, want both said once", got)
+	}
+}
+
 // secretsOf are what docker/no-secret found in a file of one stage holding
 // body, whose every value is hunter2: no finding of any rule may quote it.
 func secretsOf(t *testing.T, body string) []string {
