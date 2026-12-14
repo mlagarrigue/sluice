@@ -29,7 +29,7 @@ type Report struct {
 	// report does not say: one left out says nothing of what it found before.
 	Rules []string `json:"rules,omitempty"`
 	// Fed counts what each rule that judges several things apart was given of
-	// each kind, an include of pg_hba.conf being one by its directive ([Fed]), nil
+	// each kind, an include of pg_hba.conf being one by its path ([Fed]), nil
 	// when the report does not say.
 	Fed map[string]map[string]int `json:"fed,omitempty"`
 }

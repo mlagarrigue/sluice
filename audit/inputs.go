@@ -160,7 +160,7 @@ var feeds = map[string]map[string]feed{
 }
 
 // onIncludes are the rules whose findings hang on what the includes of
-// pg_hba.conf decide: each one read is a kind of [Fed], by its directive.
+// pg_hba.conf decide: each one read is a kind of [Fed], by its directive and path.
 var onIncludes = []string{"postgres/hba-trust", "postgres/hba-md5"}
 
 // Fed counts, for each rule of feeds that ran, what it was given of each

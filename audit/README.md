@@ -322,11 +322,12 @@ Two things other than an earlier record make an exception:
 
 - **An include not read.** Its file may refuse what the records after it let in,
   so each of them excepts "what include deny.conf decides", the file named from
-  the directory of `pg_hba.conf`. The directive taken out, or put after the
-  record, is new. Its file given is not: the `fed` field then says that the
-  include was read, and its records say what they change.
-  Where an include not read stands among the records before the wide one is not
-  compared: one put above a `reject` it stood below is not said. Give the file.
+  the directory of `pg_hba.conf`, or by its absolute path when it is written so.
+  The directive taken out, or put after the record, is new. Its file given is
+  not: the `fed` field then says that the include was read, and its records say
+  what they change. Two moves are not said: an include not read put above a
+  `reject` it stood below, and one put after the record in the very run that is
+  given its file. Give the file first, then compare.
 - **A client certificate.** A `hostssl` record with `clientcert=verify-full`
   excepts "clients without a verified certificate" and "a certificate that names
   another user"; with `clientcert=verify-ca`, the first alone. The option taken
@@ -362,7 +363,9 @@ as a finding is, and trips `cve` when the configuration reaches it. A finding
 that counts events (processes killed for memory, connections refused, lines
 of a log) carries their number in `count`, and is new again when it grew. So
 does one about the user of an image whose last stage starts from one of several,
-`FROM app-$TARGETARCH`: its `count` is how many of them run as that user. No
+`FROM app-$TARGETARCH`: its `count` is how many of them run as that user. A
+`USER $U` whose variable comes from one of them through a stage in between is
+said not known, whatever it holds: a change of it alone is not said. No
 other number that moved is new, nor a count the earlier report did not write.
 The run then exits with **2**, one line per
 cause, where a run that could not read what it was given exits with 1.
