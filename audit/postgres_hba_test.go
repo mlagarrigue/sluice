@@ -395,6 +395,65 @@ func TestPgHBAIsReadWithinBounds(t *testing.T) {
 	}
 }
 
+// TestRecordsOfOtherNamesAreNotCompared: a record is compared with those that
+// may share a database and a user with it alone, in their order, and one left
+// out has nothing in common with it.
+func TestRecordsOfOtherNamesAreNotCompared(t *testing.T) {
+	order := func(text string) *hbaOrder {
+		records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cells []*hbaCell
+		for i := range records {
+			cells = append(cells, records[i].cells...)
+		}
+		return hbaOrderOf(cells)
+	}
+	var many strings.Builder
+	for i := range 2000 {
+		fmt.Fprintf(&many, "host db%d,other%d all all reject\nhost all u%d all trust\nhost all w%d all trust\n", i%100, i%100, i, i%10)
+	}
+	o := order(many.String())
+	for _, c := range o.cells {
+		before, after := o.near(c)
+		if n, most := len(before)+len(after), 4000+200; n > most && (hbaNamed(c.users)[0] != hbaToken{} || hbaNamed(c.databases)[0] != hbaToken{}) {
+			t.Fatalf("%s is compared with %d of %d, want %d at most", c.text(), n, len(o.cells), most)
+		}
+	}
+	words := []string{"all", "a", "b", `"a"`, `"all"`, "a,b", "replication", "a,replication", "+staff", "@names", "/^a", "sameuser"}
+	var each strings.Builder
+	for _, database := range words {
+		for _, user := range words {
+			fmt.Fprintf(&each, "host %s %s all trust\n", database, user)
+		}
+	}
+	// And by whole lists, when they are too many to be taken apart.
+	whole := each.String() + "host a," + strings.Repeat("c,", 400) + "d b all trust\n"
+	for i := range 400 {
+		whole = strings.Replace(whole, "c,", fmt.Sprintf("c%d,", i), 1)
+	}
+	for _, text := range []string{each.String(), whole} {
+		o := order(text)
+		for _, c := range o.cells {
+			c.reach = c.over
+		}
+		for i, c := range o.cells {
+			before, after := o.near(c)
+			near := slices.Concat(before, after)
+			if !slices.IsSortedFunc(near, func(a, b *hbaCell) int { return a.at - b.at }) || len(before) > i || len(before) > 0 && before[len(before)-1].at >= i || len(after) > 0 && after[0].at <= i {
+				t.Errorf("%s: those near it are not in their order", c.text())
+			}
+			for _, d := range o.cells {
+				var both hbaCell
+				if c != d && !slices.Contains(near, d) && (c.holds(d) || d.holds(c) || c.common(d, &both) || d.common(c, &both)) {
+					t.Errorf("%s and %s are not compared", c.text(), d.text())
+				}
+			}
+		}
+	}
+}
+
 // TestALineOfPgHBAGoesOnPastABackslash: a record cut by backslashes is one,
 // at its first line, and one that ends the file is kept.
 func TestALineOfPgHBAGoesOnPastABackslash(t *testing.T) {

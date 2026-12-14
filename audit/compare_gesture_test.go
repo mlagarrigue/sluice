@@ -667,6 +667,19 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 	if except := r.Findings[0].Except; len(except) != 3 || !strings.HasPrefix(except[0], "all all 10.0.0.0/8 trust in clear except more than 100 others, ") {
 		t.Errorf("%d exceptions over three transports are said in %d: %.300q", maxHBANames, len(except), except)
 	}
+	// Sooner in a file of many records, where one fewer is said all the same.
+	large := func(n int) Report {
+		return reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", strings.Repeat("local all all peer\n", maxHBACells/10)+rejects(n)+all+"\n")}), nil)
+	}
+	for n, want := range map[int]string{25: "all u000 10.0.0.0/8", 26: "more than 25 others, "} {
+		r := large(n)
+		if except := r.Findings[0].Except; !strings.HasPrefix(except[0], "all all 10.0.0.0/8 trust in clear except "+want) {
+			t.Errorf("%d exceptions among many records are said %.300q, want %q", n, except, want)
+		}
+	}
+	if causes, _ := compared(t, "postgres/hba-trust", large(40), large(39)); len(causes) == 0 {
+		t.Error("one exception fewer among many records is not said")
+	}
 	// And those of a finding are bounded as the records compared are.
 	networks := func(n int) string {
 		var out strings.Builder

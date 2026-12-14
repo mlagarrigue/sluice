@@ -300,8 +300,9 @@ exception that goes is new, and the line says "no longer excepted", one more is
 not. A record that takes nothing from the wider one is no exception, nor one
 that a wider exception holds; one whose words the audit cannot compare, a
 `+group`, an `@file`, a regular expression, is taken for one. Past a hundred
-for one name, or ten thousand in a finding, the exceptions are one that any
-change to them makes another. An exception that gives way to a wider one reads
+for one name, twenty-five in a file of more than a thousand records, or ten
+thousand in a finding, the exceptions are one that any change to them makes
+another. An exception that gives way to a wider one reads
 as gone, so as new. A `hostssl` record with `clientcert=verify-full` excepts
 "clients without a verified certificate" and "a certificate that names another
 user", with `clientcert=verify-ca` the first alone: the option taken out, or
