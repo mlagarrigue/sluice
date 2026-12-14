@@ -249,14 +249,15 @@ func TestTheGateFollowsWhoIsLetIn(t *testing.T) {
 	if n.missed+n.noise > 0 {
 		t.Errorf("%d missed, %d for nothing:\n%s", n.missed, n.noise, strings.Join(n.examples, "\n"))
 	}
-	if n.gained < 30 || n.alike < 30 {
-		t.Errorf("too few pairs say something: %d gained, %d alike", n.gained, n.alike)
+	if n.gained < 30 || n.alike < 30 || n.read < 5 {
+		t.Errorf("too few pairs say something: %d gained, %d alike, %d with an include read", n.gained, n.alike, n.read)
 	}
 }
 
 // hbaDraws counts what drawn files make the gate say.
 type hbaDraws struct {
 	gained, alike int      // pairs where a method reported gained, where nothing changed
+	read          int      // pairs whose second report read an include
 	missed, noise int      // of each, those the gate is silent on, or trips on
 	examples      []string // the first of them
 }
@@ -279,7 +280,7 @@ func drawnHBAs(t *testing.T, seed uint64, pairs int) hbaDraws {
 	report := func(records []drawnHBA, given bool) Report {
 		paths := write("pg_hba.conf", records)
 		for i := range records {
-			if name := records[i].include; given && name != "" && !strings.Contains(paths, name) {
+			if name := records[i].include; given && name != "" && !strings.Contains(paths, "/"+name) {
 				paths += "," + write(name, records[i].holds)
 			}
 		}
@@ -310,6 +311,12 @@ func drawnHBAs(t *testing.T, seed uint64, pairs int) hbaDraws {
 			}
 		}
 		before, after := report(a, false), report(b, given)
+		for what := range after.Fed["postgres/hba-trust"] {
+			if strings.HasPrefix(what, "include ") {
+				n.read++
+				break
+			}
+		}
 		causes := tripped(t, "postgres/hba-trust", before, after)
 		causes = append(causes, tripped(t, "postgres/hba-md5", before, after)...)
 		example := func(what string) {
