@@ -203,14 +203,26 @@ func init() {
 				return []Finding{d.notWhole()}
 			}
 			var out []Finding
-			for _, u := range d.usersOf(len(d.stages) - 1) {
+			users := d.usersOf(len(d.stages) - 1)
+			bases := map[string][]string{} // those that set no USER here, by name
+			for _, u := range users {
+				if u.written == "" {
+					of := imageNames(u.base)[0]
+					bases[of] = append(bases[of], u.base)
+				}
+			}
+			for _, u := range users {
 				name, _, _ := strings.Cut(u.name, ":")
 				current := "USER " + u.written
 				switch {
 				case u.written == "":
+					same := bases[imageNames(u.base)[0]]
+					if same[0] != u.base {
+						continue // said with the first of them
+					}
 					current = "no USER in the runtime stage, so root"
 					if !strings.EqualFold(u.base, "scratch") {
-						current = "no USER in the runtime stage: root, unless " + u.base + " sets another"
+						current = "no USER in the runtime stage: root, unless " + atMost(3, same) + " sets another"
 					}
 					out = append(out, Finding{
 						Case:     "no USER",

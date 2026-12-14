@@ -409,6 +409,9 @@ func TestAStageStartsFromAnEarlierOne(t *testing.T) {
 	if got := said("FROM gcr.io/distroless/static:nonroot\n"); !strings.Contains(got["docker/user"], "unless gcr.io/distroless/static:nonroot sets another") {
 		t.Errorf("no USER over an image that may set one: %v", got)
 	}
+	if got := said("FROM debian:13 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n"); !strings.Contains(got["docker/user"], "unless debian:12; debian:13 sets another") {
+		t.Errorf("no USER over an image under two tags: %v", got)
+	}
 	if got := said("FROM scratch\n"); got["docker/user"] != "no USER in the runtime stage, so root" {
 		t.Errorf("no USER over scratch: %v", got)
 	}

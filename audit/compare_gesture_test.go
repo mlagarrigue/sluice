@@ -487,6 +487,9 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		br1Marked        = "-A INPUT -i br-1 -m mark --mark 0x1" + port + "ACCEPT"
 		eth9Marked       = "-A INPUT -i eth9 -m mark --mark 0x1" + port + "ACCEPT"
 	)
+	stages := func(one, two string) Spec {
+		return Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM "+one+" AS s-1\nFROM "+two+" AS s-2\nFROM s-$TARGETARCH\n")}
+	}
 	const eth0, eth1, accepted = `iifname "eth0" tcp dport 5432 drop`, `iifname "eth1" tcp dport 5432 drop`, "meta nfproto ipv4 tcp dport 5432 accept"
 	const buffered, streamed = "location %s { proxy_pass http://a; } ", "location %s { proxy_pass http://a; proxy_buffering off; } "
 	deep := strings.Repeat("/a-long-path", 100)
@@ -559,6 +562,10 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		{"one of a family not known, refused", portExposed, family(brsMarked + "ACCEPT"), family(br1+"DROP", brsMarked+"ACCEPT"), false},
 		{"one of a family not known, refused no more, the others accepted", portExposed, family(br1+"DROP", brsMarked+"DROP", others), family(brsMarked+"DROP", others), true},
 		{"one of a family not known, refused, the others accepted", portExposed, family(brsMarked+"DROP", others), family(br1+"DROP", brsMarked+"DROP", others), false},
+		{"another tag for one of two stages, the base", "docker/pinned-base", stages("debian:12", "debian:12"), stages("debian:13", "debian:12"), false},
+		{"another tag for one of two stages, the runtime", "docker/minimal-runtime", stages("debian:12", "debian:12"), stages("debian:13", "debian:12"), false},
+		{"another tag for one of two stages, the user", "docker/user", stages("debian:12", "debian:12"), stages("debian:13", "debian:12"), false},
+		{"another image for one of two stages, the user", "docker/user", stages("debian:12", "debian:12"), stages("alpine:3", "debian:12"), true},
 		{"refused on one interface more, over IPv4", portExposed, nft(eth0, accepted), nft(eth0, eth1, accepted), false},
 		{"refused on one interface fewer, over IPv4", portExposed, nft(eth0, eth1, accepted), nft(eth0, accepted), true},
 	} {
