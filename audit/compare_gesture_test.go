@@ -627,10 +627,11 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 		{"that a wider one holds over TLS alone", "hostssl all a all reject\nhost app a all reject\n" + all, "hostssl all a all reject\n" + all, true, false},
 		{"one for another, of too many", "host all a all reject\n" + rejects(maxHBANames) + all, "host all b all reject\n" + rejects(maxHBANames) + all, true, true},
 		{"by the same method", "host app a all trust\n" + all, all, false, true},
+		{"by the same method, no wider", "host app a 10.0.0.0/8 trust\n" + all, all, false, false},
 		{"under an option", "hostssl all a all trust clientcert=verify-full\n" + all, all, true, true},
 		{"never reached", "host all a all scram-sha-256\nhost app a all reject\n" + all, "host all a all scram-sha-256\n" + all, false, false},
 		{"that a wider one holds", "host app a all reject\nhost all a all scram-sha-256\n" + all, "host all a all scram-sha-256\n" + all, false, false},
-		{"of what is let in alike before it", "host all a 10.0.0.0/8 trust\nhost all a all reject\n" + all, "host all a 10.0.0.0/8 trust\n" + all, false, false},
+		{"of what is let in alike before it", "host all a 10.0.0.0/8 trust\nhost all a all reject\n" + all, "host all a 10.0.0.0/8 trust\n" + all, false, true},
 		{"as wide as the record, or wider", "host all a all reject\n" + all, "host all a 10.0.0.0/8 reject\n" + all, false, false},
 		{"of one record, that another has", "host all a all reject\n" + all + "\nhost all all 192.168.0.0/16 trust", all + "\nhost all a all reject\nhost all all 192.168.0.0/16 trust", true, false},
 		{"with the record it is made to", "host all a 10.0.0.0/8 reject\n" + all + "\nhost app b 192.168.0.0/16 trust", "host app b 192.168.0.0/16 trust", false, true},
@@ -678,6 +679,39 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 	}
 	if causes, _ := compared(t, "postgres/hba-trust", was, is); len(causes) == 0 {
 		t.Error("one exception fewer of too many is not said")
+	}
+}
+
+// TestARecordThatAWiderOneMakesRedundantIsNoNews: ahead of one that admits the
+// same by the same method, as behind it, a record changes nothing; unless
+// something between the two would take some of it.
+func TestARecordThatAWiderOneMakesRedundantIsNoNews(t *testing.T) {
+	const wide, narrow = "host all all 10.0.0.0/8 trust", "host all all 10.1.0.0/16 trust"
+	for _, c := range []struct {
+		what    string
+		was, is []string
+		more    bool
+	}{
+		{"behind the wider one, then ahead", []string{wide, narrow}, []string{narrow, wide}, false},
+		{"ahead of the wider one, then behind", []string{narrow, wide}, []string{wide, narrow}, false},
+		{"added ahead of the wider one", []string{wide}, []string{narrow, wide}, false},
+		{"twice", []string{wide}, []string{wide, wide}, false},
+		{"ahead of a record of another network", []string{wide}, []string{narrow, "host all all 10.2.0.0/16 reject", wide}, false},
+		{"ahead of a refusal of some of it", []string{"host all all 10.1.1.0/24 reject", wide}, []string{narrow, "host all all 10.1.1.0/24 reject", wide}, true},
+		{"ahead of a refusal of all of it", []string{"host all all 10.0.0.0/12 reject", wide}, []string{narrow, "host all all 10.0.0.0/12 reject", wide}, true},
+		{"ahead of a refusal over TLS", []string{"hostssl all all 10.0.0.0/12 reject", wide}, []string{narrow, "hostssl all all 10.0.0.0/12 reject", wide}, true},
+		{"in clear too, ahead of a refusal over TLS", []string{"hostssl all all 10.1.0.0/16 trust", "hostssl all all 10.0.0.0/12 reject", wide}, []string{narrow, "hostssl all all 10.0.0.0/12 reject", wide}, false},
+		{"ahead of an include not read", []string{"include a.conf", wide}, []string{narrow, "include a.conf", wide}, true},
+		{"ahead of a line not read", []string{"host all all", wide}, []string{narrow, "host all all", wide}, true},
+		{"ahead of one that asks for a certificate", []string{wide + " clientcert=verify-full"}, []string{narrow, wide + " clientcert=verify-full"}, true},
+		{"ahead of one of TLS alone", []string{"hostssl all all 10.0.0.0/8 trust"}, []string{narrow, "hostssl all all 10.0.0.0/8 trust"}, true},
+	} {
+		given := func(lines []string) Report {
+			return reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", strings.Join(lines, "\n")+"\n")}), nil)
+		}
+		if causes, d := compared(t, "postgres/hba-trust", given(c.was), given(c.is)); (len(causes) > 0) != c.more || len(d.Resolved) > 0 {
+			t.Errorf("a record %s: the gate says %.300q, resolved %+v, want it tripped: %t", c.what, causes, d.Resolved, c.more)
+		}
 	}
 }
 

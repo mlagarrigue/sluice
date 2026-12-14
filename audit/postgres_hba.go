@@ -30,6 +30,7 @@ type HBALine struct {
 
 	databases, users []hbaToken // sorted
 	cells            []*hbaCell
+	gaps             int // the lines and the includes before it that were not read
 	// reach is the transports over which an earlier record does not decide
 	// first all it matches. A record left with none is never used.
 	reach hbaConns
@@ -292,7 +293,7 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 			if hbaFromFile(l.fields) {
 				r.unread = append(r.unread, notRead{"line " + place + ", which takes more than names from a file", hbaLineName(l.fields)})
 			} else if record, ok := hbaRecord(l.fields, filepath.Dir(at)); ok {
-				record.File, record.Line = file, l.line
+				record.File, record.Line, record.gaps = file, l.line, len(r.unread)
 				r.records = append(r.records, record)
 			} else {
 				r.unread = append(r.unread, notRead{"line " + place + ", which is no record PostgreSQL knows", hbaLineName(l.fields)})
@@ -628,6 +629,28 @@ func (b *HBALine) alike(l *HBALine) bool {
 	return b.Method == l.Method && slices.Equal(b.Options, l.Options)
 }
 
+// redundant is the transports over which c could be taken out: a record of
+// after admits alike all that c does, and none that decides otherwise, or that
+// was not read, may take some of it between the two.
+func (c *hbaCell) redundant(after []*hbaCell) hbaConns {
+	var out hbaConns
+	left := c.reach
+	for _, later := range after {
+		over := later.reach & left
+		if over == 0 {
+			continue
+		}
+		if later.line.alike(c.line) {
+			if later.line.gaps == c.line.gaps && later.holds(c) {
+				out, left = out|over, left&^over
+			}
+		} else if _, may := later.common(c); may {
+			left &^= over
+		}
+	}
+	return out
+}
+
 // excepted are the parts of c that a record of before decides first, and not as
 // c's would, for each transport in the order of hbaOver: the widest alone, so
 // that a record which changes nothing of what c admits is no exception. When
@@ -750,27 +773,31 @@ func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) []string {
 // database, a user, an address, a method and a transport each decides, wherever
 // it stands and in whatever order its lists are, so that a user fewer is a name
 // fewer, and hostssl in place of host is two names fewer. One that lists too
-// many has a single name for each transport. except are what earlier records
+// many has a single name for each transport, and one that a later record makes
+// redundant has none, as it has none after it. except are what earlier records
 // take from each name ([Finding.Except]), in one when all of them are too many.
 func (pg *Postgres) hbaNames(asked func(*HBALine) bool) (names, except []string) {
-	var before []*hbaCell
+	var cells []*hbaCell
+	for i := range pg.HBA {
+		cells = append(cells, pg.HBA[i].cells...)
+	}
 	var taken [][]string // from each name
 	total := 0
-	for i := range pg.HBA {
-		l := &pg.HBA[i]
-		for _, c := range l.cells {
-			if c.reach == 0 || !asked(l) {
-				continue
-			}
-			excepted := c.excepted(before)
-			for k, over := range hbaOver {
-				if c.reach&over.conns != 0 {
-					names, taken = append(names, bounded(c.text()+" "+l.Method+" "+over.text)), append(taken, excepted[k])
-					total += len(excepted[k])
-				}
+	for i, c := range cells {
+		if c.reach == 0 || !asked(c.line) {
+			continue
+		}
+		reach := c.reach &^ c.redundant(cells[i+1:])
+		if reach == 0 {
+			continue
+		}
+		excepted := c.excepted(cells[:i])
+		for k, over := range hbaOver {
+			if reach&over.conns != 0 {
+				names, taken = append(names, bounded(c.text()+" "+c.line.Method+" "+over.text)), append(taken, excepted[k])
+				total += len(excepted[k])
 			}
 		}
-		before = append(before, l.cells...)
 	}
 	for i, parts := range taken {
 		if total > maxHBACells && len(parts) > 1 {

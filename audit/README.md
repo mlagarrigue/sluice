@@ -285,7 +285,9 @@ earlier record decides, and a minimum of TLS 1.0 by 1.0 and by 1.1. A family of
 interfaces, `br-*`, is named with its members that the rules answer another way,
 "br-* other than br-1": one refused no more is new, one refused more is not. What an
 improvement renames, a record for `all` become one for `alice` or a narrower
-address, is new once under its new name, and resolved under the old one.
+address, is new once under its new name, and resolved under the old one. A
+record that a wider one of the same method makes redundant, before it as after
+it, has no name: it is new when the wider one goes.
 
 A third field, `except`, says what a name covers and the finding is not about.
 A record of `pg_hba.conf` that comes before a wider one takes from it some of
