@@ -33,13 +33,13 @@ type Response struct {
 	// Headers are sent as given. Names are case-insensitive (RFC 9110
 	// §5.1): HTTP/1.1 writes them as spelled, HTTP/2 and HTTP/3 put them
 	// on the wire in lowercase, as those protocols require, without
-	// touching the handler's bytes. Content-Length is written by
-	// the writer, from Body, or from ContentLength for a Stream (which
-	// [WriteBatch] refuses), and must not be set here. Date is added by the writer when the handler
-	// did not set one (RFC 9110 §6.6.1), on every final response, 5xx
-	// included, ahead of these fields; a handler's own Date stays where
-	// the handler put it, and must be an IMF-fixdate (§5.6.7), the one
-	// form a sender may generate.
+	// touching the handler's bytes. Content-Length is written by the
+	// writer, from Body, or from ContentLength for a Stream (which
+	// [WriteBatch] refuses), and must not be set here. Date is added by
+	// the writer when the handler did not set one (RFC 9110 §6.6.1), on
+	// every final response, 5xx included, ahead of these fields; a
+	// handler's own Date stays where the handler put it, and must be an
+	// IMF-fixdate (§5.6.7), the one form a sender may generate.
 	//
 	// The three writers refuse, with [ErrMalformed] or the protocol's
 	// error, what no response may carry whatever the field: a name that is
