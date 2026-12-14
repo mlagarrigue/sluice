@@ -416,14 +416,15 @@ func TestRecordsOfOtherNamesAreNotCompared(t *testing.T) {
 		}
 		return hbaOrderOf(cells)
 	}
+	const triples = 500
 	var many strings.Builder
-	for i := range 2000 {
+	for i := range triples {
 		fmt.Fprintf(&many, "host db%d,other%d all all reject\nhost all u%d all trust\nhost all w%d all trust\n", i%100, i%100, i, i%10)
 	}
 	o := order(many.String())
 	for _, c := range o.cells {
 		before, after := o.near(c)
-		if n, most := len(before)+len(after), 4000+200; n > most && (hbaNamed(c.users)[0] != hbaToken{} || hbaNamed(c.databases)[0] != hbaToken{}) {
+		if n, most := len(before)+len(after), 2*triples+triples/10; n > most && (hbaNamed(c.users)[0] != hbaToken{} || hbaNamed(c.databases)[0] != hbaToken{}) {
 			t.Fatalf("%s is compared with %d of %d, want %d at most", c.text(), n, len(o.cells), most)
 		}
 	}

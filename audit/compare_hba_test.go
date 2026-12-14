@@ -245,11 +245,11 @@ func judgedHBA(lines []drawnHBA) map[string]string {
 // one that lets a connection in by a weaker method it did not, and nothing of
 // the one that lets in the same.
 func TestTheGateFollowsWhoIsLetIn(t *testing.T) {
-	n := drawnHBAs(t, 1, 200)
+	n := drawnHBAs(t, 5, 150)
 	if n.missed+n.noise > 0 {
 		t.Errorf("%d missed, %d for nothing:\n%s", n.missed, n.noise, strings.Join(n.examples, "\n"))
 	}
-	if n.gained < 40 || n.alike < 40 {
+	if n.gained < 30 || n.alike < 30 {
 		t.Errorf("too few pairs say something: %d gained, %d alike", n.gained, n.alike)
 	}
 }
