@@ -372,7 +372,7 @@ func TestWhatIsSaidTwiceIsOneThing(t *testing.T) {
 		"a version given twice":                                      {"proxy/tls-protocols", proxy("http { ssl_protocols TLSv1 TLSv1 TLSv1.2; }\n"), []string{"http TLSv1"}},
 		"a base that two stages start from":                          {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:12 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
 		"a base that two stages start from under two tags":           {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:13 AS s-1\nFROM debian:12 AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
-		"a base that two stages start from under two tags not known": {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:$A AS s-1\nFROM debian:$B AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
+		"a base that two stages start from under two tags not known": {"docker/minimal-runtime", Spec{Dockerfile: seedFile(t, "Dockerfile", "FROM debian:$TARGETARCH AS s-1\nFROM debian:$TARGETOS AS s-2\nFROM s-$TARGETARCH\n")}, []string{"debian"}},
 		"a setting given twice":                                      {"go/godebug", Spec{ContainerJSON: seedFile(t, "web.json", strings.Replace(seededContainer, "tlsrsakex=1,", "x509sha1=1,", 1))}, []string{"the container x509sha1=1"}},
 		"a process killed twice, which is counted":                   {"linux/oom-kill", Spec{KernelLog: seedFile(t, "k.log", strings.Repeat("Killed process 42 (app) total-vm:1kB\n", 2))}, []string{"app"}},
 		"a user that two records admit alike":                        {"postgres/hba-trust", Spec{PGHBA: seedFile(t, "hba.conf", "hostssl all a 10.0.0.0/8 trust\nhostssl all b,a 10.0.0.0/8 trust\n")}, []string{"all a 10.0.0.0/8 trust over TLS", "all b 10.0.0.0/8 trust over TLS"}},
@@ -874,6 +874,7 @@ func TestAPartNotReadIsNamed(t *testing.T) {
 		"an include of pg_hba.conf":                {hbaRules, hba, records, records + "include b.conf\n"},
 		"a directory of pg_hba.conf":               {hbaRules, hba, records, records + "include_dir a.conf\n"},
 		"a record of no known type":                {hbaRules, hba, records, records + "hosts all all 0.0.0.0/0 trust ldapbindpasswd=hunter2\n"},
+		"a record that is none":                    {hbaRules, hba, records, records + "hunter2 all all 0.0.0.0/0 trust\n"},
 		"a record without its mask":                {hbaRules, hba, records, records + "host all all 10.0.0.1 ldap ldapbindpasswd=hunter2\n"},
 		"a record without its mask, for another":   {hbaRules, hba, records + "host all a 10.0.0.1 trust\n", records + "host all b 10.0.0.1 trust\n"},
 		"a record whose address is in a file":      {hbaRules, hba, records, records + "host all all @hosts trust\n"},
@@ -883,6 +884,10 @@ func TestAPartNotReadIsNamed(t *testing.T) {
 		"a file of a dump that nothing names": {
 			nginxRules, nginx, "# configuration file /n/nginx.conf:\n" + fmt.Sprintf(servers, ""),
 			"# configuration file /n/nginx.conf:\n" + fmt.Sprintf(servers, "") + "# configuration file /n/b.conf:\nserver { }\n",
+		},
+		"a file of a dump that nothing names, in the place of one": {
+			nginxRules, nginx, "# configuration file /n/nginx.conf:\n" + fmt.Sprintf(servers, "") + "# configuration file /n/b.conf:\nserver { }\n",
+			"# configuration file /n/nginx.conf:\n" + fmt.Sprintf(servers, "") + "# configuration file /n/c.conf:\nserver { }\n",
 		},
 		"an instruction of a Dockerfile":     {dockerRules, docker, dockerfile, dockerfile + "hunter2 b\n"},
 		"a here-document that nothing ends":  {dockerRules, docker, dockerfile, dockerfile + "RUN <<EOF\nhunter2\n"},

@@ -51,6 +51,26 @@ func TestAnIncludeOfAStreamDoubtsNoHTTPServer(t *testing.T) {
 			t.Errorf("%+v, want it said for sure", got[i])
 		}
 	}
+	// Nor does one more of them add to a doubt on an HTTP server.
+	given := func(text string) Report {
+		return reportOf(t, hostTarget(t, Spec{ProxyConfig: seedFile(t, "nginx.conf", text), ProxyVersion: "1.28.3"}), nil)
+	}
+	const http = "http { include a.conf; server { location / { proxy_pass http://app:1; } } }\n"
+	was, is := given(http), given(http+"stream { include b.conf; }\n")
+	for _, rule := range []string{"proxy/upstream-keepalive", "proxy/buffering", "proxy/forwarded-for"} {
+		if causes := tripped(t, rule, was, is); len(causes) > 0 {
+			t.Errorf("an include of a stream more: %s says %q", rule, causes)
+		}
+	}
+}
+
+// TestABindWithoutAnAddressIsRead: HAProxy refuses the line, and the audit goes
+// on past it.
+func TestABindWithoutAnAddressIsRead(t *testing.T) {
+	got := proxyFindings(t, "frontend a\n  bind\n  bind :443 ssl ssl-min-ver TLSv1.1\n", "", Selection{Components: {"proxy"}, Goals: {"security"}})
+	if len(got) != 1 || got[0].Rule != "proxy/tls-protocols" || !slices.Equal(got[0].Names, []string{"frontend a :443 TLSv1.1"}) {
+		t.Errorf("%+v, want the second line judged", got)
+	}
 }
 
 // TestAFragmentIsNoWholeConfiguration: a server saved without the http block
