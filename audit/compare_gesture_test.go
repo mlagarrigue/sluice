@@ -644,6 +644,8 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 		{"of a regular expression", "host all /^a all reject\nhost all a all trust", "host all a all trust", true, false},
 		{"of the role's own database", "host samerole all all reject\nhost app all all trust", "host app all all trust", true, false},
 		{"of a network not known", "host all all samenet reject\n" + all, all, true, false},
+		{"of a user in quotes", "host app \"bob\" all reject\nhost all bob all trust", "host all bob all trust", true, false},
+		{"of a user who has the name of a group in quotes", "host app \"+staff\" all reject\nhost all bob all trust", "host all bob all trust", false, false},
 		{"of a user whose name holds the word", "host app all all reject\nhost all \"a except b\" all trust", "host all \"a except b\" all trust", true, false},
 		{"of one of too many", rejects(maxHBANames+2) + all, rejects(maxHBANames+1) + all, true, true},
 		{"of lists too long to be taken apart", "host all " + many(maxHBANames) + " all reject\nhost app all all trust", "host all " + many(maxHBANames-1) + " all reject\nhost app all all trust", true, true},

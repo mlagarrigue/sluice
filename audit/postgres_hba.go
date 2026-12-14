@@ -24,7 +24,7 @@ type HBALine struct {
 	File    string // the included file it is in, empty for pg_hba.conf itself
 	Line    int
 	Type    string // local, host, hostssl, hostnossl, hostgssenc, hostnogssenc
-	Address string // "10.0.0.0/8", a keyword or a name; empty for local
+	Address string // "10.0.0.0/8", a keyword or a name, in quotes a name that is a keyword; empty for local
 	Method  string
 	Options []string // what follows the method: clientcert=verify-full, map=…
 
@@ -37,15 +37,33 @@ type HBALine struct {
 	reach hbaConns
 }
 
-// hbaToken is one word of a field; quoted, a keyword is a plain name.
+// hbaToken is one word of a field. PostgreSQL reads no keyword in one that a
+// quote starts; quotes further on, as those around a word that is no keyword,
+// change nothing.
 type hbaToken struct {
 	text   string
-	quoted bool
+	quoted bool // in a list of a record (hbaList), when the quotes change what it is alone
+	// In a list of a record, whether the audit does not know the names the word
+	// stands for: a file's, a group's, the connection's own, or those of a
+	// regular expression.
+	unsure bool
 	dir    string // for a word @file of a record, the directory PostgreSQL has the record in
 }
 
 // list says whether the word stands for the names a file holds.
-func (t hbaToken) list() bool { return !t.quoted && strings.HasPrefix(t.text, "@") }
+func (t hbaToken) list() bool { return !t.quoted && len(t.text) > 1 && t.text[0] == '@' }
+
+// written is the word as a name says it, in quotes when it would otherwise read
+// as a keyword, or as more than one word.
+func (t hbaToken) written() string {
+	switch {
+	case !t.quoted && t.text != "" && !strings.ContainsAny(t.text, " \t,\"#"):
+		return t.text
+	case !t.quoted && t.unsure: // what follows the "@" or the "+" in quotes, not they
+		return t.text[:1] + strconv.Quote(t.text[1:])
+	}
+	return strconv.Quote(t.text)
+}
 
 // hbaConns is a set of ways a client connects.
 type hbaConns uint8
@@ -398,10 +416,15 @@ func hbaLineName(f [][]hbaToken) string {
 	if _, known := hbaTypes[f[0][0].text]; !known {
 		return "a line of no known type"
 	}
-	var name []string
-	for _, field := range f[:min(len(f), 4)] {
-		if !slices.ContainsFunc(field, func(t hbaToken) bool { return strings.Contains(t.text, "=") }) {
-			name = append(name, strings.Join(hbaWords(field), ","))
+	name := []string{f[0][0].text}
+	for i, field := range f[1:min(len(f), 4)] {
+		if slices.ContainsFunc(field, func(t hbaToken) bool { return strings.Contains(t.text, "=") }) {
+			continue
+		}
+		if i < 2 {
+			name = append(name, hbaWords(hbaList(field, "", i == 0)))
+		} else {
+			name = append(name, hbaAddressText(field[0]))
 		}
 	}
 	return bounded(strings.Join(name, " "))
@@ -419,9 +442,9 @@ func hbaRecord(f [][]hbaToken, dir string) (l HBALine, ok bool) {
 	if !known || len(f) <= method {
 		return l, false
 	}
-	l.databases, l.users = hbaList(f[1], dir), hbaList(f[2], dir)
+	l.databases, l.users = hbaList(f[1], dir, true), hbaList(f[2], dir, false)
 	if l.Type != "local" {
-		l.Address = f[3][0].text
+		l.Address = hbaAddressText(f[3][0])
 		if ip, err := netip.ParseAddr(l.Address); err == nil { // its mask is the next field
 			method++
 			mask, err := netip.ParseAddr(f[4][0].text)
@@ -485,17 +508,39 @@ func (t hbaToken) compare(u hbaToken) int {
 	return cmp.Or(strings.Compare(t.text, u.text), cmp.Compare(quoted(t), quoted(u)), strings.Compare(t.dir, u.dir))
 }
 
-// hbaList is a field of a record as a list of words, sorted, each once. A word
-// @file stands for names not read, those of a file beside the record's own.
-func hbaList(field []hbaToken, dir string) []hbaToken {
+// hbaList is a field of a record, its databases or its users, as a list of
+// words, sorted, each once, as check_db and check_role of hba.c read them. A
+// word @file stands for names not read, those of a file beside the record's
+// own. A regular expression is one in quotes too, and a plain name until
+// PostgreSQL 15.
+func hbaList(field []hbaToken, dir string, database bool) []hbaToken {
 	out := slices.Clone(field)
 	for i := range out {
-		if out[i].list() {
-			out[i].dir = dir
+		t := &out[i]
+		var keyword, unsure bool
+		if database {
+			unsure = slices.Contains([]string{"sameuser", "samerole", "samegroup"}, t.text)
+			keyword = unsure || t.text == "replication"
+		} else {
+			unsure = strings.HasPrefix(t.text, "+")
+			keyword = unsure
 		}
+		file := len(t.text) > 1 && t.text[0] == '@'
+		if t.list() {
+			t.dir = dir
+		}
+		t.quoted = t.quoted && (keyword || file || t.text == "all")
+		t.unsure = strings.HasPrefix(t.text, "/") || !t.quoted && (unsure || file)
 	}
 	slices.SortFunc(out, hbaToken.compare)
 	return slices.Compact(out)
+}
+
+// hbaAddressText is the address of a record as a name says it: a host that has
+// a keyword for a name is in quotes.
+func hbaAddressText(t hbaToken) string {
+	t.quoted = t.quoted && slices.Contains([]string{"all", "samehost", "samenet"}, t.text)
+	return t.written()
 }
 
 var (
@@ -605,7 +650,7 @@ func hbaOrderOf(cells []*hbaCell) *hbaOrder {
 // hbaNamed is a list when it stands for the names it writes alone, and the zero
 // word otherwise.
 func hbaNamed(list []hbaToken) []hbaToken {
-	if slices.ContainsFunc(list, func(t hbaToken) bool { return t == hbaAll || t.unsure() }) {
+	if slices.ContainsFunc(list, func(t hbaToken) bool { return t == hbaAll || t.unsure }) {
 		return []hbaToken{{}}
 	}
 	return list
@@ -673,13 +718,6 @@ func (c *hbaCell) holds(d *hbaCell) bool {
 	return c.address.holds(d.address) && lists(c.users, d.users, false) && lists(c.databases, d.databases, true)
 }
 
-// unsure says whether the audit does not know the names the word stands for: a
-// file's, a group's, the connection's own, or those of a regular expression.
-func (t hbaToken) unsure() bool {
-	return strings.HasPrefix(t.text, "/") ||
-		!t.quoted && (t.list() || strings.HasPrefix(t.text, "+") || slices.Contains([]string{"sameuser", "samerole", "samegroup"}, t.text))
-}
-
 // hbaCommon is what two lists of databases, or of users, may both match: the
 // words of c, but those of d for "all".
 func hbaCommon(c, d []hbaToken, database bool) []hbaToken {
@@ -692,7 +730,7 @@ func hbaCommon(c, d []hbaToken, database bool) []hbaToken {
 			return d
 		}
 	}
-	anyone := slices.ContainsFunc(d, func(u hbaToken) bool { return u == hbaAll || u.unsure() }) // any name but replication
+	anyone := slices.ContainsFunc(d, func(u hbaToken) bool { return u == hbaAll || u.unsure }) // any name but replication
 	names := slices.ContainsFunc(d, func(u hbaToken) bool { return !replication(u) })
 	files := slices.ContainsFunc(d, hbaToken.list) // which may name replication
 	var out []hbaToken
@@ -701,7 +739,7 @@ func hbaCommon(c, d []hbaToken, database bool) []hbaToken {
 			out = append(out, slices.DeleteFunc(slices.Clone(d), replication)...)
 			continue
 		}
-		kept := replication(t) && files || !replication(t) && anyone || t.unsure() && names || t.list()
+		kept := replication(t) && files || !replication(t) && anyone || t.unsure && names || t.list()
 		if !kept {
 			_, kept = slices.BinarySearchFunc(d, t, hbaToken.compare)
 		}
@@ -866,21 +904,18 @@ var hbaOver = []struct {
 	text  string
 }{{hbaLocal, "on the socket"}, {hbaClear, "in clear"}, {hbaTLS, "over TLS"}, {hbaGSS, "over GSSAPI"}}
 
-// hbaWords are the words of a field, sorted, those quoted told from keywords.
-func hbaWords(field []hbaToken) []string {
+// hbaWords are the words of a list as a name says them, sorted.
+func hbaWords(list []hbaToken) string {
 	var out []string
-	for _, t := range field {
-		if t.quoted {
-			t.text = strconv.Quote(t.text)
-		}
-		out = append(out, t.text)
+	for _, t := range list {
+		out = append(out, t.written())
 	}
-	return distinct(out)
+	return strings.Join(distinct(out), ",")
 }
 
 // text is what c matches, as a name says it.
 func (c *hbaCell) text() string {
-	return strings.TrimSpace(strings.Join(hbaWords(c.databases), ",") + " " + strings.Join(hbaWords(c.users), ",") + " " + c.address.text)
+	return strings.TrimSpace(hbaWords(c.databases) + " " + hbaWords(c.users) + " " + c.address.text)
 }
 
 // hbaWhere returns the places of the records in use that are asked for, a

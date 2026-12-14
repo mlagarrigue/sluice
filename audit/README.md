@@ -291,6 +291,11 @@ address, is new once under its new name, and resolved under the old one. A
 record that a wider one of the same method makes redundant, before it as after
 it, has no name: it is new when the wider one goes.
 
+A word of `pg_hba.conf` is named without its quotes, `"bob"` as `bob`, but where
+PostgreSQL reads it otherwise with them: a keyword of its field, `"all"`, a
+`"+group"` among the users, an `"@file"`. A word that holds a space, a comma, a
+`#` or a quote is named in quotes, however it is written.
+
 A third field, `except`, says what a name covers and the finding is not about.
 A record of `pg_hba.conf` that comes before a wider one takes from it some of
 its connections, by another method: `host all postgres all reject` ahead of

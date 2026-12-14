@@ -27,7 +27,23 @@ func (d drawnHBA) String() string {
 // unsure says whether the record has a word whose meaning the file does not
 // give.
 func (d drawnHBA) unsure() bool {
-	return d.address == "samenet" || slices.Contains(d.users, "+staff") || slices.Contains(d.databases, "sameuser")
+	is := func(special string) func(string) bool {
+		return func(word string) bool { return keywordHBA(word) == special }
+	}
+	host := keywordHBA(d.address) == "" && slices.Contains([]string{"all", "samenet"}, nameHBA(d.address))
+	return host || keywordHBA(d.address) == "samenet" || slices.ContainsFunc(d.users, is("+staff")) || slices.ContainsFunc(d.databases, is("sameuser"))
+}
+
+// nameHBA is a word of a record without its quotes.
+func nameHBA(word string) string { return strings.ReplaceAll(word, `"`, "") }
+
+// keywordHBA is a word as a keyword may be read in it: none is in one that a
+// quote starts.
+func keywordHBA(word string) string {
+	if strings.HasPrefix(word, `"`) {
+		return ""
+	}
+	return nameHBA(word)
 }
 
 // drawHBA draws a record of one of methods.
@@ -54,6 +70,24 @@ func drawHBA(r *rand.Rand, methods []string) drawnHBA {
 		d.users = []string{"+staff"}
 	case 2:
 		d.databases = []string{"sameuser"}
+	}
+	// One word in six in quotes, or with some that do not come first.
+	quote := func(word *string) {
+		switch r.IntN(12) {
+		case 0:
+			*word = `"` + *word + `"`
+		case 1:
+			*word = (*word)[:1] + `"` + (*word)[1:] + `"`
+		}
+	}
+	for _, list := range [][]string{d.databases, d.users} {
+		for i := range list {
+			quote(&list[i])
+		}
+	}
+	quote(&d.address)
+	if r.IntN(24) == 0 {
+		d.users = []string{`"alice,bob"`}
 	}
 	switch d.kind {
 	case "local":
@@ -106,28 +140,52 @@ func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
 
 // judgedHBA says by which method each connection is let in, the first record
 // that takes it deciding alone, by a certificate it has not as by any method.
-// alice is of the staff, and 10.1.0.0/16 is the server's own network.
+// alice is of the staff, and 10.1.0.0/16 is the server's own network. Some
+// databases, users and hosts have a keyword for a name.
 func judgedHBA(records []drawnHBA) map[string]string {
 	types := map[string]string{
 		"local": "socket", "host": "clear TLS GSSAPI", "hostssl": "TLS", "hostnossl": "clear GSSAPI", "hostgssenc": "GSSAPI", "hostnogssenc": "clear TLS",
 	}
+	hosts := map[string]string{"10.3.0.1": "all", "192.0.2.1": "samenet"}
+	const replication = "" // a connection to no database
 	out := map[string]string{}
-	for _, database := range []string{"app", "web", "alice", "replication"} {
-		for _, user := range []string{"alice", "bob", "carol"} {
+	for _, database := range []string{"app", "web", "alice", "all", "sameuser", "replication", replication} {
+		for _, user := range []string{"alice", "bob", "carol", "all", "+staff", "alice,bob"} {
 			for _, over := range []string{"socket", "clear", "TLS", "GSSAPI"} {
 				for _, from := range []string{"10.1.0.1", "10.2.0.1", "10.3.0.1", "192.0.2.1", "2001:db8::1"} {
 					takes := func(d drawnHBA) bool {
-						in := over == "socket" || d.address == "all"
-						if network, err := netip.ParsePrefix(strings.Replace(d.address, "samenet", "10.1.0.0/16", 1)); err == nil {
-							in = network.Contains(netip.MustParseAddr(from))
+						if !strings.Contains(types[d.kind], over) ||
+							!slices.ContainsFunc(d.databases, func(word string) bool {
+								switch keyword := keywordHBA(word); keyword {
+								case "replication":
+									return database == replication
+								case "all", "sameuser":
+									return database != replication && (keyword == "all" || database == user)
+								}
+								return nameHBA(word) == database
+							}) ||
+							!slices.ContainsFunc(d.users, func(word string) bool {
+								switch keywordHBA(word) {
+								case "all":
+									return true
+								case "+staff":
+									return user == "alice"
+								}
+								return nameHBA(word) == user
+							}) {
+							return false
 						}
-						return in && slices.Contains(strings.Fields(types[d.kind]), over) &&
-							slices.ContainsFunc(d.databases, func(word string) bool {
-								return word == database || database != "replication" && (word == "all" || word == "sameuser" && database == user)
-							}) &&
-							slices.ContainsFunc(d.users, func(word string) bool {
-								return word == user || word == "all" || word == "+staff" && user == "alice"
-							})
+						network := nameHBA(d.address)
+						switch keywordHBA(d.address) {
+						case "all":
+							return true
+						case "samenet":
+							network = "10.1.0.0/16"
+						}
+						if in, err := netip.ParsePrefix(network); err == nil {
+							return in.Contains(netip.MustParseAddr(from))
+						}
+						return over == "socket" || hosts[from] == network
 					}
 					method, option := "reject", ""
 					if i := slices.IndexFunc(records, takes); i >= 0 {

@@ -730,6 +730,63 @@ func TestTheNamesOfAFindingAreASet(t *testing.T) {
 	}
 }
 
+// TestQuotesThatChangeNothingAreNotRead: a word of pg_hba.conf has one name with
+// quotes and without where PostgreSQL reads it alike, two where they make a
+// keyword a name, and none that another line could have.
+func TestQuotesThatChangeNothingAreNotRead(t *testing.T) {
+	for _, c := range []struct {
+		one, two string
+		same     bool
+	}{
+		{`host all bob all trust`, `host all "bob" all trust`, true},
+		{`host all bob all trust`, `host all b"o"b all trust`, true},
+		{`host app all all trust`, `host "app" all all trust`, true},
+		{`host all a,b all trust`, `host all "b","a" all trust`, true},
+		{`host all all all trust`, `host a"ll" a"l"l al"l" trust`, true}, // quotes that do not come first
+		{`host all all 10.0.0.0/8 trust`, `"host" all all "10.0.0.0/8" "trust"`, true},
+		{`host all all 10.0.0.0 255.0.0.0 trust`, `host all all "10.0.0.0" "255.0.0.0" trust`, true},
+		{`hostssl all all all trust clientcert=verify-full`, `hostssl all all all trust "clientcert=verify-full"`, true},
+		{`host all /^a all trust`, `host all "/^a" all trust`, true},
+		{`host all sameuser,samerole,samegroup,replication all trust`, `host all "sameuser","samerole","samegroup","replication" all trust`, true},
+		{`host +a all all trust`, `host "+a" all all trust`, true},
+		{`host all all all trust`, `host "all" all all trust`, false},
+		{`host all all all trust`, `host all "all" all trust`, false},
+		{`host all all all trust`, `host all all "all" trust`, false},
+		{`host all all samenet trust`, `host all all "samenet" trust`, false},
+		{`host sameuser all all trust`, `host "sameuser" all all trust`, false},
+		{`host samerole all all trust`, `host "samerole" all all trust`, false},
+		{`host samegroup all all trust`, `host "samegroup" all all trust`, false},
+		{`host replication all all trust`, `host "replication" all all trust`, false},
+		{`host all +a all trust`, `host all "+a" all trust`, false},
+		{`host all @a all trust`, `host all "@a" all trust`, false},
+		{`host @a all all trust`, `host "@a" all all trust`, false},
+		{`host all a,b all trust`, `host all "a,b" all trust`, false},
+		{`host a "b c" all trust`, `host "a b" c all trust`, false},
+		{`host all +"a b" all trust`, `host all "+a b" all trust`, false},
+		{`host all @"a b" all trust`, `host all "@a b" all trust`, false},
+		{`host all a" "b all trust`, `host all "a b" all trust`, true},
+		{`host all """a""" all trust`, `host all "a" all trust`, false},
+		{`host all "" all trust`, `host all all all trust`, false},
+		{`host all "bob"`, `host all bob`, true}, // a line that is no record
+		{`host all sameuser`, `host all "sameuser"`, true},
+		{`host "all" bob`, `host all bob`, false},
+		{`host all a,b`, `host all "a,b"`, false},
+		{`host all all all`, `host all all "all"`, false},
+		{`host all """all""" all trust`, `host all "all" all trust`, false},
+		{`host all @ all trust`, `host all "@" all trust`, true}, // no file
+	} {
+		report := func(line string) Report {
+			return reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", line+"\n")}), nil)
+		}
+		one, two := report(c.one), report(c.two)
+		for gesture, g := range map[string][2]Report{"then": {one, two}, "after": {two, one}} {
+			if causes, _ := compared(t, "postgres/hba-trust", g[0], g[1]); (len(causes) == 0) != c.same {
+				t.Errorf("%s %s %s: the gate says %q, want one name for both: %t", c.one, gesture, c.two, causes, c.same)
+			}
+		}
+	}
+}
+
 // TestAnAddressGivenAnewIsNoOtherFinding: a number is no name of a host, which
 // another may have the next day.
 func TestAnAddressGivenAnewIsNoOtherFinding(t *testing.T) {
