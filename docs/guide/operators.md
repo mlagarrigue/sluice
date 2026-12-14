@@ -309,6 +309,18 @@ rows := parallel.Async(readCSV(path), 4)
 `Async`, which does not parallelise the computation but overlaps the
 waiting with the work, halves the wall clock of a three-stage ETL.
 
+> **In plain words: a source that goes quiet holds back the last results.**
+> `Ordered` and `Unordered` hand a result over only when the source gives
+> them a batch, or when it ends. On a file or a query you will never see it:
+> the next batch comes right away. On a live stream (messages,
+> notifications), if the source goes quiet, the last results, already
+> computed, wait for what it sends next; nothing is lost, it all comes out
+> late. `Ordered` waits longer: it keeps the results of up to `workers`
+> batches, and lets the oldest go only when a new batch needs its place.
+> `Async` placed before them changes nothing: the source is still what you
+> are waiting for. If each result must leave as soon as it is ready, set
+> `workers` to 1: `f` is then applied in place, without a goroutine.
+
 All these operators own the goroutines they start and stop them before
 handing back, on every exit path, panic included: no goroutine outlives the
 call. The input batch is copied on the way, so that the previous stage may

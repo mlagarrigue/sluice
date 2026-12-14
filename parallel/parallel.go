@@ -85,6 +85,18 @@ import (
 // reused, so the steady state allocates nothing, where a job, a channel and
 // a queue entry made per batch would cost ~2.2 allocations per batch.
 //
+// # A source that goes quiet
+//
+// Results are handed over on the consumer's goroutine, which is inside the
+// source between two batches: a result that is ready leaves when the source
+// yields another batch or ends, never in between. A new batch sends out the
+// oldest result only when workers batches are already in flight, to take its
+// place. A source that goes quiet, as a live stream does, therefore holds
+// back results already computed, those of the workers batches in flight at
+// most, until enough batches follow or it ends. [Async] upstream does not
+// change that: the source is still what is waited for. With workers of 0 or
+// 1, f is applied inline and each result leaves at once.
+//
 // # Stopping and failure
 //
 // An early stop from the consumer, or a panic anywhere, releases every worker

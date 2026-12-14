@@ -17,7 +17,8 @@ import (
 // workers however ready their results are. When f's cost varies batch to
 // batch — mixed record sizes, cache-hit against cache-miss lookups, skewed
 // keys — the pool runs at the pace of its stragglers. Dropping the ordering
-// constraint lets every worker's result leave as soon as it exists.
+// constraint lets every worker's result leave without waiting for an older
+// one.
 //
 // Measured on work whose cost varies 8× between batches, four workers
 // (BenchmarkParallelSkewedSerial, BenchmarkParallelSkewed and
@@ -51,6 +52,17 @@ import (
 // is re-raised all the same — exactly as [Ordered] behaves. A panic already
 // unwinding through the consumer takes precedence, and of several panics in f
 // the first to arrive is the one raised.
+//
+// # A source that goes quiet
+//
+// Results are handed over on the consumer's goroutine, which is inside the
+// source between two batches: a result that is ready leaves when the source
+// yields another batch or ends, never in between. A source that goes quiet,
+// as a live stream does, therefore holds back results already computed, those
+// of the 2×workers+1 batches in flight at most, until it resumes or ends.
+// [Async] upstream does not change that: the source is still what is waited
+// for. With workers of 0 or 1, f is applied inline and each result leaves at
+// once.
 //
 // # Degenerate arguments
 //
