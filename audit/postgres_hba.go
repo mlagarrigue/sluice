@@ -30,6 +30,7 @@ type HBALine struct {
 
 	databases, users []hbaToken // sorted
 	cells            []*hbaCell
+	refused          int // how many of hbaCertificates its clientcert refuses, the first ones
 	gaps             int // the lines and the includes before it that were not read
 	// reach is the transports over which an earlier record does not decide
 	// first all it matches. A record left with none is never used.
@@ -433,7 +434,27 @@ func hbaRecord(f [][]hbaToken, dir string) (l HBALine, ok bool) {
 	for _, option := range f[method+1:] {
 		l.Options = append(l.Options, option[0].text)
 	}
+	l.refused = hbaRefused(l.Type, l.Options)
 	return l, true
+}
+
+// hbaCertificates are the clients a record lets in by no method, for the
+// certificate they show: both under clientcert=verify-full, the first alone
+// under verify-ca.
+var hbaCertificates = []string{"clients without a verified certificate", "a certificate that names another user"}
+
+// hbaRefused counts the hbaCertificates that the options of a record refuse.
+// PostgreSQL takes clientcert on hostssl alone, the last one given, and until
+// version 13 writes verify-ca as 1 too
+// (https://www.postgresql.org/docs/current/ssl-tcp.html#SSL-CLIENT-CERTIFICATES).
+func hbaRefused(kind string, options []string) int {
+	refused := 0
+	for _, option := range options {
+		if value, ok := strings.CutPrefix(option, "clientcert="); ok && kind == "hostssl" {
+			refused = map[string]int{"1": 1, "verify-ca": 1, "verify-full": 2}[value]
+		}
+	}
+	return refused
 }
 
 // hbaRange writes an address and its mask as a range, as they are when the
@@ -623,10 +644,10 @@ func (c *hbaCell) common(d *hbaCell) (both *hbaCell, may bool) {
 	return &hbaCell{line: c.line, databases: databases, users: users, address: address, reach: c.reach & d.reach}, len(users) > 0
 }
 
-// alike says whether two records let in by the same method, under the same
-// options.
+// alike says whether two records let in by the same method, asking for the same
+// certificate. No other option is compared.
 func (b *HBALine) alike(l *HBALine) bool {
-	return b.Method == l.Method && slices.Equal(b.Options, l.Options)
+	return b.Method == l.Method && b.refused == l.refused
 }
 
 // redundant is the transports over which c could be taken out: a record of
@@ -652,8 +673,9 @@ func (c *hbaCell) redundant(after []*hbaCell) hbaConns {
 }
 
 // excepted are the parts of c that a record of before decides first, and not as
-// c's would, for each transport in the order of hbaOver: the widest alone, so
-// that a record which changes nothing of what c admits is no exception. When
+// c's would or for fewer clients, for each transport in the order of hbaOver:
+// the widest alone, so that a record which changes nothing of what c admits is
+// no exception. When
 // there are too many, they are one, which another of them, or one fewer,
 // changes.
 func (c *hbaCell) excepted(before []*hbaCell) [][]string {
@@ -661,7 +683,7 @@ func (c *hbaCell) excepted(before []*hbaCell) [][]string {
 	var parts []*hbaCell
 	found, sums, out := 0, make([]uint64, len(hbaOver)), make([][]string, len(hbaOver))
 	for i, earlier := range before {
-		if earlier.line.alike(c.line) {
+		if earlier.line.Method == c.line.Method && earlier.line.refused <= c.line.refused {
 			continue
 		}
 		part, may := earlier.common(c)
@@ -774,8 +796,9 @@ func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) []string {
 // it stands and in whatever order its lists are, so that a user fewer is a name
 // fewer, and hostssl in place of host is two names fewer. One that lists too
 // many has a single name for each transport, and one that a later record makes
-// redundant has none, as it has none after it. except are what earlier records
-// take from each name ([Finding.Except]), in one when all of them are too many.
+// redundant has none, as it has none after it. except are what earlier records,
+// and the certificate it asks for, take from each name ([Finding.Except]), in
+// one when all of them are too many.
 func (pg *Postgres) hbaNames(asked func(*HBALine) bool) (names, except []string) {
 	var cells []*hbaCell
 	for i := range pg.HBA {
@@ -793,10 +816,15 @@ func (pg *Postgres) hbaNames(asked func(*HBALine) bool) (names, except []string)
 		}
 		excepted := c.excepted(cells[:i])
 		for k, over := range hbaOver {
-			if reach&over.conns != 0 {
-				names, taken = append(names, bounded(c.text()+" "+c.line.Method+" "+over.text)), append(taken, excepted[k])
-				total += len(excepted[k])
+			if reach&over.conns == 0 {
+				continue
 			}
+			parts := excepted[k]
+			if over.conns == hbaTLS {
+				parts = append(parts, hbaCertificates[:c.line.refused]...)
+			}
+			names, taken = append(names, bounded(c.text()+" "+c.line.Method+" "+over.text)), append(taken, parts)
+			total += len(parts)
 		}
 	}
 	for i, parts := range taken {

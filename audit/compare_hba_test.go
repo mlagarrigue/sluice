@@ -16,10 +16,11 @@ type drawnHBA struct {
 	kind             string
 	databases, users []string
 	address, method  string
+	option           string
 }
 
 func (d drawnHBA) String() string {
-	fields := []string{d.kind, strings.Join(d.databases, ","), strings.Join(d.users, ","), d.address, d.method}
+	fields := []string{d.kind, strings.Join(d.databases, ","), strings.Join(d.users, ","), d.address, d.method, d.option}
 	return strings.Join(slices.DeleteFunc(fields, func(f string) bool { return f == "" }), " ")
 }
 
@@ -40,7 +41,7 @@ func drawHBA(r *rand.Rand, methods []string) drawnHBA {
 		return out
 	}
 	d := drawnHBA{
-		kind:      one("host", "host", "host", "hostssl", "hostnossl", "hostgssenc", "hostnogssenc", "local"),
+		kind:      one("host", "host", "host", "hostssl", "hostssl", "hostssl", "hostnossl", "hostgssenc", "hostnogssenc", "local"),
 		databases: some("all", "all", "all", "app", "web", "replication"),
 		users:     some("all", "all", "alice", "bob"),
 		address:   one("all", "0.0.0.0/0", "10.0.0.0/8", "10.0.0.0/8", "10.1.0.0/16", "10.2.0.0/16", "::/0"),
@@ -54,14 +55,17 @@ func drawHBA(r *rand.Rand, methods []string) drawnHBA {
 	case 2:
 		d.databases = []string{"sameuser"}
 	}
-	if d.kind == "local" {
+	switch d.kind {
+	case "local":
 		d.address = ""
+	case "hostssl":
+		d.option = one("", "clientcert=verify-ca", "clientcert=verify-full")
 	}
 	return d
 }
 
 // drawHBAs draws a file, and another: one record more, one fewer, two that
-// change places, one for another, or another file.
+// change places, one for another, one of another certificate, or another file.
 func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
 	methods := []string{"trust", "trust", "md5", "password", "reject", "reject", "scram-sha-256"}
 	if r.IntN(2) == 0 {
@@ -72,7 +76,7 @@ func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
 	}
 	is = slices.Clone(was)
 	i, j := r.IntN(len(was)), r.IntN(len(was))
-	switch r.IntN(9) {
+	switch r.IntN(10) {
 	case 0, 1:
 		is = slices.Insert(is, i, drawHBA(r, methods))
 	case 2, 3:
@@ -83,6 +87,14 @@ func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
 		is[i] = drawHBA(r, methods)
 	case 7:
 		is[i].method = drawHBA(r, methods).method
+	case 8:
+		certificates := []string{"", "clientcert=verify-ca", "clientcert=verify-full"}
+		was[i].kind, was[i].option = "hostssl", certificates[r.IntN(3)]
+		if was[i].address == "" {
+			was[i].address = "all"
+		}
+		is[i] = was[i]
+		is[i].option = certificates[r.IntN(3)]
 	default:
 		is = nil
 		for range 1 + r.IntN(5) {
@@ -93,8 +105,8 @@ func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
 }
 
 // judgedHBA says by which method each connection is let in, the first record
-// that takes it deciding alone. alice is of the staff, and 10.1.0.0/16 is the
-// server's own network.
+// that takes it deciding alone, by a certificate it has not as by any method.
+// alice is of the staff, and 10.1.0.0/16 is the server's own network.
 func judgedHBA(records []drawnHBA) map[string]string {
 	types := map[string]string{
 		"local": "socket", "host": "clear TLS GSSAPI", "hostssl": "TLS", "hostnossl": "clear GSSAPI", "hostgssenc": "GSSAPI", "hostnogssenc": "clear TLS",
@@ -117,11 +129,21 @@ func judgedHBA(records []drawnHBA) map[string]string {
 								return word == user || word == "all" || word == "+staff" && user == "alice"
 							})
 					}
-					method := "reject"
+					method, option := "reject", ""
 					if i := slices.IndexFunc(records, takes); i >= 0 {
-						method = records[i].method
+						method, option = records[i].method, records[i].option
 					}
-					out[strings.Join([]string{database, user, over, from}, " ")] = method
+					// The records that refuse the client, by the certificate it shows.
+					refused := map[string][]string{"no certificate": {"clientcert=verify-ca", "clientcert=verify-full"}}
+					if over == "TLS" {
+						refused["another's certificate"], refused["its own certificate"] = []string{"clientcert=verify-full"}, nil
+					}
+					for shown, by := range refused {
+						connection := strings.Join([]string{database, user, over, from, shown}, " ")
+						if out[connection] = method; slices.Contains(by, option) {
+							out[connection] = "reject"
+						}
+					}
 				}
 			}
 		}

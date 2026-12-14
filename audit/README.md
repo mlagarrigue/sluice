@@ -302,7 +302,11 @@ that a wider exception holds; one whose words the audit cannot compare, a
 `+group`, an `@file`, a regular expression, is taken for one. Past a hundred
 for one name, or ten thousand in a finding, the exceptions are one that any
 change to them makes another. An exception that gives way to a wider one reads
-as gone, so as new.
+as gone, so as new. A `hostssl` record with `clientcert=verify-full` excepts
+"clients without a verified certificate" and "a certificate that names another
+user", with `clientcert=verify-ca` the first alone: the option taken out, or
+made weaker, is new. The other options of a record, `clientname` or `map`, are
+not compared: a change to them alone is not said.
 
 A finding is paired with the same one, then with one of the same names, then
 with one that shares a name, the nearest text first. Two defects of one name

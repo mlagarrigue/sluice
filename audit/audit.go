@@ -235,8 +235,8 @@ type Finding struct {
 	Names []string `json:"names,omitempty"`
 
 	// Except is what the finding is not about although a name covers it, what an
-	// earlier record of pg_hba.conf decides in place of the one named: the name,
-	// " except " and the exception, sorted and numbered as Names is. It is read
+	// earlier record of pg_hba.conf decides in place of the one named, or the
+	// clients its clientcert refuses: the name, " except " and the exception, sorted and numbered as Names is. It is read
 	// the other way round: an exception that goes while its name stays is new
 	// ([Compare], [Gate]), one more is not.
 	Except []string `json:"except,omitempty"`

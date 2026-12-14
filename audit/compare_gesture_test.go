@@ -313,6 +313,7 @@ func gesturedRules(t *testing.T) []gestured {
 		{rule: "postgres/hba-trust", what: "a record after one that takes TLS from it", of: hba("%s\n"), one: "host all a 0.0.0.0/0 trust", less: "hostssl all all 0.0.0.0/0 scram-sha-256\nhost all a 0.0.0.0/0 trust"},
 		{rule: "postgres/hba-trust", what: "a record after one that takes a user from it", of: hba("%s\n"), one: "host all all 10.0.0.0/8 trust", less: "host all postgres 10.0.0.0/8 scram-sha-256\nhost all all 10.0.0.0/8 trust"},
 		{rule: "postgres/hba-trust", what: "a record of the socket after one that takes a user from it", of: hba("%s\n"), one: "local all all trust", less: "local all postgres peer\nlocal all all trust"},
+		{rule: "postgres/hba-trust", what: "a record that asks for a certificate", of: hba("local all all peer\n%s\n"), one: "hostssl all a 0.0.0.0/0 trust", less: "hostssl all a 0.0.0.0/0 trust clientcert=verify-full"},
 		{rule: "postgres/hba-md5", what: "a record after one that refuses a user", of: hba("%s\n"), one: "host all all 0.0.0.0/0 md5", less: "host all postgres 0.0.0.0/0 reject\nhost all all 0.0.0.0/0 md5"},
 		{rule: "postgres/superusers", what: "a role", of: file(func(s *Spec, path string) { s.PGRoles = path }, "roles.csv", "\n", role), one: "a,t,t", two: "b,t,t"},
 		{rule: "proxy/buffering", what: "a location", of: nginx("server { listen 80; %s }"), one: "location /a { proxy_pass http://a; }", two: "location /b { proxy_pass http://a; }"},
@@ -630,6 +631,7 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 		{"by the same method", "host app a all trust\n" + all, all, false, true},
 		{"by the same method, no wider", "host app a 10.0.0.0/8 trust\n" + all, all, false, false},
 		{"under an option", "hostssl all a all trust clientcert=verify-full\n" + all, all, true, true},
+		{"by the same method, for more clients", "hostssl all a all trust\nhostssl all all all trust clientcert=verify-full", "hostssl all all all trust clientcert=verify-full", false, true},
 		{"never reached", "host all a all scram-sha-256\nhost app a all reject\n" + all, "host all a all scram-sha-256\n" + all, false, false},
 		{"that a wider one holds", "host app a all reject\nhost all a all scram-sha-256\n" + all, "host all a all scram-sha-256\n" + all, false, false},
 		{"of what is let in alike before it", "host all a 10.0.0.0/8 trust\nhost all a all reject\n" + all, "host all a 10.0.0.0/8 trust\n" + all, false, true},
@@ -683,11 +685,58 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 	}
 }
 
+// TestACertificateNoLongerAskedForIsNew: what clientcert takes from a record is
+// an exception, so that a certificate asked for no more, or checked less, is
+// new, and one asked for is not.
+func TestACertificateNoLongerAskedForIsNew(t *testing.T) {
+	const none, other = "clients without a verified certificate", "a certificate that names another user"
+	for _, c := range []struct {
+		what, was, is string
+		goes          []string // the exceptions lost from was to is, the gate tripped when there are
+		comes         bool     // the gate trips from is to was
+	}{
+		{"verify-full taken out", "hostssl all all all trust clientcert=verify-full", "hostssl all all all trust", []string{other, none}, false},
+		{"verify-ca taken out", "hostssl all all all trust clientcert=verify-ca", "hostssl all all all trust", []string{none}, false},
+		{"verify-full become verify-ca", "hostssl all all all trust clientcert=verify-full", "hostssl all all all trust clientcert=verify-ca", []string{other}, false},
+		{"verify-full taken out, of md5", "hostssl all all all md5 clientcert=verify-full", "hostssl all all all md5", []string{other, none}, false},
+		{"1, which is verify-ca until PostgreSQL 13", "hostssl all all all trust clientcert=1", "hostssl all all all trust clientcert=verify-ca", nil, false},
+		{"0, which asks for none", "hostssl all all all trust clientcert=0", "hostssl all all all trust", nil, false},
+		{"one set twice, the last alone read", "hostssl all all all trust clientcert=verify-full clientcert=verify-ca", "hostssl all all all trust clientcert=verify-ca", nil, false},
+		{"one that PostgreSQL refuses without TLS", "host all all all trust clientcert=verify-full", "host all all all trust", nil, false},
+		{"one of a record that takes from a wider one", "hostssl all a all trust clientcert=verify-ca\nhostssl all all all trust", "hostssl all all all trust", []string{"all a all"}, true},
+	} {
+		given := func(text string) Report {
+			return reportOf(t, hostTarget(t, Spec{PGHBA: seedFile(t, "hba.conf", text+"\n")}), nil)
+		}
+		rule := "postgres/hba-trust"
+		if strings.Contains(c.was, "md5") {
+			rule = "postgres/hba-md5"
+		}
+		was, is := given(c.was), given(c.is)
+		causes, d := compared(t, rule, was, is)
+		var lost []string
+		for i := range d.Modified {
+			lost = append(lost, d.Modified[i].NoLongerExcepted()...)
+		}
+		same := len(lost) == len(c.goes)
+		for i := range min(len(lost), len(c.goes)) {
+			same = same && strings.HasSuffix(lost[i], " over TLS except "+c.goes[i])
+		}
+		if !same || (len(causes) > 0) != (len(c.goes) > 0) {
+			t.Errorf("%s: the gate says %q, no longer excepted %q, want %q", c.what, causes, lost, c.goes)
+		}
+		if causes, _ := compared(t, rule, is, was); (len(causes) > 0) != c.comes {
+			t.Errorf("%s, then back: the gate says %q, want it tripped: %t", c.what, causes, c.comes)
+		}
+	}
+}
+
 // TestARecordThatAWiderOneMakesRedundantIsNoNews: ahead of one that admits the
 // same by the same method, as behind it, a record changes nothing; unless
 // something between the two would take some of it.
 func TestARecordThatAWiderOneMakesRedundantIsNoNews(t *testing.T) {
 	const wide, narrow = "host all all 10.0.0.0/8 trust", "host all all 10.1.0.0/16 trust"
+	const overTLS = "hostssl all all 10.0.0.0/8 trust"
 	for _, c := range []struct {
 		what    string
 		was, is []string
@@ -704,7 +753,9 @@ func TestARecordThatAWiderOneMakesRedundantIsNoNews(t *testing.T) {
 		{"in clear too, ahead of a refusal over TLS", []string{"hostssl all all 10.1.0.0/16 trust", "hostssl all all 10.0.0.0/12 reject", wide}, []string{narrow, "hostssl all all 10.0.0.0/12 reject", wide}, false},
 		{"ahead of an include not read", []string{"include a.conf", wide}, []string{narrow, "include a.conf", wide}, true},
 		{"ahead of a line not read", []string{"host all all", wide}, []string{narrow, "host all all", wide}, true},
-		{"ahead of one that asks for a certificate", []string{wide + " clientcert=verify-full"}, []string{narrow, wide + " clientcert=verify-full"}, true},
+		{"ahead of one that asks for a certificate", []string{overTLS + " clientcert=verify-full"}, []string{"hostssl all all 10.1.0.0/16 trust", overTLS + " clientcert=verify-full"}, true},
+		{"ahead of one that asks for the same certificate", []string{overTLS + " clientcert=verify-full"}, []string{"hostssl all all 10.1.0.0/16 trust clientcert=verify-full", overTLS + " clientcert=verify-full"}, false},
+		{"ahead of one that differs by an option not compared", []string{overTLS + " clientcert=verify-full"}, []string{"hostssl all all 10.1.0.0/16 trust clientcert=verify-full clientname=DN", overTLS + " clientcert=verify-full"}, false},
 		{"ahead of one of TLS alone", []string{"hostssl all all 10.0.0.0/8 trust"}, []string{narrow, "hostssl all all 10.0.0.0/8 trust"}, true},
 	} {
 		given := func(lines []string) Report {
