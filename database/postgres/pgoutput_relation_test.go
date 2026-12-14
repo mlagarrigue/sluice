@@ -8,13 +8,12 @@ import (
 	"testing"
 )
 
-// replDecoder.relation reads a column count, then a column that many times,
-// and a name with no NUL is scanned to the end of the message: a Relation
-// whose first column name does not end must not be scanned once per declared
-// column. The test counts bytes, not time: what stops at the first failure
-// leaves all but the column's flag byte, what reads on leaves the body minus
-// nine bytes per declared column.
-func TestARelationStopsAtItsFirstFailingColumn(t *testing.T) {
+// A Relation is read to its last declared column, and one whose first column
+// name does not end is refused. That the refusal does not scan the rest of the
+// message once per declared column is
+// [TestAReplReaderReadsNothingOnceItHasFailed]'s: a reader that failed scans
+// nothing.
+func TestARelationIsReadToItsLastColumnOrRefused(t *testing.T) {
 	const columns = 1000
 	body := func(tail []byte) []byte {
 		b := binary.BigEndian.AppendUint32(nil, 1) // OID
@@ -37,22 +36,13 @@ func TestARelationStopsAtItsFirstFailingColumn(t *testing.T) {
 		t.Fatalf("control: well-formed Relation: err %v, %d bytes left", r.err, len(r.b))
 	}
 
-	// The defect: no NUL anywhere after the column count, as many bytes as
-	// the count check admits (ten per column).
-	tail := bytes.Repeat([]byte{1}, 10*columns)
-	r = replReader{b: body(tail)}
+	// No NUL anywhere after the column count, as many bytes as the count
+	// check admits (ten per column).
+	r = replReader{b: body(bytes.Repeat([]byte{1}, 10*columns))}
 	d = replDecoder{}
 	d.relation(&r)
 	if !errors.Is(r.err, ErrProtocol) {
 		t.Fatalf("err = %v, want ErrProtocol", r.err)
-	}
-	left := len(r.b)
-	if left == len(tail)-9*columns {
-		t.Errorf("relation ran all %d turns after the first column name failed (%d of %d bytes left): "+
-			"each turn's cstring walked the whole remainder", columns, left, len(tail))
-	}
-	if left < len(tail)-9 {
-		t.Errorf("%d bytes left, want at least %d: the loop went on after r.err was set", left, len(tail)-9)
 	}
 }
 
@@ -60,7 +50,9 @@ func TestARelationStopsAtItsFirstFailingColumn(t *testing.T) {
 // none of it, so that a count read behind a field that did not end is zero,
 // not two bytes of whatever lies there.
 func TestAReplReaderReadsNothingOnceItHasFailed(t *testing.T) {
-	body := bytes.Repeat([]byte{0xFF}, 16) // no NUL: the string does not end
+	// Sixteen bytes and a NUL: every read below would succeed on them, so only
+	// the failure before it can stop it.
+	body := append(bytes.Repeat([]byte{0xFF}, 16), 0)
 	for name, read := range map[string]func(*replReader) bool{
 		"u8":      func(r *replReader) bool { return r.u8("x") == 0 },
 		"u16":     func(r *replReader) bool { return r.u16("x") == 0 },
@@ -70,10 +62,10 @@ func TestAReplReaderReadsNothingOnceItHasFailed(t *testing.T) {
 		"bytes":   func(r *replReader) bool { return r.bytes(1, "x") == nil },
 	} {
 		r := replReader{b: body}
-		_ = r.cstring("the name")
+		_ = r.bytes(len(body)+1, "the name")
 		first := r.err
 		if !errors.Is(first, ErrProtocol) {
-			t.Fatalf("a string with no NUL: err %v, want ErrProtocol", first)
+			t.Fatalf("a field longer than the message: err %v, want ErrProtocol", first)
 		}
 		if !read(&r) {
 			t.Errorf("%s after a failure returned bytes of the message", name)
