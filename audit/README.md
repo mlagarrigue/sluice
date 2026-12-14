@@ -297,26 +297,46 @@ PostgreSQL reads it otherwise with them: a keyword of its field, `"all"`, a
 `#` or a quote is named in quotes, however it is written.
 
 A third field, `except`, says what a name covers and the finding is not about.
-A record of `pg_hba.conf` that comes before a wider one takes from it some of
-its connections, by another method: `host all postgres all reject` ahead of
-`host all all all md5` gives "all all all md5 in clear except all postgres all",
-and as much over TLS and over GSSAPI. It is read the other way round: an
-exception that goes is new, and the line says "no longer excepted", one more is
-not. A record that takes nothing from the wider one is no exception, nor one
-that a wider exception holds; one whose words the audit cannot compare, a
-`+group`, an `@file`, a regular expression, is taken for one. Past a hundred
-for one name, twenty-five in a file of more than a thousand records, or ten
-thousand in a finding, the exceptions are one that any change to them makes
-another. An exception that gives way to a wider one reads
-as gone, so as new. A `hostssl` record with `clientcert=verify-full` excepts
-"clients without a verified certificate" and "a certificate that names another
-user", with `clientcert=verify-ca` the first alone: the option taken out, or
-made weaker, is new. The other options of a record, `clientname` or `map`, are
-not compared: a change to them alone is not said. An include not read may refuse
-what the records after it let in: each of them excepts "what include deny.conf
-decides". The directive taken out, or put after the record, is new; its file
-given is not, as the `fed` field then says that the include was read, and its
-records say what they change.
+PostgreSQL stops at the first record that matches a connection, so a record
+takes some of them from a wider one written after it:
+
+```
+host  all  postgres  all  reject
+host  all  all       all  md5
+```
+
+The second line lets every user in by `md5`, but not `postgres`, whom the first
+one refuses. That is an **exception** to the second, written "all all all md5 in
+clear except all postgres all", and as much over TLS and over GSSAPI. Exceptions
+are read the other way round from names:
+
+- One that goes is new: here `postgres` comes in by `md5`. The line says "no
+  longer excepted". One more is not new.
+- An exception that gives way to a wider one reads as gone, so as new.
+- A record that takes nothing from the wider one is no exception, nor is one
+  that a wider exception holds.
+- A record whose words the audit cannot compare, a `+group`, an `@file`, a
+  regular expression, is taken for an exception.
+
+Two things other than an earlier record make an exception:
+
+- **An include not read.** Its file may refuse what the records after it let in,
+  so each of them excepts "what include deny.conf decides". The directive taken
+  out, or put after the record, is new. Its file given is not: the `fed` field
+  then says that the include was read, and its records say what they change.
+- **A client certificate.** A `hostssl` record with `clientcert=verify-full`
+  excepts "clients without a verified certificate" and "a certificate that names
+  another user"; with `clientcert=verify-ca`, the first alone. The option taken
+  out, or made weaker, is new. The other options of a record, `clientname` or
+  `map`, are not compared: a change to them alone is not said.
+
+Too many exceptions are said as one, and any change to them is new. There are
+too many past:
+
+- a hundred for one name;
+- twenty-five in a file whose records, taken one database and one user at a
+  time, are more than a thousand;
+- ten thousand in a finding.
 
 A finding is paired with the same one, then with one of the same names, then
 with one that shares a name, the nearest text first. Two defects of one name
