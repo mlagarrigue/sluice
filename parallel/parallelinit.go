@@ -34,7 +34,9 @@ var ErrState = batch.NewSentinel("sluice: OrderedWithState state factory failed"
 // but everything reachable from its W parameter is that worker's alone.
 //
 // Ordering, shutdown, panic propagation and the S14 input copy are exactly
-// [Ordered]'s: same machinery, same guarantees, same measured costs.
+// [Ordered]'s: same machinery, same guarantees, same measured costs. A
+// source that goes quiet holds back finished results the same way, as
+// [Ordered] explains.
 //
 // What the private state is worth, measured: an f needing a batch-sized
 // workspace ran at 667 µs and 156 allocs/op under [Ordered] — the workspace
