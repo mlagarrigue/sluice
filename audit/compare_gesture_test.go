@@ -758,6 +758,26 @@ func TestAnIncludeNotReadIsAnException(t *testing.T) {
 	}
 }
 
+// TestTwoIncludesOfOneTextAreTwo: each stands for a file of its own directory,
+// so that one read from the start hides nothing of the other.
+func TestTwoIncludesOfOneTextAreTwo(t *testing.T) {
+	given := func(second string, more ...string) Report {
+		return reportOf(t, hostTarget(t, Spec{PGHBA: hbaGiven(t, map[string]string{
+			"pg_hba.conf": "include a/site.conf\ninclude b/site.conf\nhost all all 10.0.0.0/8 trust\n",
+			"a/site.conf": "include deny.conf\n", "a/deny.conf": "host all bob 10.0.0.0/8 reject\n",
+			"b/site.conf": second, "b/deny.conf": "",
+		}, append([]string{"a/site.conf", "b/site.conf", "a/deny.conf"}, more...)...)}), nil)
+	}
+	const directive = "include deny.conf\n"
+	was := given(directive)
+	if causes, _ := compared(t, "postgres/hba-trust", was, given("")); len(causes) == 0 {
+		t.Error("the one not read taken out: the gate says nothing")
+	}
+	if causes, _ := compared(t, "postgres/hba-trust", was, given(directive, "b/deny.conf")); len(causes) > 0 {
+		t.Errorf("its file given: the gate says %q", causes)
+	}
+}
+
 // TestManyIncludesNotReadStayApart: an include named twice is one exception,
 // and past a hundred one more still shows, on the records after it alone.
 func TestManyIncludesNotReadStayApart(t *testing.T) {
