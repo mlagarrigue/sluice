@@ -139,7 +139,10 @@ type Config struct {
 	// saves: 2 ms of waiting to turn 64 round trips into one is a bargain,
 	// 200 ms is not. The fan-out is unordered rather than an ordered one,
 	// because nothing downstream of a request/reply gateway cares which
-	// batch finishes first — every call carries its own way back.
+	// batch finishes first — every call carries its own way back. Reply
+	// inside the function the fan-out runs, never downstream of it: what a
+	// fan-out hands on leaves only when its source yields again, so a reply
+	// made there waits for another call to come in.
 	//
 	// A client that pipelines gets the worst of the window. The batch is
 	// formed from calls that coincide, and over net/http two requests
