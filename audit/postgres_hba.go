@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cmp"
 	"fmt"
 	"math/bits"
 	"net/netip"
@@ -26,10 +27,10 @@ type HBALine struct {
 	Method  string
 	Options []string // what follows the method: clientcert=verify-full, map=…
 
-	databases, users []hbaToken
-	dir              string // the directory PostgreSQL has the file in
-	// reach is the connections an earlier record does not decide first. A
-	// record left with none is never used.
+	databases, users []hbaToken // sorted
+	cells            []*hbaCell
+	// reach is the transports over which an earlier record does not decide
+	// first all it matches. A record left with none is never used.
 	reach hbaConns
 }
 
@@ -37,6 +38,7 @@ type HBALine struct {
 type hbaToken struct {
 	text   string
 	quoted bool
+	dir    string // for a word @file of a record, the directory PostgreSQL has the record in
 }
 
 // list says whether the word stands for the names a file holds.
@@ -146,12 +148,14 @@ func readHBA(paths string) (records []HBALine, main string, unread []notRead, er
 			return nil, "", nil, fmt.Errorf("%s: no include_dir of %s names it", dir, main)
 		}
 	}
-	for i := range r.records {
-		for j := range i {
-			if earlier := &r.records[j]; earlier.covers(&r.records[i]) {
-				r.records[i].reach &^= hbaTypes[earlier.Type]
+	cells := hbaCells(r.records)
+	for i, c := range cells {
+		for _, earlier := range cells[:i] {
+			if over := hbaTypes[earlier.line.Type]; c.reach&over != 0 && earlier.holds(c) {
+				c.reach &^= over
 			}
 		}
+		c.line.reach |= c.reach
 	}
 	return r.records, main, r.unread, nil
 }
@@ -286,8 +290,8 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 		if directive == "" {
 			if hbaFromFile(l.fields) {
 				r.unread = append(r.unread, notRead{"line " + place + ", which takes more than names from a file", hbaLineName(l.fields)})
-			} else if record, ok := hbaRecord(l.fields); ok {
-				record.File, record.Line, record.dir = file, l.line, filepath.Dir(at)
+			} else if record, ok := hbaRecord(l.fields, filepath.Dir(at)); ok {
+				record.File, record.Line = file, l.line
 				r.records = append(r.records, record)
 			} else {
 				r.unread = append(r.unread, notRead{"line " + place + ", which is no record PostgreSQL knows", hbaLineName(l.fields)})
@@ -399,11 +403,11 @@ func hbaLineName(f [][]hbaToken) string {
 	return bounded(strings.Join(name, " "))
 }
 
-// hbaRecord reads a record from its fields; false for what PostgreSQL would
-// not load.
-func hbaRecord(f [][]hbaToken) (l HBALine, ok bool) {
+// hbaRecord reads a record from its fields, in a file of the directory dir;
+// false for what PostgreSQL would not load.
+func hbaRecord(f [][]hbaToken, dir string) (l HBALine, ok bool) {
 	l.Type = f[0][0].text
-	conns, known := hbaTypes[l.Type]
+	_, known := hbaTypes[l.Type]
 	method := 3
 	if l.Type != "local" {
 		method = 4
@@ -411,7 +415,7 @@ func hbaRecord(f [][]hbaToken) (l HBALine, ok bool) {
 	if !known || len(f) <= method {
 		return l, false
 	}
-	l.reach, l.databases, l.users = conns, f[1], f[2]
+	l.databases, l.users = hbaList(f[1], dir), hbaList(f[2], dir)
 	if l.Type != "local" {
 		l.Address = f[3][0].text
 		if ip, err := netip.ParseAddr(l.Address); err == nil { // its mask is the next field
@@ -446,39 +450,120 @@ func hbaRange(ip, mask netip.Addr) string {
 	return netip.PrefixFrom(ip, ones).String()
 }
 
-// covers says whether every connection l matches by its database, its user
-// and its address is one b matches too, for the types they share. A word
-// @file stands for names not read, those of a file beside the record's own.
-func (b *HBALine) covers(l *HBALine) bool {
-	keyword := func(field []hbaToken, word string) bool { return slices.Contains(field, hbaToken{text: word}) }
-	equal := func(outer, inner []hbaToken) bool {
-		return slices.Equal(outer, inner) && (b.dir == l.dir || !slices.ContainsFunc(inner, hbaToken.list))
+// compare orders the words of a list.
+func (t hbaToken) compare(u hbaToken) int {
+	quoted := func(t hbaToken) int {
+		if t.quoted {
+			return 1
+		}
+		return 0
 	}
-	// "all" does not match replication, which a file may name as well.
-	replication := keyword(l.databases, "replication") || slices.ContainsFunc(l.databases, hbaToken.list)
-	databases := equal(b.databases, l.databases) || keyword(b.databases, "all") && !replication
-	users := equal(b.users, l.users) || keyword(b.users, "all")
-	return databases && users && hbaHolds(b.Address, l.Address)
+	return cmp.Or(strings.Compare(t.text, u.text), cmp.Compare(quoted(t), quoted(u)), strings.Compare(t.dir, u.dir))
 }
 
-// hbaHolds says whether an address of a record holds another for sure. The
+// hbaList is a field of a record as a list of words, sorted, each once. A word
+// @file stands for names not read, those of a file beside the record's own.
+func hbaList(field []hbaToken, dir string) []hbaToken {
+	out := slices.Clone(field)
+	for i := range out {
+		if out[i].list() {
+			out[i].dir = dir
+		}
+	}
+	slices.SortFunc(out, hbaToken.compare)
+	return slices.Compact(out)
+}
+
+var (
+	hbaAll         = hbaToken{text: "all"}
+	hbaReplication = hbaToken{text: "replication"}
+)
+
+// An hbaAddress is the one of a record; network is not valid for a keyword, a
+// name, or a mask that is no prefix.
+type hbaAddress struct {
+	text    string
+	network netip.Prefix
+}
+
+func hbaAddressOf(text string) hbaAddress {
+	network, _ := netip.ParsePrefix(text)
+	return hbaAddress{text, network}
+}
+
+// holds says whether an address of a record holds another for sure. The
 // machine's own addresses and a name's are not known.
-func hbaHolds(outer, inner string) bool {
-	if outer == inner || outer == "all" {
-		return true
+func (a hbaAddress) holds(b hbaAddress) bool {
+	return a.text == b.text || a.text == "all" ||
+		a.network.IsValid() && b.network.IsValid() && a.network.Bits() <= b.network.Bits() && a.network.Contains(b.network.Addr())
+}
+
+// An hbaCell is what a record matches by one word of each of its two lists, so
+// that a record is compared with another word by word; or by the whole lists,
+// when they hold too many.
+type hbaCell struct {
+	line             *HBALine
+	databases, users []hbaToken // sorted
+	address          hbaAddress
+	reach            hbaConns // as [HBALine.reach]
+}
+
+// What taking records apart is bounded by: maxHBANames is the names of one
+// record, the databases it lists times the users and the three transports of
+// TCP, and maxHBACells the cells of them all, each compared with those before
+// it.
+const (
+	maxHBANames = 300
+	maxHBACells = 10_000
+)
+
+// hbaCells takes the records apart, in their order.
+func hbaCells(records []HBALine) []*hbaCell {
+	total := 0
+	for i := range records {
+		if n := len(records[i].databases) * len(records[i].users); 3*n <= maxHBANames {
+			total += n
+		}
 	}
-	o, err := netip.ParsePrefix(outer)
-	if err != nil {
-		return false
+	var out []*hbaCell
+	for i := range records {
+		l := &records[i]
+		address := hbaAddressOf(l.Address)
+		if 3*len(l.databases)*len(l.users) > maxHBANames || total > maxHBACells {
+			l.cells = []*hbaCell{{l, l.databases, l.users, address, hbaTypes[l.Type]}}
+		} else {
+			for d := range l.databases {
+				for u := range l.users {
+					l.cells = append(l.cells, &hbaCell{l, l.databases[d : d+1], l.users[u : u+1], address, hbaTypes[l.Type]})
+				}
+			}
+		}
+		out = append(out, l.cells...)
 	}
-	i, err := netip.ParsePrefix(inner)
-	return err == nil && o.Bits() <= i.Bits() && o.Contains(i.Addr())
+	return out
+}
+
+// holds says whether every connection d matches by its database, its user and
+// its address is one c matches too, for the transports they share.
+func (c *hbaCell) holds(d *hbaCell) bool {
+	lists := func(outer, inner []hbaToken, database bool) bool {
+		all := slices.Contains(outer, hbaAll)
+		return !slices.ContainsFunc(inner, func(w hbaToken) bool {
+			if _, listed := slices.BinarySearchFunc(outer, w, hbaToken.compare); listed {
+				return false
+			}
+			// "all" does not match replication, which a file may name as well.
+			return !all || database && (w == hbaReplication || w.list())
+		})
+	}
+	return c.address.holds(d.address) && lists(c.databases, d.databases, true) && lists(c.users, d.users, false)
 }
 
 // loopback says whether a record admits the machine itself alone.
 func (b *HBALine) loopback() bool {
+	address := hbaAddressOf(b.Address)
 	return b.Address == "localhost" || b.Address == "samehost" ||
-		hbaHolds("127.0.0.0/8", b.Address) || hbaHolds("::1/128", b.Address)
+		hbaAddressOf("127.0.0.0/8").holds(address) || hbaAddressOf("::1/128").holds(address)
 }
 
 // hbaPlace is where a line stands: its number, and its file when that is not
@@ -506,20 +591,11 @@ func (b *HBALine) place() string {
 	return at + " (names of " + strings.Join(lists, " and ") + " not read)"
 }
 
-// maxHBANames bounds the names of one record: the databases it lists times the
-// users and the three transports of TCP.
-const maxHBANames = 300
-
 // hbaOver is how a name says each transport.
 var hbaOver = []struct {
 	conns hbaConns
 	text  string
 }{{hbaLocal, "on the socket"}, {hbaClear, "in clear"}, {hbaTLS, "over TLS"}, {hbaGSS, "over GSSAPI"}}
-
-// An hbaName is a record as it names itself in a finding, for one database, one
-// user and one transport. One that stands for the names of a file is that of the
-// directory it is in: another's may hold others.
-type hbaName struct{ text, dir string }
 
 // hbaWords are the words of a field, sorted, those quoted told from keywords.
 func hbaWords(field []hbaToken) []string {
@@ -537,46 +613,33 @@ func hbaWords(field []hbaToken) []string {
 // transport it decides, wherever it stands and in whatever order its lists are,
 // so that a user fewer is a name fewer, and hostssl in place of host is two
 // names fewer. One that lists too many has a single name for each transport.
-func (b *HBALine) names() []hbaName {
-	databases, users := hbaWords(b.databases), hbaWords(b.users)
-	if 3*len(databases)*len(users) > maxHBANames {
-		databases, users = []string{strings.Join(databases, ",")}, []string{strings.Join(users, ",")}
-	}
-	var out []hbaName
-	for _, database := range databases {
-		for _, user := range users {
-			dir := ""
-			if strings.Contains(database+","+user, "@") {
-				dir = b.dir
-			}
-			for _, over := range hbaOver {
-				if b.reach&over.conns != 0 {
-					parts := []string{database, user, b.Address, b.Method, over.text}
-					out = append(out, hbaName{bounded(strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " ")), dir})
-				}
+func (b *HBALine) names() []string {
+	var out []string
+	for _, c := range b.cells {
+		for _, over := range hbaOver {
+			if c.reach&over.conns != 0 {
+				out = append(out, bounded(c.text()+" "+b.Method+" "+over.text))
 			}
 		}
 	}
 	return out
 }
 
+// text is what c matches, as a name says it.
+func (c *hbaCell) text() string {
+	return strings.TrimSpace(strings.Join(hbaWords(c.databases), ",") + " " + strings.Join(hbaWords(c.users), ",") + " " + c.address.text)
+}
+
 // hbaWhere returns the places and the names of the records in use that are
 // asked for, a record a connection never reaches left out: an earlier one
-// decides it. What two records admit alike is named once.
+// decides it.
 func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) (places, names []string) {
-	named := map[hbaName]bool{}
 	for i := range pg.HBA {
 		l := &pg.HBA[i]
 		if l.reach == 0 || !asked(l) {
 			continue
 		}
-		places = append(places, l.place())
-		for _, n := range l.names() {
-			if !named[n] {
-				named[n] = true
-				names = append(names, n.text)
-			}
-		}
+		places, names = append(places, l.place()), append(names, l.names()...)
 	}
 	return places, names
 }

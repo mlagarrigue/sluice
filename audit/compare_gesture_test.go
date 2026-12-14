@@ -446,6 +446,9 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 	hba := func(users string) Spec {
 		return Spec{PGHBA: seedFile(t, "hba.conf", "host all "+users+" 0.0.0.0/0 trust\n")}
 	}
+	records := func(lines ...string) Spec {
+		return Spec{PGHBA: seedFile(t, "hba.conf", strings.Join(lines, "\n")+"\n")}
+	}
 	bind := func(addresses string) Spec {
 		return Spec{ProxyConfig: seedFile(t, "haproxy.cfg", "frontend a\n  bind "+addresses+" ssl ssl-min-ver TLSv1.1\n")}
 	}
@@ -515,6 +518,7 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		{"TCP but GSSAPI, then all", "postgres/hba-trust", over("hostnogssenc", "all"), over("host", "all"), true},
 		{"all TCP, then GSSAPI alone", "postgres/hba-trust", over("host", "all"), over("hostgssenc", "all"), false},
 		{"the users of a long list in another order", "postgres/hba-trust", hba(many(maxHBANames + 1)), hba(many(maxHBANames, fmt.Sprintf("app%03d", maxHBANames))), false},
+		{"a user more, whom an earlier record decides", "postgres/hba-trust", records("host all bob all reject", "host all alice all trust"), records("host all bob all reject", "host all alice,bob all trust"), false},
 		{"another user of a long list", "postgres/hba-trust", hba(many(300, "alice")), hba(many(300, "bob")), true},
 		{"an address fewer", "proxy/tls-protocols", bind(":443,:8443"), bind(":443"), false},
 		{"an address more", "proxy/tls-protocols", bind(":443"), bind(":443,:8443"), true},

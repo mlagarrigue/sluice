@@ -221,7 +221,14 @@ hostssl all all 0.0.0.0/0 cert
 	}
 	// A type hides another when it matches all the other does: hostnossl
 	// what GSSAPI encrypts, hostnogssenc what TLS does.
+	// One of a list is hidden by a record that lists it among others, and a
+	// list by the records of each of its own.
 	for conf, want := range map[string]string{
+		"host all a,b all reject\nhost all b all trust\n":                        "",
+		"host all a all reject\nhost all b all reject\nhost all a,b all trust\n": "",
+		"host all a all reject\nhost all a,b all trust\n":                        "line 2",
+		"host app,web all all reject\nhost web,app,replication all all trust\n":  "line 2",
+
 		"hostnossl all all all reject\nhostgssenc all all all trust\n":   "",
 		"hostnossl all all all reject\nhostnogssenc all all all trust\n": "line 2",
 		"hostnogssenc all all all reject\nhostssl all all all trust\n":   "",
@@ -378,6 +385,13 @@ func TestPgHBAIsReadWithinBounds(t *testing.T) {
 	records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host app app 10.0.0.0/8 scram-sha-256\n", 10_000)))
 	if err != nil || len(records) != 10_000 {
 		t.Errorf("%d records read, err = %v, want 10000", len(records), err)
+	}
+	// Lists are taken apart when there are few words of them to compare.
+	for n, want := range map[int]int{maxHBACells / 100: 100, maxHBACells/100 + 1: 1} {
+		records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host a,b,c,d,e,f,g,h,i,j a,b,c,d,e,f,g,h,i,j 10.0.0.0/8 reject\n", n)))
+		if err != nil || len(records) != n || len(records[0].cells) != want {
+			t.Errorf("%d records of lists: %d read, err = %v, want the first one in %d", n, len(records), err, want)
+		}
 	}
 }
 
