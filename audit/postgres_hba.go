@@ -30,8 +30,9 @@ type HBALine struct {
 
 	databases, users []hbaToken // sorted
 	cells            []*hbaCell
-	refused          int // how many of hbaCertificates its clientcert refuses, the first ones
-	gaps             int // the lines and the includes before it that were not read
+	refused          int      // how many of hbaCertificates its clientcert refuses, the first ones
+	gaps             int      // the lines and the includes before it that were not read
+	unread           []string // those includes, as hbaDecides says them
 	// reach is the transports over which an earlier record does not decide
 	// first all it matches. A record left with none is never used.
 	reach hbaConns
@@ -122,51 +123,73 @@ type hbaReader struct {
 	reads, size      int
 	records          []HBALine
 	unread           []notRead
+	decided          []string       // the includes not read so far, for the records that follow
+	whole            map[string]int // how many times each include was read
+}
+
+// hbaDecides is what an include takes from the records after it, as
+// [Finding.Except] says it.
+func hbaDecides(directive string) string { return "what " + directive + " decides" }
+
+// skipped notes an include that was not read, once; past the exceptions that a
+// name has one by one, all are one that another changes.
+func (r *hbaReader) skipped(directive string) {
+	what := hbaDecides(directive)
+	const most = maxHBANames / 3
+	switch n := len(r.decided); {
+	case slices.Contains(r.decided, what):
+	case n < most:
+		r.decided = append(r.decided, what)
+	case n == most:
+		r.decided = append(r.decided, "what others decide, "+digest(what))
+	default: // a list of its own, as earlier records have the last one
+		r.decided = append(slices.Clone(r.decided[:most]), "what others decide, "+digest(r.decided[most]+what))
+	}
 }
 
 // readHBA reads pg_hba.conf, the first of paths, comma-separated, and the
-// files and directories it includes among the others. unread is what the
-// result lacks: each include whose file was not given, each line that is no
+// files and directories it includes among the others. Its unread is what the
+// records lack: each include whose file was not given, each line that is no
 // record.
-func readHBA(paths string) (records []HBALine, main string, unread []notRead, err error) {
-	r := &hbaReader{}
+func readHBA(paths string) (*hbaReader, error) {
+	r := &hbaReader{whole: map[string]int{}}
 	for i, path := range strings.Split(paths, ",") {
 		path = strings.TrimSpace(path)
 		info, err := os.Stat(path)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, err
 		}
 		if i == 0 || !info.IsDir() {
 			if err := r.load(path, ""); err != nil {
-				return nil, "", nil, err
+				return nil, err
 			}
 			continue
 		}
 		r.dirs = append(r.dirs, path)
 		entries, err := os.ReadDir(path) // in the order of their names, as PostgreSQL takes them
 		if err != nil {
-			return nil, "", nil, err
+			return nil, err
 		}
 		for _, e := range entries {
 			if hbaIncludable(e.Name()) {
 				if err := r.load(filepath.Join(path, e.Name()), path); err != nil {
-					return nil, "", nil, err
+					return nil, err
 				}
 			}
 		}
 	}
-	main = r.files[0].path
+	main := r.files[0].path
 	if err := r.read(r.files[0], main, 0); err != nil {
-		return nil, "", nil, fmt.Errorf("%s: %w", main, err)
+		return nil, fmt.Errorf("%s: %w", main, err)
 	}
 	for _, f := range r.files {
 		if !f.used && f.dir == "" {
-			return nil, "", nil, fmt.Errorf("%s: no include of %s names it, or several may", f.path, main)
+			return nil, fmt.Errorf("%s: no include of %s names it, or several may", f.path, main)
 		}
 	}
 	for _, dir := range r.dirs {
 		if !slices.Contains(r.usedDir, dir) {
-			return nil, "", nil, fmt.Errorf("%s: no include_dir of %s names it", dir, main)
+			return nil, fmt.Errorf("%s: no include_dir of %s names it", dir, main)
 		}
 	}
 	order := hbaOrderOf(hbaCells(r.records))
@@ -179,7 +202,7 @@ func readHBA(paths string) (records []HBALine, main string, unread []notRead, er
 		}
 		c.line.reach |= c.reach
 	}
-	return r.records, main, r.unread, nil
+	return r, nil
 }
 
 // hbaIncludable says whether include_dir reads a file of that name.
@@ -313,7 +336,7 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 			if hbaFromFile(l.fields) {
 				r.unread = append(r.unread, notRead{"line " + place + ", which takes more than names from a file", hbaLineName(l.fields)})
 			} else if record, ok := hbaRecord(l.fields, filepath.Dir(at)); ok {
-				record.File, record.Line, record.gaps = file, l.line, len(r.unread)
+				record.File, record.Line, record.gaps, record.unread = file, l.line, len(r.unread), r.decided
 				r.records = append(r.records, record)
 			} else {
 				r.unread = append(r.unread, notRead{"line " + place + ", which is no record PostgreSQL knows", hbaLineName(l.fields)})
@@ -324,9 +347,11 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 			name = filepath.Join(filepath.Dir(at), name)
 		}
 		included, whole := r.included(directive, filepath.Clean(name))
-		if !whole {
-			what := directive + " " + l.fields[1][0].text
-			missing := what + " (line " + place + ")"
+		what := bounded(directive + " " + l.fields[1][0].text)
+		if whole {
+			r.whole[what]++
+		} else {
+			missing := directive + " " + l.fields[1][0].text + " (line " + place + ")"
 			if len(included) > 0 {
 				var given []string
 				for _, g := range included {
@@ -334,7 +359,8 @@ func (r *hbaReader) read(f *hbaFile, at string, depth int) error {
 				}
 				missing += ", given only " + strings.Join(given, " and ")
 			}
-			r.unread = append(r.unread, notRead{missing, bounded(what)})
+			r.unread = append(r.unread, notRead{missing, what})
+			r.skipped(what)
 		}
 		for _, g := range included {
 			inner := name
@@ -936,8 +962,8 @@ func (pg *Postgres) hbaWhere(asked func(*HBALine) bool) []string {
 // fewer, and hostssl in place of host is two names fewer. One that lists too
 // many has a single name for each transport, and one that a later record makes
 // redundant has none, as it has none after it. except are what earlier records,
-// and the certificate it asks for, take from each name ([Finding.Except]), in
-// one when all of them are too many.
+// the includes not read before it and the certificate it asks for take from each
+// name ([Finding.Except]), in one when all of them are too many.
 func (pg *Postgres) hbaNames(asked func(*HBALine) bool) (names, except []string) {
 	var cells []*hbaCell
 	for i := range pg.HBA {
@@ -964,7 +990,7 @@ func (pg *Postgres) hbaNames(asked func(*HBALine) bool) (names, except []string)
 			if reach&over.conns == 0 {
 				continue
 			}
-			parts := excepted[k]
+			parts := slices.Concat(excepted[k], c.line.unread)
 			if over.conns == hbaTLS {
 				parts = append(parts, hbaCertificates[:c.line.refused]...)
 			}

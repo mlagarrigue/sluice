@@ -312,7 +312,11 @@ as gone, so as new. A `hostssl` record with `clientcert=verify-full` excepts
 "clients without a verified certificate" and "a certificate that names another
 user", with `clientcert=verify-ca` the first alone: the option taken out, or
 made weaker, is new. The other options of a record, `clientname` or `map`, are
-not compared: a change to them alone is not said.
+not compared: a change to them alone is not said. An include not read may refuse
+what the records after it let in: each of them excepts "what include deny.conf
+decides". The directive taken out, or put after the record, is new; its file
+given is not, as the `fed` field then says that the include was read, and its
+records say what they change.
 
 A finding is paired with the same one, then with one of the same names, then
 with one that shares a name, the nearest text first. Two defects of one name

@@ -83,10 +83,11 @@ func FuzzPgHBA(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, text string) {
 		path := seedFile(t, "pg_hba.conf", text)
-		records, _, unread, err := readHBA(path)
+		whole, err := readHBA(path)
 		if err != nil {
 			return
 		}
+		records, unread := whole.records, whole.unread
 		r := &hbaReader{}
 		if err := r.load(path, ""); err != nil {
 			t.Fatal(err)

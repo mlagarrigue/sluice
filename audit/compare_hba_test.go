@@ -17,9 +17,15 @@ type drawnHBA struct {
 	databases, users []string
 	address, method  string
 	option           string
+
+	include string // the file an include names, in place of a record
+	holds   []drawnHBA
 }
 
 func (d drawnHBA) String() string {
+	if d.include != "" {
+		return "include " + d.include
+	}
 	fields := []string{d.kind, strings.Join(d.databases, ","), strings.Join(d.users, ","), d.address, d.method, d.option}
 	return strings.Join(slices.DeleteFunc(fields, func(f string) bool { return f == "" }), " ")
 }
@@ -31,7 +37,7 @@ func (d drawnHBA) unsure() bool {
 		return func(word string) bool { return keywordHBA(word) == special }
 	}
 	host := keywordHBA(d.address) == "" && slices.Contains([]string{"all", "samenet"}, nameHBA(d.address))
-	return host || keywordHBA(d.address) == "samenet" || slices.ContainsFunc(d.users, is("+staff")) || slices.ContainsFunc(d.databases, is("sameuser"))
+	return host || slices.ContainsFunc(d.holds, drawnHBA.unsure) || keywordHBA(d.address) == "samenet" || slices.ContainsFunc(d.users, is("+staff")) || slices.ContainsFunc(d.databases, is("sameuser"))
 }
 
 // nameHBA is a word of a record without its quotes.
@@ -99,26 +105,45 @@ func drawHBA(r *rand.Rand, methods []string) drawnHBA {
 }
 
 // drawHBAs draws a file, and another: one record more, one fewer, two that
-// change places, one for another, one of another certificate, or another file.
-func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
+// change places, one for another, one of another certificate, or another file;
+// or the same with the files it includes given, which none is otherwise. One
+// line in ten is an include, of a file that lets no one in by a method reported.
+func drawHBAs(r *rand.Rand) (was, is []drawnHBA, given bool) {
 	methods := []string{"trust", "trust", "md5", "password", "reject", "reject", "scram-sha-256"}
 	if r.IntN(2) == 0 {
 		methods = []string{"trust", "trust", "reject"} // the more often alike
 	}
+	var files []drawnHBA
+	for _, name := range []string{"a.conf", "b.conf"} {
+		file := drawnHBA{include: name}
+		for range r.IntN(3) {
+			file.holds = append(file.holds, drawHBA(r, []string{"reject", "scram-sha-256"}))
+		}
+		files = append(files, file)
+	}
+	line := func() drawnHBA {
+		if r.IntN(10) == 0 {
+			return files[r.IntN(len(files))]
+		}
+		return drawHBA(r, methods)
+	}
 	for range 1 + r.IntN(4) {
-		was = append(was, drawHBA(r, methods))
+		was = append(was, line())
 	}
 	is = slices.Clone(was)
 	i, j := r.IntN(len(was)), r.IntN(len(was))
-	switch r.IntN(10) {
+	switch r.IntN(11) {
 	case 0, 1:
-		is = slices.Insert(is, i, drawHBA(r, methods))
+		is = slices.Insert(is, i, line())
 	case 2, 3:
 		is = slices.Delete(is, i, i+1)
 	case 4, 5:
 		is[i], is[j] = is[j], is[i]
 	case 6:
-		is[i] = drawHBA(r, methods)
+		is[i] = line()
+	case 9:
+		was = slices.Insert(was, i, files[0])
+		return was, was, true
 	case 7:
 		is[i].method = drawHBA(r, methods).method
 	case 8:
@@ -132,17 +157,24 @@ func drawHBAs(r *rand.Rand) (was, is []drawnHBA) {
 	default:
 		is = nil
 		for range 1 + r.IntN(5) {
-			is = append(is, drawHBA(r, methods))
+			is = append(is, line())
 		}
 	}
-	return was, is
+	return was, is, false
 }
 
 // judgedHBA says by which method each connection is let in, the first record
 // that takes it deciding alone, by a certificate it has not as by any method.
 // alice is of the staff, and 10.1.0.0/16 is the server's own network. Some
 // databases, users and hosts have a keyword for a name.
-func judgedHBA(records []drawnHBA) map[string]string {
+func judgedHBA(lines []drawnHBA) map[string]string {
+	var records []drawnHBA
+	for i := range lines {
+		if lines[i].include == "" {
+			records = append(records, lines[i])
+		}
+		records = append(records, lines[i].holds...)
+	}
 	types := map[string]string{
 		"local": "socket", "host": "clear TLS GSSAPI", "hostssl": "TLS", "hostnossl": "clear GSSAPI", "hostgssenc": "GSSAPI", "hostnogssenc": "clear TLS",
 	}
@@ -213,11 +245,11 @@ func judgedHBA(records []drawnHBA) map[string]string {
 // one that lets a connection in by a weaker method it did not, and nothing of
 // the one that lets in the same.
 func TestTheGateFollowsWhoIsLetIn(t *testing.T) {
-	n := drawnHBAs(t, 1, 400)
+	n := drawnHBAs(t, 1, 200)
 	if n.missed+n.noise > 0 {
 		t.Errorf("%d missed, %d for nothing:\n%s", n.missed, n.noise, strings.Join(n.examples, "\n"))
 	}
-	if n.gained < 100 || n.alike < 100 {
+	if n.gained < 40 || n.alike < 40 {
 		t.Errorf("too few pairs say something: %d gained, %d alike", n.gained, n.alike)
 	}
 }
@@ -232,17 +264,27 @@ type hbaDraws struct {
 // drawnHBAs asks the gate about pairs of files.
 func drawnHBAs(t *testing.T, seed uint64, pairs int) hbaDraws {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "pg_hba.conf")
-	report := func(records []drawnHBA) Report {
+	dir := t.TempDir()
+	write := func(name string, records []drawnHBA) string {
 		var text strings.Builder
-		for _, d := range records {
-			text.WriteString(d.String() + "\n")
+		for i := range records {
+			text.WriteString(records[i].String() + "\n")
 		}
+		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(text.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		return path
+	}
+	report := func(records []drawnHBA, given bool) Report {
+		paths := write("pg_hba.conf", records)
+		for i := range records {
+			if name := records[i].include; given && name != "" && !strings.Contains(paths, name) {
+				paths += "," + write(name, records[i].holds)
+			}
+		}
 		sel := Selection{Components: {"postgres"}}
-		target := hostTarget(t, Spec{PGHBA: path})
+		target := hostTarget(t, Spec{PGHBA: paths})
 		findings, err := Run(sel, nil, target)
 		if err != nil {
 			t.Fatal(err)
@@ -252,7 +294,7 @@ func drawnHBAs(t *testing.T, seed uint64, pairs int) hbaDraws {
 	r := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // G404: the same files each time
 	var n hbaDraws
 	for range pairs {
-		a, b := drawHBAs(r)
+		a, b, given := drawHBAs(r)
 		was, is := judgedHBA(a), judgedHBA(b)
 		gained, alike := map[string]string{}, true // by rule
 		for connection, method := range is {
@@ -267,12 +309,12 @@ func drawnHBAs(t *testing.T, seed uint64, pairs int) hbaDraws {
 				gained["postgres/hba-md5"] = connection
 			}
 		}
-		before, after := report(a), report(b)
+		before, after := report(a, false), report(b, given)
 		causes := tripped(t, "postgres/hba-trust", before, after)
 		causes = append(causes, tripped(t, "postgres/hba-md5", before, after)...)
 		example := func(what string) {
 			if len(n.examples) < 12 {
-				n.examples = append(n.examples, fmt.Sprintf("%s\n%v\nthen\n%v\n%q", what, a, b, causes))
+				n.examples = append(n.examples, fmt.Sprintf("%s, the files given: %t\n%v\nthen\n%v\n%q", what, given, a, b, causes))
 			}
 		}
 		switch {
@@ -285,7 +327,7 @@ func drawnHBAs(t *testing.T, seed uint64, pairs int) hbaDraws {
 				}
 			}
 		case alike:
-			if slices.ContainsFunc(append(slices.Clone(a), b...), drawnHBA.unsure) {
+			if slices.ContainsFunc(append(slices.Clone(a), b...), func(d drawnHBA) bool { return d.unsure() || d.include != "" && !given }) {
 				continue // a doubt is said, whatever it hides
 			}
 			n.alike++

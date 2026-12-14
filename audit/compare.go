@@ -29,7 +29,8 @@ type Report struct {
 	// report does not say: one left out says nothing of what it found before.
 	Rules []string `json:"rules,omitempty"`
 	// Fed counts what each rule that judges several things apart was given of
-	// each kind ([Fed]), nil when the report does not say.
+	// each kind, an include of pg_hba.conf being one by its directive ([Fed]), nil
+	// when the report does not say.
 	Fed map[string]map[string]int `json:"fed,omitempty"`
 }
 
@@ -52,6 +53,10 @@ type Diff struct {
 type Modified struct {
 	Was Finding `json:"was"`
 	Is  Finding `json:"is"`
+	// Read are the exceptions of Was ([Finding.Except]) that went because the
+	// include they were made for was read since ([Report.Fed]): its records say
+	// what it changes.
+	Read []string `json:"read,omitempty"`
 }
 
 // SettingChange is one line of the system table that moved.
@@ -109,8 +114,25 @@ func (f *Finding) bared(was *Finding) []string {
 }
 
 // NoLongerExcepted are the exceptions ([Finding.Except]) that went while what
-// they were made to stayed: each is as new as a name more.
-func (m *Modified) NoLongerExcepted() []string { return m.Is.bared(&m.Was) }
+// they were made to stayed, those of Read aside: each is as new as a name more.
+func (m *Modified) NoLongerExcepted() []string {
+	return beyond(m.Is.bared(&m.Was), m.Read, strings.Compare)
+}
+
+// readSince are, of the exceptions that a finding of rule no longer has, those
+// made for an include that r read.
+func (r *Report) readSince(rule string, gone []string) []string {
+	var out []string
+	for _, e := range gone {
+		for directive := range r.Fed[rule] {
+			if strings.HasSuffix(e, exceptFor+asWritten(hbaDecides(directive))) {
+				out = append(out, e)
+				break
+			}
+		}
+	}
+	return out
+}
 
 // cites says whether two findings have an advisory in common, or neither has
 // any.
@@ -315,7 +337,7 @@ func Compare(was, is Report) Diff {
 			if old.same(f) {
 				d.Unchanged++
 			} else {
-				d.Modified = append(d.Modified, Modified{Was: *old, Is: *f})
+				d.Modified = append(d.Modified, Modified{Was: *old, Is: *f, Read: is.readSince(f.Rule, f.bared(old))})
 			}
 		}
 		if f.leavesInDoubt(old) {

@@ -700,6 +700,117 @@ func TestAnExceptionThatGoesIsNew(t *testing.T) {
 	}
 }
 
+// TestAnIncludeNotReadIsAnException: it may refuse what a later record lets in,
+// so that the directive taken out, or put after the record, is new; unless its
+// file was read since, whose records say what they change.
+func TestAnIncludeNotReadIsAnException(t *testing.T) {
+	const none = ""
+	for directive, name := range map[string]string{"include deny.conf": "deny.conf", "include_if_exists deny.conf": "deny.conf", "include_dir deny.d": "deny.d/a.conf"} {
+		for wide, rule := range map[string]string{
+			"host all all 10.0.0.0/8 trust": "postgres/hba-trust",
+			"local all all trust":           "postgres/hba-trust",
+			"host all all 10.0.0.0/8 md5":   "postgres/hba-md5",
+		} {
+			given := func(conf, included string, names ...string) Report {
+				return reportOf(t, hostTarget(t, Spec{PGHBA: hbaGiven(t, map[string]string{"pg_hba.conf": conf, name: included}, names...)}), nil)
+			}
+			ahead, behind := given(directive+"\n"+wide+"\n", none), given(wide+"\n"+directive+"\n", none)
+			const elsewhere, opening = "host all all 192.168.0.0/16 reject\n", "host all all 172.16.0.0/12 "
+			file, _, _ := strings.Cut(name, "/")
+			older := ahead // a report that does not say what its names leave out
+			older.Findings = slices.Clone(older.Findings)
+			for i := range older.Findings {
+				older.Findings[i].Except = nil
+			}
+			for _, c := range []struct {
+				what    string
+				was, is Report
+				trips   bool
+			}{
+				{"taken out", ahead, given(wide+"\n", none), true},
+				{"put after", ahead, behind, true},
+				{"put before", behind, ahead, false},
+				{"taken out from after", behind, given(wide+"\n", none), false},
+				{"added before", given(wide+"\n", none), ahead, true}, // the file not read, itself
+				{"another in its place", ahead, given(directive+"x\n"+wide+"\n", none), true},
+				{"another beside it", ahead, given(directive+"\n"+directive+"x\n"+wide+"\n", none), true},
+				{"one of two taken out", given(directive+"\n"+directive+"x\n"+wide+"\n", none), ahead, true},
+				{"one of two given", given(directive+"\ninclude x.conf\n"+wide+"\n", none), given(directive+"\ninclude x.conf\n"+wide+"\n", none, file), false},
+				{"given, empty", ahead, given(directive+"\n"+wide+"\n", none, file), false},
+				{"given, of no effect", ahead, given(directive+"\n"+wide+"\n", elsewhere, file), false},
+				{"given, that lets more in", ahead, given(directive+"\n"+wide+"\n", opening+wide[strings.LastIndexByte(wide, ' ')+1:]+"\n", file), true},
+				{"read, then taken out", given(directive+"\n"+wide+"\n", elsewhere, file), given(wide+"\n", none), false},
+				{"taken out, the first report older", older, given(wide+"\n", none), false},
+			} {
+				if causes, _ := compared(t, rule, c.was, c.is); (len(causes) > 0) != c.trips {
+					t.Errorf("%s before %s, %s: the gate says %.400q, want it tripped: %t", directive, wide, c.what, causes, c.trips)
+				}
+			}
+			i := slices.IndexFunc(ahead.Findings, func(f Finding) bool { return f.Rule == rule && len(f.Except) > 0 })
+			if i < 0 || !strings.HasSuffix(ahead.Findings[i].Except[0], " except what "+directive+" decides") {
+				t.Errorf("%s before %s: the exception is not named: %+v", directive, wide, ahead.Findings)
+			}
+		}
+	}
+}
+
+// TestManyIncludesNotReadStayApart: an include named twice is one exception,
+// and past a hundred one more still shows, on the records after it alone.
+func TestManyIncludesNotReadStayApart(t *testing.T) {
+	includes := func(from, to int) string {
+		var b strings.Builder
+		for i := from; i < to; i++ {
+			fmt.Fprintf(&b, "include %d.conf\n", i)
+		}
+		return b.String()
+	}
+	given := func(conf string, names ...string) Report {
+		return reportOf(t, hostTarget(t, Spec{PGHBA: hbaGiven(t, map[string]string{"pg_hba.conf": conf, "d\xffny.conf": ""}, names...)}), nil)
+	}
+	const trust, other = "local all all trust\n", "host all all 172.16.0.0/12 trust\n"
+	except := func(r Report) []string {
+		var out []string
+		for _, f := range r.Findings {
+			if f.Rule == "postgres/hba-trust" {
+				out = append(out, f.Except...)
+			}
+		}
+		return out
+	}
+	if e := except(given(includes(0, 1) + includes(0, 1) + trust)); len(e) != 1 {
+		t.Errorf("an include named twice: %q, want one exception", e)
+	}
+	if e := except(given(includes(0, 120) + trust)); len(e) != 101 {
+		t.Errorf("120 includes: %d exceptions, want 101", len(e))
+	}
+	for _, c := range []struct {
+		what, was, is string
+		names         []string
+		trips         bool
+	}{
+		{"the same", includes(0, 120) + trust, includes(0, 120) + trust, nil, false},
+		{"the 101st taken out", includes(0, 100) + includes(100, 120) + trust, includes(0, 100) + includes(101, 120) + trust, nil, true},
+		{"the 119th taken out", includes(0, 120) + trust, includes(0, 118) + includes(119, 120) + trust, nil, true},
+		{"two added after the record", includes(0, 101) + trust + includes(101, 102) + other, includes(0, 101) + trust + includes(101, 103) + other, nil, true},
+		{"a name that is not UTF-8, given", "include d\xffny.conf\n" + trust, "include d\xffny.conf\n" + trust, []string{"d\xffny.conf"}, false},
+	} {
+		was, is := given(c.was), given(c.is, c.names...)
+		if causes, _ := compared(t, "postgres/hba-trust", was, is); (len(causes) > 0) != c.trips {
+			t.Errorf("%s: the gate says %.400q, want it tripped: %t", c.what, causes, c.trips)
+		}
+	}
+	// The records before an include keep their exceptions as they were.
+	var before []string
+	for _, e := range except(given(includes(0, 101) + trust + includes(101, 110) + other)) {
+		if !strings.Contains(e, "172.16.0.0/12") {
+			before = append(before, e)
+		}
+	}
+	if alone := except(given(includes(0, 101) + trust)); !slices.Equal(before, alone) {
+		t.Errorf("the includes after a record change its exceptions:\n%q\nalone\n%q", before, alone)
+	}
+}
+
 // TestACertificateNoLongerAskedForIsNew: what clientcert takes from a record is
 // an exception, so that a certificate asked for no more, or checked less, is
 // new, and one asked for is not.

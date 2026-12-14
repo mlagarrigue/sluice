@@ -350,9 +350,12 @@ func TestAFileGivenStandsForOneInclude(t *testing.T) {
 // include names is not taken for one of the only include_dir as well.
 func TestACopyOfAnIncludeIsNotOneOfADirectory(t *testing.T) {
 	const trust = "host all all 0.0.0.0/0 trust\n"
-	records, _, unread, err := readHBA(hbaGiven(t, map[string]string{"pg_hba.conf": "include a/x.conf\ninclude_dir b\n", "c/x.conf": trust}, "c/x.conf"))
-	if want := []notRead{{"include_dir b (line 2)", "include_dir b"}}; err != nil || len(records) != 1 || !slices.Equal(unread, want) {
-		t.Errorf("%d records, not read %q, %v, want one record and %q", len(records), unread, err, want)
+	r, err := readHBA(hbaGiven(t, map[string]string{"pg_hba.conf": "include a/x.conf\ninclude_dir b\n", "c/x.conf": trust}, "c/x.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []notRead{{"include_dir b (line 2)", "include_dir b"}}; len(r.records) != 1 || !slices.Equal(r.unread, want) {
+		t.Errorf("%d records, not read %q, want one record and %q", len(r.records), r.unread, want)
 	}
 }
 
@@ -381,19 +384,19 @@ func TestPgHBAIsReadWithinBounds(t *testing.T) {
 		"one long word":   {seedFile(t, "pg_hba.conf", strings.Repeat("a", maxHBASize)), "more records than the audit compares"},
 		"a file included": {hbaGiven(t, map[string]string{"pg_hba.conf": strings.Repeat("include a.conf\n", 900), "a.conf": strings.Repeat(record, 100)}, "a.conf"), "more records than the audit compares"},
 	} {
-		if _, _, _, err := readHBA(c.paths); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := readHBA(c.paths); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want one saying %q", name, err, c.want)
 		}
 	}
-	records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host app app 10.0.0.0/8 scram-sha-256\n", 10_000)))
-	if err != nil || len(records) != 10_000 {
-		t.Errorf("%d records read, err = %v, want 10000", len(records), err)
+	r, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host app app 10.0.0.0/8 scram-sha-256\n", 10_000)))
+	if err != nil || len(r.records) != 10_000 {
+		t.Errorf("ten thousand records are not all read: err = %v", err)
 	}
 	// Lists are taken apart when there are few words of them to compare.
 	for n, want := range map[int]int{maxHBACells / 100: 100, maxHBACells/100 + 1: 1} {
-		records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host a,b,c,d,e,f,g,h,i,j a,b,c,d,e,f,g,h,i,j 10.0.0.0/8 reject\n", n)))
-		if err != nil || len(records) != n || len(records[0].cells) != want {
-			t.Errorf("%d records of lists: %d read, err = %v, want the first one in %d", n, len(records), err, want)
+		r, err := readHBA(seedFile(t, "pg_hba.conf", strings.Repeat("host a,b,c,d,e,f,g,h,i,j a,b,c,d,e,f,g,h,i,j 10.0.0.0/8 reject\n", n)))
+		if err != nil || len(r.records) != n || len(r.records[0].cells) != want {
+			t.Errorf("%d records of lists are not all read, err = %v, or the first one not in %d", n, err, want)
 		}
 	}
 }
@@ -403,13 +406,13 @@ func TestPgHBAIsReadWithinBounds(t *testing.T) {
 // out has nothing in common with it.
 func TestRecordsOfOtherNamesAreNotCompared(t *testing.T) {
 	order := func(text string) *hbaOrder {
-		records, _, _, err := readHBA(seedFile(t, "pg_hba.conf", text))
+		r, err := readHBA(seedFile(t, "pg_hba.conf", text))
 		if err != nil {
 			t.Fatal(err)
 		}
 		var cells []*hbaCell
-		for i := range records {
-			cells = append(cells, records[i].cells...)
+		for i := range r.records {
+			cells = append(cells, r.records[i].cells...)
 		}
 		return hbaOrderOf(cells)
 	}

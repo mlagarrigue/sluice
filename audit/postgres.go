@@ -23,8 +23,9 @@ type Postgres struct {
 	Settings  map[string]PGSetting
 	HBA       []HBALine // the records, those of the included files in their place
 	HBAPath   string
-	HBAUnread []string // what HBA lacks: the includes whose file was not given
-	hbaUnread []string // the same, as a finding names them
+	HBAUnread []string       // what HBA lacks: the includes whose file was not given
+	hbaUnread []string       // the same, as a finding names them
+	hbaWhole  map[string]int // how many times each of the other includes was read
 	Log       string
 	LogPath   string
 	Roles     []PGRole
@@ -54,12 +55,12 @@ func openPostgres(settings, hba, log, roles, activity string) (*Postgres, error)
 		}
 	}
 	if hba != "" {
-		var unread []notRead
-		var err error
-		if pg.HBA, pg.HBAPath, unread, err = readHBA(hba); err != nil {
+		r, err := readHBA(hba)
+		if err != nil {
 			return nil, err
 		}
-		for _, u := range unread {
+		pg.HBA, pg.HBAPath, pg.hbaWhole = r.records, r.files[0].path, r.whole
+		for _, u := range r.unread {
 			pg.HBAUnread, pg.hbaUnread = append(pg.HBAUnread, u.text), append(pg.hbaUnread, u.name)
 		}
 	}

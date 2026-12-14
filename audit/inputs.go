@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -158,13 +159,23 @@ var feeds = map[string]map[string]feed{
 	"tls/resumption-in-comparison":   {"reconnect": reconnected},
 }
 
+// onIncludes are the rules whose findings hang on what the includes of
+// pg_hba.conf decide: each one read is a kind of [Fed], by its directive.
+var onIncludes = []string{"postgres/hba-trust", "postgres/hba-md5"}
+
 // Fed counts, for each rule of feeds that ran, what it was given of each
-// kind.
+// kind, and for each of onIncludes the includes that were read.
 func Fed(sel Selection, answers Answers, t *Target) map[string]map[string]int {
 	out := map[string]map[string]int{}
 	for i := range rules {
 		r := &rules[i]
-		if feeds[r.Name] == nil || !sel.Covers(r.Needs) || r.Input(t, answers) != "" {
+		if !sel.Covers(r.Needs) || r.Input(t, answers) != "" {
+			continue
+		}
+		if slices.Contains(onIncludes, r.Name) && len(t.Postgres.hbaWhole) > 0 {
+			out[r.Name] = maps.Clone(t.Postgres.hbaWhole)
+		}
+		if feeds[r.Name] == nil {
 			continue
 		}
 		out[r.Name] = map[string]int{}

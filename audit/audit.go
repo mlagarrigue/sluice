@@ -234,11 +234,12 @@ type Finding struct {
 	Case  string   `json:"case,omitempty"`
 	Names []string `json:"names,omitempty"`
 
-	// Except is what the finding is not about although a name covers it, what an
-	// earlier record of pg_hba.conf decides in place of the one named, or the
-	// clients its clientcert refuses: the name, " except " and the exception, sorted and numbered as Names is. It is read
+	// Except is what the finding is not about although a name covers it: what an
+	// earlier record of pg_hba.conf, or an include not read, decides in place of
+	// the one named, or the clients its clientcert refuses. Each is the name,
+	// " except " and the exception, sorted and numbered as Names is. It is read
 	// the other way round: an exception that goes while its name stays is new
-	// ([Compare], [Gate]), one more is not.
+	// ([Compare], [Gate]), unless the include was read since; one more is not.
 	Except []string `json:"except,omitempty"`
 
 	// Verdict is [VerdictApplies], [VerdictUndetermined] or [VerdictAbsent]
