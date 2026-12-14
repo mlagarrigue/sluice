@@ -745,14 +745,17 @@ func (c *hbaCell) holds(d *hbaCell) bool {
 }
 
 // hbaCommon is what two lists of databases, or of users, may both match: the
-// words of c, but those of d for "all".
+// words of c, but those of d for "all". A file of databases may name
+// replication, that "all" does not match: what it shares with "all" is
+// "all", not the file.
 func hbaCommon(c, d []hbaToken, database bool) []hbaToken {
 	replication := func(t hbaToken) bool { return database && t == hbaReplication }
+	file := func(t hbaToken) bool { return database && t.list() }
 	if len(c) == 1 && len(d) == 1 {
 		switch {
 		case c[0] == d[0], d[0] == hbaAll && !replication(c[0]):
 			return c
-		case c[0] == hbaAll && !replication(d[0]):
+		case c[0] == hbaAll && !replication(d[0]) && !file(d[0]):
 			return d
 		}
 	}
@@ -762,7 +765,15 @@ func hbaCommon(c, d []hbaToken, database bool) []hbaToken {
 	var out []hbaToken
 	for _, t := range c {
 		if t == hbaAll {
-			out = append(out, slices.DeleteFunc(slices.Clone(d), replication)...)
+			for _, u := range d {
+				switch {
+				case replication(u):
+				case file(u):
+					out = append(out, hbaAll)
+				default:
+					out = append(out, u)
+				}
+			}
 			continue
 		}
 		kept := replication(t) && files || !replication(t) && anyone || t.unsure && names || t.list()
