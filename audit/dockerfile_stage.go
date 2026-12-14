@@ -247,8 +247,17 @@ func (d *dockerfile) usersOf(i int) []dockerUser {
 		switch {
 		case at >= 0:
 			written := userLine.FindStringSubmatch(lines[at])[1]
-			own := at >= len(lines)-len(d.stages[i].lines)
-			add(dockerUser{written: written, name: d.expand(written, d.scope(i, p, lines[:at])), stages: 1}, own)
+			name, own := d.expand(written, d.scope(i, p, lines[:at])), false
+			if kept := len(lines) - len(d.stages[i].lines); at >= kept {
+				// Its own USER, unless a variable of the stage it starts from names it.
+				alone := newDockerScope()
+				alone.image = true
+				for _, line := range lines[kept:at] {
+					d.set(alone, line)
+				}
+				own = d.expand(written, alone) == name
+			}
+			add(dockerUser{written: written, name: name, stages: 1}, own)
 		case p < 0:
 			add(dockerUser{base: d.stages[i].image, stages: 1}, true)
 		default:

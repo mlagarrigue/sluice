@@ -328,6 +328,11 @@ func TestOneMoreStageThatRunsAsRootIsNew(t *testing.T) {
 		{"a USER become root, kept for the last", two("ONBUILD USER 1\n", "ONBUILD USER root\n"), two("ONBUILD USER root\n", "ONBUILD USER root\n"), true},
 		{"a USER become root, under one of several", two("USER 1\n", "USER root\n") + beside, two("USER root\n", "USER root\n") + beside, true},
 		{"one stage more of another user", two("", "USER root\n"), "FROM alpine:3 AS s-0\nUSER 1\n" + two("", "USER root\n"), false},
+		{"an ENV become root, under a USER of the last", two("ENV U=1\n", "ENV U=root\n") + "USER $U\n", two("ENV U=root\n", "ENV U=root\n") + "USER $U\n", true},
+		{
+			"one stage more under a variable of the last", two("", "") + "ARG U=root\nUSER $U\n",
+			"FROM alpine:3 AS s-0\n" + two("", "") + "ARG U=root\nUSER $U\n", false,
+		},
 		{"one stage more under a USER of the last", two("", "") + "USER root\n", "FROM alpine:3 AS s-0\n" + two("", "") + "USER root\n", false},
 	} {
 		given := func(text string) Report {
