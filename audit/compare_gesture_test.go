@@ -478,6 +478,15 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 	nft := func(rules ...string) Spec {
 		return Spec{Firewall: seedFile(t, "rules", nftInput("drop", append([]string{`iif "lo" accept`}, rules...)...))}
 	}
+	family := func(rules ...string) Spec { return ruleset("DROP", rules...) }
+	const (
+		br1, br2, brPart = "-A INPUT -i br-1" + port, "-A INPUT -i br-2" + port, "-A INPUT -i br-1+" + port
+		brs, brsMarked   = "-A INPUT -i br-+" + port, "-A INPUT -i br-+ -m mark --mark 0x1" + port
+		others           = "-A INPUT" + port + "ACCEPT"
+		anyMarked        = "-A INPUT -m mark --mark 0x1" + port + "ACCEPT"
+		br1Marked        = "-A INPUT -i br-1 -m mark --mark 0x1" + port + "ACCEPT"
+		eth9Marked       = "-A INPUT -i eth9 -m mark --mark 0x1" + port + "ACCEPT"
+	)
 	const eth0, eth1, accepted = `iifname "eth0" tcp dport 5432 drop`, `iifname "eth1" tcp dport 5432 drop`, "meta nfproto ipv4 tcp dport 5432 accept"
 	const buffered, streamed = "location %s { proxy_pass http://a; } ", "location %s { proxy_pass http://a; proxy_buffering off; } "
 	deep := strings.Repeat("/a-long-path", 100)
@@ -525,6 +534,31 @@ func TestAListNamesEachOfItsMembers(t *testing.T) {
 		{"accepted on a family of interfaces, one of it refused before", portExposed, refused("br-1"), ruleset("DROP", "-A INPUT -i br-+"+port+"ACCEPT"), true},
 		{"accepted on one of a family refused before", portExposed, refused("br-+"), ruleset("DROP", "-A INPUT -i br-1"+port+"ACCEPT"), true},
 		{"accepted out of a family refused before", portExposed, refused("br-+"), ruleset("DROP", "-A INPUT -i eth0"+port+"ACCEPT"), false},
+		{"one of a family refused, accepted", portExposed, refused("br-+"), family(br1+"ACCEPT", brs+"DROP", others), true},
+		{"one of a family refused, refused again", portExposed, family(br1+"ACCEPT", brs+"DROP", others), refused("br-+"), false},
+		{"one of a family accepted, refused no more", portExposed, family(br1+"DROP", brs+"ACCEPT"), family(brs + "ACCEPT"), true},
+		{"one of a family accepted, refused", portExposed, family(brs + "ACCEPT"), family(br1+"DROP", brs+"ACCEPT"), false},
+		{"another of a family accepted, refused", portExposed, family(br1+"DROP", brs+"ACCEPT"), family(br2+"DROP", brs+"ACCEPT"), true},
+		{"one of a family accepted, accepted by itself", portExposed, family(brs + "ACCEPT"), family(br1+"ACCEPT", brs+"ACCEPT"), false},
+		{"a family accepted, then one of it alone", portExposed, family(brs + "ACCEPT"), family(br1 + "ACCEPT"), false},
+		{"a family accepted but one, then that one alone", portExposed, family(br1+"DROP", brs+"ACCEPT"), family(br1 + "ACCEPT"), true},
+		{"the one of a family that was accepted, alone", portExposed, family(br1+"ACCEPT", brs+"DROP", others), family(br1 + "ACCEPT"), false},
+		{"another one of a family than was accepted", portExposed, family(br1+"ACCEPT", brs+"DROP", others), family(br2 + "ACCEPT"), true},
+		{"a family refused, where one of it was", portExposed, refused("br-1"), refused("br-+"), false},
+		{"a part of a family refused, then one of it alone", portExposed, family(brPart+"DROP", brs+"ACCEPT"), family(br1+"DROP", brs+"ACCEPT"), true},
+		{"one of a family refused, then a part of it", portExposed, family(br1+"DROP", brs+"ACCEPT"), family(brPart+"DROP", brs+"ACCEPT"), false},
+		{"a part of a family refused, then one of it accepted", portExposed, family(brPart+"DROP", brs+"ACCEPT"), family(br1 + "ACCEPT"), true},
+		{"one interface refused, then but it a family accepted alone", portExposed, refused("br-1"), family(br1+"DROP", brs+"ACCEPT"), false},
+		{"none but one known, then of a family alone", portExposed, family(br1+"DROP", eth9Marked, anyMarked), family(br1+"DROP", eth9Marked, brsMarked+"ACCEPT"), false},
+		{"accepted on one interface, then not known as on the others", portExposed, family("-A INPUT -i eth9"+port+"ACCEPT", anyMarked), family(eth9Marked, anyMarked), true},
+		{"accepted on one interface more, the others not known", portExposed, family(br1+"ACCEPT", anyMarked), family(br1+"ACCEPT", br2+"ACCEPT", anyMarked), true},
+		{"accepted on one interface, then refused, the others not known", portExposed, family(br1+"ACCEPT", br2+"ACCEPT", anyMarked), family(br1+"ACCEPT", br2+"DROP", anyMarked), false},
+		{"one of a family accepted, then not known as the others are", portExposed, family(br1+"ACCEPT", brs+"DROP", anyMarked), family(br1Marked, brs+"DROP", anyMarked), true},
+		{"a family not known, then a part of it", portExposed, family(eth9Marked, brsMarked+"ACCEPT"), family(eth9Marked, "-A INPUT -i br-1+ -m mark --mark 0x1"+port+"ACCEPT"), false},
+		{"one of a family not known, refused no more", portExposed, family(br1+"DROP", brsMarked+"ACCEPT"), family(brsMarked + "ACCEPT"), true},
+		{"one of a family not known, refused", portExposed, family(brsMarked + "ACCEPT"), family(br1+"DROP", brsMarked+"ACCEPT"), false},
+		{"one of a family not known, refused no more, the others accepted", portExposed, family(br1+"DROP", brsMarked+"DROP", others), family(brsMarked+"DROP", others), true},
+		{"one of a family not known, refused, the others accepted", portExposed, family(brsMarked+"DROP", others), family(br1+"DROP", brsMarked+"DROP", others), false},
 		{"refused on one interface more, over IPv4", portExposed, nft(eth0, accepted), nft(eth0, eth1, accepted), false},
 		{"refused on one interface fewer, over IPv4", portExposed, nft(eth0, eth1, accepted), nft(eth0, accepted), true},
 	} {

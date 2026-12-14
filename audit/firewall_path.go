@@ -502,7 +502,7 @@ func (a *fwAsk) family(family string, names []string) fwExposure {
 			whole, wholeBy = append(whole, name), cmp.Or(wholeBy, r.by)
 		}
 	}
-	doubted := slices.Concat(whole, unknown)
+	doubted := doubtedOf(slices.Concat(whole, unknown), names)
 	if other.answer == fwUnknown {
 		doubted = append(doubted, otherNames)
 	}
@@ -519,8 +519,8 @@ func (a *fwAsk) family(family string, names []string) fwExposure {
 			return fwExposure{how: "from any address: " + other.by, through: []string{anyInterface}}
 		case other.named && len(refused) == 0:
 			return fwExposure{
-				how: "through " + every + ": " + other.by, through: []string{allBut + strings.Join(distinct(not), ", ")},
-				doubts: doubts, of: unknown,
+				how: "through " + every + ": " + other.by, through: []string{allBut + strings.Join(distinct(spansOf(not, names)), ", ")},
+				doubts: doubts, of: doubtedOf(unknown, names),
 			}
 		case len(closed) > 0:
 			doubts = append(doubts, "refused on "+listed(closed, names)+" and nowhere else: "+other.by)
@@ -530,10 +530,10 @@ func (a *fwAsk) family(family string, names []string) fwExposure {
 		doubted = append(doubted, otherNames)
 	}
 	if slices.Contains(doubted, otherNames) {
-		// What is refused, or that nothing is: an interface that no longer is adds
-		// a name.
-		if len(closed) > 0 {
-			doubted = append(doubted, allBut+strings.Join(distinct(closed), ", "))
+		// What is known, or that nothing is: an interface that no longer is adds a
+		// name, refused before or open.
+		if known := slices.Concat(closed, open); len(known) > 0 {
+			doubted = append(doubted, allBut+strings.Join(distinct(known), ", "))
 		} else {
 			doubted = append(doubted, anyInterface)
 		}
@@ -541,7 +541,7 @@ func (a *fwAsk) family(family string, names []string) fwExposure {
 	if len(whole) > 0 {
 		doubts = append(doubts, "everything that comes in by "+listed(whole, names)+" is let through: "+wholeBy)
 	}
-	out := fwExposure{through: open, doubts: doubts, of: doubted}
+	out := fwExposure{through: spansOf(open, names), doubts: doubts, of: doubted}
 	if len(open) > 0 {
 		out.how = "through " + listed(open, names) + ": " + openBy
 	}
@@ -554,12 +554,51 @@ const (
 	otherNames   = "the others"
 	anyInterface = "any interface"
 	allBut       = "all but "
+	otherThan    = " other than "
+	someOf       = "some of "
 )
+
+// A fwSpan is the interfaces that a name stands for: one, or a family of them,
+// br-*, but the members that the rules answer another way.
+type fwSpan struct {
+	name string
+	but  []string
+}
+
+// spanOf reads a name as [spansOf] writes it.
+func spanOf(name string) fwSpan {
+	name, but, some := strings.Cut(name, otherThan)
+	if !some {
+		return fwSpan{name: name}
+	}
+	return fwSpan{name: name, but: strings.Split(but, " and ")}
+}
+
+// within says whether an interface, or a family, is of another family, or it.
+func within(name, family string) bool {
+	prefix, star := strings.CutSuffix(family, "*")
+	return name == family || star && strings.HasPrefix(name, prefix)
+}
+
+// holds says whether every interface of t is one of s.
+func (s fwSpan) holds(t fwSpan) bool {
+	return within(t.name, s.name) && !slices.ContainsFunc(s.but, func(out string) bool {
+		of := within(out, t.name) || within(t.name, out)
+		return of && !slices.ContainsFunc(t.but, func(name string) bool { return within(out, name) })
+	})
+}
+
+// meets says whether s and t have an interface in common.
+func (s fwSpan) meets(t fwSpan) bool {
+	lacks := func(s, t fwSpan) bool {
+		return slices.ContainsFunc(s.but, func(out string) bool { return within(t.name, out) })
+	}
+	return (within(s.name, t.name) || within(t.name, s.name)) && !lacks(s, t) && !lacks(t, s)
+}
 
 // held leaves out of the names a finding gained those that a wider one it had
 // held: a port closed on one interface more is open on none that it was not,
-// and one open on all but eth1 is open on eth0. A name br-* is that of every
-// such interface: what is refused on one of them is not held.
+// and one open on all but eth1 is open on eth0, as one open on br-* is on br-1.
 func held(gained, was []string) []string {
 	parts := func(name string) (family, through string) {
 		for _, f := range []string{"ip", "ip6"} {
@@ -569,17 +608,21 @@ func held(gained, was []string) []string {
 		}
 		return "", name
 	}
-	whole, shut := map[string]bool{}, map[string][]string{} // by family
+	spans := func(list string) (out []fwSpan) {
+		for _, name := range strings.Split(list, ", ") {
+			out = append(out, spanOf(name))
+		}
+		return out
+	}
+	whole, shut, open := map[string]bool{}, map[string][]fwSpan{}, map[string][]fwSpan{} // by family
 	for _, name := range was {
 		family, through := parts(name)
 		if but, some := strings.CutPrefix(through, allBut); some {
-			shut[family] = strings.Split(but, ", ")
+			shut[family] = spans(but)
+		} else {
+			open[family] = append(open[family], spanOf(through))
 		}
 		whole[family] = whole[family] || through == anyInterface
-	}
-	of := func(name, interfaces string) bool {
-		prefix, star := strings.CutSuffix(interfaces, "*")
-		return name == interfaces || star && strings.HasPrefix(name, prefix)
 	}
 	return slices.DeleteFunc(gained, func(name string) bool {
 		family, through := parts(name)
@@ -587,33 +630,55 @@ func held(gained, was []string) []string {
 		switch {
 		case whole[family]:
 			return true
-		case shut[family] == nil, through == anyInterface, through == otherNames, strings.HasPrefix(name, "the port"):
+		case through == anyInterface, strings.HasPrefix(through, "the "): // no interface, but a word
 			return false
 		case some:
-			return len(beyond(shut[family], strings.Split(but, ", "), strings.Compare)) == 0
+			refused := spans(but)
+			return shut[family] != nil && !slices.ContainsFunc(shut[family], func(s fwSpan) bool {
+				return !slices.ContainsFunc(refused, func(r fwSpan) bool { return r.holds(s) })
+			})
 		}
-		return !slices.ContainsFunc(shut[family], func(refused string) bool { return of(through, refused) || of(refused, through) })
+		is := spanOf(through)
+		return slices.ContainsFunc(open[family], func(s fwSpan) bool { return s.holds(is) }) ||
+			shut[family] != nil && !slices.ContainsFunc(shut[family], is.meets)
 	})
 }
 
-// listed joins the interfaces of list; a family of them, br-*, is told from
+// spansOf names the interfaces of list; a family of them, br-*, is told from
 // those of its members that the rules name and list leaves out.
-func listed(list, names []string) string {
+func spansOf(list, names []string) []string {
 	out := slices.Clone(list)
 	for i, name := range list {
-		prefix, star := strings.CutSuffix(name, "*")
+		if !strings.HasSuffix(name, "*") {
+			continue
+		}
 		var but []string
 		for _, n := range names {
-			if star && n != name && strings.HasPrefix(n, prefix) && !slices.Contains(list, n) {
+			if within(n, name) && !slices.Contains(list, n) {
 				but = append(but, n)
 			}
 		}
 		if but != nil {
-			out[i] += " other than " + strings.Join(but, " and ")
+			out[i] += otherThan + strings.Join(distinct(but), " and ")
 		}
 	}
-	return strings.Join(out, ", ")
+	return out
 }
+
+// doubtedOf names what is not known of list. A family has a second name, the
+// same whichever of its members are left out: nothing else says that the doubt
+// on fewer of them is the one there was.
+func doubtedOf(list, names []string) []string {
+	out := spansOf(list, names)
+	for _, name := range list {
+		if strings.HasSuffix(name, "*") {
+			out = append(out, someOf+name)
+		}
+	}
+	return out
+}
+
+func listed(list, names []string) string { return strings.Join(spansOf(list, names), ", ") }
 
 // takes says whether the conditions r has on the interface admit name.
 func (r *fwRule) takes(name string) bool {

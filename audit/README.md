@@ -281,7 +281,9 @@ added above a line, or roles listed in another order are not.
 
 A name says what is let in, so that less of it is a name fewer: a record is
 named over each of TCP in clear, TLS and GSSAPI that its type admits and no
-earlier record decides, and a minimum of TLS 1.0 by 1.0 and by 1.1. What an
+earlier record decides, and a minimum of TLS 1.0 by 1.0 and by 1.1. A family of
+interfaces, `br-*`, is named with its members that the rules answer another way,
+"br-* other than br-1": one refused no more is new, one refused more is not. What an
 improvement renames, a record for `all` become one for `alice` or a narrower
 address, is new once under its new name, and resolved under the old one.
 
