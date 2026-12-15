@@ -38,6 +38,15 @@ bidirectional text — is sent as its raw bytes, the way `pg_saslprep`
 derived the role's key on the server: refusing it here would lock out a
 password the server accepts.
 
+**SASLprep's checks run before its normalisation**, as `pg_saslprep` runs
+them. RFC 3454 §2 puts them the other way round: normalise the string to
+Unicode's NFKC form first, then look for prohibited characters and mixed
+text directions. The two orders give a different result for a few
+passwords only, such as one that holds U+0341, a prohibited accent that
+NFKC turns into an allowed one. The server computed the role's key in its
+own order, so a client in the RFC's order would fail to log in with the
+right password. This changes if PostgreSQL changes its order.
+
 **`md5` is refused**
 — on purpose: the hash stored server-side is as good as the password, and
 PostgreSQL has deprecated it. The error message says what to change on

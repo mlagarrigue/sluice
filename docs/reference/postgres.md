@@ -34,7 +34,7 @@ Each field left at zero takes the value of the "Zero" column; what
 | `MaxProtocol` | `Protocol32` | versions this package speaks | the version asked for |
 | `MinProtocol` | any known version | ≤ `MaxProtocol` | the version below which the connection is refused |
 | `StatementCacheSize` | 512 | negative: no cache | statements kept prepared on the server |
-| `CancelTimeout` | 5 s | ≥ 0 | how long a cancellation the connection sends may take |
+| `CancelTimeout` | 5 s | 0 (the default) or ≥ 3 ns | how long a cancellation the connection sends may take |
 | `Logger` | `slog.Default` | | warnings with no error to return through |
 
 ## Query settings

@@ -34,10 +34,13 @@ import (
 // A password that is not valid UTF-8, that maps to nothing, or that fails
 // step 3 or 4 is returned unchanged, as pg_saslprep's callers do on both
 // ends: the raw bytes are what the server used too. Like pg_saslprep, steps 3
-// and 4 judge the mapped string before normalisation, not its output as the
-// RFC writes it; the two differ only on a code point NFKC turns from
-// prohibited to allowed (U+0340 to U+0300), and the server's answer is the
-// one that authenticates.
+// and 4 judge the mapped string before normalisation, not its output as
+// RFC 3454 §2 orders them, and the server's answer is the one that
+// authenticates. The two orders part where NFKC changes what a step reads:
+// a prohibited code point folded to an allowed one (U+0340 to U+0300, U+0341
+// to U+0301), one unassigned in Unicode 3.2 folded to an older one (U+1D2C
+// to "A"), and in right-to-left text a symbol folded to left-to-right
+// letters (U+2122 to "TM").
 func saslprep(password string) string {
 	if isASCII(password) {
 		// The whole procedure is the identity on ASCII: no ASCII character
