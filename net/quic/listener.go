@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -369,8 +370,13 @@ func (c ListenerConfig) String() string {
 	return fmt.Sprintf("quic.ListenerConfig%+v", plain(c))
 }
 
-// GoString hides the keys from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (c ListenerConfig) GoString() string { return c.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (c ListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // LogValue hides them from slog: the JSON handler calls neither String nor
 // GoString, and marshals the exported fields.
@@ -394,8 +400,13 @@ func (c AdvancedListenerConfig) String() string {
 	return s
 }
 
-// GoString hides the keys from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (c AdvancedListenerConfig) GoString() string { return c.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (c AdvancedListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // LogValue hides them from slog, as [ListenerConfig.LogValue] does.
 func (c AdvancedListenerConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
@@ -439,7 +450,10 @@ type Listener struct {
 	params      Config
 	// lcfg is the resolved config: every default filled in, the two keys
 	// included (StatelessResetKey for resetTokenFor, TokenKey for Retry).
-	lcfg ListenerConfig
+	// It is a pointer so that a Listener dumped by reflection, as fmt does
+	// under a bad verb or inside a struct a caller prints, shows an address
+	// where the keys are.
+	lcfg *ListenerConfig
 
 	// admit serialises handleNewInitial from its reading of the bounds to
 	// bootstrapConn's counting of the connection it admits. The two are
@@ -706,7 +720,7 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, lcfg Lis
 	}
 	l := &Listener{
 		pc: pc, sourced: packetInfoSocket(pc), preferred: lcfg.Advanced.PreferredSocket, preferredV4: preferredV4, preferredV6: preferredV6,
-		cfg: serverTLSConfig(tlsCfg), params: quicCfg, lcfg: lcfg,
+		cfg: serverTLSConfig(tlsCfg), params: quicCfg, lcfg: &lcfg,
 		spent:           spentTokens{ttl: lcfg.Advanced.RetryTokenTTL, max: lcfg.Advanced.MaxSpentRetryTokens},
 		byDCID:          make(map[string]*Conn),
 		keysOf:          make(map[*Conn][]string),

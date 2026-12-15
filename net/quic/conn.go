@@ -6,6 +6,7 @@
 //	handshake.go     the handshake: TLS events, the peer's parameters, keys
 //	keyupdate.go     key updates (RFC 9001 §6); tlsconfig.go the tls.Config checks
 //	stats.go         Stats, what a connection reports of itself
+//	print.go         how a Listener, a Conn and a Stream print: no key
 //	receive.go       a datagram in: the read loops, receiveAt's steps, the frames
 //	send.go          a packet out: sendPacketLocked, writePacketLocked, coalescing
 //	stream.go        Stream: Read and Write, OnStreamFrames and its credit modes
@@ -78,6 +79,11 @@ import (
 // different goroutines — the shape a server with per-stream response
 // writers uses — while two goroutines writing one stream would interleave
 // their bytes in an order neither chose.
+//
+// A Conn prints by its peer's address and holds secrets in its fields: a
+// *Conn kept in an unexported field of a caller's struct has its fields
+// dumped by fmt under every verb that is neither %v, %p, %b, %o, %d, %x nor
+// %X, %s, %q, %t, %e, %c and %U among them, so print the Conn itself.
 type Conn struct {
 	// pc is the socket this connection sends on and — unless a [Listener]
 	// feeds it (incoming) — reads from. It changes exactly one way: a
@@ -891,8 +897,17 @@ func (c *Conn) fail(err error) {
 // LocalParameters reports the transport parameters this endpoint announced.
 // A layer above sizing its own queues wants the same bounds the transport
 // enforces — most of all the stream limit, which is what caps how many
-// requests can be admitted and unanswered at once.
-func (c *Conn) LocalParameters() TransportParameters { return c.params.TransportParameters }
+// requests can be admitted and unanswered at once. The stateless reset
+// tokens a listener minted for this connection, for its own identifier and
+// for the preferred address it announced, are not part of what it returns:
+// they are secrets, whoever holds one can end the connection, and a value
+// logged whole would carry them.
+func (c *Conn) LocalParameters() TransportParameters {
+	p := c.params.TransportParameters
+	p.statelessResetToken = nil
+	p.preferredAddress = nil
+	return p
+}
 
 // ConnectionState reports the TLS state the handshake settled: the
 // negotiated application protocol (NegotiatedProtocol, what a server

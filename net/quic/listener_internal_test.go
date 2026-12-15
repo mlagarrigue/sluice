@@ -1404,7 +1404,7 @@ func TestMaxConnsPerIPCountsBySourcePrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &Listener{lcfg: lcfg}
+	l := &Listener{lcfg: &lcfg}
 	key := func(ip string, port int) string { return l.connKey(&net.UDPAddr{IP: net.ParseIP(ip), Port: port}) }
 	v4a, v4b := key("127.0.0.1", 1000), key("127.0.0.1", 2000)
 	mapped, other := key("::ffff:127.0.0.1", 3000), key("127.0.0.2", 1000)
@@ -1441,7 +1441,7 @@ func TestAnAddressCountsTheSameInAnyNetAddr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &Listener{lcfg: lcfg}
+	l := &Listener{lcfg: &lcfg}
 	for _, tc := range []struct {
 		text string
 		udp  *net.UDPAddr

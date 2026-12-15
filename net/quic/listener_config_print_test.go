@@ -29,6 +29,8 @@ func TestListenerConfigHidesItsKeys(t *testing.T) {
 	for name, out := range map[string]string{
 		"%v": fmt.Sprintf("[%v]", cfg), "%+v": fmt.Sprintf("%+v", cfg), "%#v": fmt.Sprintf("%#v", cfg),
 		"slog JSON": js.String(), "slog text": text.String(),
+		"%d": fmt.Sprintf("[%d]", cfg), "%t": fmt.Sprintf("[%t]", cfg),
+		"Advanced %d": fmt.Sprintf("[%d]", cfg.Advanced), "Advanced %t": fmt.Sprintf("[%t]", cfg.Advanced),
 		"Advanced %v": fmt.Sprintf("[%v]", cfg.Advanced), "Advanced %#v": fmt.Sprintf("%#v", cfg.Advanced),
 		"Advanced slog JSON": ajs.String(),
 	} {
