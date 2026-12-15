@@ -1060,6 +1060,12 @@ func (b *bbr3) noteCongestion() {
 // without growth, or for two rounds half marked as Linux does, avoids that
 // and costs 4 to 7%. A rule that shortens the queue without slowing the path
 // that marks early would change this.
+//
+// It is a known departure, and not from the draft alone (§3.7): RFC 9002 §7
+// holds this controller to RFC 8085 §3.1, whose §3.1.7 requires a reaction
+// to marks from a sender of ECN-capable packets; RFC 9002 §7.1 reads a mark
+// as congestion, and RFC 3168 §5 wants the response a loss gets, which RFC
+// 8311 §4.1 relaxes for Experimental RFCs only, not for a draft.
 func (b *bbr3) onMarked(ev markEvent) {
 	b.noteCongestion()
 	b.markedInRound += ev.packets * b.maxDatagram

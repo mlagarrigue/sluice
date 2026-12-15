@@ -187,12 +187,20 @@ across a path change describes the old path. BBR keeps neither
 sample is read from an empty retransmission queue and a send batch flushed
 before the window is waited for.
 
-BBR does not answer congestion marks (ECN) in Startup, its first phase, where the rate doubles every round trip:
-Startup ends when the rate stops growing, or on losses. The draft's §3.7
-wants every mark treated as congestion and gives no response to apply; the
-responses tried here slowed transfers down on a network that marks
-early ([measurements](../benchmarks.md)). After Startup, marks count as
-losses do.
+BBR does not answer congestion marks (ECN) in Startup, its first phase,
+where the rate doubles every round trip: Startup ends when the rate stops
+growing, or on losses. The draft's §3.7 wants every mark treated as
+congestion and gives no response to apply; the responses tried here slowed
+transfers down on a network that marks early
+([measurements](../benchmarks.md)). After Startup, marks count as losses do.
+
+The draft is not the only text this departs from. RFC 9002, QUIC's text on
+congestion, describes one controller, and its §7 holds any other to RFC
+8085, the IETF's rules for protocols built on UDP. RFC 8085 §3.1.7 is about
+senders whose packets a router may mark instead of dropping, as BBR's are:
+they must react to the marks. After Startup, BBR treats a mark as it treats
+a loss; during Startup, it does not react. This is a known departure, and
+one of the reasons BBR stays experimental.
 
 ## Deployments
 
