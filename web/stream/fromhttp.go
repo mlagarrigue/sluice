@@ -87,9 +87,10 @@ import (
 // a log line, as under net/http — except for a HEAD, which has no body to cut
 // and which the transport has no way to end unterminated: it is answered 500,
 // still without a log line, as is a HEAD whose write deadline passed. After a
-// Flush the stream is reset or left unterminated all the same, but the
-// transport, which knows a producer's panic by nothing else, logs it with its
-// stack.
+// Flush on an answer with a body, the stream is reset or left unterminated,
+// the client never reading it as whole, and nothing is logged. After a Flush
+// on an answer without a body (a HEAD, a 204), the answer has already left
+// whole: nothing is cut and nothing is logged.
 //
 // What the handler sets in the Trailer fields after a Flush that decided an
 // answer without a body (a HEAD, a 204, a 205) is not sent: the trailers are
@@ -756,6 +757,11 @@ type handlerPanic struct {
 	value any
 	stack []byte
 }
+
+// AbortsResponse tells the transport that this panic is an abort (see
+// [aborted]), which cuts the response without logging it. The transport reads
+// it through an interface of its own (httpstream's aborter).
+func (p *handlerPanic) AbortsResponse() bool { return aborted(p.value) }
 
 func (p *handlerPanic) Error() string {
 	return fmt.Sprintf("%v\n\nraised in the handler at:\n%s", p.value, p.stack)

@@ -10,6 +10,13 @@ import (
 	"runtime/debug"
 )
 
+// aborter is what a producer's panic value says when it ends its response on
+// purpose, as net/http's ErrAbortHandler does: web/stream's handlerPanic
+// answers true for it. A method rather than a shared value, as this package
+// does not know net/http and the layers of ADR 0001 keep it from a package
+// that would hold one.
+type aborter interface{ AbortsResponse() bool }
+
 // panicError is a panic in the caller's code — the handler, a streamed
 // response's producer, a Trailers function — turned into an error where it
 // was recovered. Its message is what it always was; the value and the stack
@@ -48,6 +55,11 @@ func reportFailure(log *slog.Logger, err error) {
 func reportPanic(log *slog.Logger, err error) bool {
 	p, ok := errors.AsType[*panicError](err)
 	if ok {
+		// A producer that ends its response on purpose, as net/http's
+		// ErrAbortHandler does, cuts it without being a failure to log.
+		if a, isAborter := p.value.(aborter); isAborter && a.AbortsResponse() {
+			return true
+		}
 		log.Error(p.Error(), "panic", p.value, "stack", string(p.stack))
 	}
 	return ok
