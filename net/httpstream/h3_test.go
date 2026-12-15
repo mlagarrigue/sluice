@@ -749,9 +749,10 @@ func TestH3ControlStreamCarriesSettings(t *testing.T) {
 // What serveH3 writes on its control stream is read from a real client
 // connection, not from appendH3Control: the stream opens with its type, and
 // its first frame is SETTINGS that binds the peer to a zero QPACK capacity
-// (RFC 9114 §6.2.1).
+// and carries the server's own header limit (RFC 9114 §6.2.1).
 func TestServedH3ControlStreamOpensWithSettings(t *testing.T) {
-	conn, _, _ := startH3(t, mustQUICConfig(Config{}), h3OKHandler)
+	const limit = 12345 // not the default, so the value read is the one configured
+	conn, _, _ := startH3With(t, Config{BodyDelivery: BodyWhole, MaxHeaderBytes: limit}, quic.DefaultConfig(), quic.DefaultConfig(), h3OKHandler)
 	control, err := conn.AcceptStream(t.Context())
 	if err != nil {
 		t.Fatalf("waiting for the server's control stream: %v", err)
@@ -759,32 +760,12 @@ func TestServedH3ControlStreamOpensWithSettings(t *testing.T) {
 	if control.ID() != 3 {
 		t.Fatalf("the first stream is %d, want 3", control.ID())
 	}
-	var got []byte
-	deadline := time.Now().Add(3 * time.Second)
-	_ = control.SetReadDeadline(deadline)
-	buf := make([]byte, 512)
-	for time.Now().Before(deadline) {
-		n, err := control.Read(buf)
-		got = append(got, buf[:n]...)
-		if err != nil {
-			break
-		}
-		// Stop once the stream type, the frame header and its payload are in.
-		if _, rest, err := varint.Read(got); err == nil {
-			if _, rest, err := varint.Read(rest); err == nil {
-				if l, rest, err := varint.Read(rest); err == nil && uint64(len(rest)) >= l {
-					break
-				}
-			}
-		}
+	typ, frames := readH3ControlFrames(t, control, func(frames []h3Frame) bool { return len(frames) >= 1 })
+	if typ != h3StreamControl {
+		t.Fatalf("the server's stream 3 opens with type %#x, want the control stream type", typ)
 	}
-	typ, rest, err := varint.Read(got)
-	if err != nil || typ != h3StreamControl {
-		t.Fatalf("the server's stream 3 opens with %x, want the control stream type", got)
-	}
-	frames, _, _, err := parseH3Frames(nil, rest, 1<<20)
-	if err != nil || len(frames) != 1 || frames[0].Type != h3Settings {
-		t.Fatalf("the control stream continues with %x (%v), want SETTINGS as its first frame", rest, err)
+	if frames[0].Type != h3Settings {
+		t.Fatalf("the control stream continues with frame type %#x, want SETTINGS as its first frame", frames[0].Type)
 	}
 	settings, err := parseH3Settings(frames[0].Payload)
 	if err != nil {
@@ -792,6 +773,36 @@ func TestServedH3ControlStreamOpensWithSettings(t *testing.T) {
 	}
 	if v, ok := settings[h3SettingQPACKMaxTableCapacity]; !ok || v != 0 {
 		t.Errorf("QPACK capacity = %d (present %v), want 0", v, ok)
+	}
+	if v, ok := settings[h3SettingMaxFieldSection]; !ok || v != limit {
+		t.Errorf("max field section = %d (present %v), want %d", v, ok, limit)
+	}
+}
+
+// readH3ControlFrames reads a control stream until enough says its frames
+// are all in, and returns the stream type and the frames.
+func readH3ControlFrames(t *testing.T, control *quic.Stream, enough func([]h3Frame) bool) (uint64, []h3Frame) {
+	t.Helper()
+	if err := control.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	tmp := make([]byte, 1024)
+	for {
+		m, err := control.Read(tmp)
+		raw = append(raw, tmp[:m]...)
+		if typ, body, verr := varint.Read(raw); verr == nil {
+			frames, _, _, perr := parseH3Frames(nil, body, 1<<20)
+			if perr != nil {
+				t.Fatalf("the control stream did not parse: %v", perr)
+			}
+			if enough(frames) {
+				return typ, frames
+			}
+		}
+		if err != nil {
+			t.Fatalf("the control stream ended before its frames were in: %v", err)
+		}
 	}
 }
 
@@ -1870,37 +1881,21 @@ func TestServeH3RefusesAProtocolOtherThanH3(t *testing.T) {
 // GOAWAY frames, and returns their identifiers in order.
 func readH3GoAways(t *testing.T, control *quic.Stream, n int) []uint64 {
 	t.Helper()
-	if err := control.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	var raw []byte
-	tmp := make([]byte, 1024)
-	for {
-		m, err := control.Read(tmp)
-		raw = append(raw, tmp[:m]...)
-		if _, body, verr := varint.Read(raw); verr == nil {
-			frames, _, _, perr := parseH3Frames(nil, body, 1<<20)
-			if perr != nil {
-				t.Fatalf("the control stream did not parse: %v", perr)
+	goAways := func(frames []h3Frame) (ids []uint64) {
+		for i := range frames {
+			if frames[i].Type != h3GoAway {
+				continue
 			}
-			var ids []uint64
-			for i := range frames {
-				if frames[i].Type == h3GoAway {
-					id, _, err := varint.Read(frames[i].Payload)
-					if err != nil {
-						t.Fatalf("GOAWAY payload: %v", err)
-					}
-					ids = append(ids, id)
-				}
+			id, _, err := varint.Read(frames[i].Payload)
+			if err != nil {
+				t.Fatalf("GOAWAY payload: %v", err)
 			}
-			if len(ids) >= n {
-				return ids
-			}
+			ids = append(ids, id)
 		}
-		if err != nil {
-			t.Fatalf("fewer than %d GOAWAY frames on the control stream before: %v", n, err)
-		}
+		return ids
 	}
+	_, frames := readH3ControlFrames(t, control, func(frames []h3Frame) bool { return len(goAways(frames)) >= n })
+	return goAways(frames)
 }
 
 // TestServeH3ShutdownDrainsRequest: the context is cancelled while a handler
