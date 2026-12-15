@@ -746,6 +746,55 @@ func TestH3ControlStreamCarriesSettings(t *testing.T) {
 	}
 }
 
+// What serveH3 writes on its control stream is read from a real client
+// connection, not from appendH3Control: the stream opens with its type, and
+// its first frame is SETTINGS that binds the peer to a zero QPACK capacity
+// (RFC 9114 §6.2.1).
+func TestServedH3ControlStreamOpensWithSettings(t *testing.T) {
+	conn, _, _ := startH3(t, mustQUICConfig(Config{}), h3OKHandler)
+	control, err := conn.AcceptStream(t.Context())
+	if err != nil {
+		t.Fatalf("waiting for the server's control stream: %v", err)
+	}
+	if control.ID() != 3 {
+		t.Fatalf("the first stream is %d, want 3", control.ID())
+	}
+	var got []byte
+	deadline := time.Now().Add(3 * time.Second)
+	_ = control.SetReadDeadline(deadline)
+	buf := make([]byte, 512)
+	for time.Now().Before(deadline) {
+		n, err := control.Read(buf)
+		got = append(got, buf[:n]...)
+		if err != nil {
+			break
+		}
+		// Stop once the stream type, the frame header and its payload are in.
+		if _, rest, err := varint.Read(got); err == nil {
+			if _, rest, err := varint.Read(rest); err == nil {
+				if l, rest, err := varint.Read(rest); err == nil && uint64(len(rest)) >= l {
+					break
+				}
+			}
+		}
+	}
+	typ, rest, err := varint.Read(got)
+	if err != nil || typ != h3StreamControl {
+		t.Fatalf("the server's stream 3 opens with %x, want the control stream type", got)
+	}
+	frames, _, _, err := parseH3Frames(nil, rest, 1<<20)
+	if err != nil || len(frames) != 1 || frames[0].Type != h3Settings {
+		t.Fatalf("the control stream continues with %x (%v), want SETTINGS as its first frame", rest, err)
+	}
+	settings, err := parseH3Settings(frames[0].Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := settings[h3SettingQPACKMaxTableCapacity]; !ok || v != 0 {
+		t.Errorf("QPACK capacity = %d (present %v), want 0", v, ok)
+	}
+}
+
 func TestParseH3SettingsRefusesReservedH2Identifiers(t *testing.T) {
 	// RFC 9114 §7.2.4.1: HTTP/2's setting identifiers with no HTTP/3 meaning
 	// MUST NOT appear, and receiving one is H3_SETTINGS_ERROR, not a skip.
