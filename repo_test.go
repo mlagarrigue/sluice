@@ -753,7 +753,7 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(line string) (string, bool) {
+	runIn := func(name, line string) (string, bool) {
 		t.Helper()
 		dir := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
@@ -762,7 +762,10 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "scripts", "check-hygiene.sh"), script, 0o600); err != nil { //nolint:gosec // G703: a file of the test's own repository
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "note.go"), []byte("package note\n\n// "+line+"\n"), 0o600); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("package note\n\n// "+line+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"update-index", "--chmod=+x", "scripts/check-hygiene.sh"}} {
@@ -773,6 +776,7 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 		out, err := exec.Command("sh", filepath.Join(dir, "scripts", "check-hygiene.sh")).CombinedOutput() //nolint:gosec // G204: a file of the test's own repository
 		return string(out), err == nil
 	}
+	run := func(line string) (string, bool) { t.Helper(); return runIn("note.go", line) }
 	if out, ok := run("A plain comment."); !ok {
 		t.Fatalf("a clean repository is refused:\n%s", out)
 	}
@@ -788,6 +792,10 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 	for _, id := range []string{
 		"RP" + "h3_20261214_02", "RP" + "h1h2_20261117_01", "RP" + "Archi20261030_01",
 		"RP" + "_20261214_quict_02", "RP" + "quict20261214_02", "Test" + "RPsecnet01Foo",
+		"Test" + "RP_quict_02", "Test" + "RP01quict",
+		// A code that begins with a digit, and a date whose separators are
+		// underscores.
+		"RP" + "-20261214-3gpp-01", "RP" + "_2026_12_14_quict_02",
 	} {
 		if out, ok := run("See " + id + "."); ok || !strings.Contains(out, id) {
 			t.Errorf("%s: passed = %v, want refused and named\n%s", id, ok, out)
@@ -795,6 +803,12 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 	}
 	if out, ok := run("See Test" + "RPCServer."); !ok {
 		t.Errorf("an identifier of the RPC family is refused:\n%s", out)
+	}
+	// A file named after a note passes a gate that reads contents only.
+	for _, name := range []string{"net/quic/RP" + "-20261214-quict-02_test.go", "net/quic/RP" + "quict20261214_02_test.go"} {
+		if out, ok := runIn(name, "A plain comment."); ok || !strings.Contains(out, name) {
+			t.Errorf("a file named %s: passed = %v, want refused and named\n%s", name, ok, out)
+		}
 	}
 }
 

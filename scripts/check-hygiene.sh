@@ -39,9 +39,17 @@ fi
 # refused in every file; and in a Go file a test named TestRP<lowercase,
 # digit or underscore> is the probe template of a note, dated or not. A
 # TestRP followed by a capital (TestRPCServer) is a name of the code's own.
+# The topic after a dashed date may begin with a digit (RP-<date>-3gpp-01),
+# a date may keep its separators as underscores, and a file named after a
+# note is refused as its contents are.
+note_id='RP-20[0-9-]{6,10}-[a-z0-9]|RP[A-Za-z0-9_]*20[0-9]{6}|RP[A-Za-z0-9_]*20[0-9]{2}_[0-9]{2}_[0-9]{2}'
 if git ls-files -z -- . ':!scripts/check-hygiene.sh' \
-    | xargs -0 grep -InE 'RP-20[0-9-]{6,10}-[a-z]|RP[A-Za-z0-9_]*20[0-9]{6}' -- 2>/dev/null; then
+    | xargs -0 grep -InE "$note_id" -- 2>/dev/null; then
   echo "check-hygiene: the lines above cite private notes no reader can open" >&2
+  status=1
+fi
+if git ls-files -- . ':!scripts/check-hygiene.sh' | grep -E "$note_id"; then
+  echo "check-hygiene: the files above are named after private notes no reader can open" >&2
   status=1
 fi
 if git ls-files -z -- '*.go' ':!scripts/check-hygiene.sh' \
