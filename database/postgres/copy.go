@@ -901,7 +901,7 @@ func (c *Conn) refuseCopyIn(synced bool) error {
 		// the sender's until it has returned. A server in copy-in mode is
 		// reading, so the flush ends.
 		if err := c.sending(); err != nil {
-			return c.breakConn(fmt.Errorf("refusing an unexpected copy-in: %w", err))
+			return err // c.broken, which the join has set
 		}
 	}
 	c.w.Message(pgwire.FrontendCopyFail, append([]byte(copyFailReason), 0))
