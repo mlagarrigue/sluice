@@ -667,9 +667,11 @@ func TestH2FramesAfterTheEndOfABodyThatTurnedStreamedAreStreamClosed(t *testing.
 }
 
 // DATA on a stream this end has forgotten (evicted from the closed table) is
-// still debited from the connection window, and the window is granted back
-// once it is under half (RFC 9113 §5.1, §6.9.1): a peer repeating it must not
-// be able to starve the connection.
+// still debited from the connection window (RFC 9113 §6.9: a receiver MUST
+// always account for a flow-controlled frame against the connection window),
+// and the window is granted back once it is under half, which is this
+// server's choice of when: a peer repeating it must not be able to starve
+// the connection.
 func TestDataOnAForgottenStreamIsCountedAgainstTheConnectionWindow(t *testing.T) {
 	s := newBenchH2Server(Config{BodyDelivery: BodyWhole, MaxConcurrentStreams: 1})
 	win := int(s.connWind)
