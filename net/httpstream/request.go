@@ -397,6 +397,11 @@ func buildRequest(fields []Header, protocolErr error) (_ Request, declared int, 
 		}
 		regular = append(regular, h)
 	}
+	if cookieOwned {
+		// The joined value grew in a buffer of its own, with room to spare:
+		// capped, a handler's append reallocates like it does for any field.
+		regular[cookie].Value = capped(regular[cookie].Value)
+	}
 	if string(method) == "CONNECT" {
 		// RFC 9113 §8.5, RFC 9114 §4.4: a CONNECT carries :method and
 		// :authority and omits :scheme and :path; one that does not is

@@ -979,7 +979,7 @@ func (s *h2Conn) finish(st *h2Stream) (*h2Stream, error) {
 		return nil, malformedFail(st.id, st.req.Method,
 			fmt.Errorf("%w: content-length %d against a body of %d bytes", ErrH2Protocol, st.declared, len(st.body)))
 	}
-	st.req.Body = st.body
+	st.req.Body = capped(st.body)
 	s.served++ // what the rapid-reset bound is measured against
 	s.inFlight.Add(1)
 	s.retire(st.id, stateHalfClosed)
