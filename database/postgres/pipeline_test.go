@@ -671,16 +671,20 @@ func TestPipelineClosesTheConnectionOnACopyItDidNotSee(t *testing.T) {
 		b = append(b, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
 		return append(b, frame(pgwire.BackendDataRow, string(dataRow(int8Val(1), int8Val(2))))...)
 	}
+	const in, out = "FROM STDIN", "TO STDOUT"
 	for _, tc := range []struct {
 		name   string
 		answer []byte
 		fn     func(int, sluice.Batch[Row]) bool
 		panics bool
+		dir    string
 	}{
-		{"the reader meets CopyIn", copyAnswer(pgwire.BackendCopyInResponse), func(int, sluice.Batch[Row]) bool { return true }, false},
-		{"the reader meets CopyOut", copyAnswer(pgwire.BackendCopyOutResponse), func(int, sluice.Batch[Row]) bool { return true }, false},
-		{"the drain after a panic meets CopyIn", append(part(), copyAnswer(pgwire.BackendCopyInResponse)...), func(int, sluice.Batch[Row]) bool { panic("the caller's bug") }, true},
-		{"the drain after an unreadable row meets CopyIn", append(badRow(), copyAnswer(pgwire.BackendCopyInResponse)...), func(int, sluice.Batch[Row]) bool { return true }, false},
+		{"the reader meets CopyIn", copyAnswer(pgwire.BackendCopyInResponse), func(int, sluice.Batch[Row]) bool { return true }, false, in},
+		{"the reader meets CopyOut", copyAnswer(pgwire.BackendCopyOutResponse), func(int, sluice.Batch[Row]) bool { return true }, false, out},
+		{"the drain after a panic meets CopyIn", append(part(), copyAnswer(pgwire.BackendCopyInResponse)...), func(int, sluice.Batch[Row]) bool { panic("the caller's bug") }, true, in},
+		{"the drain after a panic meets CopyOut", append(part(), copyAnswer(pgwire.BackendCopyOutResponse)...), func(int, sluice.Batch[Row]) bool { panic("the caller's bug") }, true, out},
+		{"the drain after an unreadable row meets CopyIn", append(badRow(), copyAnswer(pgwire.BackendCopyInResponse)...), func(int, sluice.Batch[Row]) bool { return true }, false, in},
+		{"the drain after an unreadable row meets CopyOut", append(badRow(), copyAnswer(pgwire.BackendCopyOutResponse)...), func(int, sluice.Batch[Row]) bool { return true }, false, out},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &fakeServer{responses: [][]byte{tc.answer}}
@@ -698,12 +702,76 @@ func TestPipelineClosesTheConnectionOnACopyItDidNotSee(t *testing.T) {
 			if !tc.panics && (err == nil || !strings.Contains(err.Error(), "COPY")) {
 				t.Errorf("err = %v, want one that names COPY", err)
 			}
-			if !errors.Is(conn.Err(), ErrConnBroken) || !strings.Contains(conn.Err().Error(), "COPY") {
-				t.Errorf("conn.Err() = %v, want the connection broken by a COPY", conn.Err())
+			if !errors.Is(conn.Err(), ErrConnBroken) || !strings.Contains(conn.Err().Error(), "COPY ... "+tc.dir) {
+				t.Errorf("conn.Err() = %v, want the connection broken by a COPY ... %s", conn.Err(), tc.dir)
 			}
 			if types := srv.clientMessages(t); bytes.ContainsRune(types, rune(pgwire.FrontendCopyFail)) {
 				t.Errorf("client messages %q carry a CopyFail, which the Sync already out cannot be followed by", types)
 			}
 		})
+	}
+}
+
+// inPipeline says a Pipeline has its Sync out, and only then: once the call
+// has returned — normally or through a panic in the callback — a COPY met by a
+// plain Exec is refused with a CopyFail and the connection stays usable,
+// where the pipeline's rule would close it.
+func TestExecRefusesCopyFromStdinAfterAPipeline(t *testing.T) {
+	for name, fn := range map[string]func(int, sluice.Batch[Row]) bool{
+		"after a pipeline that ended":    func(int, sluice.Batch[Row]) bool { return true },
+		"after a callback that panicked": func(int, sluice.Batch[Row]) bool { panic("the caller's bug") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var first []byte
+			first = append(first, beSimple(pgwire.BackendParseComplete)...)
+			first = append(first, beSimple(pgwire.BackendBindComplete)...)
+			first = append(first, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
+			first = append(first, beDataRow(int8Val(1))...)
+			first = append(first, beCommandComplete("SELECT 1")...)
+			srv := &fakeServer{responses: [][]byte{
+				append(first, beReadyForQuery()...),                                        // the pipeline, its Sync
+				frame(pgwire.BackendCopyInResponse, "\x00\x00\x00"),                        // the Exec's Query
+				cat(beErrorResponse("57014", "COPY from stdin failed"), beReadyForQuery()), // its CopyFail
+			}}
+			conn := NewConn(srv, Config{})
+			tx := &Tx{conn: conn}
+			func() {
+				defer func() { _ = recover() }()
+				_ = tx.Pipeline(t.Context(), []Part{{SQL: "SELECT id"}}, QueryConfig{BatchRows: 4}, fn)
+			}()
+			if conn.Err() != nil {
+				t.Fatalf("the pipeline broke the connection: %v", conn.Err())
+			}
+			if err := conn.Exec(t.Context(), "COPY t FROM STDIN"); !errors.Is(err, errCopyFromStdin) {
+				t.Errorf("Exec = %v, want errCopyFromStdin", err)
+			}
+			if conn.Err() != nil {
+				t.Errorf("the refusal broke the connection: %v", conn.Err())
+			}
+		})
+	}
+}
+
+// A COPY the read meets while the pipeline is still being written closes the
+// connection, and the sender then fails on that close. The error reported is
+// the COPY, not the sender's.
+func TestPipelineKeepsTheCopyAsTheCauseWhenTheSenderFailsAfterIt(t *testing.T) {
+	client, server := net.Pipe()
+	release := make(chan struct{})
+	defer func() { close(release); _ = client.Close(); _ = server.Close() }()
+	go func() {
+		var s []byte
+		s = append(s, beSimple(pgwire.BackendParseComplete)...)
+		s = append(s, beSimple(pgwire.BackendBindComplete)...)
+		s = append(s, beSimple(pgwire.BackendNoData)...)
+		s = append(s, frame(pgwire.BackendCopyInResponse, "\x01\x00\x01\x00\x01")...)
+		_, _ = server.Write(s) // and never reads: the sender stays blocked on its write
+		<-release
+	}()
+	conn := NewConn(client, Config{})
+	tx := &Tx{conn: conn}
+	err := tx.Pipeline(t.Context(), []Part{{SQL: "SELECT 1"}}, QueryConfig{}, func(int, sluice.Batch[Row]) bool { return true })
+	if !errors.Is(err, errPipelinedCopy) || strings.Contains(err.Error(), "sending the pipeline") {
+		t.Errorf("err = %v, want the COPY the read met, not the sender's failure", err)
 	}
 }

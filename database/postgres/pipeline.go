@@ -249,9 +249,11 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	w := c.watchCancel(ctx)
 	defer w.disarm()
 	err = c.readPipeline(ctx, parts, batchRows, batchBytes, fn)
-	if sendErr := join(); sendErr != nil {
+	if sendErr := join(); sendErr != nil && !errors.Is(c.broken, errPipelinedCopy) {
 		// The write's error, whatever the read broke the connection with
-		// first: the sender's close is what ended that read.
+		// first: the sender's close is what ended that read. Except a COPY
+		// the read met: it broke the connection itself, and the sender failed
+		// on the close that followed, so the COPY is the cause to report.
 		c.broken = fmt.Errorf("%w: sending the pipeline: %w", ErrConnBroken, sendErr)
 		err = c.broken
 	}
@@ -432,13 +434,17 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 	}
 }
 
+// errPipelinedCopy starts the error of a connection a COPY inside a pipeline
+// broke.
+var errPipelinedCopy = errors.New("postgres: a pipelined part is a COPY")
+
 // pipelinedCopy breaks the connection that met a COPY inside a pipeline.
 func (c *Conn) pipelinedCopy(out bool) error {
 	dir := "FROM STDIN"
 	if out {
 		dir = "TO STDOUT"
 	}
-	return c.breakConn(fmt.Errorf("postgres: a pipelined part is a COPY ... %s, which a pipeline cannot run: the connection is closed", dir))
+	return c.breakConn(fmt.Errorf("%w ... %s, which a pipeline cannot run: the connection is closed", errPipelinedCopy, dir))
 }
 
 // checkPipelinePart refuses a result cycle beyond the parts that were sent.
