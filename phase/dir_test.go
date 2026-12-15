@@ -197,3 +197,28 @@ func TestAFailedWriteLeavesNothingHalfDone(t *testing.T) {
 		t.Errorf("a takeover in a read-only directory: %v", err)
 	}
 }
+
+// The lease is renewed every third of its TTL, and time.NewTicker panics on a
+// period that is not positive: a TTL of 1 or 2 nanoseconds (a bare number
+// where a duration was meant) would end the process from the renewing
+// goroutine. Lock refuses it, creating nothing; three nanoseconds, a period of
+// one, is accepted.
+func TestLockRefusesALeaseTTLTooShortToRenew(t *testing.T) {
+	for _, ttl := range []time.Duration{1, 2} {
+		d := &DirStore{Path: t.TempDir(), LeaseTTL: ttl}
+		if _, err := d.Lock(t.Context(), "job"); err == nil || !strings.Contains(err.Error(), "LeaseTTL") {
+			t.Errorf("Lock with LeaseTTL %v = %v, want a refusal that names LeaseTTL", ttl, err)
+		}
+		if _, err := os.Stat(filepath.Join(d.Path, "job.lease")); err == nil {
+			t.Errorf("a refused Lock with LeaseTTL %v left a lease file behind", ttl)
+		}
+	}
+	d := &DirStore{Path: t.TempDir(), LeaseTTL: 3}
+	l, err := d.Lock(t.Context(), "job")
+	if err != nil {
+		t.Fatalf("Lock with LeaseTTL 3ns = %v, want it accepted", err)
+	}
+	if err := l.Release(t.Context()); err != nil {
+		t.Errorf("Release: %v", err)
+	}
+}

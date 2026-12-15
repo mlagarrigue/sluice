@@ -33,11 +33,18 @@ type DirStore struct {
 
 	// LeaseTTL is how long a lease holds without being renewed; zero means
 	// 30 seconds. It bounds how long a dead process keeps its job locked.
+	// [DirStore.Lock] refuses a positive value under 3 nanoseconds: the lease
+	// is renewed every third of it, and a bare number where a duration was
+	// meant would leave no period to renew at.
 	LeaseTTL time.Duration
 }
 
 // Dir is a [DirStore] over a directory, with the default lease.
 func Dir(path string) *DirStore { return &DirStore{Path: path} }
+
+// minLeaseTTL is the shortest positive [DirStore.LeaseTTL]: the renewal
+// ticks every third of it, and time.NewTicker panics on a zero period.
+const minLeaseTTL = 3 * time.Nanosecond
 
 func (d *DirStore) lease() time.Duration {
 	if d.LeaseTTL > 0 {
@@ -78,6 +85,9 @@ func (l *dirLease) markLost() { l.lostOnce.Do(func() { close(l.lost) }) }
 // so that of two processes finding the same expired lease, one takes it
 // and the other is refused.
 func (d *DirStore) Lock(_ context.Context, job string) (Lease, error) {
+	if d.LeaseTTL > 0 && d.LeaseTTL < minLeaseTTL {
+		return nil, fmt.Errorf("phase: DirStore.LeaseTTL %v is shorter than %v — a bare number where a duration was meant? Zero means 30 seconds", d.LeaseTTL, minLeaseTTL)
+	}
 	if !jobName.MatchString(job) {
 		return nil, fmt.Errorf("phase: job name %q: want letters, digits, '.', '_' or '-'", job)
 	}
