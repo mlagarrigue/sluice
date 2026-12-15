@@ -87,3 +87,25 @@ func TestAbsoluteFormHostIsCappedForTheHandler(t *testing.T) {
 		}
 	}
 }
+
+// Each request of a pipelined batch keeps its own Host: the substitution
+// reads the fields of the request being parsed and no earlier one's.
+func TestAbsoluteFormSubstitutionLeavesAnEarlierRequestOfTheBatchAlone(t *testing.T) {
+	hosts := make(chan string, 8)
+	addr, _ := serveTest(t, Config{}, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+		out := make([]Response, b.Len())
+		for i := range b.Items {
+			hosts <- string(b.Items[i].Get("host"))
+			out[i] = Response{Status: 200}
+		}
+		return sluice.Batch[Response]{Items: out}
+	})
+	c := dial(t, addr)
+	fmt.Fprint(c, "GET /1 HTTP/1.1\r\nHost: first\r\n\r\nGET http://second/2 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+	_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	_, _ = io.ReadAll(c)
+	_ = c.Close()
+	if a, b := <-hosts, <-hosts; a != "first" || b != "second" {
+		t.Errorf("pipelined hosts were %q and %q, want first and second", a, b)
+	}
+}
