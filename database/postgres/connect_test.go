@@ -83,6 +83,22 @@ func TestConnectRefusesABadConfigWithoutDialling(t *testing.T) {
 	}
 }
 
+// The bound on CancelTimeout has two sides: under 3 ns is refused (the lease
+// watch ticks every third of it), and 3 ns, the first value with a period, is
+// accepted along with zero, the default.
+func TestConfigAcceptsACancelTimeoutFromThreeNanoseconds(t *testing.T) {
+	for _, d := range []time.Duration{0, 3, 4, time.Second} {
+		if err := (Config{User: "u", CancelTimeout: d}).Validate(); err != nil {
+			t.Errorf("Validate with CancelTimeout %v = %v, want it accepted", d, err)
+		}
+	}
+	for _, d := range []time.Duration{-1, 1, 2} {
+		if err := (Config{User: "u", CancelTimeout: d}).Validate(); err == nil || !strings.Contains(err.Error(), "CancelTimeout") {
+			t.Errorf("Validate with CancelTimeout %v = %v, want a refusal that names CancelTimeout", d, err)
+		}
+	}
+}
+
 // ctx bounds the handshake: a server that accepts the socket and never
 // answers is given until ctx ends, then the connection is closed and the
 // error is ctx's.
