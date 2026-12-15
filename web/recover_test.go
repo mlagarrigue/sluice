@@ -117,7 +117,7 @@ func TestTryHandlerAnswersASentinelRaisedAfterAnInterimResponse(t *testing.T) {
 // began: a panic after WriteHeader(200) with no body written cuts the
 // connection rather than sending a 500 behind it.
 func TestRecoverCutsAPanicAfterAFinalStatusWithoutABody(t *testing.T) {
-	for _, code := range []int{http.StatusOK, http.StatusMultipleChoices, http.StatusNotFound} {
+	for _, code := range []int{http.StatusOK, http.StatusMultipleChoices, http.StatusNotFound, 700, 999} {
 		srv := httptest.NewServer(Recover(func(any) {}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(code)
 			panic("after the status")
