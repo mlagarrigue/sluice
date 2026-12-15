@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -431,7 +432,7 @@ func TestHMACSecretsDoNotPrint(t *testing.T) {
 	previous := []byte("a-retired-secret-of-thirty-two-bytes!!!")
 	cfg := web.HMACConfig{Secret: testSecret, Previous: [][]byte{previous}, Audience: "orders"}
 	v := verifier(t, cfg)
-	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, format := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
 		for name, x := range map[string]any{"HMACConfig": cfg, "*HMACVerifier": v} {
 			out := fmt.Sprintf(format, x)
 			if strings.Contains(out, string(testSecret)) || strings.Contains(out, string(previous)) ||
@@ -442,6 +443,28 @@ func TestHMACSecretsDoNotPrint(t *testing.T) {
 				t.Errorf("%s printed with %s lost the fields that are not secret: %s", name, format, out)
 			}
 		}
+	}
+}
+
+// slog's JSON handler calls neither String nor Format: it marshals the
+// exported fields. An HMACConfig has a Now function among them, which JSON
+// cannot encode, so without LogValue the handler wrote an error in place of
+// the configuration. The test asks for the configuration, written, with its
+// keys hidden.
+func TestAnHMACConfigGivenToSlogJSONIsWrittenNotAnError(t *testing.T) {
+	previous := []byte("a-retired-secret-of-thirty-two-bytes!!!")
+	cfg := web.HMACConfig{Secret: testSecret, Previous: [][]byte{previous}, Audience: "orders"}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("auth", "config", cfg)
+	for name, key := range map[string][]byte{"Secret": testSecret, "Previous": previous} {
+		for _, form := range []string{string(key), base64.StdEncoding.EncodeToString(key)} {
+			if strings.Contains(buf.String(), form) {
+				t.Errorf("slog JSON shows the %s key: %s", name, buf.String())
+			}
+		}
+	}
+	if strings.Contains(buf.String(), "!ERROR") || !strings.Contains(buf.String(), "orders") {
+		t.Errorf("slog JSON wrote an error, or lost the fields that are not secret: %s", buf.String())
 	}
 }
 

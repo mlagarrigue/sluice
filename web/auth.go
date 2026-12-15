@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -223,15 +225,30 @@ func (c HMACConfig) String() string {
 		len(c.Secret), len(c.Previous), c.Audience, c.Issuer, c.TenantClaim, c.Leeway, c.MaxTokenBytes)
 }
 
-// GoString hides the keys from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (c HMACConfig) GoString() string { return c.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (c HMACConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// LogValue gives slog the printed form, keys hidden. Without it the JSON
+// handler marshals the exported fields, and fails on the Now function among
+// them: it writes an error where the configuration should be.
+func (c HMACConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // String prints the verifier's configuration, keys hidden (see
 // [HMACConfig.String]).
 func (v *HMACVerifier) String() string { return "web.HMACVerifier{" + v.cfg.String() + "}" }
 
-// GoString hides the keys from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (v *HMACVerifier) GoString() string { return v.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (v *HMACVerifier) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
 
 // NewHMACVerifier builds a verifier, refusing a configuration that cannot be
 // safe rather than accepting it and being unsafe quietly.
