@@ -634,6 +634,7 @@ type copyReader struct {
 
 	// Written by the goroutine before done is closed, read only after.
 	serverErr error  // the first ErrorResponse, or why its payload could not be read
+	lastErr   error  // the latest ErrorResponse, for closedAfter: the FATAL that ends the stream comes last
 	broken    error  // a transport or protocol failure: the position is lost
 	status    []byte // the ReadyForQuery body
 	// params is the ParameterStatus bodies seen, by name, the last one of
@@ -670,6 +671,9 @@ func (rd *copyReader) run(r *pgwire.Reader) {
 			return
 		case pgwire.BackendErrorResponse:
 			e, parseErr := parseError(m.Body)
+			if parseErr == nil {
+				rd.lastErr = e
+			}
 			if rd.serverErr == nil {
 				if parseErr != nil {
 					rd.serverErr = parseErr
@@ -737,7 +741,7 @@ func (cp *Copier) endCopy() error {
 		}
 	}
 	if rd.broken != nil {
-		if closed := c.closedAfter(rd.serverErr, rd.broken); closed != nil {
+		if closed := c.closedAfter(rd.lastErr, rd.broken); closed != nil {
 			return closed
 		}
 		return c.breakConn(rd.broken)

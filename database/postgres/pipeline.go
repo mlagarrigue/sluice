@@ -309,6 +309,7 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 		items     []Row
 		stopped   bool
 		failed    error
+		lastErr   error // the latest ErrorResponse, for closedAfter: the FATAL that ends the stream comes last
 		failedAt  = -1
 	)
 
@@ -322,7 +323,7 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 	for {
 		m, err := c.r.Next()
 		if err != nil {
-			if closed := c.closedAfter(failed, err); closed != nil {
+			if closed := c.closedAfter(lastErr, err); closed != nil {
 				return closed
 			}
 			if errors.Is(err, io.EOF) {
@@ -384,6 +385,7 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 			if parseErr != nil {
 				return c.abortPipeline(parseErr)
 			}
+			lastErr = serverErr
 			if failed == nil {
 				failed, failedAt = serverErr, part
 			}

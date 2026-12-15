@@ -112,4 +112,35 @@ func TestAFatalAfterAnErrorStillReportsWhyTheServerClosed(t *testing.T) {
 		src.Stream()(func(sluice.Batch[Row]) bool { return false })
 		wantClosedBy(t, conn.Err(), "57P01")
 	})
+	t.Run("a pipeline", func(t *testing.T) {
+		srv := &fakeServer{responses: [][]byte{
+			append(beCommandComplete("BEGIN"), frame(pgwire.BackendReadyForQuery, "T")...),
+			cat(failed, terminated),
+		}}
+		tx, err := NewConn(srv, Config{}).Begin(t.Context(), TxConfig{})
+		if err != nil {
+			t.Fatalf("Begin: %v", err)
+		}
+		err = tx.Pipeline(t.Context(), []Part{{SQL: "SELECT 1"}}, QueryConfig{},
+			func(int, sluice.Batch[Row]) bool { return true })
+		wantClosedBy(t, err, "57P01")
+	})
+	t.Run("the reader of a COPY", func(t *testing.T) {
+		srv := &fakeServer{responses: [][]byte{
+			append(beCommandComplete("BEGIN"), beReadyForQuery()...),
+			beCopyInResponse(),
+			cat(failed, terminated),
+		}}
+		cp, err := NewConn(srv, Config{}).CopyFrom(t.Context(), "COPY orders (id, name) FROM STDIN WITH (FORMAT BINARY)",
+			CopyConfig{RowsPerTx: 100})
+		if err != nil {
+			t.Fatalf("CopyFrom: %v", err)
+		}
+		id, name := int64(1), "a"
+		if err := cp.WriteTuples(tuple(&id, &name), 1); err != nil {
+			wantClosedBy(t, err, "57P01")
+			return
+		}
+		wantClosedBy(t, cp.Close(context.Background()), "57P01")
+	})
 }
