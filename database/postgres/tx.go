@@ -405,10 +405,10 @@ func skipSpaceAndComments(sql string) int {
 	i := 0
 	for i < len(sql) {
 		switch {
-		case sql[i] == ' ' || sql[i] == '\t' || sql[i] == '\n' || sql[i] == '\r' || sql[i] == '\f':
+		case sql[i] == ' ' || sql[i] == '\t' || sql[i] == '\n' || sql[i] == '\r' || sql[i] == '\f' || sql[i] == '\v':
 			i++
 		case strings.HasPrefix(sql[i:], "--"):
-			nl := strings.IndexByte(sql[i:], '\n')
+			nl := strings.IndexAny(sql[i:], "\r\n")
 			if nl < 0 {
 				return len(sql)
 			}

@@ -970,6 +970,8 @@ func TestAsksToCommit(t *testing.T) {
 		"ENDING":                    false,
 		"SELECT 1; COMMIT":          false,
 		"-- COMMIT":                 false,
+		"\vCOMMIT":                  true,
+		"-- c\rCOMMIT":              true,
 		"/* unterminated COMMIT":    false,
 		"":                          false,
 	} {
@@ -1188,7 +1190,11 @@ func TestTxEdges(t *testing.T) {
 	if err := validIdentifier(strings.Repeat("a", maxIdentifierBytes)); err != nil {
 		t.Errorf("an identifier of %d bytes: %v", maxIdentifierBytes, err)
 	}
-	for sql, want := range map[string]string{"selectz 1": "selectz", "SELECTZ 1": "SELECTZ"} {
+	// The server's lexer takes \v as whitespace, and ends a -- comment at \r.
+	for sql, want := range map[string]string{
+		"selectz 1": "selectz", "SELECTZ 1": "SELECTZ",
+		"\vselect 1": "select", "-- c\rselect 1": "select", "/* c */\v-- c\rselect 1": "select",
+	} {
 		if word, _ := leadingKeyword(sql); word != want {
 			t.Errorf("leadingKeyword(%q) = %q, want %q", sql, word, want)
 		}

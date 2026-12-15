@@ -1,6 +1,9 @@
 package postgres
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestStdioCopyReadsTheSource(t *testing.T) {
 	for _, tc := range []struct {
@@ -35,6 +38,14 @@ func TestStdioCopyReadsTheSource(t *testing.T) {
 		{"COPY t TO STDIN", false, true},
 		{"COPY (SELECT 1) TO STDIN", false, true},
 
+		// What the server's lexer skips before and inside a statement.
+		{";COPY t FROM STDIN", true, false},
+		{" ; ;/* c */ COPY t TO STDOUT", false, true},
+		{"\vCOPY t FROM STDIN", true, false},
+		{"-- c\rCOPY t FROM STDIN", true, false},
+		{"COPY (SELECT a$b$c, 1) TO STDOUT", false, true},
+		{"COPY (SELECT x$$, ')') TO STDOUT", false, true},
+
 		// Quoted names, strings and tags that look like something else.
 		{`COPY (SELECT "a""b)", 1) TO STDOUT`, false, true},
 		{`COPY "t""x" FROM STDIN`, true, false},
@@ -55,4 +66,23 @@ func TestStdioCopyReadsTheSource(t *testing.T) {
 			t.Errorf("stdioCopy(%q) = %v, %v, want %v, %v", tc.sql, in, out, tc.in, tc.out)
 		}
 	}
+}
+
+// Whatever the bytes, the reader neither panics nor says both ways at once.
+func FuzzStdioCopy(f *testing.F) {
+	for _, s := range []string{
+		"COPY t FROM STDIN", "COPY (SELECT 1) TO STDOUT", `COPY "a""b" (c, d) FROM STDIN (FORMAT csv)`,
+		"COPY (SELECT $a$ ) $a$, E'\\')') TO STDOUT", "/* c */ ;COPY BINARY t TO STDOUT -- x\r", "COPY t FROM '/f'",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, sql string) {
+		in, out := stdioCopy(sql)
+		if in && out {
+			t.Fatalf("stdioCopy(%q) says both FROM STDIN and TO STDOUT", sql)
+		}
+		if (in || out) && !strings.Contains(strings.ToLower(sql), "copy") {
+			t.Fatalf("stdioCopy(%q) found a COPY in a text with none", sql)
+		}
+	})
 }

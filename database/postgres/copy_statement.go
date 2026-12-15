@@ -19,6 +19,14 @@ import "strings"
 // followed here: a name written U&"..." and an E string continued on the
 // next line.
 func stdioCopy(sql string) (in, out bool) {
+	// Empty statements before it are no statement: ";COPY ..." is a COPY.
+	for {
+		i := skipSpaceAndComments(sql)
+		if i >= len(sql) || sql[i] != ';' {
+			break
+		}
+		sql = sql[i+1:]
+	}
 	word, rest := leadingKeyword(sql)
 	if !strings.EqualFold(word, "copy") {
 		return false, false
@@ -135,6 +143,8 @@ func skipParenthesised(s string, pos int) int {
 			} else {
 				i = skipQuoted(s, i, '\'')
 			}
+		case c == '$' && i > 0 && isIdentByte(s[i-1]):
+			i++ // a dollar inside an identifier (a$b$c), not a tag
 		case c == '$':
 			i = skipDollar(s, i)
 		case c == '-' && strings.HasPrefix(s[i:], "--"), c == '/' && strings.HasPrefix(s[i:], "/*"):

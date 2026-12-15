@@ -1183,6 +1183,8 @@ func TestReadsOnly(t *testing.T) {
 		"SELECT 1": true,
 		"  -- why\n/* a /* nested */ */select n from t": true,
 		"VALUES (1), (2)": true,
+		"\vselect 1":      true,
+		"-- c\rselect 1":  true,
 		"table t":         true,
 		"WITH d AS (DELETE FROM t RETURNING n) SELECT n FROM d": false,
 		"(SELECT 1)":                           false,
