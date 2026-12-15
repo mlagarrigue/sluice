@@ -68,16 +68,18 @@ var ErrMalformed = errors.New("httpstream: malformed request")
 // answers it itself, before any handler runs, when the request line, the
 // header fields or an announced length pass a bound — 413, or 414 for the
 // request line and 431 for the header fields, where the protocol has a
-// status for them — and, under [BodyWhole], when a body of unannounced
-// length passes [Config.MaxBodyBytes] on the way, since the body is held
-// whole before the handler sees it. Under [BodyStreamed] a body of
+// status for them — and when a body of unannounced length passes
+// [Config.MaxBodyBytes] on the way to being held whole, as every body is
+// under [BodyWhole]. When the body is delivered as a stream, one of
 // unannounced length is different: the handler is already running when it
 // grows past the larger of [Config.MaxBodyBytes] and
 // [Config.MaxStreamedBodyBytes], its body stream ends with ErrTooLarge, and
-// the handler answers (413 is the status owed). [Request.ReadAll] returns it
-// too, against the bound its caller passes. When legitimate requests reach
-// it, raise the [Config] bound the refused part runs into: the body, the
-// request line or the header fields.
+// the handler answers (413 is the status owed). Over HTTP/2 and HTTP/3 the
+// bodies held whole together are also bounded, at four times MaxBodyBytes
+// per connection, and the stream that crosses it is reset with no status.
+// [Request.ReadAll] returns ErrTooLarge too, against the bound its caller
+// passes. When legitimate requests reach it, raise the [Config] bound the
+// refused part runs into: the body, the request line or the header fields.
 var ErrTooLarge = errors.New("httpstream: request exceeds a configured bound")
 
 // errRequestLineTooLong and errHeadersTooLarge are internal: the two bounds
