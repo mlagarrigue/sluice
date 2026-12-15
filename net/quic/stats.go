@@ -59,12 +59,19 @@ type Stats struct {
 	// look at.
 	KeyUpdates uint64
 
-	// WriteFailures is how many datagrams this connection failed to hand to
-	// its socket. Sends are best effort — loss recovery resends what a failed
-	// write lost, and a CONNECTION_CLOSE that fails to leave is covered by
-	// the peer's idle timer — so no write error ends the connection or
-	// reaches a caller; a count that keeps rising is a socket that has
-	// stopped working where the connection would otherwise just look slow.
+	// WriteFailures is how many writes to this connection's socket failed.
+	// A write is one datagram, or several sent together where the socket
+	// offers segmentation, which counts once however many datagrams it
+	// carried: the count says the socket is failing, not how many datagrams
+	// it lost. Once the handshake is done, sends are best effort — loss
+	// recovery resends what a failed write lost, and a CONNECTION_CLOSE that
+	// fails to leave is covered by the peer's idle timer — so no write error
+	// ends the connection or reaches a caller; a count that keeps rising is
+	// a socket that has stopped working where the connection would otherwise
+	// just look slow. Before it, [Dial] gives up with the socket's error
+	// after two failures, counting reads that failed and writes that were
+	// refused (an ICMP port unreachable), if nothing was ever heard from
+	// the peer; any other failed write leaves it waiting for its deadline.
 	WriteFailures uint64
 
 	// UnhandledTLSEvents is how many crypto/tls QUIC events this connection
@@ -76,16 +83,18 @@ type Stats struct {
 	// (RFC 9002 §5.3, smoothed_rtt): an exponentially weighted mean of the
 	// samples, moved by every ACK that newly covers the largest packet it
 	// names, the peer's declared ACK delay subtracted. Zero before the first
-	// sample, which the handshake supplies. It is what a probe timeout and
-	// the loss time threshold are scaled by.
+	// sample, which the handshake supplies, and again on a new path until its
+	// first. It is what a probe timeout and the loss time threshold are
+	// scaled by.
 	SmoothedRTT time.Duration
 
 	// MinRTT is the smallest round trip sampled (§5.2, min_rtt): the path's
 	// propagation delay, as close as this end can know it. It falls with
-	// each smaller sample, and starts over twice: across a migration, and
-	// after persistent congestion, when RFC 9002 §5.2 has the newest sample
-	// replace it. On a path that did not change, a MinRTT that rises is
-	// therefore a persistent-congestion verdict, not a migration.
+	// each smaller sample and starts over when the estimate does: on a new
+	// path, which a migration begins and so does the fall back to the last
+	// validated path (Migrations does not count that one), and after
+	// persistent congestion, when RFC 9002 §5.2 has the newest sample
+	// replace it.
 	MinRTT time.Duration
 
 	// RTTVariance is the mean deviation of the samples from SmoothedRTT
@@ -111,10 +120,14 @@ type Stats struct {
 	// congestion (§7.6) collapses it under every controller: NewReno and
 	// CUBIC to the minimum window of two datagrams (§7.2, 2 × DatagramSize,
 	// so 2400 bytes at the smallest size), BBR to what is in flight plus one
-	// datagram, but not below its own floor of four (draft-ietf-ccwg-bbr
-	// §5.6.4.3, 4800 bytes at the smallest size). A window that stays at its
-	// floor on a connection that keeps writing is a path losing packets
-	// faster than it recovers.
+	// datagram, then up to its own floor of four (draft-ietf-ccwg-bbr
+	// §5.6.4.3, 4800 bytes at the smallest size) once a packet of the path
+	// is acknowledged. Under NewReno or CUBIC, a window that stays at its
+	// minimum on a connection that always has more to send than the window
+	// allows is a path losing packets, or marking them (ECN), faster than
+	// it recovers; BBR's can sit at its floor with no loss at all, in
+	// ProbeRTT and on a path whose bandwidth-delay product is two datagrams
+	// or less.
 	CongestionWindow int
 
 	// Algorithm is the congestion controller this end sends with
@@ -173,11 +186,11 @@ type Stats struct {
 	// while the application had nothing to send, or while BBR's ProbeRTT
 	// held the flight down on purpose, are skipped — they measure the
 	// sender, not the path — and so are intervals shorter than MinRTT. Zero
-	// until the first such sample, and again after a migration, until the new
-	// path yields one. It is what the path carried, not what CongestionWindow
-	// allowed: over a bottleneck it reads the line
-	// rate while the window covers the bandwidth-delay product, and the
-	// window per round trip once a loss has cut the window below it.
+	// until the first such sample, and again whenever the path changes,
+	// until the new path yields one. It is what the path carried, not what
+	// CongestionWindow allowed: over a bottleneck it reads the line rate
+	// while the window covers the bandwidth-delay product, and the window
+	// per round trip once a loss has cut the window below it.
 	DeliveryRate float64
 
 	// DatagramSize is the largest datagram this end sends on the current
@@ -196,12 +209,12 @@ type Stats struct {
 	MTUBlackHoles uint64
 
 	// Migrations is how many times this connection changed path: a server
-	// following its peer to a new address, or a client moving itself with
-	// [Conn.Rebind]. Whether the newest one has validated shows up as
-	// traffic flowing again; a server-side one that never validates falls
-	// back to the last validated path, and only a peer gone from both ends
-	// by idle timeout; a Rebind that never validates ends the connection
-	// with an error.
+	// following its peer to a new address, a client moving itself with
+	// [Conn.Rebind], or either end moving to the server's preferred address
+	// (RFC 9000 §9.6). Whether the newest one has validated shows up as
+	// traffic flowing again. A server-side one that never validates falls
+	// back to the last validated path, and that fall back is not counted; a
+	// Rebind that never validates ends the connection with an error.
 	Migrations uint64
 }
 

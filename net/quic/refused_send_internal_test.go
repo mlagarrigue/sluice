@@ -160,3 +160,16 @@ func TestASendThatRecordedNothingReturnsItsError(t *testing.T) {
 		}
 	}
 }
+
+// Stats.WriteFailures documents a count of writes, not of datagrams: a
+// segmented send that the socket refuses is one failed write, whatever number
+// of datagrams it carried.
+func TestWriteFailuresCountsASegmentedSendOnce(t *testing.T) {
+	c := newIdleServerConn(t)
+	c.mu.Lock()
+	c.settleLocked(&queuedWrite{n: 5, segmented: true, errs: []error{errors.New("refused")}})
+	c.mu.Unlock()
+	if got := c.Stats().WriteFailures; got != 1 {
+		t.Errorf("WriteFailures = %d after one refused segmented send of five datagrams, documented as one per write", got)
+	}
+}
