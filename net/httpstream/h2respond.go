@@ -676,7 +676,7 @@ func (st *h2Streamer) body() {
 		}
 		j, err := s.w.extend(id, st.cur, st.spare(), data)
 		st.cur = j
-		if err != nil || j.err != nil {
+		if err != nil {
 			stopped = true
 			return false
 		}

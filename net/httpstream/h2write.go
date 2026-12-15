@@ -678,8 +678,8 @@ func (w *h2Writer) settle(j *h2Job, err error) {
 		return
 	}
 	// err is written only when there is one: a job starts with none, and a
-	// streamed body's producer reads cur.err without the lock between two
-	// extends, which a nil written here would race with.
+	// nil written here would only reset what an earlier settle left. It is
+	// read under the lock, by extend for a streamed body's producer.
 	if err != nil {
 		j.err = err
 	}
@@ -776,8 +776,10 @@ const (
 // What such a job has already framed is let go as the job grows, so its
 // buffer stays within a few rounds' budget however long it stays queued.
 //
-// The outcome of a job that left the queue is on the job, as with deliver:
-// cur.err set means the stream is gone and the pull should stop.
+// The outcome of a job that left the queue is the error extend returns, read
+// from the job under the lock: the stream is gone and the pull should stop.
+// The caller does not read the job's own outcome, which settle writes, with
+// the lock held, when the connection fails.
 func (w *h2Writer) extend(id uint32, cur, spare *h2Job, data []byte) (*h2Job, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -803,10 +805,13 @@ func (w *h2Writer) extend(id uint32, cur, spare *h2Job, data []byte) (*h2Job, er
 		w.cond.Wait()
 	}
 	if cur != nil && cur.err != nil {
-		return cur, nil // the stream is over; the caller reads why
+		return cur, cur.err // the stream is over
 	}
 	j, err := w.claim(id, cur, spare)
-	if err != nil || j.err != nil {
+	if err == nil {
+		err = j.err // a stream that is gone was answered on the job
+	}
+	if err != nil {
 		return j, err
 	}
 	j.data = append(j.data[:0], data...)
