@@ -930,14 +930,14 @@ func (c *Conn) refuseCopyIn(synced bool) error {
 // closed instead, with the error named.
 func (c *Conn) drainToEmptyQuery() error {
 	var (
-		empty     bool
-		ready     int
-		serverErr error // the first, for closedAfter: a FATAL ends the stream
+		empty   bool
+		ready   int
+		lastErr error // the latest, for closedAfter: a FATAL ends the stream, and comes after the echo of the refusal
 	)
 	for {
 		m, err := c.r.Next()
 		if err != nil {
-			if closed := c.closedAfter(serverErr, err); closed != nil {
+			if closed := c.closedAfter(lastErr, err); closed != nil {
 				return closed
 			}
 			return c.breakConn(eofToUnexpected(err))
@@ -957,9 +957,7 @@ func (c *Conn) drainToEmptyQuery() error {
 			if parseErr != nil {
 				e = parseErr
 			}
-			if serverErr == nil {
-				serverErr = e
-			}
+			lastErr = e
 			if ready > 0 {
 				return c.breakConn(fmt.Errorf("postgres: refusing a COPY ... FROM STDIN: the server answered an error after its first ReadyForQuery, so how many answers are still owed is unknown: %w", e))
 			}
@@ -999,12 +997,13 @@ func (c *Conn) drainToReady() error {
 func (c *Conn) drainToReadyRolledBack() (rolledBack bool, err error) {
 	var (
 		serverErr error
+		lastErr   error // the latest ErrorResponse, for closedAfter: the FATAL that ends the stream comes last
 		completed bool
 	)
 	for {
 		m, err := c.r.Next()
 		if err != nil {
-			if closed := c.closedAfter(serverErr, err); closed != nil {
+			if closed := c.closedAfter(lastErr, err); closed != nil {
 				return rolledBack, closed
 			}
 			return rolledBack, c.breakConn(eofToUnexpected(err))
@@ -1068,6 +1067,7 @@ func (c *Conn) drainToReadyRolledBack() (rolledBack bool, err error) {
 				}
 				continue
 			}
+			lastErr = e
 			if serverErr == nil {
 				serverErr = e // the first error is the cause; later ones follow from it
 			}

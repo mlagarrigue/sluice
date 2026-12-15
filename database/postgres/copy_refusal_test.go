@@ -67,6 +67,14 @@ func TestRefusedCopyReadsAsTheOtherDrainsDo(t *testing.T) {
 			t.Errorf("err = %v, want the connection closed by the server, with its reason", err)
 		}
 	})
+	t.Run("an ERROR, then a FATAL, before the close", func(t *testing.T) {
+		// The ERROR is the refusal's echo; the FATAL is the last word.
+		conn := NewConn(&fakeServer{responses: [][]byte{copyInAnswer(), cat(
+			beErrorResponse("57014", "COPY from stdin failed"),
+			beFatal("57P01", "terminating connection due to administrator command"))}}, Config{})
+		_, err := conn.ExecParams(t.Context(), "COPY t FROM STDIN", nil)
+		wantClosedBy(t, err, "57P01")
+	})
 	t.Run("an undefined message type", func(t *testing.T) {
 		conn := NewConn(&fakeServer{responses: [][]byte{copyInAnswer(), frame('q', "")}}, Config{})
 		if _, err := conn.ExecParams(t.Context(), "COPY t FROM STDIN", nil); !errors.Is(err, ErrProtocol) {

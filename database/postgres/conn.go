@@ -1843,6 +1843,7 @@ func (q *query) resync() error {
 	// success, and every later statement would fail 25P02 with nothing
 	// client-side to explain why.
 	var serverErr error
+	var lastErr error // the latest ErrorResponse, for closedAfter: a FATAL ends the stream and comes last
 	var cancel *cancelWatch
 	// Ended on every way out, not only the two that read its outcome: left
 	// running past a broken connection's return, the watch closed the
@@ -1861,7 +1862,7 @@ func (q *query) resync() error {
 					return withoutOwnCancel(serverErr)
 				}
 			}
-			if closed := c.closedAfter(serverErr, err); closed != nil {
+			if closed := c.closedAfter(lastErr, err); closed != nil {
 				return closed
 			}
 			return c.breakConn(fmt.Errorf("resynchronising: %w", err))
@@ -1885,7 +1886,11 @@ func (q *query) resync() error {
 			}
 			return withoutOwnCancel(serverErr)
 		case pgwire.BackendErrorResponse:
-			if e, parseErr := parseError(m.Body); serverErr == nil {
+			e, parseErr := parseError(m.Body)
+			if parseErr == nil {
+				lastErr = e
+			}
+			if serverErr == nil {
 				if parseErr != nil {
 					serverErr = parseErr
 				} else {

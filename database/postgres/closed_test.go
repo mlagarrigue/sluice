@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/mlagarrigue/sluice"
+	"github.com/mlagarrigue/sluice/database/postgres/pgtype"
 	"github.com/mlagarrigue/sluice/internal/pgwire"
 )
 
@@ -85,4 +86,30 @@ func TestCopyCommitReportsWhyTheServerClosed(t *testing.T) {
 		return
 	}
 	wantClosedBy(t, cp.Close(context.Background()), "57P01")
+}
+
+// An ERROR is not always the last word: the server may follow it with a FATAL
+// (an administrator's termination right after a statement failed) and close.
+// Every loop that drains to ReadyForQuery keeps the first error as the one it
+// returns, and must still see the FATAL that ends the stream, or the caller
+// gets "unexpected EOF" for a connection the server explained.
+func TestAFatalAfterAnErrorStillReportsWhyTheServerClosed(t *testing.T) {
+	failed := beErrorResponse("57014", "canceling statement due to user request")
+	terminated := beFatal("57P01", "terminating connection due to administrator command")
+	t.Run("the drain of a simple statement", func(t *testing.T) {
+		srv := &fakeServer{responses: [][]byte{cat(failed, terminated)}}
+		wantClosedBy(t, NewConn(srv, Config{}).Exec(t.Context(), "UPDATE orders SET status = 'late'"), "57P01")
+	})
+	t.Run("the resync of a query", func(t *testing.T) {
+		// The query ends on its own error with rows still coming; what is left to read is the
+		// error and the FATAL.
+		srv := &fakeServer{responses: [][]byte{cat(
+			beSimple(pgwire.BackendParseComplete), beSimple(pgwire.BackendBindComplete),
+			beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8}), beDataRow(int8Val(1)), beDataRow(int8Val(2)),
+			failed, terminated)}}
+		conn := NewConn(srv, Config{})
+		src := conn.Query(t.Context(), "SELECT id FROM orders", nil, QueryConfig{BatchRows: 1})
+		src.Stream()(func(sluice.Batch[Row]) bool { return false })
+		wantClosedBy(t, conn.Err(), "57P01")
+	})
 }
