@@ -197,7 +197,7 @@ func withAuthority(regular []Header, authority []byte, protocolErr error) ([]Hea
 		}
 		return regular, nil
 	}
-	return append(regular, Header{Name: hostFieldName, Value: capped(authority)}), nil
+	return append(regular, Header{Name: hostFieldName, Value: authority}), nil
 }
 
 // connectionSpecific reports whether name — lowercase, as HTTP/2 and HTTP/3
@@ -499,9 +499,9 @@ func checkTarget(method, target []byte, protocolErr error) error {
 // authority. The scheme is "http" or "https" without regard to case (RFC
 // 9110 §4.2.3); any other scheme, or a target that is neither form, is
 // refused — the authority-form among them, on a method other than CONNECT,
-// which was answered before this. The authority is not judged here: it
-// replaces the Host, and
-// checkFraming holds it to the one rule a Host is held to, which refuses it
+// which was answered before this. The authority, capped so that a handler
+// appending to it cannot write over the target, is not judged here: it
+// replaces the Host, and checkFraming holds it to the one rule a Host is held to, which refuses it
 // empty (RFC 9110 §4.2.1) and with a userinfo (§4.2.4). On an HTTP/1.0
 // request with no Host, parseRequest gives it the authority as its Host so
 // that this rule reaches it.
@@ -531,7 +531,7 @@ func absoluteForm(target []byte) (authority, path []byte, err error) {
 			break
 		}
 	}
-	authority, path = rest[:end], rest[end:]
+	authority, path = capped(rest[:end]), rest[end:]
 	switch {
 	case len(path) == 0:
 		path = target[sep+2 : sep+3]
@@ -803,7 +803,7 @@ func parseRequest(buf []byte, cfg Config, arena []Header, progress *chunkProgres
 			}
 		}
 		if !seen && !http11 {
-			out = append(out, Header{Name: hostFieldName, Value: capped(authority)})
+			out = append(out, Header{Name: hostFieldName, Value: authority})
 		}
 	}
 	// A view into the arena, taken after every append: appending may move the

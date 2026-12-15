@@ -68,3 +68,22 @@ func TestAbsoluteFormTargetOnHTTP10WithoutHostGivesTheHandlerItsAuthority(t *tes
 		}
 	}
 }
+
+// The host a handler reads is a view into the read buffer, shared with the
+// target and the next request: appending to it must reallocate, whichever
+// version substituted it.
+func TestAbsoluteFormHostIsCappedForTheHandler(t *testing.T) {
+	for name, raw := range map[string]string{
+		"HTTP/1.1 substituted": "GET http://a.example/x HTTP/1.1\r\nHost: other\r\n\r\n",
+		"HTTP/1.0 added":       "GET http://a.example/x HTTP/1.0\r\n\r\n",
+	} {
+		req, _, _, err := parseRequest([]byte(raw), Config{BodyDelivery: BodyWhole}.mustResolve(), nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		host := req.Get("host")
+		if string(host) != "a.example" || cap(host) != len(host) {
+			t.Errorf("%s: host %q has len %d cap %d, want a.example with cap == len", name, host, len(host), cap(host))
+		}
+	}
+}
