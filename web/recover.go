@@ -197,11 +197,15 @@ type statusWriter struct {
 	wrote bool
 }
 
+// WriteHeader records that the response has begun only for a final status. An
+// interim response (RFC 9110 §15.2: a 1xx other than 101, which net/http takes
+// for a final one) ends with its header section and a final status follows
+// it, so it passes through and leaves the writer ready for that status.
 func (w *statusWriter) WriteHeader(status int) {
 	if w.wrote {
 		return
 	}
-	w.wrote = true
+	w.wrote = status < 100 || status > 199 || status == http.StatusSwitchingProtocols
 	w.ResponseWriter.WriteHeader(status)
 }
 
