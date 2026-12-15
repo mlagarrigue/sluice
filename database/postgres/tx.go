@@ -801,7 +801,7 @@ func (tx *Tx) Savepoints(ctx context.Context, names ...string) error {
 	}()
 	// Read while the write may still be going, as Tx.Pipeline does; a
 	// copy-in refused on the way waits for the sender (Conn.sending).
-	join := sync.OnceValue(func() error { return c.joinSender(sent) })
+	join := sync.OnceValue(func() error { return c.joinSender(sent, fmt.Sprintf("establishing %d savepoints", len(names))) })
 	c.sending = join
 	defer func() { c.sending = nil; _ = join() }()
 	w := c.watchCancel(ctx)
@@ -820,12 +820,7 @@ func (tx *Tx) Savepoints(ctx context.Context, names ...string) error {
 	}
 	// Joined before returning: the next statement reuses the Writer's
 	// buffer, which is the sender's until it has returned.
-	if err := join(); err != nil {
-		// The write's error, whatever the read broke the connection with
-		// first: the sender's close is what ended that read.
-		c.broken = fmt.Errorf("%w: establishing %d savepoints: %w", ErrConnBroken, len(names), err)
-		first = c.broken
-	}
+	_ = join()
 	if c.broken != nil {
 		first = c.broken
 	}

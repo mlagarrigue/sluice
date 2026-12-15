@@ -230,8 +230,8 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	//
 	// A failed write is the end of the connection either way (the Writer's
 	// position is unknown after a partial one), so the sender closes the
-	// socket under the reader to release it, and its error is the one
-	// reported: whatever the reader saw afterwards is a consequence.
+	// socket under the reader to release it. Which of the two errors is the
+	// cause is settled in joinSender.
 	sent := make(chan error, 1)
 	go func() {
 		err := c.w.Flush()
@@ -245,27 +245,13 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	// until it has returned. The read never writes on a pipeline (a COPY it
 	// meets closes the connection, see pipelinedCopy), so unlike
 	// Tx.Savepoints it needs no join before a write of its own.
-	join := sync.OnceValue(func() error { return c.joinSender(sent) })
+	join := sync.OnceValue(func() error { return c.joinSender(sent, "sending the pipeline") })
 	defer func() { _ = join() }()
 	w := c.watchCancel(ctx)
 	defer w.disarm()
 	err = c.readPipeline(ctx, parts, batchRows, batchBytes, fn)
-	if sendErr := join(); sendErr != nil {
-		switch {
-		case !errors.Is(c.broken, errPipelinedCopy):
-			// The write's error, whatever the read broke the connection with
-			// first: the sender's close is what ended that read.
-			c.broken = fmt.Errorf("%w: sending the pipeline: %w", ErrConnBroken, sendErr)
-			err = c.broken
-		case !closedByReader(sendErr):
-			// A COPY broke the connection, and the write had failed on its
-			// own, whichever came first: both are causes, and neither hides
-			// the other. errors.Is finds each.
-			c.broken = fmt.Errorf("%w; sending the pipeline had failed too: %w", c.broken, sendErr)
-			err = c.broken
-		}
-		// Otherwise the COPY broke the connection and the write failed only on
-		// the close that followed: the COPY alone is the cause.
+	if joinErr := join(); joinErr != nil {
+		err = joinErr
 	}
 	return c.settleCancel(ctx, w, err)
 }

@@ -2024,17 +2024,38 @@ func (c *Conn) noteTxStatus(body []byte) {
 }
 
 // joinSender waits for the goroutine that flushes a pipelined write
-// (Tx.Pipeline, Tx.Savepoints) to return what Flush said. A read that broke
-// the connection first closes the socket under the sender: a server that
-// stopped reading leaves Flush blocked on a full send buffer — on any
-// transport, and at once on an unbuffered one — and nothing else would
-// release it, whatever ctx says, since a ctx that cannot end or a backend
-// with no cancel key arms no watch. Callers hold the busy guard.
-func (c *Conn) joinSender(sent <-chan error) error {
-	if c.broken != nil {
+// (Tx.Pipeline, Tx.Savepoints) to return what Flush said, and settles which
+// of the two ends is the cause of a broken connection; what names the write
+// in the error ("sending the pipeline"). A read that broke the connection
+// first closes the socket under the sender: a server that stopped reading
+// leaves Flush blocked on a full send buffer — on any transport, and at once
+// on an unbuffered one — and nothing else would release it, whatever ctx
+// says, since a ctx that cannot end or a backend with no cancel key arms no
+// watch. Callers hold the busy guard.
+//
+// The two errors are not equals. A write that failed after the read had
+// broken the connection failed on the close that followed, so the read's
+// reason (ErrMessageTooLarge, ErrProtocol, a COPY met in a pipeline) stands
+// alone and nil is returned. A write that failed of its own accord closed the
+// socket under the read, whose error is then that close: the write's error
+// replaces it. A write that failed of its own accord while the read had
+// broken the connection for another reason keeps both, and errors.Is finds
+// each. Whatever is returned is c.broken.
+func (c *Conn) joinSender(sent <-chan error, what string) error {
+	readerBroke := c.broken != nil
+	if readerBroke {
 		_ = c.rw.Close()
 	}
-	return <-sent
+	sendErr := <-sent
+	switch {
+	case sendErr == nil, readerBroke && closedByReader(sendErr):
+		return nil
+	case !readerBroke || closedByReader(c.broken):
+		c.broken = fmt.Errorf("%w: %s: %w", ErrConnBroken, what, sendErr)
+	default:
+		c.broken = fmt.Errorf("%w; %s had failed too: %w", c.broken, what, sendErr)
+	}
+	return c.broken
 }
 
 // breakConn records why the connection can no longer be used and returns that
