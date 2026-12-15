@@ -198,10 +198,10 @@ type statusWriter struct {
 	// final101 is true when a 101 is the final status of the response, which
 	// net/http's HTTP/1.1 server makes it: a protocol switch. Under HTTP/2 it
 	// is an interim response like any other 1xx. It is set from the request's
-	// ProtoMajor, so it is true too under h2c (ProtoMajor 1 after the upgrade
-	// request) and when the handler is [FromHTTP]-served over HTTP/1.1, where
-	// a 101 is dropped: there the response reads as begun after a 101 that
-	// never left.
+	// ProtoMajor, which net/http's h2c reports as 2. It is wrong for
+	// stream.FromHTTP served in the clear, over HTTP/1.1 or h2c, which reports
+	// ProtoMajor 1 for lack of ALPN and drops a 101: there the response reads
+	// as begun after a 101 that never left.
 	final101 bool
 }
 
