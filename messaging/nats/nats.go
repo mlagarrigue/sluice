@@ -43,6 +43,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
@@ -117,8 +118,13 @@ func (c Config) String() string {
 	return fmt.Sprintf("nats.Config%+v", p)
 }
 
-// GoString hides the password from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (c Config) GoString() string { return c.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (c Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // LogValue hides it from slog: the JSON handler calls neither String nor
 // GoString, and marshals the exported fields.
