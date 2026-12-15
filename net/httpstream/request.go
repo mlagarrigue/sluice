@@ -197,7 +197,7 @@ func withAuthority(regular []Header, authority []byte, protocolErr error) ([]Hea
 		}
 		return regular, nil
 	}
-	return append(regular, Header{Name: hostFieldName, Value: authority}), nil
+	return append(regular, Header{Name: hostFieldName, Value: capped(authority)}), nil
 }
 
 // connectionSpecific reports whether name — lowercase, as HTTP/2 and HTTP/3

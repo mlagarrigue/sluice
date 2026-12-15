@@ -109,3 +109,16 @@ func TestAbsoluteFormSubstitutionLeavesAnEarlierRequestOfTheBatchAlone(t *testin
 		t.Errorf("pipelined hosts were %q and %q, want first and second", a, b)
 	}
 }
+
+// The Host an :authority becomes (HTTP/2 and HTTP/3) is capped as well: it
+// views the same buffer as the fields after it.
+func TestAuthorityBecomingHostIsCapped(t *testing.T) {
+	buf := []byte("a.example:443/more-bytes-after-it")
+	got, err := withAuthority(nil, buf[:len("a.example:443")], ErrMalformed)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("withAuthority = %v, %v", got, err)
+	}
+	if h := got[0].Value; cap(h) != len(h) {
+		t.Errorf("the Host from :authority has len %d cap %d, want cap == len", len(h), cap(h))
+	}
+}
