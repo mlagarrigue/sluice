@@ -80,10 +80,18 @@ import (
 //
 // A panic other than [http.ErrAbortHandler] fails that response alone and
 // reaches the server's Logger with its value and the handler's stack — a
-// 500, or the stream reset once the head is out; one raised after a Flush on
-// an answer that has no body (a HEAD, a 204) goes to [slog.Default], since
-// that answer has already left. ErrAbortHandler ends the response
-// unterminated, without a log line, as under net/http.
+// 500, or the stream reset once the head is out; one raised on a HEAD, or
+// after a Flush on an answer that has no body (a 204), goes to [slog.Default]
+// instead, since no stream is pulled to carry it to the Logger. ErrAbortHandler
+// ends the response unterminated, without a log line, as under net/http —
+// except for a HEAD, which has no body to cut and whose connection the
+// transport cannot close: it is answered 500, still without a log line, as is
+// a HEAD whose write deadline passed.
+//
+// A HEAD answer states the Content-Length its handler set, as net/http does,
+// when it is above zero: a Content-Length of 0 cannot be carried (the
+// transport reads a zero [httpstream.Response.ContentLength] as none), so a
+// HEAD whose handler set 0 states no length.
 //
 // The goroutine per request is the per-request handler's price, which the
 // batch stages of this package do not pay; its figure is in the guide
@@ -218,7 +226,7 @@ func (c *httpCall) timeOut() {
 	switch c.state {
 	case buffering:
 		c.state, c.buf = discarding, nil
-		c.resp = httpstream.Response{Stream: func(func(sluice.Batch[[]byte]) bool) {}, ContentLength: 1}
+		c.resp = c.cut()
 		c.decide()
 	case streaming:
 		c.buf = nil
@@ -315,15 +323,7 @@ func (c *httpCall) finish() {
 		if !c.wroteHeader {
 			c.WriteHeader(http.StatusOK)
 		}
-		c.resp = httpstream.Response{Status: c.status, Headers: c.headFields()}
-		if len(c.declared) > 0 || hasTrailerPrefix(c.head) {
-			c.resp.Trailers = c.trailers
-		}
-		if len(c.buf) > 0 {
-			c.resp.Body = c.buf
-		} else {
-			c.statesHeadLength()
-		}
+		c.answerWhole()
 		c.decide()
 	case streaming:
 		_ = c.send()
@@ -339,11 +339,17 @@ func (c *httpCall) fail(p any, stack []byte) {
 	f := &handlerPanic{value: p, stack: stack}
 	switch c.state {
 	case buffering:
-		if aborted(p) {
+		switch {
+		case aborted(p):
 			// One byte promised and none sent: the response ends
 			// unterminated and nothing is logged, net/http's abort.
-			c.resp = httpstream.Response{Stream: func(func(sluice.Batch[[]byte]) bool) {}, ContentLength: 1}
-		} else {
+			c.resp = c.cut()
+		case c.req.Method == http.MethodHead:
+			// No stream is pulled for a HEAD, so the panic cannot ride one to
+			// the transport's log: it is logged here, as after a flush.
+			slog.Default().Error("stream: the HEAD handler panicked", "panic", p, "stack", string(stack))
+			c.resp = httpstream.Response{Status: http.StatusInternalServerError}
+		default:
 			c.resp = httpstream.Response{Stream: func(func(sluice.Batch[[]byte]) bool) { panic(f) }}
 		}
 		c.decide()
@@ -459,17 +465,45 @@ func (c *httpCall) statesHeadLength() {
 	}
 }
 
-// noBytes is the stream of a HEAD answer: it carries the length and no byte.
+// answerWhole sets the answer that carries no stream: the status, the fields,
+// the trailers a Trailer field announced or TrailerPrefix set, and what was
+// written as its body, or for a HEAD the length its handler set.
+func (c *httpCall) answerWhole() {
+	c.resp = httpstream.Response{Status: c.status, Headers: c.headFields()}
+	if len(c.declared) > 0 || hasTrailerPrefix(c.head) {
+		c.resp.Trailers = c.trailers
+	}
+	if len(c.buf) > 0 {
+		c.resp.Body = c.buf
+	} else {
+		c.statesHeadLength()
+	}
+}
+
+// noBytes is a stream that yields nothing. Under a HEAD answer it carries the
+// length and no byte, the transport never pulling it; under the cut of an
+// answer not yet decided it is the producer of one promised byte that never
+// comes, which ends the response unterminated.
 func noBytes(func(sluice.Batch[[]byte]) bool) {}
+
+// cut is the answer of a handler that aborts or misses its write deadline
+// before the answer is decided: one byte promised and none sent, which ends
+// the response unterminated. A HEAD has no body to cut and the transport has
+// no way to close the connection of a bodiless answer, so it is answered 500.
+func (c *httpCall) cut() httpstream.Response {
+	if c.req.Method == http.MethodHead {
+		return httpstream.Response{Status: http.StatusInternalServerError}
+	}
+	return httpstream.Response{Stream: noBytes, ContentLength: 1}
+}
 
 // begin decides a buffered answer as a streamed one, or as one without a
 // body when its method or status has none, and hands over what was written.
 func (c *httpCall) begin() {
 	if c.req.Method == http.MethodHead || !bodyAllowed(c.status) {
 		c.state = discarding
-		c.resp = httpstream.Response{Status: c.status, Headers: c.headFields()}
-		c.statesHeadLength()
 		c.buf = nil
+		c.answerWhole()
 		c.decide()
 		return
 	}

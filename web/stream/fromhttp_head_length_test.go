@@ -72,26 +72,14 @@ func TestFromHTTPHeadFlushedKeepsTheContentLengthAndANotModifiedStatesNone(t *te
 		status int
 		want   int64
 	}{{http.StatusOK, 42}, {http.StatusNotModified, -1}} {
-		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		base := serveFromHTTP(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "42")
 			w.WriteHeader(tc.status)
 			_ = http.NewResponseController(w).Flush()
 		})
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+		if _, length := status(t, http.MethodHead, base); length != tc.want {
+			t.Errorf("flushed HEAD %d stated Content-Length %d, want %d", tc.status, length, tc.want)
 		}
-		srv := &httpstream.Server{Handler: stream.FromHTTP(h)}
-		go func() { _ = srv.Serve(ln) }()
-		res, err := do(t, http.MethodHead, "http://"+ln.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = res.Body.Close()
-		if res.ContentLength != tc.want {
-			t.Errorf("flushed HEAD %d stated Content-Length %d, want %d", tc.status, res.ContentLength, tc.want)
-		}
-		_ = srv.Close()
 	}
 }
 
