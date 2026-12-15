@@ -2810,6 +2810,10 @@ func (c *Conn) sendOutLocked() bool {
 	if !c.sending && len(c.sendQ) > 0 {
 		c.sending, released = true, true
 		for len(c.sendQ) > 0 {
+			if c.draining {
+				c.dropQueuedLocked()
+				break
+			}
 			q := c.sendQ
 			c.sendQ = c.sendSpare[:0]
 			noGSO := c.noGSO
@@ -2836,9 +2840,22 @@ func (c *Conn) sendOutLocked() bool {
 	return released
 }
 
+// dropQueuedLocked discards what sendQ holds. A connection in the draining
+// state MUST NOT send any packet (RFC 9000 §10.2.2), and the datagrams a
+// writer queued while another held the socket were sealed before the peer's
+// CONNECTION_CLOSE put it there. Callers hold mu.
+func (c *Conn) dropQueuedLocked() {
+	clear(c.sendQ)
+	c.sendQ = c.sendQ[:0]
+}
+
 // drainLocked writes sendQ under mu, for a datagram that must leave behind
 // it while nobody is sending (writeLocked). Callers hold mu.
 func (c *Conn) drainLocked() {
+	if c.draining {
+		c.dropQueuedLocked()
+		return
+	}
 	for i := range c.sendQ {
 		noGSO := c.noGSO
 		c.writeQueued(&c.sendQ[i], &noGSO)
