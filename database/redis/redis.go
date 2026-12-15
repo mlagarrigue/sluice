@@ -107,15 +107,18 @@ type Config struct {
 // a struct print every field, and a password that reaches a log is a
 // credential anyone reading the log holds.
 //
-// The hiding holds where fmt calls a method, and stops where it does not.
-// The password stays a plain string, as in every Go driver, so a configuration kept by
-// value in an unexported field of the caller's struct prints it, because
-// fmt calls no method on what such a field holds; %w and %p print it
-// wherever it is, and encoding/json writes it. A pointer to the
-// configuration in an unexported field prints as an address under %v and
-// under both slog handlers, and encoding/json skips it, but %s, %q, %t and
-// %e still print what it points to. Keep the configuration out of the
-// struct that is printed, or build it where it is used.
+// The hiding holds where fmt calls a method and stops where it does not.
+// The password stays a plain string, as in every Go driver. A Config kept
+// by value in an unexported field of the caller's struct is printed field
+// by field, password included, under any verb and by slog's text handler:
+// fmt calls no method on what such a field holds. encoding/json and slog's
+// JSON handler skip an unexported field, but write the password of an
+// exported one. A Config under %w is printed field by field whether passed
+// alone, by pointer or as an exported field of a struct, and under %p
+// whether passed alone or as an exported field. A pointer to a Config in an unexported field prints as an
+// address under %v and in slog's text handler, and as nothing in JSON, but
+// %s, %q, %t and %e still print what it points to. Keep the configuration
+// out of the struct that is printed, or build it where it is used.
 func (c Config) String() string {
 	type plain Config // no methods: printing it does not come back here
 	p := plain(c)
