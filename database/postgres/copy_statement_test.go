@@ -56,6 +56,8 @@ func TestStdioCopyReadsTheSource(t *testing.T) {
 		{"COPY été FROM STDIN", true, false},
 		{"COPY (SELECT $a1$ ) $a1$, 1) TO STDOUT", false, true},
 		{"COPY (SELECT $1, ')') TO STDOUT", false, true},
+		{"COPY a$b$c FROM STDIN", true, false},
+		{"COPY (SELECT e'a''\\')') TO STDOUT", false, true},
 
 		// Left to the reader's fallback, said so in stdioCopy: U&"..." names
 		// and E strings continued on the next line are not followed.
