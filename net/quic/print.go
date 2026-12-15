@@ -15,9 +15,14 @@ import (
 // tokens. These types therefore print by an address alone, through
 // printedAs: nothing of the struct is dumped, so no later field can leak.
 //
-// Each has a Format method, which fmt calls for every verb (a String method
-// is called for only v, s, x, X and q, and %d would dump the struct), and a
-// LogValue method, because slog's JSON handler calls neither.
+// Each has a Format method, which fmt calls for every verb it gives to a
+// method (a String method is called for v, s, x, X and q only, and %d would
+// dump the struct), and a LogValue method, because slog's JSON handler calls
+// neither. fmt gives none to %p, nor to %w on a value that is no error: it
+// prints the operand itself, by reflection. A Listener and a Stream show no
+// secret there, since what they hold is behind a pointer, an address below
+// the first level; a Conn shows its fields, reset tokens and packet-
+// protection secrets among them (see [Conn]).
 
 // printedAs is the one form these types print in: its kind and the address
 // that names it, "?" when it has none.
@@ -40,7 +45,8 @@ func (l *Listener) String() string {
 	return printedAs("Listener", l.Addr())
 }
 
-// Format prints as String does under every verb.
+// Format prints as String does under every verb fmt gives to a method; see
+// the note at the top of the file for %w and %p.
 func (l *Listener) Format(f fmt.State, _ rune) { formatAs(f, l.String()) }
 
 // GoString prints as String does, for the code that calls it directly: fmt
@@ -61,7 +67,9 @@ func (c *Conn) String() string {
 	return printedAs("Conn", c.RemoteAddr())
 }
 
-// Format prints as String does under every verb.
+// Format prints as String does under every verb fmt gives to a method. Under
+// %w, which fmt refuses on a value that is no error and then prints field by
+// field, a Conn shows what it holds: never pass one to %w.
 func (c *Conn) Format(f fmt.State, _ rune) { formatAs(f, c.String()) }
 
 // GoString prints as String does, for the code that calls it directly: fmt
@@ -81,7 +89,8 @@ func (s *Stream) String() string {
 	return fmt.Sprintf("quic.Stream{%d}", s.id)
 }
 
-// Format prints as String does under every verb.
+// Format prints as String does under every verb fmt gives to a method; see
+// the note at the top of the file for %w and %p.
 func (s *Stream) Format(f fmt.State, _ rune) { formatAs(f, s.String()) }
 
 // LogValue is String for slog.

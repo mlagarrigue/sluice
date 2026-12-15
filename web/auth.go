@@ -220,6 +220,14 @@ type HMACVerifier struct {
 // struct print every field, and a secret that reaches a log is a key anyone
 // reading the log can sign with. The lengths stay, which is what a
 // misconfiguration report needs.
+//
+// The keys stay plain byte slices, as in every Go HMAC API, so the hiding
+// holds where fmt calls a method and stops where it does not: a config kept
+// by value in an unexported field of the caller's struct is printed field by
+// field, the keys among them, and %w and %p print it whole wherever it is. A
+// pointer to it in an unexported field prints as an address under %v, but %s,
+// %q, %t and %e still print what it points to. Keep the config out of the
+// struct that is printed, or build it where it is used.
 func (c HMACConfig) String() string {
 	return fmt.Sprintf("web.HMACConfig{Secret: <redacted, %d bytes>, Previous: <redacted, %d keys>, Audience: %q, Issuer: %q, TenantClaim: %q, Leeway: %v, MaxTokenBytes: %d}",
 		len(c.Secret), len(c.Previous), c.Audience, c.Issuer, c.TenantClaim, c.Leeway, c.MaxTokenBytes)
@@ -229,8 +237,10 @@ func (c HMACConfig) String() string {
 // itself goes through Format.
 func (c HMACConfig) GoString() string { return c.String() }
 
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %d or %t would print the struct field by field.
+// Format prints as String does under every verb fmt gives to a method:
+// String is called for v, s, x, X and q only, and %d or %t would print the
+// struct field by field. fmt gives none to %p, nor to %w on a value that is
+// no error: it prints the operand itself, secret included. See String.
 func (c HMACConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // LogValue gives slog the printed form, keys hidden. Without it the JSON
@@ -246,8 +256,10 @@ func (v *HMACVerifier) String() string { return "web.HMACVerifier{" + v.cfg.Stri
 // itself goes through Format.
 func (v *HMACVerifier) GoString() string { return v.String() }
 
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %d or %t would print the struct field by field.
+// Format prints as String does under every verb fmt gives to a method:
+// String is called for v, s, x, X and q only, and %d or %t would print the
+// struct field by field. fmt gives none to %p, nor to %w on a value that is
+// no error: it prints the operand itself, secret included. See String.
 func (v *HMACVerifier) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
 
 // NewHMACVerifier builds a verifier, refusing a configuration that cannot be

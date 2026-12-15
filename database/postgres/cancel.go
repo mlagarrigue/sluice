@@ -51,6 +51,12 @@ func (k CancelKey) Known() bool { return k.PID != 0 || k.Secret != "" }
 
 // String deliberately hides the secret: a key that reaches a log is a key
 // anyone reading the log can cancel with.
+//
+// The Secret is a plain string field, so the hiding holds where fmt calls a
+// method and stops where it does not: a CancelKey kept by value in an
+// unexported field of the caller's struct is printed field by field, and %w
+// and %p print it whole; encoding/json writes the exported field. Print the
+// key itself, or not at all.
 func (k CancelKey) String() string {
 	if !k.Known() {
 		return "postgres.CancelKey{unknown}"
@@ -62,8 +68,10 @@ func (k CancelKey) String() string {
 // itself goes through Format.
 func (k CancelKey) GoString() string { return k.String() }
 
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %d or %t would print the struct field by field.
+// Format prints as String does under every verb fmt gives to a method:
+// String is called for v, s, x, X and q only, and %d or %t would print the
+// struct field by field. fmt gives none to %p, nor to %w on a value that is
+// no error: it prints the operand itself, secret included. See String.
 func (k CancelKey) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.String()) }
 
 // LogValue hides the secret from slog as String hides it from fmt: the JSON
@@ -90,8 +98,10 @@ func (c *Conn) String() string {
 // itself goes through Format.
 func (c *Conn) GoString() string { return c.String() }
 
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %t or %e would reach the key's pointer by reflection.
+// Format prints as String does under every verb fmt gives to a method:
+// String is called for v, s, x, X and q only, and %t or %e would reach the
+// key's pointer by reflection. fmt gives none to %p, nor to %w on a value
+// that is no error, which it prints field by field.
 func (c *Conn) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // CancelKey returns the cancellation key the server sent during startup, for

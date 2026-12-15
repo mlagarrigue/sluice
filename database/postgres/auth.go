@@ -419,6 +419,16 @@ func (cfg Config) Validate() error {
 // String prints the configuration with the password hidden: %v and %+v on
 // a struct print every field, and a password that reaches a log is a
 // credential anyone reading the log holds.
+//
+// The hiding holds where fmt calls a method, and stops where it does not.
+// The password stays a plain string, as in every Go driver, so a configuration kept by
+// value in an unexported field of the caller's struct prints it, because
+// fmt calls no method on what such a field holds; %w and %p print it
+// wherever it is, and encoding/json writes it. A pointer to the
+// configuration in an unexported field prints as an address under %v and
+// under both slog handlers, and encoding/json skips it, but %s, %q, %t and
+// %e still print what it points to. Keep the configuration out of the
+// struct that is printed, or build it where it is used.
 func (cfg Config) String() string {
 	type plain Config // no methods: printing it does not come back here
 	p := plain(cfg)
@@ -432,8 +442,10 @@ func (cfg Config) String() string {
 // itself goes through Format.
 func (cfg Config) GoString() string { return cfg.String() }
 
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %d or %t would print the struct field by field.
+// Format prints as String does under every verb fmt gives to a method:
+// String is called for v, s, x, X and q only, and %d or %t would print the
+// struct field by field. fmt gives none to %p, nor to %w on a value that is
+// no error: it prints the operand itself, secret included. See String.
 func (cfg Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, cfg.String()) }
 
 // LogValue hides it from slog: the JSON handler calls neither String nor
