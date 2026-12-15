@@ -24,8 +24,10 @@ import (
 // show its connection's, since what holds them is behind a pointer, an
 // address below the first level; but a Stream shows the bytes it has
 // received and not yet read, held in a slice of its own, and a Conn shows its
-// fields, reset tokens and packet-protection secrets among them (see
-// [Conn]). Never pass any of the three to %w.
+// fields: reset tokens and application data in the clear among them, but not
+// the packet keys, behind pointers too (see [Conn]). Hiding the tokens alone
+// would not make a Conn safe there: the payloads kept for retransmission
+// carry them as well, beside the data. Never pass any of the three to %w.
 
 // printedAs is the one form these types print in: its kind and the address
 // that names it, "?" when it has none.

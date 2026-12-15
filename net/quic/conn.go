@@ -81,11 +81,13 @@ import (
 // writers uses — while two goroutines writing one stream would interleave
 // their bytes in an order neither chose.
 //
-// A Conn prints by its peer's address and holds secrets in its fields: its
-// reset tokens and its packet-protection secrets. Printed itself, it shows
+// A Conn prints by its peer's address and holds in its fields what a log must
+// not carry: its reset tokens, and application data in the clear, sent and
+// not yet acknowledged, or received, even already read. Printed itself, it shows
 // the peer's address under every verb but %p, which prints the Conn's own
 // memory address, and %w: fmt gives no method to %w on a value that is no
-// error, and prints the fields, secrets included; go vet
+// error, and prints the fields, tokens and data included, though not the
+// packet-protection keys, which are behind pointers; go vet
 // refuses a constant format that does it. A *Conn kept in an unexported
 // field of a caller's struct has its fields dumped by fmt under every verb
 // that is neither %v, %p, %b, %o, %d, %x nor %X, %s, %q, %t, %e, %c and %U
