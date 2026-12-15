@@ -28,15 +28,20 @@ func (s *Server) String() string { return "httpstream.Server{}" }
 // itself goes through Format.
 func (s *Server) GoString() string { return s.String() }
 
-// Format prints as String does under every verb, which a String method alone
-// is not: fmt calls it for v, s, x, X and q only.
+// Format prints as String does under every verb fmt hands to a Formatter,
+// which a String method alone is not: fmt calls String for v, s, x, X and q
+// only. It does not hand over %w, which only [fmt.Errorf] accepts and which
+// anywhere else prints a bad-verb dump of the struct, nor %p, which prints the
+// pointer's address; neither can be changed from here.
 func (s *Server) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String()) }
 
 // LogValue is String for slog, whose JSON handler would marshal the value.
 func (s *Server) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
 // Format prints the request line, the method and the target as received,
-// under every verb. A nil *Request prints <nil> through fmt, which recovers
+// under every verb fmt hands to a Formatter: not %w, which only [fmt.Errorf]
+// accepts and which anywhere else prints a bad-verb dump of the struct, nor %p,
+// which for a Request value does the same. A nil *Request prints <nil> through fmt, which recovers
 // the panic of a value method called on it; slog, given no LogValue, prints
 // what it does for any other value, <nil> in text and null in JSON.
 func (r Request) Format(f fmt.State, _ rune) {
