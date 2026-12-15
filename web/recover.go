@@ -65,7 +65,7 @@ func Recover(observe func(any), next http.Handler) http.Handler {
 		panic("web: Recover requires an observer; a boundary that catches panics silently converts bugs into a metric nobody reads")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tracked := &statusWriter{ResponseWriter: w}
+		tracked := &statusWriter{ResponseWriter: w, final101: r.ProtoMajor == 1}
 		// The names of the fields set before next ran, an outer
 		// middleware's, which the 500 keeps; those next adds are its failed
 		// answer's — a Cache-Control: public, a Content-Encoding, a
@@ -150,7 +150,7 @@ func TryHandler(observe func(error), answer func(http.ResponseWriter, *http.Requ
 		panic("web: TryHandler requires a function to answer with")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tracked := &statusWriter{ResponseWriter: w}
+		tracked := &statusWriter{ResponseWriter: w, final101: r.ProtoMajor == 1}
 		err := sluice.Try(func() { next.ServeHTTP(tracked, r) })
 		if err == nil {
 			return
@@ -195,18 +195,24 @@ func InternalReport() Report {
 type statusWriter struct {
 	http.ResponseWriter
 	wrote bool
+	// final101 is true when a 101 is the final status of the response, which
+	// net/http's HTTP/1.1 server makes it: a protocol switch. Under HTTP/2 it
+	// is an interim response like any other 1xx.
+	final101 bool
 }
 
 // WriteHeader records that the response has begun only for a final status. An
-// interim response (RFC 9110 §15.2: a 1xx other than 101, which net/http takes
-// for a final one) ends with its header section and a final status follows
-// it, so it passes through and leaves the writer ready for that status.
+// interim response (RFC 9110 §15.2: a 1xx, and a 101 unless final101) ends
+// with its header section and a final status follows it, so it passes through
+// and leaves the writer ready for that status. The record follows the call: a
+// code net/http refuses (below 100, above 999) panics there, before any
+// response, and must be answered 500, not read as one begun.
 func (w *statusWriter) WriteHeader(status int) {
 	if w.wrote {
 		return
 	}
-	w.wrote = status < 100 || status > 199 || status == http.StatusSwitchingProtocols
 	w.ResponseWriter.WriteHeader(status)
+	w.wrote = status >= 200 || status == http.StatusSwitchingProtocols && w.final101
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
