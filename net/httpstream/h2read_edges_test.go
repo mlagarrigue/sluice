@@ -665,3 +665,24 @@ func TestH2FramesAfterTheEndOfABodyThatTurnedStreamedAreStreamClosed(t *testing.
 		})
 	}
 }
+
+// DATA on a stream this end has forgotten (evicted from the closed table) is
+// still debited from the connection window, and the window is granted back
+// once it is under half (RFC 9113 §5.1, §6.9.1): a peer repeating it must not
+// be able to starve the connection.
+func TestDataOnAForgottenStreamIsCountedAgainstTheConnectionWindow(t *testing.T) {
+	s := newBenchH2Server(Config{BodyDelivery: BodyWhole, MaxConcurrentStreams: 1})
+	win := int(s.connWind)
+	feed(t, s, headersFrame(1, endBoth, headBlock("GET", "/")), rstFrame(1))
+	feed(t, s, headersFrame(3, endBoth, headBlock("GET", "/")), rstFrame(3)) // evicts stream 1 from the ring of one
+	queued(t, s)
+	if _, ok := s.closed[1]; ok {
+		t.Fatal("stream 1 is still remembered: the test does not reach the forgotten path")
+	}
+
+	feed(t, s, dataFrame(1, 0, win))
+	wu := framesOn(queued(t, s), frameWindowUpdate, 0)
+	if len(wu) != 1 || int(be32(wu[0].Payload)) != win {
+		t.Fatalf("the whole connection window spent on a forgotten stream: %d WINDOW_UPDATEs, want one of %d", len(wu), win)
+	}
+}
