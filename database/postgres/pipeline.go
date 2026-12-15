@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 
 	"github.com/mlagarrigue/sluice"
@@ -249,13 +250,22 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	w := c.watchCancel(ctx)
 	defer w.disarm()
 	err = c.readPipeline(ctx, parts, batchRows, batchBytes, fn)
-	if sendErr := join(); sendErr != nil && !errors.Is(c.broken, errPipelinedCopy) {
-		// The write's error, whatever the read broke the connection with
-		// first: the sender's close is what ended that read. Except a COPY
-		// the read met: it broke the connection itself, and the sender failed
-		// on the close that followed, so the COPY is the cause to report.
-		c.broken = fmt.Errorf("%w: sending the pipeline: %w", ErrConnBroken, sendErr)
-		err = c.broken
+	if sendErr := join(); sendErr != nil {
+		switch {
+		case !errors.Is(c.broken, errPipelinedCopy):
+			// The write's error, whatever the read broke the connection with
+			// first: the sender's close is what ended that read.
+			c.broken = fmt.Errorf("%w: sending the pipeline: %w", ErrConnBroken, sendErr)
+			err = c.broken
+		case !closedByReader(sendErr):
+			// A COPY broke the connection, and the write had failed on its
+			// own, whichever came first: both are causes, and neither hides
+			// the other. errors.Is finds each.
+			c.broken = fmt.Errorf("%w; sending the pipeline had failed too: %w", c.broken, sendErr)
+			err = c.broken
+		}
+		// Otherwise the COPY broke the connection and the write failed only on
+		// the close that followed: the COPY alone is the cause.
 	}
 	return c.settleCancel(ctx, w, err)
 }
@@ -437,6 +447,12 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 // errPipelinedCopy starts the error of a connection a COPY inside a pipeline
 // broke.
 var errPipelinedCopy = errors.New("postgres: a pipelined part is a COPY")
+
+// closedByReader reports whether a write failed because the read side closed
+// the connection under it, as opposed to a failure of its own.
+func closedByReader(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
+}
 
 // pipelinedCopy breaks the connection that met a COPY inside a pipeline.
 func (c *Conn) pipelinedCopy(out bool) error {

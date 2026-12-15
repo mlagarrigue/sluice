@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strings"
@@ -773,5 +774,35 @@ func TestPipelineKeepsTheCopyAsTheCauseWhenTheSenderFailsAfterIt(t *testing.T) {
 	err := tx.Pipeline(t.Context(), []Part{{SQL: "SELECT 1"}}, QueryConfig{}, func(int, sluice.Batch[Row]) bool { return true })
 	if !errors.Is(err, errPipelinedCopy) || strings.Contains(err.Error(), "sending the pipeline") {
 		t.Errorf("err = %v, want the COPY the read met, not the sender's failure", err)
+	}
+}
+
+// failingWriter is a transport whose writes fail with a named error of their
+// own — a network failure — while what the server had already said can still
+// be read.
+type failingWriter struct {
+	io.Reader
+	err error
+}
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+func (w failingWriter) Close() error              { return nil }
+
+// A pipeline whose write fails on its own, and whose read then finds the
+// CopyInResponse the server had already sent, reports both: the COPY that
+// broke the connection and the failure that was already under way. Either
+// order of the two events gives the same error.
+func TestPipelineReportsTheSendFailureBesideAPipelinedCopy(t *testing.T) {
+	errNetwork := errors.New("write tcp: connection reset by peer")
+	var answer []byte
+	answer = append(answer, beSimple(pgwire.BackendParseComplete)...)
+	answer = append(answer, beSimple(pgwire.BackendBindComplete)...)
+	answer = append(answer, beSimple(pgwire.BackendNoData)...)
+	answer = append(answer, frame(pgwire.BackendCopyInResponse, "\x01\x00\x01\x00\x01")...)
+	conn := NewConn(failingWriter{Reader: bytes.NewReader(answer), err: errNetwork}, Config{})
+	tx := &Tx{conn: conn}
+	err := tx.Pipeline(t.Context(), []Part{{SQL: "SELECT 1"}}, QueryConfig{}, func(int, sluice.Batch[Row]) bool { return true })
+	if !errors.Is(err, errPipelinedCopy) || !errors.Is(err, errNetwork) || !errors.Is(err, ErrConnBroken) {
+		t.Errorf("err = %v, want the COPY and the network failure both, under ErrConnBroken", err)
 	}
 }
