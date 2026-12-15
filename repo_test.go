@@ -842,9 +842,19 @@ func TestCommitMessagesFollowTheConvention(t *testing.T) {
 			body = parts[3]
 		}
 		for _, fault := range commitMessageFaults(parts[1], parts[2], body) {
+			if publishedFaults[parts[0]] == fault {
+				continue
+			}
 			t.Errorf("%s: %s", parts[0][:7], fault)
 		}
 	}
+}
+
+// publishedFaults is the fault let through for a commit that reached main
+// with it, by the commit's full hash: published history is not rewritten to
+// shorten a subject. Any other fault of the same commit is still refused.
+var publishedFaults = map[string]string{
+	"300f92b8e93cf5298cfaac1975017e0653827785": "subject is 73 characters, 72 at most",
 }
 
 var (
