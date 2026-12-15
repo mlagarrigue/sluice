@@ -2852,10 +2852,6 @@ func (c *Conn) dropQueuedLocked() {
 // drainLocked writes sendQ under mu, for a datagram that must leave behind
 // it while nobody is sending (writeLocked). Callers hold mu.
 func (c *Conn) drainLocked() {
-	if c.draining {
-		c.dropQueuedLocked()
-		return
-	}
 	for i := range c.sendQ {
 		noGSO := c.noGSO
 		c.writeQueued(&c.sendQ[i], &noGSO)
