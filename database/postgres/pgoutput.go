@@ -13,9 +13,10 @@ import (
 // halves: 16/B374D848.
 type LSN uint64
 
-// String formats the position as PostgreSQL does.
+// String formats the position as PostgreSQL does up to version 18, "%X/%X":
+// both halves in upper-case hexadecimal, the low one without padding.
 func (l LSN) String() string {
-	return strconv.FormatUint(uint64(l>>32), 16) + "/" + strings.ToUpper(strconv.FormatUint(uint64(l)&0xFFFFFFFF, 16))
+	return strings.ToUpper(strconv.FormatUint(uint64(l>>32), 16) + "/" + strconv.FormatUint(uint64(l)&0xFFFFFFFF, 16))
 }
 
 // ParseLSN reads a position written as PostgreSQL writes it, such as the

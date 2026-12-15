@@ -228,6 +228,20 @@ func TestLSN(t *testing.T) {
 	if s := l.String(); s != "16/B374D848" {
 		t.Errorf("String = %q", s)
 	}
+	// Both halves print in upper case, the low half without padding: the
+	// server's "%X/%X". A letter in the high half used to come out lower case.
+	for lsn, want := range map[LSN]string{
+		0x1A_00000C01: "1A/C01",
+		0xABCDEF_0123: "AB/CDEF0123",
+		0:             "0/0",
+	} {
+		if got := lsn.String(); got != want {
+			t.Errorf("LSN(%#x).String = %q, want %q", uint64(lsn), got, want)
+		}
+		if back, err := ParseLSN(want); err != nil || back != lsn {
+			t.Errorf("ParseLSN(%q) = %v, %v, want %v", want, back, err, lsn)
+		}
+	}
 	back, err := ParseLSN("16/b374d848")
 	if err != nil || back != l {
 		t.Errorf("ParseLSN = %v, %v", back, err)
