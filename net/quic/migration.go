@@ -2160,7 +2160,7 @@ func (c *Conn) endSilentlyLocked(err error) {
 	if c.closeErr == nil {
 		c.closeErr = err
 	}
-	c.closeSent = true // suppress the CONNECTION_CLOSE a Close would send
+	c.suppressCloseLocked() // the CONNECTION_CLOSE a Close would send
 	c.closeAsyncLocked()
 }
 

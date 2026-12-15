@@ -2848,6 +2848,14 @@ func (c *Conn) enterDrainingLocked() {
 	c.sendHalted.Store(true)
 }
 
+// suppressCloseLocked ends the sending side without a CONNECTION_CLOSE:
+// an idle timeout, a failed migration. Nothing a writer still holds queued
+// leaves after it either. Callers hold mu.
+func (c *Conn) suppressCloseLocked() {
+	c.closeSent = true
+	c.sendHalted.Store(true)
+}
+
 // drainLocked writes sendQ under mu, for a datagram that must leave behind
 // it while nobody is sending (writeLocked). Callers hold mu.
 func (c *Conn) drainLocked() {

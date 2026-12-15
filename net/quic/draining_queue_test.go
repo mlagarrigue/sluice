@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -247,5 +248,67 @@ func TestDrainingStopsTheWriterBeforeASegmentedEntry(t *testing.T) {
 		if got != want {
 			t.Errorf("close %v: %d datagrams of the segmented entry arrived, want %d", closeIt, got, want)
 		}
+	}
+}
+
+// An entry left in the queue while nobody is writing is sealed before the
+// close and leaves before it: the queue is flushed, then the close goes.
+func TestLocalCloseSendsWhatAnIdleQueueHoldsFirst(t *testing.T) {
+	base := &recordingPC{addr: fakeFuzzAddr("idleq:self")}
+	c, _ := newKeyedConnOn(t, base, &recordingPC{addr: fakeFuzzAddr("idleq:peer")})
+	c.mu.Lock()
+	c.sendQ = append(c.sendQ, queuedWrite{b: []byte("queued"), seg: 6, n: 1, pc: base, to: c.peer})
+	c.mu.Unlock()
+	_ = c.Close()
+	got := base.recorded()
+	if len(got) < 2 || string(got[0].data) != "queued" {
+		t.Fatalf("%d datagrams written, the first %q: want the queued one, then the CONNECTION_CLOSE", len(got), firstData(got))
+	}
+}
+
+func firstData(w []recordedWrite) []byte {
+	if len(w) == 0 {
+		return nil
+	}
+	return w[0].data
+}
+
+func queuedThree(t *testing.T) *gatedWriter {
+	t.Helper()
+	var entries []queuedWrite
+	for _, s := range []string{"one", "two", "three"} {
+		entries = append(entries, queuedWrite{b: []byte(s), seg: len(s), n: 1})
+	}
+	return newGatedWriter(t, entries...)
+}
+
+// An idle timeout and a failed migration end the connection without a
+// CONNECTION_CLOSE; what a writer still holds queued must not leave after
+// them either.
+func TestNothingQueuedLeavesAfterAnIdleTimeout(t *testing.T) {
+	w := queuedThree(t)
+	w.c.idleExpired()
+	if got := w.wait(t); len(got) != 1 {
+		t.Errorf("%d datagrams written after the idle timeout, want only the one in the system call", len(got))
+	}
+}
+
+func TestNothingQueuedLeavesAfterASilentEnd(t *testing.T) {
+	w := queuedThree(t)
+	w.c.mu.Lock()
+	w.c.endSilentlyLocked(errors.New("migration failed"))
+	w.c.mu.Unlock()
+	if got := w.wait(t); len(got) != 1 {
+		t.Errorf("%d datagrams written after the silent end, want only the one in the system call", len(got))
+	}
+}
+
+// A stateless reset puts the connection in the draining state (§10.3.1):
+// the queue stops there too, and the flag is the one both reads.
+func TestNothingQueuedLeavesAfterAStatelessReset(t *testing.T) {
+	w := queuedThree(t)
+	_ = w.c.handleStatelessReset()
+	if got := w.wait(t); len(got) != 1 {
+		t.Errorf("%d datagrams written after the stateless reset, want only the one in the system call", len(got))
 	}
 }
