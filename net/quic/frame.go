@@ -43,10 +43,11 @@ const (
 // datagram.
 //
 // A caller meets frames through [Conn.OnStreamFrames], which delivers the
-// stream frames of a packet together: Type is then one of the eight STREAM
-// types, 0x08 through 0x0f — the low bits say which fields the frame
-// carried on the wire, so test it with [Frame.IsStream] rather than against
-// a value — or [FrameResetStream] or
+// stream frames of a packet together: Type is then 0x08 for every STREAM
+// frame — the frames are rebuilt from the reassembly buffer, so the FIN,
+// LEN and OFF bits the wire carried are not kept: read the end of the
+// stream in Fin, and test for a stream frame with [Frame.IsStream] rather
+// than against a value — or [FrameResetStream] or
 // [FrameStopSending], and StreamID, Data, Fin and [Frame.Code] are what it
 // carries. The transport's own frames are parsed into the same
 // type but never leave it, and their fields are not exported.
