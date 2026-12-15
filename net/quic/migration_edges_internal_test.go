@@ -559,7 +559,7 @@ func TestRetryTokenVerifiedWithoutForcedRetry(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = l.Close() })
 	newSCID := []byte("newscid1")
-	token := appendRetryToken(nil, l.lcfg.Advanced.RetryTokenKey, cli.LocalAddr(), []byte("odcid000"), newSCID)
+	token := appendRetryToken(nil, l.lcfg.Advanced.RetryTokenKey.value(), cli.LocalAddr(), []byte("odcid000"), newSCID)
 	if _, err := cli.WriteTo(sealedClientInitialWithToken(t, newSCID, []byte("clientsc"), token), srv.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}

@@ -285,7 +285,7 @@ func TestForeignTokenIsAnsweredWithARetry(t *testing.T) {
 	// The witness: the same token under this listener's key but for another
 	// address is a Retry token this listener issued and cannot accept —
 	// INVALID_TOKEN (§8.1.2), as before.
-	elsewhere := appendRetryToken(nil, l.lcfg.Advanced.RetryTokenKey, fakeFuzzAddr("client:other"), []byte("orig-dst"), dcid)
+	elsewhere := appendRetryToken(nil, l.lcfg.Advanced.RetryTokenKey.value(), fakeFuzzAddr("client:other"), []byte("orig-dst"), dcid)
 	l.dispatch(sealedClientInitialWithToken(t, dcid, scid, elsewhere), from, l.pc, 0)
 	if codes := statelessCloseCodes(t, pc.taken(), dcid); len(codes) != 1 || codes[0] != transportInvalidToken {
 		t.Errorf("this listener's token for another address got %v, want one INVALID_TOKEN close", codes)
@@ -1552,7 +1552,7 @@ func TestListenerConfigRefusesOutOfRangeValues(t *testing.T) {
 // Every bound added to ListenerConfig on 2026-10-18 refuses a negative value
 // with an error naming its field, and the two keys refuse to be one; zero
 // resolves to the documented defaults, and a zero key to a random one per
-// listener. ListenerConfig stays comparable: the == below is the check.
+// listener.
 func TestListenerConfigTuningAndKeys(t *testing.T) {
 	refused := []struct {
 		field string
@@ -1561,7 +1561,7 @@ func TestListenerConfigTuningAndKeys(t *testing.T) {
 		{"Advanced.ConnQueueLen", ListenerConfig{Advanced: AdvancedListenerConfig{ConnQueueLen: -1}}},
 		{"Advanced.RetryTokenTTL", ListenerConfig{Advanced: AdvancedListenerConfig{RetryTokenTTL: -time.Second}}},
 		{"Advanced.MaxSpentRetryTokens", ListenerConfig{Advanced: AdvancedListenerConfig{MaxSpentRetryTokens: -1}}},
-		{"Advanced.RetryTokenKey", ListenerConfig{Advanced: AdvancedListenerConfig{RetryTokenKey: [32]byte{1}, StatelessResetKey: [32]byte{1}}}},
+		{"Advanced.RetryTokenKey", ListenerConfig{Advanced: AdvancedListenerConfig{RetryTokenKey: NewSecretKey([32]byte{1}), StatelessResetKey: NewSecretKey([32]byte{1})}}},
 	}
 	for _, r := range refused {
 		_, err := NewListener(nil, ServerTLSForTest(t), DefaultConfig(), r.lcfg)
@@ -1570,10 +1570,7 @@ func TestListenerConfigTuningAndKeys(t *testing.T) {
 		}
 	}
 
-	if a, b := (ListenerConfig{}), (ListenerConfig{}); a != b {
-		t.Error("two zero ListenerConfigs compare unequal")
-	}
-	given := ListenerConfig{Advanced: AdvancedListenerConfig{StatelessResetKey: [32]byte{1}, RetryTokenKey: [32]byte{2}}}
+	given := ListenerConfig{Advanced: AdvancedListenerConfig{StatelessResetKey: NewSecretKey([32]byte{1}), RetryTokenKey: NewSecretKey([32]byte{2})}}
 	got, err := given.resolve()
 	if err != nil {
 		t.Fatal(err)
@@ -1582,13 +1579,14 @@ func TestListenerConfigTuningAndKeys(t *testing.T) {
 		t.Errorf("zero resolved to ConnQueueLen %d, RetryTokenTTL %v, MaxSpentRetryTokens %d; want 64, 10s, 16384",
 			got.Advanced.ConnQueueLen, got.Advanced.RetryTokenTTL, got.Advanced.MaxSpentRetryTokens)
 	}
-	if got.Advanced.StatelessResetKey != given.Advanced.StatelessResetKey || got.Advanced.RetryTokenKey != given.Advanced.RetryTokenKey {
+	if got.Advanced.StatelessResetKey.value() != ([32]byte{1}) || got.Advanced.RetryTokenKey.value() != ([32]byte{2}) {
 		t.Error("a given key was replaced")
 	}
 	r1, _ := ListenerConfig{}.resolve()
 	r2, _ := ListenerConfig{}.resolve()
-	var zero [32]byte
-	if r1.Advanced.StatelessResetKey == zero || r1.Advanced.RetryTokenKey == zero || r1.Advanced.StatelessResetKey == r2.Advanced.StatelessResetKey || r1.Advanced.RetryTokenKey == r2.Advanced.RetryTokenKey {
+	if !r1.Advanced.StatelessResetKey.isSet() || !r1.Advanced.RetryTokenKey.isSet() ||
+		r1.Advanced.StatelessResetKey.value() == r2.Advanced.StatelessResetKey.value() ||
+		r1.Advanced.RetryTokenKey.value() == r2.Advanced.RetryTokenKey.value() {
 		t.Error("a zero key did not resolve to a fresh random one per listener")
 	}
 
@@ -1637,7 +1635,7 @@ func TestRestartedListenerResetsWithTheSameKey(t *testing.T) {
 		{"fresh key", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			first := ListenerConfig{Advanced: AdvancedListenerConfig{StatelessResetKey: [32]byte{7}}}
+			first := ListenerConfig{Advanced: AdvancedListenerConfig{StatelessResetKey: NewSecretKey([32]byte{7})}}
 			raw, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 			if err != nil {
 				t.Fatal(err)

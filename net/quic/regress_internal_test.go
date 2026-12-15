@@ -626,7 +626,7 @@ func TestInvalidRetryTokenGetsAnImmediateClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := appendRetryTokenAt(nil, l.lcfg.Advanced.RetryTokenKey, time.Now().Add(-time.Second), clientPC.LocalAddr(), []byte("orig-dst"), dcid)
+	token := appendRetryTokenAt(nil, l.lcfg.Advanced.RetryTokenKey.value(), time.Now().Add(-time.Second), clientPC.LocalAddr(), []byte("orig-dst"), dcid)
 	const pnLen = 4
 	var header []byte
 	header = append(header, 0xc0|byte(packetInitial)<<4|byte(pnLen-1))

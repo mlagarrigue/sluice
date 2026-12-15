@@ -11,12 +11,9 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -330,7 +327,7 @@ type AdvancedListenerConfig struct {
 	// instance its own key: its resets then stand only for the connections
 	// it held itself, which is all a restart needs. Keep it secret: anyone
 	// holding it can end any connection of the listeners that share it.
-	StatelessResetKey [32]byte
+	StatelessResetKey SecretKey
 
 	// RetryTokenKey authenticates Retry tokens (HMAC-SHA256, RFC 9000 §8.1.4).
 	// Zero draws a random key per listener, so a token issued before a
@@ -341,8 +338,8 @@ type AdvancedListenerConfig struct {
 	// replayed at a second instance within RetryTokenTTL opens a second
 	// connection — the TTL is then the whole bound. Keep it distinct from
 	// StatelessResetKey and secret: anyone holding it can mint tokens that
-	// pass address validation.
-	RetryTokenKey [32]byte
+	// pass address validation. Give it as [NewSecretKey](key).
+	RetryTokenKey SecretKey
 
 	// EarlyDataWindow is how long after its issue a ticket may still carry
 	// 0-RTT; an older one resumes in 1-RTT. Zero means 10 minutes; a
@@ -362,54 +359,6 @@ type AdvancedListenerConfig struct {
 	// 16,384; a negative value is refused by [NewListener].
 	MaxEarlyDataTickets int
 }
-
-// String prints the configuration; its Advanced field prints by
-// [AdvancedListenerConfig.String], which hides the keys.
-func (c ListenerConfig) String() string {
-	type plain ListenerConfig // no methods: printing it does not come back here
-	return fmt.Sprintf("quic.ListenerConfig%+v", plain(c))
-}
-
-// GoString prints as String does, for the code that calls it directly: fmt
-// itself goes through Format.
-func (c ListenerConfig) GoString() string { return c.String() }
-
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %d or %t would print the struct field by field.
-func (c ListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
-
-// LogValue hides them from slog: the JSON handler calls neither String nor
-// GoString, and marshals the exported fields.
-func (c ListenerConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
-
-// String prints the advanced settings with StatelessResetKey and
-// RetryTokenKey hidden when they are set: either one, in a log, ends
-// connections or mints tokens, as a password in a log is a credential. A
-// zero key, which asks for a random one per listener, prints as zero.
-func (c AdvancedListenerConfig) String() string {
-	type plain AdvancedListenerConfig // no methods: printing it does not come back here
-	s := fmt.Sprintf("quic.AdvancedListenerConfig%+v", plain(c))
-	for _, k := range []struct {
-		name string
-		key  [32]byte
-	}{{"StatelessResetKey:", c.StatelessResetKey}, {"RetryTokenKey:", c.RetryTokenKey}} {
-		if k.key != [32]byte{} {
-			s = strings.Replace(s, k.name+fmt.Sprint(k.key), k.name+"<redacted>", 1)
-		}
-	}
-	return s
-}
-
-// GoString prints as String does, for the code that calls it directly: fmt
-// itself goes through Format.
-func (c AdvancedListenerConfig) GoString() string { return c.String() }
-
-// Format prints as String does under every verb: fmt calls String for v, s,
-// x, X and q only, and %d or %t would print the struct field by field.
-func (c AdvancedListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
-
-// LogValue hides them from slog, as [ListenerConfig.LogValue] does.
-func (c AdvancedListenerConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // Listener owns one [net.PacketConn] shared by the connections it serves, and
 // is how this package serves at all. It demultiplexes
@@ -606,7 +555,7 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 	if c.Advanced.MaxEarlyDataTickets < 0 {
 		err = errors.Join(err, fmt.Errorf("quic: ListenerConfig.Advanced.MaxEarlyDataTickets %d is negative — zero means %d", c.Advanced.MaxEarlyDataTickets, defaultMaxEarlyDataTickets))
 	}
-	if c.Advanced.RetryTokenKey != ([32]byte{}) && c.Advanced.RetryTokenKey == c.Advanced.StatelessResetKey {
+	if c.Advanced.RetryTokenKey.isSet() && c.Advanced.RetryTokenKey.value() == c.Advanced.StatelessResetKey.value() {
 		err = errors.Join(err, errors.New("quic: ListenerConfig.Advanced.RetryTokenKey equals StatelessResetKey — one key, two uses; give each its own"))
 	}
 	if c.Advanced.PreferredIPv4.IsValid() {
@@ -653,9 +602,11 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 	}
 	// A random key per listener when none is given; both are drawn here so
 	// that what the listener runs with is all in its resolved config.
-	for _, k := range []*[32]byte{&c.Advanced.StatelessResetKey, &c.Advanced.RetryTokenKey} {
-		if *k == ([32]byte{}) {
-			_, _ = rand.Read(k[:]) // never fails since Go 1.24
+	for _, k := range []*SecretKey{&c.Advanced.StatelessResetKey, &c.Advanced.RetryTokenKey} {
+		if !k.isSet() {
+			var drawn [32]byte
+			_, _ = rand.Read(drawn[:]) // never fails since Go 1.24
+			*k = NewSecretKey(drawn)
 		}
 	}
 	return c, nil
@@ -1328,7 +1279,7 @@ func initialPacketDecrypts(h longHeader) (initialKeys, bool) {
 // dispatcher made for a tokenless one.
 func (l *Listener) handleRetryFlow(datagram []byte, from net.Addr, h longHeader, keys *initialKeys, via net.PacketConn, ecn uint8, retry bool) {
 	if len(h.Token) > 0 {
-		rt, err := verifyRetryToken(h.Token, l.lcfg.Advanced.RetryTokenKey, l.lcfg.Advanced.RetryTokenTTL, from)
+		rt, err := verifyRetryToken(h.Token, l.lcfg.Advanced.RetryTokenKey.value(), l.lcfg.Advanced.RetryTokenTTL, from)
 		switch {
 		case errors.Is(err, errForeignToken):
 			// RFC 9000 §8.1.3: a token the server cannot validate — here,
@@ -1377,7 +1328,7 @@ func (l *Listener) handleRetryFlow(datagram []byte, from net.Addr, h longHeader,
 	if err != nil {
 		return // nothing to send; the client's own retransmission tries again
 	}
-	token := appendRetryToken(nil, l.lcfg.Advanced.RetryTokenKey, from, h.DCID, newSCID)
+	token := appendRetryToken(nil, l.lcfg.Advanced.RetryTokenKey.value(), from, h.DCID, newSCID)
 	pkt := appendRetryPacket(nil, h.SCID, newSCID, h.DCID, token)
 	_, _ = via.WriteTo(pkt, from) // best effort; a lost Retry just looks like a lost Initial to the client
 }
@@ -1820,7 +1771,7 @@ func (l *Listener) removeLocalCID(cid []byte) {
 // makes the reset *stateless* — the token can be recomputed, and honoured,
 // after every trace of the connection is gone.
 func (l *Listener) resetTokenFor(cid []byte) [16]byte {
-	mac := hmac.New(sha256.New, l.lcfg.Advanced.StatelessResetKey[:])
+	mac := hmac.New(sha256.New, l.lcfg.Advanced.StatelessResetKey.bytes())
 	mac.Write(cid)
 	var token [16]byte
 	copy(token[:], mac.Sum(nil))

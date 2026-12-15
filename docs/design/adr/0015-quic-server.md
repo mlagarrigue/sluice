@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-13 (a return without a fresh identifier; the server's original address still read, its challenges answered; new identifiers in the challenges of an unanswered `Conn.Rebind`); 23 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-15 (the two listener keys are a `SecretKey` that reflection cannot open); 24 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -100,6 +100,20 @@ That key, `StatelessResetKey`, and the one that authenticates Retry tokens,
 given, they survive a restart and are shared by the instances behind one
 address (RFC 9000 §10.3.2): the client of a dead process receives a reset
 it recognises and stops at once instead of waiting out its idle timeout.
+
+The two keys are a `SecretKey`, not a `[32]byte`, for what a log line can
+reach. A configuration kept by value in an unexported field of the caller's
+struct is printed by `fmt` field by field, with no method called, and
+`encoding/json` writes exported fields: the methods that hid the keys
+(`String`, `Format`, `LogValue`) never ran, and thirty-two bytes of each key
+went to the log. A `SecretKey` has one unexported field, a function that
+returns the bytes, which reflection cannot open and prints as an address at
+most; a pointer to an array would print its contents under `%s`, `%q` and
+`%t`. The zero value, and `NewSecretKey` of 32 zero bytes, still mean "draw
+one per listener". The cost is that a configuration is no longer comparable
+with `==` and a key cannot be read back from it. `%w` and `%p` stay outside
+what a method can answer: `fmt` never calls one for them, so only a type that
+holds nothing readable is safe under them.
 
 Sharing is conditioned by §21.11: the instances MUST be arranged so that
 every packet of a connection identifier reaches the instance holding the

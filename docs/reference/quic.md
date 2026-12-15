@@ -86,7 +86,9 @@ The preferred address, Retry tokens and stateless resets are
 [RFC 8470](https://www.rfc-editor.org/rfc/rfc8470)'s; the two keys are what
 several listeners behind one address share, so that one accepts the tokens
 and resets another minted; the prefixes ask for the address plan in front.
-Left at zero, each is the default below.
+Left at zero, each is the default below. The two keys are given as
+`quic.NewSecretKey(key)`: a `SecretKey` cannot be read by `fmt`, `encoding/json` or `slog`, so a
+configuration kept by value in a struct of yours and logged shows `<redacted>`, never the key.
 
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|
@@ -100,8 +102,8 @@ Left at zero, each is the default below.
 | `MaxSpentRetryTokens` | 16 384 | ≥ 0 | the record of Retry tokens already used, against a replay |
 | `StatelessResetsPerSecond` | 16 | ≥ 0 | stateless resets sent per second |
 | `StatelessResetsPerAddress` | 4 | ≥ 0 | one source address's share of them |
-| `StatelessResetKey` | random per listener | | derives the reset tokens; set it to survive a restart |
-| `RetryTokenKey` | random per listener | | authenticates Retry tokens; share it across instances |
+| `StatelessResetKey` | random per listener | a `SecretKey` | derives the reset tokens; set it to survive a restart |
+| `RetryTokenKey` | random per listener | a `SecretKey` | authenticates Retry tokens; share it across instances |
 | `EarlyDataWindow` | 10 minutes | ≥ 0 | how long after its issue a ticket may carry 0-RTT |
 | `MaxEarlyDataTickets` | 16 384 | ≥ 0 | the record of tickets whose 0-RTT was accepted once |
 

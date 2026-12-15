@@ -137,6 +137,15 @@ behavior that keep the signatures — a value now refused — come last.
 
 ### QUIC: `net/quic`
 
+- **The listener's two keys are a `SecretKey`** (feat(quic)!: listener keys are a SecretKey, hidden from fmt, ADR 0015):
+  `AdvancedListenerConfig.StatelessResetKey` and `RetryTokenKey` are no longer `[32]byte` but the new
+  `quic.SecretKey`, built by `quic.NewSecretKey(key)`: write `RetryTokenKey: quic.NewSecretKey(key)`
+  where you wrote `RetryTokenKey: key`. The zero value and a key of 32 zero bytes both still mean
+  "draw one per listener". A `SecretKey` holds the bytes where `fmt`, `encoding/json` and `slog` cannot
+  read them, so a configuration kept by value in a field of your own struct no longer prints its keys
+  (the printing methods of `ListenerConfig` and `AdvancedListenerConfig` are gone; a key prints as
+  `<redacted>` when set and `<unset>` when not). The keys can no longer be read back from the
+  configuration, and a `ListenerConfig` is no longer comparable with `==`.
 - **The expert listener settings move under `ListenerConfig.Advanced`** (feat(quic)!: expert listener settings move under Advanced, ADR 0015):
   `IPv4PrefixBits`, `IPv6PrefixBits`, `PreferredSocket`, `PreferredIPv4`, `PreferredIPv6`,
   `ConnQueueLen`, `RetryTokenTTL`, `MaxSpentRetryTokens`, `StatelessResetsPerSecond`,

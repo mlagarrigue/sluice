@@ -51,6 +51,12 @@ func printedEveryWay(t *testing.T, name string, v any, secrets map[string][]byte
 	}
 }
 
+// secretBytes is the key as a slice, for a test to look for its forms.
+func secretBytes(k SecretKey) []byte {
+	v := k.value()
+	return v[:]
+}
+
 // established is a client Conn and the server Conn its Listener accepted,
 // with the peer's NEW_CONNECTION_ID frames arrived on both: the secrets a
 // log line must never carry, by name.
@@ -81,8 +87,8 @@ func established(t *testing.T, lcfg ListenerConfig) (l *Listener, client, server
 		t.Fatalf("precondition: a client Conn registrar is %T, not *ownerRegistrar", client.registrar)
 	}
 	secrets = map[string][]byte{
-		"StatelessResetKey":  l.lcfg.Advanced.StatelessResetKey[:],
-		"RetryTokenKey":      l.lcfg.Advanced.RetryTokenKey[:],
+		"StatelessResetKey":  secretBytes(l.lcfg.Advanced.StatelessResetKey),
+		"RetryTokenKey":      secretBytes(l.lcfg.Advanced.RetryTokenKey),
 		"client resetKey":    reg.resetKey[:],
 		"server local token": server.params.statelessResetToken,
 	}
@@ -135,7 +141,7 @@ func TestAListenerPrintedHidesItsKeys(t *testing.T) {
 		name string
 		cfg  ListenerConfig
 	}{
-		{"keys given", ListenerConfig{Advanced: AdvancedListenerConfig{StatelessResetKey: reset, RetryTokenKey: retry}}},
+		{"keys given", ListenerConfig{Advanced: AdvancedListenerConfig{StatelessResetKey: NewSecretKey(reset), RetryTokenKey: NewSecretKey(retry)}}},
 		{"keys drawn", ListenerConfig{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

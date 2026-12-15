@@ -7,6 +7,7 @@
 //	keyupdate.go     key updates (RFC 9001 §6); tlsconfig.go the tls.Config checks
 //	stats.go         Stats, what a connection reports of itself
 //	print.go         how a Listener, a Conn and a Stream print: no key
+//	secret_key.go    SecretKey, the type of a listener's two keys
 //	receive.go       a datagram in: the read loops, receiveAt's steps, the frames
 //	send.go          a packet out: sendPacketLocked, writePacketLocked, coalescing
 //	stream.go        Stream: Read and Write, OnStreamFrames and its credit modes
@@ -80,10 +81,14 @@ import (
 // writers uses — while two goroutines writing one stream would interleave
 // their bytes in an order neither chose.
 //
-// A Conn prints by its peer's address and holds secrets in its fields: a
-// *Conn kept in an unexported field of a caller's struct has its fields
-// dumped by fmt under every verb that is neither %v, %p, %b, %o, %d, %x nor
-// %X, %s, %q, %t, %e, %c and %U among them, so print the Conn itself.
+// A Conn prints by its peer's address and holds secrets in its fields: its
+// reset tokens and its packet-protection secrets. Printed itself, it shows
+// the address alone under every verb but %w: fmt gives no method to %w on a
+// value that is no error, and prints the fields, secrets included; go vet
+// refuses a constant format that does it. A *Conn kept in an unexported
+// field of a caller's struct has its fields dumped by fmt under every verb
+// that is neither %v, %p, %b, %o, %d, %x nor %X, %s, %q, %t, %e, %c and %U
+// among them, so print the Conn itself.
 type Conn struct {
 	// pc is the socket this connection sends on and — unless a [Listener]
 	// feeds it (incoming) — reads from. It changes exactly one way: a
