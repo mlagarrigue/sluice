@@ -88,7 +88,9 @@ import (
 // and which the transport has no way to end unterminated: it is answered 500,
 // still without a log line, as is a HEAD whose write deadline passed. After a
 // Flush on an answer with a body, the stream is reset or left unterminated,
-// the client never reading it as whole, and nothing is logged. After a Flush
+// and nothing is logged; the client sees that the body was cut, except over
+// HTTP/1.0 without a Content-Length, where closing the connection is how any
+// body ends. After a Flush
 // on an answer without a body (a HEAD, a 204), the answer has already left
 // whole: nothing is cut and nothing is logged.
 //
