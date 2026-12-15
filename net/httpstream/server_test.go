@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice"
@@ -700,50 +701,66 @@ func TestServerKeepAliveHoldsAnHTTP3ConnectionPastTheIdleTimeout(t *testing.T) {
 	}
 }
 
+// holdFirstDone is the drain context of a connection whose drain is already
+// under way, except that the first look at its Done channel (which is what
+// context.AfterFunc takes when the connection registers for the drain) waits
+// until release is closed, or a simulated second passes, and says which.
+type holdFirstDone struct {
+	context.Context
+	once    sync.Once
+	release <-chan struct{}
+	late    *atomic.Bool
+}
+
+func (d *holdFirstDone) Done() <-chan struct{} {
+	d.once.Do(func() {
+		select {
+		case <-d.release:
+		case <-time.After(time.Second):
+			d.late.Store(true)
+		}
+	})
+	return d.Context.Done()
+}
+
 // RFC 9113 §3.4: the SETTINGS frame "MUST be the first frame the server
 // sends". A connection served under a context already cancelled starts its
 // drain at once, on the drain's own goroutine; its GOAWAY must still queue
-// behind the SETTINGS. The window is a few microseconds, so many connections
-// are opened: the review's probe saw one GOAWAY-first in three hundred.
+// behind the SETTINGS. The drain registers by looking at its context's Done
+// channel, and that look is held until the client has read the header of the
+// first frame: a connection that registers before SETTINGS is on the wire
+// waits out the simulated second instead, so the order does not depend on
+// how the goroutines are scheduled.
 func TestServeH2SendsSettingsBeforeAnyGoAway(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel() // every connection below is served under a dead context
-	const conns = 300
-	go func() {
-		for range conns {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				_ = ServeH2Conn(ctx, c, Config{ShutdownGrace: time.Second, Logger: discardLogger()}, echoTarget)
-			}()
-		}
-	}()
-	for i := range conns {
-		c, err := net.Dial("tcp", ln.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Write([]byte(Preface)); err != nil {
-			t.Fatal(err)
-		}
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	synctest.Test(t, func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		release := make(chan struct{})
+		var late atomic.Bool
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			st := &connState{drain: &holdFirstDone{Context: cancelled, release: release, late: &late}}
+			_ = serveH2Conn(context.WithoutCancel(cancelled), server, st, Config{ShutdownGrace: time.Second, Logger: discardLogger()}.mustResolve(), echoTarget)
+		}()
+		go func() { _, _ = client.Write([]byte(Preface)) }()
+		_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
 		head := make([]byte, 9)
-		if _, err := io.ReadFull(c, head); err != nil {
-			t.Fatalf("connection %d: reading the first frame: %v", i, err)
+		_, err := io.ReadFull(client, head)
+		close(release)
+		_ = client.Close()
+		<-done
+		if err != nil {
+			t.Fatalf("reading the first frame: %v", err)
 		}
-		_ = c.Close()
+		if late.Load() {
+			t.Error("the connection registered for its drain before its SETTINGS reached the wire")
+		}
 		if head[3] != frameSettings {
-			t.Fatalf("connection %d: the server's first frame is type %#x, want SETTINGS (%#x)", i, head[3], frameSettings)
+			t.Errorf("the server's first frame is type %#x, want SETTINGS (%#x)", head[3], frameSettings)
 		}
-	}
+	})
 }
 
 // ServeH2Conn returns ErrShutdownForced at the grace whatever its handler or
