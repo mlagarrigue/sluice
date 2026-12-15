@@ -453,10 +453,11 @@ type Conn struct {
 	draining    bool
 	// sendHalted is set under mu once this end must put nothing more on the
 	// wire: with draining (§10.2.2: the draining state "MUST NOT send any
-	// packets"), and once its own CONNECTION_CLOSE has left (§10.2.1: the
-	// closing state keeps only enough to generate one). A writer that took
-	// sendQ out of mu reads it between two writes, without mu
-	// (sendOutLocked, writeQueued).
+	// packets"), before the first CONNECTION_CLOSE of a local close leaves
+	// (§10.2.1: the closing state keeps only enough to generate one), and on
+	// a silent end (idle timeout, failed migration), where none will. A
+	// writer that took sendQ out of mu reads it between two writes, without
+	// mu (sendOutLocked, writeQueued).
 	sendHalted atomic.Bool
 	once       sync.Once
 	timerKick  chan struct{}

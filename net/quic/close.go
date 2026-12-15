@@ -421,15 +421,16 @@ func (c *Conn) sendCloseLocked(code uint64, app bool) {
 	if !c.handshakeConfirmed {
 		lowest = spaceInitial
 	}
-	// The close leaves on its own, now: whatever a writer gathered or
-	// batched before it goes first, and what the queue holds with nobody
-	// writing it; nothing of the close joins a batch — the closing state
-	// below keeps each of its datagrams as written. A writer that has the
-	// queue out of mu is in its call: what it still holds is not ours to
-	// send once the close is on its way, and the halt below stops it
-	// before the first level's close and for good (§10.2.1: the closing
-	// state keeps only enough to generate a CONNECTION_CLOSE). The close
-	// itself comes through writeLocked, which the halt does not read.
+	// The close leaves on its own, now: nothing of it joins a batch — the
+	// closing state below keeps each of its datagrams as written. What was
+	// gathered or batched is flushed first, and goes out before the close
+	// when nobody is writing the queue. With a writer active, the flush
+	// joins the queue behind that writer's call and does not leave: what the
+	// writer still holds is not ours to send once the close is on its way,
+	// and the halt below stops it before the first level's close and for
+	// good (§10.2.1: the closing state keeps only enough to generate a
+	// CONNECTION_CLOSE). The close itself comes through writeLocked, which
+	// the halt does not read.
 	c.flushDatagramLocked()
 	c.flushBatchLocked()
 	if !c.sending {

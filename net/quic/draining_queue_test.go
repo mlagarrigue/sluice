@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
 	"sync/atomic"
@@ -226,13 +227,11 @@ func received(recv *net.UDPConn) int {
 // per-datagram check: only the check before the entry keeps it from leaving
 // once the close has arrived. Where the platform offers no segmentation the
 // entry goes datagram by datagram and the per-datagram check holds it back
-// as well, so the test stays true there for the same reason.
+// as well, so the test stays true there for the same reason; it then no
+// longer tells the two checks apart.
 func TestDrainingStopsTheWriterBeforeASegmentedEntry(t *testing.T) {
 	for _, closeIt := range []bool{false, true} {
 		send, recv := loopbackPair(t)
-		if !offersSegmentation(send) {
-			t.Log("no segmentation offload here: the per-datagram check holds the entry back")
-		}
 		w := newGatedWriter(t,
 			queuedWrite{b: []byte("first"), seg: 5, n: 1},
 			queuedWrite{b: []byte("aaaabbbbcccc"), seg: 4, n: 3, pc: send, to: recv.LocalAddr()},
@@ -310,5 +309,96 @@ func TestNothingQueuedLeavesAfterAStatelessReset(t *testing.T) {
 	_ = w.c.handleStatelessReset()
 	if got := w.wait(t); len(got) != 1 {
 		t.Errorf("%d datagrams written after the stateless reset, want only the one in the system call", len(got))
+	}
+}
+
+// nthWritePC holds the first and the second system call until released, and
+// records every datagram when its call returns.
+type nthWritePC struct {
+	*recordingPC
+	calls   atomic.Int32
+	entered [3]chan struct{}
+	release [3]chan struct{}
+}
+
+func newNthWritePC(addr string) *nthWritePC {
+	p := &nthWritePC{recordingPC: &recordingPC{addr: fakeFuzzAddr(addr)}}
+	for i := 1; i <= 2; i++ {
+		p.entered[i], p.release[i] = make(chan struct{}), make(chan struct{})
+	}
+	return p
+}
+
+func (p *nthWritePC) WriteTo(b []byte, a net.Addr) (int, error) {
+	if n := int(p.calls.Add(1)); n <= 2 {
+		close(p.entered[n])
+		<-p.release[n]
+	}
+	return p.recordingPC.WriteTo(b, a)
+}
+
+// With the handshake unconfirmed, a close goes out at every level that can
+// seal, one datagram each. What a writer still holds queued must leave
+// neither before, nor between, nor after them: the halt is set before the
+// first level's close, not once the last one has gone. The writer comes
+// back from its call while the first close is still in its own.
+func TestNothingQueuedLeavesBetweenTheLevelsOfALocalClose(t *testing.T) {
+	pc := newNthWritePC("levels:self")
+	c, _ := newKeyedConnOn(t, pc, &recordingPC{addr: fakeFuzzAddr("levels:peer")})
+	sec, err := initialSecrets([]byte("handshake-secrets"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []bool{true, false} {
+		key := sec.Client
+		if w {
+			key = sec.Server
+		}
+		if err := c.install(tls.QUICEncryptionLevelHandshake, tls.TLS_AES_128_GCM_SHA256, key, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.mu.Lock()
+	c.handshakeConfirmed = false
+	for _, s := range []string{"one", "two", "three"} {
+		c.sendQ = append(c.sendQ, queuedWrite{b: []byte(s), seg: len(s), n: 1, pc: pc, to: c.peer})
+	}
+	c.mu.Unlock()
+	writerDone := make(chan struct{})
+	go func() {
+		c.mu.Lock()
+		c.sendOutLocked()
+		c.mu.Unlock()
+		close(writerDone)
+	}()
+	wait := func(ch chan struct{}, what string) {
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("setup: %s never happened", what)
+		}
+	}
+	wait(pc.entered[1], "the writer's system call")
+	closed := make(chan struct{})
+	go func() { _ = c.Close(); close(closed) }()
+	wait(pc.entered[2], "the first close's system call")
+	close(pc.release[1]) // the writer comes back while the first close is out
+	time.Sleep(200 * time.Millisecond)
+	close(pc.release[2])
+	wait(closed, "Close returning")
+	wait(writerDone, "the writer returning")
+	datagrams := pc.recorded()
+	closes := 0
+	for _, d := range datagrams {
+		switch string(d.data) {
+		case "one":
+		case "two", "three":
+			t.Errorf("queued datagram %q left around the CONNECTION_CLOSEs", d.data)
+		default:
+			closes++
+		}
+	}
+	if closes < 2 {
+		t.Fatalf("setup: %d close datagrams, want one per level", closes)
 	}
 }
