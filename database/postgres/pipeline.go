@@ -241,10 +241,11 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	}()
 	// Joined on every way out, a panic in fn included: the next statement
 	// on this connection reuses the Writer's buffer, which is the sender's
-	// until it has returned.
+	// until it has returned. The read never writes on a pipeline (a COPY it
+	// meets closes the connection, see pipelinedCopy), so unlike
+	// Tx.Savepoints it needs no join before a write of its own.
 	join := sync.OnceValue(func() error { return c.joinSender(sent) })
-	c.sending = join
-	defer func() { c.sending = nil; _ = join() }()
+	defer func() { _ = join() }()
 	w := c.watchCancel(ctx)
 	defer w.disarm()
 	err = c.readPipeline(ctx, parts, batchRows, batchBytes, fn)

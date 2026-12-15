@@ -196,11 +196,12 @@ type Conn struct {
 	// its transaction" from a wrong answer into an error.
 	txGen uint64
 
-	// sending joins the goroutine that flushes a pipelined write
-	// (Tx.Pipeline, Tx.Savepoints) while the answers are read, nil
-	// otherwise. The Writer's buffer is that goroutine's until it has
-	// returned, so a write the read must make — refusing a copy-in it did
-	// not ask for (refuseCopyIn) — waits for it first.
+	// sending joins the goroutine that flushes the pipelined write of
+	// Tx.Savepoints while the answers are read, nil otherwise. The Writer's
+	// buffer is that goroutine's until it has returned, so a write the read
+	// must make — refusing a copy-in it did not ask for (refuseCopyIn) —
+	// waits for it first. Tx.Pipeline has such a goroutine too, but its read
+	// never writes: a COPY it meets closes the connection.
 	sending func() error
 
 	// inPipeline is true while [Tx.Pipeline] has its Sync out: whatever the
