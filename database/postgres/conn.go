@@ -31,6 +31,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/mlagarrigue/sluice"
@@ -2023,37 +2024,107 @@ func (c *Conn) noteTxStatus(body []byte) {
 	}
 }
 
-// joinSender waits for the goroutine that flushes a pipelined write
-// (Tx.Pipeline, Tx.Savepoints) to return what Flush said, and settles which
-// of the two ends is the cause of a broken connection; what names the write
-// in the error ("sending the pipeline"). A read that broke the connection
-// first closes the socket under the sender: a server that stopped reading
-// leaves Flush blocked on a full send buffer — on any transport, and at once
-// on an unbuffered one — and nothing else would release it, whatever ctx
-// says, since a ctx that cannot end or a backend with no cancel key arms no
-// watch. Callers hold the busy guard.
+// sender is the goroutine that flushes a pipelined write (Tx.Pipeline,
+// Tx.Savepoints) while the caller reads the answers.
+type sender struct {
+	c     *Conn
+	what  string // names the write in an error: "sending the pipeline"
+	done  chan error
+	cut   atomic.Bool // the read's side closed the socket: a failure after it is its consequence
+	own   bool        // the write failed before it was cut, so for a reason of its own; set before done is sent
+	timer *time.Timer // the deferred close armed by a failed write; set before done is sent
+	fired chan struct{}
+}
+
+// drainGrace is how long a failed write leaves the reader before it closes
+// the socket under it.
 //
-// The two errors are not equals. A write that failed after the read had
-// broken the connection failed on the close that followed, so the read's
-// reason (ErrMessageTooLarge, ErrProtocol, a COPY met in a pipeline) stands
-// alone and nil is returned. A write that failed of its own accord closed the
-// socket under the read, whose error is then that close: the write's error
-// replaces it. A write that failed of its own accord while the read had
-// broken the connection for another reason keeps both, and errors.Is finds
-// each. Whatever is returned is c.broken.
-func (c *Conn) joinSender(sent <-chan error, what string) error {
+// A write that fails ends the connection (the Writer's position is unknown
+// after a partial one), and the reader, which waits for answers that will
+// not come, must be released. Closing at once would lose what the server said
+// before it went: a FATAL that explains the close sits in the kernel's
+// buffer, unread, and a closed socket drops it. Waiting lets the reader drain
+// the buffer and see the end of the stream on its own, which on a socket
+// whose peer closed it always comes. A peer that shut only its receiving
+// side, or went silent, sends nothing more, and the close after this delay
+// is what ends the read. The cost is that such a failure is reported this
+// much later than the write's own error would have been; a second is long
+// for a local buffer, short against the timeouts a silent peer is otherwise
+// given.
+const drainGrace = time.Second
+
+// startSender flushes the Writer on its own goroutine. After any failure it
+// arms the close that releases the reader, drainGrace from now; joinSender
+// disarms it, or closes at once when the read has ended the connection.
+func (c *Conn) startSender(what string) *sender {
+	s := &sender{c: c, what: what, done: make(chan error, 1), fired: make(chan struct{})}
+	go func() {
+		err := c.w.Flush()
+		if err != nil {
+			s.own = !s.cut.Load()
+			s.timer = time.AfterFunc(drainGrace, func() {
+				_ = c.rw.Close()
+				close(s.fired)
+			})
+		}
+		s.done <- err
+	}()
+	return s
+}
+
+// stopTimer disarms the deferred close, and when it has already started
+// waits for it to finish: it must not run after the call has returned, on a
+// connection that is good again.
+func (s *sender) stopTimer() {
+	if s.timer != nil && !s.timer.Stop() {
+		<-s.fired
+	}
+}
+
+// joinSender waits for the sender to return what Flush said, and settles
+// which of the two ends is the cause of a broken connection. A read that broke
+// the connection first closes the socket under the sender: a server that
+// stopped reading leaves Flush blocked on a full send buffer — on any
+// transport, and at once on an unbuffered one — and nothing else would
+// release it, whatever ctx says, since a ctx that cannot end or a backend
+// with no cancel key arms no watch. Callers hold the busy guard.
+//
+// The two errors are not equals:
+//   - a write that failed on the close the read made stands for nothing: the
+//     read's reason (ErrMessageTooLarge, ErrProtocol, a COPY met in a
+//     pipeline, the server's FATAL) alone is the cause, and nil is returned;
+//   - a server that said why it was closing is the cause, whatever the write
+//     met after: a reset or a broken pipe is that close seen from the other
+//     side, and nil is returned;
+//   - a write that failed of its own accord closed the socket under the
+//     read, whose error is then that close, and the write's error replaces it;
+//   - a write that met a close made elsewhere (the cancellation watch's) while
+//     the read had broken the connection for a reason of its own adds nothing
+//     to that reason, and nil is returned;
+//   - a write that failed of its own accord while the read had broken the
+//     connection for another reason keeps both, and errors.Is finds each.
+//
+// Whatever is returned is c.broken.
+func (c *Conn) joinSender(s *sender) error {
 	readerBroke := c.broken != nil
 	if readerBroke {
+		s.cut.Store(true)
 		_ = c.rw.Close()
 	}
-	sendErr := <-sent
+	sendErr := <-s.done
+	s.stopTimer()
+	var told *serverClosed
 	switch {
-	case sendErr == nil, readerBroke && closedByReader(sendErr):
+	case sendErr == nil, !s.own && closedByReader(sendErr):
+		return nil
+	case errors.As(c.broken, &told):
 		return nil
 	case !readerBroke || closedByReader(c.broken):
-		c.broken = fmt.Errorf("%w: %s: %w", ErrConnBroken, what, sendErr)
+		c.broken = fmt.Errorf("%w: %s: %w", ErrConnBroken, s.what, sendErr)
+	case closedByReader(sendErr):
+		return nil
 	default:
-		c.broken = fmt.Errorf("%w; %s had failed too: %w", c.broken, what, sendErr)
+		c.broken = fmt.Errorf("%w; %s had failed too: %w", c.broken, s.what, sendErr)
 	}
 	return c.broken
 }
@@ -2084,16 +2155,20 @@ func (e *serverClosed) Error() string { return "connection closed by the server:
 func (e *serverClosed) Unwrap() error { return e.server }
 
 // closedAfter breaks the connection on a read that failed after serverErr was
-// received, keeping the server's reason when it announced the close; it
-// returns nil when the read failed for some other reason, which the caller
-// reports as before.
+// received, keeping the server's reason when it announced the close: a FATAL
+// or PANIC is never dropped. The read that follows it ended the stream, one
+// way or another (EOF, a reset, our own close), and that is no cause of its
+// own; only a message the client refused (over the bound, malformed, out of
+// place) is one, and is kept beside it. It returns nil when serverErr
+// announced no close, and the caller reports the read's failure as before.
 func (c *Conn) closedAfter(serverErr, readErr error) error {
 	var e *Error
-	if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return nil
-	}
 	if !errors.As(serverErr, &e) || (e.Severity != "FATAL" && e.Severity != "PANIC") {
 		return nil
 	}
-	return c.breakConn(&serverClosed{server: e})
+	told := &serverClosed{server: e}
+	if errors.Is(readErr, ErrMessageTooLarge) || errors.Is(readErr, ErrProtocol) || errors.Is(readErr, ErrMalformedMessage) {
+		return c.breakConn(fmt.Errorf("%w; the read after it failed too: %w", told, readErr))
+	}
+	return c.breakConn(told)
 }

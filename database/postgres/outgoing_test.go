@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -107,22 +108,27 @@ func TestAnOversizedPipelinePartLeavesTheConnectionUsable(t *testing.T) {
 func TestAFailedPipelineWriteIsTheErrorReported(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		run  func(tx *Tx) error
+		run  func(ctx context.Context, tx *Tx) error
 	}{
-		{"Tx.Pipeline", func(tx *Tx) error {
-			return tx.Pipeline(t.Context(), []Part{{SQL: "SELECT 1"}}, QueryConfig{},
+		{"Tx.Pipeline", func(ctx context.Context, tx *Tx) error {
+			return tx.Pipeline(ctx, []Part{{SQL: "SELECT 1"}}, QueryConfig{},
 				func(int, sluice.Batch[Row]) bool { return true })
 		}},
-		{"Tx.Savepoints", func(tx *Tx) error { return tx.Savepoints(t.Context(), "a", "b") }},
+		{"Tx.Savepoints", func(ctx context.Context, tx *Tx) error { return tx.Savepoints(ctx, "a", "b") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rw := &writeRefused{closed: make(chan struct{})}
-			conn := NewConn(rw, Config{})
-			conn.inTx = true
-			err := tc.run(&Tx{conn: conn, gen: conn.txGen})
-			if !errors.Is(err, ErrConnBroken) || !errors.Is(err, errWriteRefused) {
-				t.Fatalf("%s = %v, want a broken connection carrying the write's error (%v)", tc.name, err, errWriteRefused)
-			}
+			synctest.Test(t, func(t *testing.T) { // drainGrace passes in no time
+				rw := &writeRefused{closed: make(chan struct{})}
+				conn := NewConn(rw, Config{})
+				conn.inTx = true
+				err := tc.run(t.Context(), &Tx{conn: conn, gen: conn.txGen})
+				if !errors.Is(err, ErrConnBroken) || !errors.Is(err, errWriteRefused) {
+					t.Fatalf("%s = %v, want a broken connection carrying the write's error (%v)", tc.name, err, errWriteRefused)
+				}
+				if errors.Is(err, io.ErrClosedPipe) {
+					t.Errorf("%s = %v: the read's \"closed\" is the sender's close seen from the other side, not a cause", tc.name, err)
+				}
+			})
 		})
 	}
 }

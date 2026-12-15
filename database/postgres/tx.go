@@ -789,19 +789,12 @@ func (tx *Tx) Savepoints(ctx context.Context, names ...string) error {
 	// send buffer is full stops reading. Written whole before any answer was
 	// read, the exchange leaned on both socket buffers for len(names) × 20
 	// bytes — a bound argued, never measured, and on an unbuffered transport
-	// (net.Pipe) two names were enough to hang it. A failed write closes the
-	// socket under the reader, and its error is the one reported.
-	sent := make(chan error, 1)
-	go func() {
-		err := c.w.Flush()
-		if err != nil {
-			_ = c.rw.Close()
-		}
-		sent <- err
-	}()
+	// (net.Pipe) two names were enough to hang it. Which of a failed write and
+	// a failed read is the cause is settled in joinSender.
+	send := c.startSender(fmt.Sprintf("establishing %d savepoints", len(names)))
 	// Read while the write may still be going, as Tx.Pipeline does; a
 	// copy-in refused on the way waits for the sender (Conn.sending).
-	join := sync.OnceValue(func() error { return c.joinSender(sent, fmt.Sprintf("establishing %d savepoints", len(names))) })
+	join := sync.OnceValue(func() error { return c.joinSender(send) })
 	c.sending = join
 	defer func() { c.sending = nil; _ = join() }()
 	w := c.watchCancel(ctx)

@@ -229,23 +229,17 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	// written concurrently as every net.Conn allows.
 	//
 	// A failed write is the end of the connection either way (the Writer's
-	// position is unknown after a partial one), so the sender closes the
-	// socket under the reader to release it. Which of the two errors is the
-	// cause is settled in joinSender.
-	sent := make(chan error, 1)
-	go func() {
-		err := c.w.Flush()
-		if err != nil {
-			_ = c.rw.Close()
-		}
-		sent <- err
-	}()
+	// position is unknown after a partial one). The reader is left drainGrace
+	// to read what the server had already sent, then the sender closes the
+	// socket under it to release it (startSender). Which of the two errors is
+	// the cause is settled in joinSender.
+	send := c.startSender("sending the pipeline")
 	// Joined on every way out, a panic in fn included: the next statement
 	// on this connection reuses the Writer's buffer, which is the sender's
 	// until it has returned. The read never writes on a pipeline (a COPY it
 	// meets closes the connection, see pipelinedCopy), so unlike
 	// Tx.Savepoints it needs no join before a write of its own.
-	join := sync.OnceValue(func() error { return c.joinSender(sent, "sending the pipeline") })
+	join := sync.OnceValue(func() error { return c.joinSender(send) })
 	defer func() { _ = join() }()
 	w := c.watchCancel(ctx)
 	defer w.disarm()
