@@ -197,22 +197,28 @@ type statusWriter struct {
 	wrote bool
 	// final101 is true when a 101 is the final status of the response, which
 	// net/http's HTTP/1.1 server makes it: a protocol switch. Under HTTP/2 it
-	// is an interim response like any other 1xx.
+	// is an interim response like any other 1xx. It is set from the request's
+	// ProtoMajor, so it is true too under h2c (ProtoMajor 1 after the upgrade
+	// request) and when the handler is [FromHTTP]-served over HTTP/1.1, where
+	// a 101 is dropped: there the response reads as begun after a 101 that
+	// never left.
 	final101 bool
 }
 
 // WriteHeader records that the response has begun only for a final status. An
 // interim response (RFC 9110 §15.2: a 1xx, and a 101 unless final101) ends
 // with its header section and a final status follows it, so it passes through
-// and leaves the writer ready for that status. The record follows the call: a
-// code net/http refuses (below 100, above 999) panics there, before any
-// response, and must be answered 500, not read as one begun.
+// and leaves the writer ready for that status. The record is made before the
+// call, as a middleware outside this one may forward the status and then
+// panic, and that response has begun; but not for a code net/http refuses
+// (below 100, above 999), which panics in the call before any response and
+// must be answered 500.
 func (w *statusWriter) WriteHeader(status int) {
 	if w.wrote {
 		return
 	}
+	w.wrote = status >= 200 && status <= 999 || status == http.StatusSwitchingProtocols && w.final101
 	w.ResponseWriter.WriteHeader(status)
-	w.wrote = status >= 200 || status == http.StatusSwitchingProtocols && w.final101
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -109,5 +110,109 @@ func TestTryHandlerAnswersASentinelRaisedAfterAnInterimResponse(t *testing.T) {
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("a sentinel after a 103 was answered %d, want the 422 answer set", res.StatusCode)
+	}
+}
+
+// A status line the handler wrote and nothing else is already a response that
+// began: a panic after WriteHeader(200) with no body written cuts the
+// connection rather than sending a 500 behind it.
+func TestRecoverCutsAPanicAfterAFinalStatusWithoutABody(t *testing.T) {
+	for _, code := range []int{http.StatusOK, http.StatusMultipleChoices, http.StatusNotFound} {
+		srv := httptest.NewServer(Recover(func(any) {}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			panic("after the status")
+		})))
+		res, err := http.Get(srv.URL)
+		if err == nil {
+			_ = res.Body.Close()
+			t.Errorf("a panic after WriteHeader(%d) was answered %d, want the connection cut", code, res.StatusCode)
+		}
+		srv.Close()
+	}
+}
+
+// forwardsThenPanics is an outer middleware's writer that passes the first
+// WriteHeader down to the real one and then fails.
+type forwardsThenPanics struct {
+	http.ResponseWriter
+	done bool
+}
+
+func (w *forwardsThenPanics) WriteHeader(code int) {
+	w.ResponseWriter.WriteHeader(code)
+	if !w.done {
+		w.done = true
+		panic("the outer middleware failed after forwarding the status")
+	}
+}
+
+// The status reached the wire before the panic: nothing is left to answer,
+// and Recover's 500 body must not ride a 200 that already left.
+func TestRecoverCutsWhenAnOuterWriterForwardedTheStatusThenPanicked(t *testing.T) {
+	inner := Recover(func(any) {}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(&forwardsThenPanics{ResponseWriter: w}, r)
+	}))
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err == nil {
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		t.Errorf("answered %d with %q, want the connection cut", res.StatusCode, body)
+	}
+}
+
+// protocolClient reaches a TLS test server over one protocol each.
+func protocolClient(srv *httptest.Server, h2 bool) *http.Client {
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.ForceAttemptHTTP2 = h2
+	if !h2 {
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	}
+	return &http.Client{Transport: tr}
+}
+
+// A 101 is the final status over HTTP/1.1 and an interim one over HTTP/2: a
+// panic after it cuts the first and is answered 500 on the second. This holds
+// the ProtoMajor wiring of both Recover and TryHandler.
+func TestA101IsFinalOverHTTP1AndInterimOverHTTP2ForBothBoundaries(t *testing.T) {
+	boundaries := map[string]func(http.Handler) http.Handler{
+		"Recover": func(next http.Handler) http.Handler { return Recover(func(any) {}, next) },
+		"TryHandler": func(next http.Handler) http.Handler {
+			return TryHandler(func(error) {}, func(w http.ResponseWriter, _ *http.Request, _ error) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}, next)
+		},
+	}
+	for name, wrap := range boundaries {
+		panicValue := any("after the 101")
+		if name == "TryHandler" {
+			panicValue = sluice.ErrOverflow
+		}
+		srv := httptest.NewUnstartedServer(wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusSwitchingProtocols)
+			panic(panicValue)
+		})))
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+		for _, h2 := range []bool{false, true} {
+			res, err := protocolClient(srv, h2).Get(srv.URL)
+			if err == nil && (res.ProtoMajor == 2) != h2 {
+				t.Fatalf("%s: asked for h2=%v, spoke HTTP/%d", name, h2, res.ProtoMajor)
+			}
+			switch {
+			case h2 && (err != nil || res.StatusCode != http.StatusInternalServerError):
+				t.Errorf("%s over HTTP/2: got %v, %v; want a 500 answer", name, res, err)
+			case !h2 && err == nil && res.StatusCode == http.StatusInternalServerError:
+				t.Errorf("%s over HTTP/1.1: a 500 followed the 101, want it left as the final status", name)
+			}
+			if err == nil {
+				_ = res.Body.Close()
+			}
+		}
+		srv.Close()
 	}
 }
