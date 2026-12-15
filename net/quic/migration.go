@@ -1062,6 +1062,10 @@ func (c *Conn) resetPathStateLocked(now time.Time) {
 	c.ecnRecv = ecnSocket(c.pc)
 	c.ecn.reset(c.ecnRecv)
 	c.cc = newController(c.params.Congestion, c.maxDatagram, &c.delivery)
+	// The last sample was taken on the path left: Stats.DeliveryRate reads
+	// zero until the new path yields one (§9.4). The estimator's counts run
+	// over the connection's life and stay.
+	c.delivery.rate = 0
 	c.ptoCount = 0
 	for i := range c.spaces {
 		c.spaces[i].sent.pathStart = now
