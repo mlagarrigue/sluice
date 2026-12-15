@@ -146,7 +146,7 @@ question for a CPU profile: no counter can answer it.
 | Error | When | What to do |
 |---|---|---|
 | `httpstream.ErrMalformed` | A request this package will not parse. The server answers with a status and closes. | Fix the client; a request whose framing is in doubt cannot be resynchronised. |
-| `httpstream.ErrTooLarge` | A request past one of `Config`'s bounds. The server answers it (413, or 414 for the request line, 431 for headers) before any handler runs. | Raise the matching `Config` field if the size is legitimate; for large uploads, raise `Config.MaxStreamedBodyBytes`, which bounds a body that streams. |
+| `httpstream.ErrTooLarge` | A request past one of `Config`'s bounds. The server answers it (413, or 414 for the request line, 431 for headers) before any handler runs, except for a body that streams (`BodyStreamed`) without announcing its length: its stream then ends with this error in your handler, which answers. `Request.ReadAll` returns it too, for a body past the bound you pass. | Raise the matching `Config` field if the size is legitimate; for large uploads, raise `Config.MaxStreamedBodyBytes`, which bounds a body that streams. |
 | `httpstream.ErrHeaderInjection` | A response header carries CR, LF or another control byte; it is not written. | Remove the control bytes from the value your handler sets. |
 | `httpstream.ErrHPACK` | An HTTP/2 header block this package will not decode. The connection ends. | Fix the client's HTTP/2 encoder. |
 | `httpstream.ErrH2Protocol` | An HTTP/2 frame sequence this package will not accept. The connection ends. | Fix the client's HTTP/2 framing. |
