@@ -1190,7 +1190,8 @@ func TestTxEdges(t *testing.T) {
 	if err := validIdentifier(strings.Repeat("a", maxIdentifierBytes)); err != nil {
 		t.Errorf("an identifier of %d bytes: %v", maxIdentifierBytes, err)
 	}
-	// The server's lexer takes \v as whitespace, and ends a -- comment at \r.
+	// The server's lexer takes \v as whitespace from PostgreSQL 17 (scan.l's
+	// space is [ \t\n\r\f] in 14 and 16), and ends a -- comment at \r.
 	for sql, want := range map[string]string{
 		"selectz 1": "selectz", "SELECTZ 1": "SELECTZ",
 		"\vselect 1": "select", "-- c\rselect 1": "select", "/* c */\v-- c\rselect 1": "select",

@@ -400,7 +400,8 @@ func leadingKeyword(sql string) (word, rest string) {
 
 // skipSpaceAndComments returns the offset of the first byte of sql that is
 // neither whitespace nor inside a -- or /* */ comment (nested, as PostgreSQL
-// nests them).
+// nests them). \v counts as whitespace as in PostgreSQL 17's scanner; before 17
+// it was not, which only makes this lexer the more lenient of the two.
 func skipSpaceAndComments(sql string) int {
 	i := 0
 	for i < len(sql) {
