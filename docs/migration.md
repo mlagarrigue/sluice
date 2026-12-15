@@ -142,16 +142,26 @@ behavior that keep the signatures — a value now refused — come last.
   `quic.SecretKey`, built by `quic.NewSecretKey(key)`: write `RetryTokenKey: quic.NewSecretKey(key)`
   where you wrote `RetryTokenKey: key`. The zero value and a key of 32 zero bytes both still mean
   "draw one per listener". A `SecretKey` holds the bytes where `fmt`, `encoding/json` and `slog` cannot
-  read them, so a configuration kept by value in a field of your own struct no longer prints its keys
-  (the printing methods of `ListenerConfig` and `AdvancedListenerConfig` are gone; a key prints as
-  `<redacted>` when set and `<unset>` when not). The keys can no longer be read back from the
-  configuration, and a `ListenerConfig` is no longer comparable with `==`.
+  read them, so a configuration kept by value in a field of your own struct no longer prints its keys:
+  in an exported field a key prints as `<redacted>` when set and `<unset>` when not, in an unexported
+  field `fmt` shows the address of a function (`<nil>` for a key never set), and `encoding/json` writes nothing. `ListenerConfig` and
+  `AdvancedListenerConfig` keep their printing methods: they name the fields and keep a printer from
+  following `PreferredSocket` into the socket you put there, which they cannot do for a configuration
+  kept by value in an unexported field, nor for `json.Marshal` (see `ListenerConfig.String`).
+  The compiler reports that a key can no longer be read back from the configuration, and that a
+  `ListenerConfig` is no longer comparable with `==`. It does not report the rest. Read from JSON, a
+  configuration with no key round-trips (`<unset>` and an empty text are the zero value, and clear a
+  key that was set; `null` and an absent field leave it), but any other text, `<redacted>` included, is
+  refused with an error that names `NewSecretKey`, and an object, an array, a number or a boolean is
+  refused by `encoding/json` with its own message: where a `[32]byte` was read from a file as numbers,
+  read the bytes yourself and call `NewSecretKey`. `encoding/gob` cannot encode a `SecretKey`, and
+  `reflect.DeepEqual` tells two configurations holding the same key apart, since it compares the function.
 - **The expert listener settings move under `ListenerConfig.Advanced`** (feat(quic)!: expert listener settings move under Advanced, ADR 0015):
   `IPv4PrefixBits`, `IPv6PrefixBits`, `PreferredSocket`, `PreferredIPv4`, `PreferredIPv6`,
   `ConnQueueLen`, `RetryTokenTTL`, `MaxSpentRetryTokens`, `StatelessResetsPerSecond`,
   `StatelessResetsPerAddress`, `StatelessResetKey`, `RetryTokenKey`, `EarlyDataWindow` and
   `MaxEarlyDataTickets` are fields of the new `AdvancedListenerConfig`, which `ListenerConfig` holds
-  as `Advanced`. Write `Advanced: quic.AdvancedListenerConfig{RetryTokenKey: key}` in a literal and
+  as `Advanced`. Write `Advanced: quic.AdvancedListenerConfig{RetryTokenKey: quic.NewSecretKey(key)}` in a literal and
   `lc.Advanced.RetryTokenKey` elsewhere; the defaults, the bounds and what each field does are
   unchanged, the keys are still hidden when the configuration is printed, and an error now names
   the field `ListenerConfig.Advanced.RetryTokenKey`.

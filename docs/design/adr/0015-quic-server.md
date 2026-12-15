@@ -109,11 +109,21 @@ struct is printed by `fmt` field by field, with no method called, and
 went to the log. A `SecretKey` has one unexported field, a function that
 returns the bytes, which reflection cannot open and prints as an address at
 most; a pointer to an array would print its contents under `%s`, `%q` and
-`%t`. The zero value, and `NewSecretKey` of 32 zero bytes, still mean "draw
-one per listener". The cost is that a configuration is no longer comparable
-with `==` and a key cannot be read back from it. `%w` and `%p` stay outside
-what a method can answer: `fmt` never calls one for them, so only a type that
-holds nothing readable is safe under them.
+`%t`.
+
+The zero value, and `NewSecretKey` of 32 zero bytes, still mean "draw
+one per listener". The configuration types keep their printing methods: they
+name the fields and keep a printer from following `PreferredSocket` into the
+socket the caller put there, which they cannot do for a configuration in an
+unexported field, nor for `json.Marshal`. The cost is that a configuration is
+no longer comparable with `==`, that `reflect.DeepEqual` tells two equal keys
+apart, and that a key cannot be read back from it, nor from text:
+`UnmarshalText` accepts the zero value alone, so that a text is never taken
+for a key. It still clears a key that was set when it reads `<unset>` or the
+empty text over it; `null` and an absent field leave it.
+
+`%w` and `%p` stay outside what a method can answer: `fmt` never calls one
+for them, so only a type that holds nothing readable is safe under them.
 
 Sharing is conditioned by §21.11: the instances MUST be arranged so that
 every packet of a connection identifier reaches the instance holding the

@@ -87,8 +87,10 @@ The preferred address, Retry tokens and stateless resets are
 several listeners behind one address share, so that one accepts the tokens
 and resets another minted; the prefixes ask for the address plan in front.
 Left at zero, each is the default below. The two keys are given as
-`quic.NewSecretKey(key)`: a `SecretKey` cannot be read by `fmt`, `encoding/json` or `slog`, so a
-configuration kept by value in a struct of yours and logged shows `<redacted>`, never the key.
+`quic.NewSecretKey(key)`: a `SecretKey` holds the bytes where `fmt`, `encoding/json` and `slog` cannot
+read them. In an exported field, or printed alone, it shows `<redacted>` (set) or `<unset>`; in an
+unexported field of your own struct `fmt` shows the address of a function, and `encoding/json`
+writes nothing; the key itself shows nowhere.
 
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|

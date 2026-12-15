@@ -11,6 +11,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -359,6 +361,54 @@ type AdvancedListenerConfig struct {
 	// 16,384; a negative value is refused by [NewListener].
 	MaxEarlyDataTickets int
 }
+
+// String prints the configuration with its field names. The methods that do
+// are what keep a printer from following PreferredSocket, an interface the
+// caller fills with a socket of its own, into the fields of what it holds:
+// the two keys are hidden by their own type ([SecretKey]).
+//
+// The methods run only where fmt or slog reach them. A configuration kept by
+// value in an unexported field of the caller's struct, or marshalled by
+// encoding/json, is printed field by field instead, and PreferredSocket is
+// then followed into the socket it holds: under %s, %q, %t and %e, and by
+// json.Marshal, which writes that socket's exported fields. Keep the
+// configuration out of the struct that is printed.
+func (c ListenerConfig) String() string {
+	type plain ListenerConfig // no methods: printing it does not come back here
+	return fmt.Sprintf("quic.ListenerConfig%+v", plain(c))
+}
+
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
+func (c ListenerConfig) GoString() string { return c.String() }
+
+// Format prints as String does under every verb fmt gives to a method: it
+// calls String for v, s, x, X and q only, and %d or %t would print the
+// struct field by field. fmt gives none to %p, nor to %w on a value that is
+// no error.
+func (c ListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// LogValue is String for slog, whose JSON handler would otherwise marshal
+// the exported fields.
+func (c ListenerConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// String prints the advanced settings with their field names; see
+// [ListenerConfig.String].
+func (c AdvancedListenerConfig) String() string {
+	type plain AdvancedListenerConfig // no methods: printing it does not come back here
+	return fmt.Sprintf("quic.AdvancedListenerConfig%+v", plain(c))
+}
+
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
+func (c AdvancedListenerConfig) GoString() string { return c.String() }
+
+// Format prints as String does under every verb fmt gives to a method; see
+// [ListenerConfig.Format].
+func (c AdvancedListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// LogValue is String for slog, as [ListenerConfig.LogValue] is.
+func (c AdvancedListenerConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // Listener owns one [net.PacketConn] shared by the connections it serves, and
 // is how this package serves at all. It demultiplexes

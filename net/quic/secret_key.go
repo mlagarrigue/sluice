@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,13 +11,25 @@ import (
 // [AdvancedListenerConfig].StatelessResetKey or of its RetryTokenKey. Whoever
 // reads one can end connections or mint Retry tokens, so it is built to be
 // printed by mistake without harm: its only field is a function that
-// returns the bytes, which reflection cannot open. A value kept by an
-// unexported field of the caller's struct, printed by fmt (any verb,
-// %w and %p included), marshalled by encoding/json or logged through either
-// slog handler, shows whether the key is set and never the key. The
-// zero value is not set: the listener then draws a random key.
+// returns the bytes, which reflection cannot open. Printed, marshalled or
+// logged, it never shows the key; what it shows depends on where it is kept:
 //
-// Build one with [NewSecretKey]. A SecretKey is not comparable with ==.
+//   - in an exported field, or alone, it says whether the key is set:
+//     "<redacted>" or "<unset>" (fmt under every verb that reaches a method,
+//     encoding/json, both slog handlers);
+//   - in an unexported field of the caller's struct, fmt calls no method and
+//     prints what reflection sees: the address of a function when the key is
+//     set, nil when it never was (and %w and %p print the same wherever the
+//     key is kept);
+//   - encoding/json writes nothing at all for an unexported field.
+//
+// The zero value is not set: the listener then draws a random key. Read back
+// from text, only "<unset>" and the empty text are accepted (as the zero
+// value); a key is never read from text, see [SecretKey.UnmarshalText].
+//
+// Build one with [NewSecretKey]. A SecretKey is not comparable with ==, nor
+// by [reflect.DeepEqual] once a key is set: two configurations holding the
+// same key differ for it, since only the function is compared.
 type SecretKey struct {
 	// get is a closure, not a pointer: fmt prints a pointer to an array
 	// with its contents (&[1 2 3 ...]) under %s, %q and %t, and a function
@@ -69,6 +82,23 @@ func (k SecretKey) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.Stri
 
 // MarshalText is String for encoding/json and the text of other encoders.
 func (k SecretKey) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
+
+// UnmarshalText reads back what MarshalText writes for a key that is not
+// set: "<unset>" and the empty text give the zero value. Anything else is
+// refused, "<redacted>" included: the text of a set key holds no key, and
+// accepting it would drop the key without a word. Set one with NewSecretKey.
+// The error does not repeat the text it was given. What encoding/json reads
+// that is no text (an object, an array, a number, a boolean) it refuses
+// before this method, with an error of its own. Read over a key that is set,
+// "<unset>" and the empty text clear it, as they are the zero value; null
+// and an absent field leave it as it was.
+func (k *SecretKey) UnmarshalText(text []byte) error {
+	if s := string(text); s != "" && s != "<unset>" {
+		return errors.New("quic: a SecretKey is not read from text: build it with NewSecretKey")
+	}
+	*k = SecretKey{}
+	return nil
+}
 
 // LogValue is String for slog.
 func (k SecretKey) LogValue() slog.Value { return slog.StringValue(k.String()) }
