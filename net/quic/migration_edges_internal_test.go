@@ -253,7 +253,7 @@ func TestRevertTakesTheFirstUnusedIdentifier(t *testing.T) {
 	c.lastValidatedPeer, c.lastValidatedPC, c.lastValidatedSeq = c.peer, c.pc, 5
 	c.peerCIDs = []peerCID{{seq: 1, cid: []byte("cid1")}, {seq: 0, cid: []byte("cid0"), used: true}}
 	c.currentPeerSeq = 0
-	c.revertToValidatedLocked(time.Now())
+	c.revertToValidatedLocked()
 	if c.closeErr != nil || string(c.dcid) != "cid1" {
 		t.Errorf("revert: closeErr %v, dcid %q", c.closeErr, c.dcid)
 	}
@@ -475,7 +475,7 @@ func TestPreferredMoveCountsAMigration(t *testing.T) {
 	defer c.mu.Unlock()
 	c.peerCIDs = append(c.peerCIDs, peerCID{seq: 9, cid: []byte("cid9")})
 	c.preferredCandidate = preferredCandidate{cid: []byte("cid9"), to: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}}
-	c.adoptPreferredCandidateLocked(time.Now())
+	c.adoptPreferredCandidateLocked()
 	if c.migrations != 1 {
 		t.Errorf("migrations = %d", c.migrations)
 	}

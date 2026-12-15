@@ -258,23 +258,26 @@ type sentTracker struct {
 	refusedBelow uint64
 	nextSkip     uint64
 	skipArmed    bool
-	// pathStart is when the current path began (RFC 9000 §9.4). A packet
-	// sent before it was sent on a previous path: its acknowledgement or
-	// loss still leaves the record — and a lost payload is still queued
-	// for retransmission, this time on the current path — but it "MUST
-	// NOT contribute to congestion control or RTT estimation for the new
-	// path": no flight bytes released, no window growth, no congestion
-	// event, no round-trip sample. Zero until the first migration, which
-	// no packet predates. The one mark is cheaper than a path tag per
-	// packet: the record is sorted by send time, so one comparison per
-	// acknowledged or lost packet is the whole cost.
-	pathStart time.Time
+	// pathStartPN is the first packet number of the current path in this
+	// space (RFC 9000 §9.4). A packet numbered below it was sent on a
+	// previous path: its acknowledgement or loss still leaves the record —
+	// and a lost payload is still queued for retransmission, this time on
+	// the current path — but it "MUST NOT contribute to congestion control
+	// or RTT estimation for the new path": no flight bytes released, no
+	// window growth, no congestion event, no round-trip sample. Zero until
+	// the first migration, which no packet predates. Numbers are taken and
+	// recorded under mu, so the one mark, the next number at the moment the
+	// path changed, tells the two paths apart without a clock, which a
+	// coarse one or a caller's stale reading would blur; and it is cheaper
+	// than a path tag per packet: the record is sorted by number, so one
+	// comparison per acknowledged or lost packet is the whole cost.
+	pathStartPN uint64
 }
 
 // onPath reports whether p was sent on the current path: not before the
-// last migration (see pathStart), and not off it since (offPath).
+// last migration (see pathStartPN), and not off it since (offPath).
 func (s *sentTracker) onPath(p *sentPacket) bool {
-	return !p.offPath && !p.sentAt.Before(s.pathStart)
+	return !p.offPath && p.pn >= s.pathStartPN
 }
 
 // errOptimisticAck is markAcked's verdict on an ACK that covers the skipped
@@ -800,7 +803,7 @@ func (s *sentTracker) collectTimeLosses(now time.Time, rtt *rttEstimator, est *d
 // path sent it; but only a packet sent on the current path releases flight
 // bytes and dates the loss — the newest loss gates the congestion event
 // (RFC 9002 B.8) — because a previous path's loss says nothing about this
-// one (RFC 9000 §9.4, pathStart). It reports whether the loss counts for
+// one (RFC 9000 §9.4, pathStartPN). It reports whether the loss counts for
 // persistent congestion: ack-eliciting (§7.6.2) and on this path.
 //
 // A congestion loss also counts toward est's C.lost, packet by packet in
@@ -1121,7 +1124,7 @@ func (ev ackEvent) rateSample() rateSample {
 // reliable. Reno and CUBIC grow on acknowledgements alone; BBR lives on
 // it. Only packets of the current path count: a previous path's
 // deliveries are not evidence about this one (RFC 9000 §9.4, see
-// sentTracker.pathStart).
+// sentTracker.pathStartPN).
 type deliveryEstimator struct {
 	// The counts over the connection's life are int64, past what an int
 	// holds on a 32-bit platform; a difference between two of them, what a
@@ -1464,7 +1467,7 @@ func (c *newReno) onSent(now time.Time, bytes int) {
 // without an acknowledgement or a loss — a lost DPLPMTUD probe (RFC 9000
 // §14.4), a discarded space, a Retry — and the window does not move: none
 // of these is a congestion event. Floored as a guard only: a previous path's
-// packets are filtered out before they reach here (sentTracker.pathStart).
+// packets are filtered out before they reach here (sentTracker.pathStartPN).
 func (c *newReno) onLifted(bytes int) { c.inFlight = max(c.inFlight-bytes, 0) }
 
 // onMarked is a congestion event dated by the latest tracked packet the

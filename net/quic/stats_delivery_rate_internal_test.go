@@ -21,7 +21,7 @@ func TestStatsDeliveryRateRestartsWhenThePathChanges(t *testing.T) {
 		t.Fatalf("control lost: Stats reads rate %v, min RTT %v", st.DeliveryRate, st.MinRTT)
 	}
 	c.mu.Lock()
-	c.resetPathStateLocked(time.Now()) // what every migration runs
+	c.resetPathStateLocked() // what every migration runs
 	c.mu.Unlock()
 	st := c.Stats()
 	if st.MinRTT != 0 {

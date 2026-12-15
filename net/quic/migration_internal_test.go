@@ -3902,7 +3902,7 @@ func TestPreferredAddressMoveRetiresTheHandshakeIdentifier(t *testing.T) {
 	c.peerCIDs = append(c.peerCIDs, peerCID{seq: 1, cid: []byte("peercid1"), used: true})
 	c.pathProbe.target = fakeFuzzAddr("retirepa:preferred")
 	c.pathProbe.targetCID = []byte("peercid1")
-	c.adoptPreferredPathLocked(time.Now())
+	c.adoptPreferredPathLocked()
 	if c.currentPeerSeq != 1 {
 		t.Fatalf("sending under sequence %d, want 1", c.currentPeerSeq)
 	}
@@ -3986,7 +3986,7 @@ func TestFallbackNeverReusesAnIdentifierSentToAnotherAddress(t *testing.T) {
 			// The two paths' packets name two identifiers of this end: no
 			// NAT rebinding, which could keep the one in use.
 			c.lastValidatedLocalSeq, c.pathLocalSeq = 0, 1
-			c.revertToValidatedLocked(time.Now())
+			c.revertToValidatedLocked()
 			peer, seq, closeErr := c.peer, c.currentPeerSeq, c.closeErr
 			_ = c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{}) // the traffic that follows
 			c.mu.Unlock()

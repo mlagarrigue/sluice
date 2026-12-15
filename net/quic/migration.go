@@ -990,7 +990,7 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	// leaving from the original address, as the section's MUST has it.
 	c.pathProbe.viaNonProbing, c.pathProbe.viaLocalSeq = true, c.rxLocalCIDSeq
 	if c.pathProbe.viaValidated {
-		c.movePreferredLocked(now)
+		c.movePreferredLocked()
 		c.retireUnusedPeerCIDsLocked()
 	}
 }
@@ -1032,13 +1032,13 @@ func (c *Conn) startPreferredProbeLocked(now time.Time) bool {
 // (retireUnusedPeerCIDsLocked) once it has started the second validation an
 // answer to a short probe calls for (§8.2.1), which decides what is kept.
 // Callers hold mu.
-func (c *Conn) movePreferredLocked(now time.Time) {
+func (c *Conn) movePreferredLocked() {
 	c.pc = c.pathProbe.via
 	c.pathLocalSeq = c.pathProbe.viaLocalSeq
 	c.pathProbe.owed = false // what was owed was the path left's
 	c.adoptProbedCIDLocked()
 	c.migrations++
-	c.resetPathStateLocked(now)
+	c.resetPathStateLocked()
 }
 
 // resetPathStateLocked is §9.4's bill for a new path: congestion window and
@@ -1047,11 +1047,13 @@ func (c *Conn) movePreferredLocked(now time.Time) {
 // The datagram size restarts from 1200 with them: the old path's DPLPMTUD
 // proof is not evidence about the new one either (RFC 9000 §14.3), and the
 // probe leaves once the path is validated. The flight stays recorded — what
-// is unacknowledged is still owed — but dated: packets sent before now were
-// sent on the old path, and §9.4 says they "MUST NOT contribute to
-// congestion control or RTT estimation for the new path"
-// (sentTracker.pathStart).
-func (c *Conn) resetPathStateLocked(now time.Time) {
+// is unacknowledged is still owed — but numbered: packets below each
+// space's next number were sent on the old path, and §9.4 says they "MUST
+// NOT contribute to congestion control or RTT estimation for the new path"
+// (sentTracker.pathStartPN). The boundary is a packet number taken under
+// mu, not an instant: no caller's stale reading of the clock, and no clock
+// tick shared by a packet of each path, can place a packet on the wrong one.
+func (c *Conn) resetPathStateLocked() {
 	c.rtt = rttEstimator{}
 	c.resetPMTULocked()
 	// A new socket — Rebind's, the preferred address's — is asked for
@@ -1062,13 +1064,21 @@ func (c *Conn) resetPathStateLocked(now time.Time) {
 	c.ecnRecv = ecnSocket(c.pc)
 	c.ecn.reset(c.ecnRecv)
 	c.cc = newController(c.params.Congestion, c.maxDatagram, &c.delivery)
-	// The last sample was taken on the path left: Stats.DeliveryRate reads
-	// zero until the new path yields one (§9.4). The estimator's counts run
-	// over the connection's life and stay.
+	// What the delivery estimator keeps of the path left is what runs over
+	// the connection's life, the delivered and lost counts, which a
+	// packet's snapshot is subtracted from, and the clocks of the flight,
+	// which the new controller's empty flight restarts at its first packet
+	// (onSent). What describes the path itself restarts (§9.4): the last
+	// sample, which Stats.DeliveryRate reads as zero until the new path
+	// yields one, and the application-limited mark, a delivered count the
+	// old path's flight set and the new path would have to cover first. The
+	// fields of the acknowledgement in progress are rewritten by the next
+	// one (begin).
 	c.delivery.rate = 0
+	c.delivery.appLimited = 0
 	c.ptoCount = 0
 	for i := range c.spaces {
-		c.spaces[i].sent.pathStart = now
+		c.spaces[i].sent.pathStartPN = c.spaces[i].nextPN
 	}
 }
 
@@ -1099,7 +1109,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// The identifier of this end that path names is the packet's,
 		// whatever rotation the peer made meanwhile.
 		c.lastValidatedLocalSeq = c.rxLocalCIDSeq
-		c.revertToValidatedLocked(now)
+		c.revertToValidatedLocked()
 		return
 	}
 	if !c.mayFollowLocked(to, newPC) {
@@ -1154,7 +1164,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	c.amplActive = true
 	c.amplRecv = int64(c.rxDatagramLen)
 	c.amplSent = 0
-	c.resetPathStateLocked(now)
+	c.resetPathStateLocked()
 	if cid, ok := c.answeredCIDLocked(to, newPC); !ok || !c.adoptPeerCIDLocked(cid) {
 		// One never used on any path; without one, mayFollowLocked let
 		// only a NAT rebinding through, and the current identifier serves.
@@ -1261,7 +1271,7 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 // adoptPreferredPathLocked completes a client's move to the server's
 // preferred address once its probe is answered: sends go there, under the
 // offered identifier, with the path state reset (§9.4). Callers hold mu.
-func (c *Conn) adoptPreferredPathLocked(now time.Time) {
+func (c *Conn) adoptPreferredPathLocked() {
 	target := c.pathProbe.target
 	moved := c.adoptPeerCIDLocked(c.pathProbe.targetCID)
 	c.pathProbe.target, c.pathProbe.targetCID = nil, nil
@@ -1275,7 +1285,7 @@ func (c *Conn) adoptPreferredPathLocked(now time.Time) {
 	c.setPeerLocked(target)
 	c.retireUnusedPeerCIDsLocked()
 	c.migrations++
-	c.resetPathStateLocked(now)
+	c.resetPathStateLocked()
 	c.kickTimer()
 }
 
@@ -1308,7 +1318,7 @@ func (c *Conn) probesPreferredLocked(from net.Addr) bool {
 // address. Without a second identifier never used — the first went to the
 // original address — nothing is probed: the original's validation alone
 // goes on, which the section's MAY allows. Callers hold mu.
-func (c *Conn) probePreferredCandidateLocked(now time.Time) {
+func (c *Conn) probePreferredCandidateLocked() {
 	c.preferredCandidate = preferredCandidate{}
 	if c.preferred == nil {
 		return
@@ -1351,7 +1361,7 @@ func (c *Conn) sendPreferredCandidateLocked() {
 // candidate answers: "the client MUST abandon validation of the original
 // address and migrate to using the server's preferred address". Callers
 // hold mu.
-func (c *Conn) adoptPreferredCandidateLocked(now time.Time) {
+func (c *Conn) adoptPreferredCandidateLocked() {
 	p := c.preferredCandidate
 	c.preferredCandidate = preferredCandidate{}
 	if !c.adoptPeerCIDLocked(p.cid) {
@@ -1364,7 +1374,7 @@ func (c *Conn) adoptPreferredCandidateLocked(now time.Time) {
 	c.setPeerLocked(p.to)
 	c.retireUnusedPeerCIDsLocked()
 	c.migrations++
-	c.resetPathStateLocked(now)
+	c.resetPathStateLocked()
 	c.kickTimer()
 }
 
@@ -1492,7 +1502,7 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	c.heldResponse.owed = false
 	c.migrations++
 	// The old path's measurements say nothing about the new one (§9.4).
-	c.resetPathStateLocked(now)
+	c.resetPathStateLocked()
 	c.adoptPeerCIDAtLocked(fresh)
 	// The preferred address still unvalidated: its probe from the old
 	// socket, or a candidate of an earlier Rebind's. Either way it is
@@ -1512,7 +1522,7 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 		// moved to the preferred address SHOULD perform path validation to
 		// both the original and preferred server address from the
 		// client's new address concurrently".
-		c.probePreferredCandidateLocked(now)
+		c.probePreferredCandidateLocked()
 	}
 	c.kickTimer()
 	// Jolt the read loop out of the old socket: it re-reads c.pc on its
@@ -2208,7 +2218,7 @@ func (c *Conn) returnCIDLocked() int {
 // peer for a replacement (reclaimAnsweredLocked). §9.3.2 ends a connection
 // for want of that path only, and §8.2.4 lets an endpoint "wait for a new
 // path to become available". Callers hold mu.
-func (c *Conn) revertToValidatedLocked(now time.Time) {
+func (c *Conn) revertToValidatedLocked() {
 	if c.lastValidatedPeer == nil {
 		c.dropProbeLocked()
 		c.endSilentlyLocked(fmt.Errorf("%w: the migrated path never validated and no validated path remains", ErrQUIC))
@@ -2237,7 +2247,7 @@ func (c *Conn) revertToValidatedLocked(now time.Time) {
 	// it was answered under goes with that path.
 	c.answered = slices.DeleteFunc(c.answered, c.answeredAtLocked(c.peer, c.pc))
 	c.retireUnusedPeerCIDsLocked()
-	c.resetPathStateLocked(now)
+	c.resetPathStateLocked()
 	c.kickTimer()
 }
 
@@ -2260,7 +2270,7 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 	if p := &c.preferredCandidate; p.pending && bytes.Equal(f.Data, p.data[:]) {
 		c.rxProgress = true
 		c.challengeAnsweredLocked()
-		c.adoptPreferredCandidateLocked(now)
+		c.adoptPreferredCandidateLocked()
 		c.mu.Unlock()
 		return
 	}
@@ -2301,12 +2311,12 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 			// (maybeMigrate), and happens now if it has.
 			c.pathProbe.viaValidated = true
 			if c.pathProbe.viaNonProbing {
-				c.movePreferredLocked(now)
+				c.movePreferredLocked()
 			}
 		}
 		switch {
 		case c.pathProbe.target != nil:
-			c.adoptPreferredPathLocked(now)
+			c.adoptPreferredPathLocked()
 		case !c.pathProbe.full && c.pathProbe.via != nil:
 			// The same second validation, from the preferred socket: the
 			// client may still move there.
@@ -2368,7 +2378,7 @@ func (c *Conn) abandonViaProbeLocked(now time.Time) {
 	c.dropProbeLocked()
 	switch {
 	case c.amplActive:
-		c.revertToValidatedLocked(now)
+		c.revertToValidatedLocked()
 	case c.pathProbe.owed:
 		c.startPathChallengeLocked(now)
 		c.kickTimer()
@@ -2459,7 +2469,7 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 			// A migrated path that never validated, or validated its
 			// address but not 1200 bytes of MTU: either way not a path
 			// QUIC can use (§9.3.2, §14).
-			c.revertToValidatedLocked(now)
+			c.revertToValidatedLocked()
 			return time.Time{}
 		}
 		// A preferred address the server never answered at: the

@@ -242,7 +242,7 @@ func TestDeliveryEstimateMovesOnlyOnThisPathsAcks(t *testing.T) {
 	}
 
 	s, est = sampled(t)
-	s.pathStart = t1.Add(time.Millisecond) // the packets left on a previous path
+	s.pathStartPN = 3 // the packets left on a previous path
 	if out := ack(t, s, t1.Add(2*time.Second), 2, est); out.newlyAckedCount != 1 {
 		t.Fatalf("the old path's packet: %d acknowledged", out.newlyAckedCount)
 	}
@@ -396,14 +396,14 @@ func TestPTOAtItsCounts(t *testing.T) {
 // declared something, from an idle connection; a loss on a previous path
 // is no congestion event.
 func TestLossTimerAtItsCounts(t *testing.T) {
-	run := func(t *testing.T, full bool, sentAt time.Time, pathStart time.Time) (*Conn, int) {
+	run := func(t *testing.T, full bool, sentAt time.Time, pathStartPN uint64) (*Conn, int) {
 		t.Helper()
 		c := newIdleServerConn(t)
 		now := time.Now()
 		c.mu.Lock()
 		fullWindow(c, full)
 		sp := &c.spaces[spaceInitial]
-		sp.sent.pathStart = pathStart
+		sp.sent.pathStartPN = pathStartPN
 		sp.sent.record(sentPacket{pn: 0, sentAt: sentAt, size: 100, ackEliciting: true, payload: []byte{framePing, 0xaa}})
 		sp.sent.record(sentPacket{pn: 1, sentAt: now, size: 100, ackEliciting: true, payload: []byte{framePing, 0xbb}})
 		sp.sent.largestAcked, sp.sent.hasLargestAcked = 2, true
@@ -417,16 +417,16 @@ func TestLossTimerAtItsCounts(t *testing.T) {
 		return c, c.appLimitedResends
 	}
 	now := time.Now()
-	if _, n := run(t, false, now.Add(-time.Minute), time.Time{}); n != 1 {
+	if _, n := run(t, false, now.Add(-time.Minute), 0); n != 1 {
 		t.Errorf("idle, one loss: %d application-limited resends, want 1", n)
 	}
-	if _, n := run(t, true, now.Add(-time.Minute), time.Time{}); n != 0 {
+	if _, n := run(t, true, now.Add(-time.Minute), 0); n != 0 {
 		t.Errorf("window full, one loss: %d application-limited resends, want 0", n)
 	}
-	if _, n := run(t, false, now, time.Time{}); n != 0 {
+	if _, n := run(t, false, now, 0); n != 0 {
 		t.Errorf("idle, nothing old enough: %d application-limited resends, want 0", n)
 	}
-	c, _ := run(t, false, now.Add(-time.Minute), now.Add(-30*time.Second))
+	c, _ := run(t, false, now.Add(-time.Minute), 1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if w := c.cc.window(); w != initialWindow(1200) {
