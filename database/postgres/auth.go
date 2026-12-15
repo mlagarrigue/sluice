@@ -379,7 +379,8 @@ type Config struct {
 	// connection, writing the [CancelRequest], and waiting for the server
 	// to close it — the only sign the protocol gives that the request was
 	// handled. Zero, the default, is 5 seconds; [Connect] refuses a
-	// negative value before anything is sent.
+	// negative value, and a positive one under 3 nanoseconds (a bare number
+	// where a duration was meant), before anything is sent.
 	//
 	// A cancellation not confirmed in time closes the connection, and the
 	// statement ends with [ErrConnBroken]: a request still on its way could
@@ -449,6 +450,11 @@ func (cfg Config) maxProtocol() ProtocolVersion {
 
 // defaultCancelTimeout is [Config.CancelTimeout] when it is zero.
 const defaultCancelTimeout = 5 * time.Second
+
+// minCancelTimeout is the shortest [Config.CancelTimeout] Connect accepts:
+// the lease watch of a PhaseStore ticks every third of it, and a third of
+// less is a zero period, which time.NewTicker refuses by panicking.
+const minCancelTimeout = 3 * time.Nanosecond
 
 // startup performs the startup and authentication exchange over a
 // connection already open: [Connect] calls it once it has dialled, and the
@@ -539,6 +545,9 @@ func startupBody(cfg Config) ([]byte, error) {
 	}
 	if cfg.CancelTimeout < 0 {
 		return nil, fmt.Errorf("postgres: Config.CancelTimeout %v is negative — zero means the default, %v", cfg.CancelTimeout, defaultCancelTimeout)
+	}
+	if cfg.CancelTimeout > 0 && cfg.CancelTimeout < minCancelTimeout {
+		return nil, fmt.Errorf("postgres: Config.CancelTimeout %v is shorter than %v — a bare number where a duration was meant? Zero means the default, %v", cfg.CancelTimeout, minCancelTimeout, defaultCancelTimeout)
 	}
 
 	// Sorted, not map order: ranging a map here would make the same

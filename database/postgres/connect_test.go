@@ -68,6 +68,13 @@ func TestConnectRefusesABadConfigWithoutDialling(t *testing.T) {
 	if _, err := Connect(t.Context(), dial, Config{User: "u", CancelTimeout: -time.Second}); err == nil || !strings.Contains(err.Error(), "CancelTimeout") {
 		t.Errorf("Connect with a negative CancelTimeout = %v, want the refusal to name CancelTimeout", err)
 	}
+	// A bare number where a duration was meant: a third of 1 or 2 ns is a
+	// zero period, which time.NewTicker in the lease watch cannot take.
+	for _, d := range []time.Duration{1, 2} {
+		if _, err := Connect(t.Context(), dial, Config{User: "u", CancelTimeout: d}); err == nil || !strings.Contains(err.Error(), "CancelTimeout") {
+			t.Errorf("Connect with CancelTimeout %v = %v, want the refusal to name CancelTimeout", d, err)
+		}
+	}
 	if dials != 0 {
 		t.Errorf("the recipe was called %d times for a refused configuration, want 0", dials)
 	}
