@@ -22,7 +22,7 @@ func TestThePasswordStaysOutOfPrintsAndLogs(t *testing.T) {
 	const password = "correct-horse-battery"
 	cfg := Config{User: "app", Password: password, Database: 2}
 
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
 		if got := fmt.Sprintf(verb, cfg); strings.Contains(got, password) {
 			t.Errorf("fmt %s of a Config prints the password: %s", verb, got)
 		}
