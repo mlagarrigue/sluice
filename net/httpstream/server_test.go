@@ -730,7 +730,10 @@ func (d *holdFirstDone) Done() <-chan struct{} {
 // channel, and that look is held until the client has read the header of the
 // first frame: a connection that registers before SETTINGS is on the wire
 // waits out the simulated second instead, so the order does not depend on
-// how the goroutines are scheduled.
+// how the goroutines are scheduled. That holds as long as the registration
+// runs on serveH2Conn's own goroutine, as it does: one moved onto a goroutine
+// of its own would look at Done there, off the path the hold blocks, and the
+// test would no longer see its order.
 func TestServeH2SendsSettingsBeforeAnyGoAway(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cancelled, cancel := context.WithCancel(t.Context())

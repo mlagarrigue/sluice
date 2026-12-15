@@ -760,12 +760,18 @@ func TestServedH3ControlStreamOpensWithSettings(t *testing.T) {
 	if control.ID() != 3 {
 		t.Fatalf("the first stream is %d, want 3", control.ID())
 	}
-	typ, frames := readH3ControlFrames(t, control, func(frames []h3Frame) bool { return len(frames) >= 1 })
+	// The first frame's type is read from the raw octets: parseH3Frames skips a
+	// type it does not know, so a reserved frame written ahead of SETTINGS
+	// would leave the parsed list looking right (§6.2.1 makes it an error).
+	typ, body, frames := readH3ControlFrames(t, control, func(body []byte, frames []h3Frame) bool {
+		first, _, err := varint.Read(body)
+		return err == nil && (first != h3Settings || len(frames) >= 1)
+	})
 	if typ != h3StreamControl {
 		t.Fatalf("the server's stream 3 opens with type %#x, want the control stream type", typ)
 	}
-	if frames[0].Type != h3Settings {
-		t.Fatalf("the control stream continues with frame type %#x, want SETTINGS as its first frame", frames[0].Type)
+	if first, _, _ := varint.Read(body); first != h3Settings {
+		t.Fatalf("the control stream's first frame has type %#x, want SETTINGS (%#x)", first, uint64(h3Settings))
 	}
 	settings, err := parseH3Settings(frames[0].Payload)
 	if err != nil {
@@ -779,9 +785,10 @@ func TestServedH3ControlStreamOpensWithSettings(t *testing.T) {
 	}
 }
 
-// readH3ControlFrames reads a control stream until enough says its frames
-// are all in, and returns the stream type and the frames.
-func readH3ControlFrames(t *testing.T, control *quic.Stream, enough func([]h3Frame) bool) (uint64, []h3Frame) {
+// readH3ControlFrames reads a control stream until enough says what it needs
+// is in, and returns the stream type, the octets after it and the frames they
+// parse to (which leave out the types this end does not know).
+func readH3ControlFrames(t *testing.T, control *quic.Stream, enough func(body []byte, frames []h3Frame) bool) (uint64, []byte, []h3Frame) {
 	t.Helper()
 	if err := control.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -796,8 +803,8 @@ func readH3ControlFrames(t *testing.T, control *quic.Stream, enough func([]h3Fra
 			if perr != nil {
 				t.Fatalf("the control stream did not parse: %v", perr)
 			}
-			if enough(frames) {
-				return typ, frames
+			if enough(body, frames) {
+				return typ, body, frames
 			}
 		}
 		if err != nil {
@@ -1894,7 +1901,7 @@ func readH3GoAways(t *testing.T, control *quic.Stream, n int) []uint64 {
 		}
 		return ids
 	}
-	_, frames := readH3ControlFrames(t, control, func(frames []h3Frame) bool { return len(goAways(frames)) >= n })
+	_, _, frames := readH3ControlFrames(t, control, func(_ []byte, frames []h3Frame) bool { return len(goAways(frames)) >= n })
 	return goAways(frames)
 }
 
