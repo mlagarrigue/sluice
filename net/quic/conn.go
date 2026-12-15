@@ -451,8 +451,15 @@ type Conn struct {
 	closeErr    error
 	closeSent   bool
 	draining    bool
-	once        sync.Once
-	timerKick   chan struct{}
+	// sendHalted is set under mu once this end must put nothing more on the
+	// wire: with draining (§10.2.2: the draining state "MUST NOT send any
+	// packets"), and once its own CONNECTION_CLOSE has left (§10.2.1: the
+	// closing state keeps only enough to generate one). A writer that took
+	// sendQ out of mu reads it between two writes, without mu
+	// (sendOutLocked, writeQueued).
+	sendHalted atomic.Bool
+	once       sync.Once
+	timerKick  chan struct{}
 	// closing is what a connection that holds the closing state keeps
 	// after its own CONNECTION_CLOSE left (RFC 9000 §10.2.1), or after the
 	// peer's for the draining state (§10.2.2);

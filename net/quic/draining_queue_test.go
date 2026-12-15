@@ -2,7 +2,7 @@ package quic
 
 import (
 	"net"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -13,14 +13,14 @@ type gatedPC struct {
 	*recordingPC
 	entered chan struct{}
 	release chan struct{}
-	once    sync.Once
+	first   atomic.Bool
 }
 
 func (g *gatedPC) WriteTo(p []byte, a net.Addr) (int, error) {
-	g.once.Do(func() {
+	if g.first.CompareAndSwap(false, true) {
 		close(g.entered)
 		<-g.release
-	})
+	}
 	return g.recordingPC.WriteTo(p, a)
 }
 
@@ -76,5 +76,91 @@ func TestDrainingDropsWhatTheSendQueueHolds(t *testing.T) {
 	}
 	if n := run(t, true); n > 1 {
 		t.Errorf("%d datagrams written, %d of them after the peer's CONNECTION_CLOSE put the connection in draining", n, n-1)
+	}
+}
+
+// gatedWriter is a connection whose first system call blocks, and a writer
+// goroutine inside it with entries queued: the other goroutines act while
+// the call is in progress, then release lets the writer carry on. wait
+// returns once it has come back.
+type gatedWriter struct {
+	c       *Conn
+	peer    *packetSealer
+	base    *recordingPC
+	release chan struct{}
+	done    chan struct{}
+}
+
+func newGatedWriter(t *testing.T, entries ...queuedWrite) *gatedWriter {
+	t.Helper()
+	base := &recordingPC{addr: fakeFuzzAddr("writer:self")}
+	g := &gatedPC{recordingPC: base, entered: make(chan struct{}), release: make(chan struct{})}
+	peerPC := &recordingPC{addr: fakeFuzzAddr("writer:peer")}
+	c, peer := newKeyedConnOn(t, g, peerPC)
+	c.mu.Lock()
+	for _, e := range entries {
+		e.pc, e.to = g, c.peer
+		c.sendQ = append(c.sendQ, e)
+	}
+	c.mu.Unlock()
+	w := &gatedWriter{c: c, peer: peer, base: base, release: g.release, done: make(chan struct{})}
+	go func() {
+		c.mu.Lock()
+		c.sendOutLocked()
+		c.mu.Unlock()
+		close(w.done)
+	}()
+	select {
+	case <-g.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("setup: the writer never reached its system call")
+	}
+	return w
+}
+
+func (w *gatedWriter) wait(t *testing.T) [][]byte {
+	t.Helper()
+	close(w.release)
+	select {
+	case <-w.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the writer never came back")
+	}
+	var out [][]byte
+	for _, r := range w.base.recorded() {
+		out = append(out, r.data)
+	}
+	return out
+}
+
+func (w *gatedWriter) peerCloses(t *testing.T) {
+	t.Helper()
+	_ = w.c.receive(shortPacket(t, w.peer, 0, []byte("scid0000"), 0, closeFrameBytes()), w.c.peer)
+	assertDraining(t, w.c)
+}
+
+// The writer takes the whole queue and writes each entry outside mu, so the
+// peer's CONNECTION_CLOSE can arrive between two of them: the entries it has
+// not written yet must stay unwritten (RFC 9000 §10.2.2), not only the ones
+// that join the queue afterwards.
+func TestDrainingStopsTheWriterBetweenQueuedEntries(t *testing.T) {
+	var entries []queuedWrite
+	for _, s := range []string{"one", "two", "three", "four"} {
+		entries = append(entries, queuedWrite{b: []byte(s), seg: len(s), n: 1})
+	}
+	w := newGatedWriter(t, entries...)
+	w.peerCloses(t)
+	if got := w.wait(t); len(got) != 1 {
+		t.Errorf("%d datagrams written, want only the one already in the system call", len(got))
+	}
+}
+
+// Without segmentation offload an entry that holds several datagrams is
+// written one by one, and the close may arrive between two of them.
+func TestDrainingStopsTheWriterBetweenDatagramsOfOneEntry(t *testing.T) {
+	w := newGatedWriter(t, queuedWrite{b: []byte("aaaabbbbccccdddd"), seg: 4, n: 4})
+	w.peerCloses(t)
+	if got := w.wait(t); len(got) != 1 {
+		t.Errorf("%d datagrams written, want only the one already in the system call", len(got))
 	}
 }

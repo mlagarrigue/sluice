@@ -856,8 +856,8 @@ func (c *Conn) isStatelessReset(datagram []byte) bool {
 func (c *Conn) handleStatelessReset() error {
 	c.fail(ErrStatelessReset)
 	c.mu.Lock()
-	c.closeSent = true // suppress the CONNECTION_CLOSE a Close would send
-	c.draining = true  // §10.3.1: "MUST enter the draining period"
+	c.closeSent = true      // suppress the CONNECTION_CLOSE a Close would send
+	c.enterDrainingLocked() // §10.3.1: "MUST enter the draining period"
 	c.mu.Unlock()
 	_ = c.Close()
 	return ErrStatelessReset
@@ -2391,7 +2391,7 @@ type settledStream struct {
 // close of this end's own (§10.2.2), and end.
 func (c *Conn) handlePeerClose(f Frame) {
 	c.mu.Lock()
-	c.draining = true
+	c.enterDrainingLocked()
 	if c.closeErr == nil {
 		var err error = &ConnectionError{Code: f.value, Application: f.Type == frameConnectionClose|1, Reason: string(f.Data)}
 		if c.earlyHRR {
