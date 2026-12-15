@@ -83,8 +83,9 @@ import (
 //
 // A Conn prints by its peer's address and holds secrets in its fields: its
 // reset tokens and its packet-protection secrets. Printed itself, it shows
-// the address alone under every verb but %w: fmt gives no method to %w on a
-// value that is no error, and prints the fields, secrets included; go vet
+// the peer's address under every verb but %p, which prints the Conn's own
+// memory address, and %w: fmt gives no method to %w on a value that is no
+// error, and prints the fields, secrets included; go vet
 // refuses a constant format that does it. A *Conn kept in an unexported
 // field of a caller's struct has its fields dumped by fmt under every verb
 // that is neither %v, %p, %b, %o, %d, %x nor %X, %s, %q, %t, %e, %c and %U

@@ -111,8 +111,10 @@ type Stats struct {
 	// congestion (§7.6) collapses it under every controller: NewReno and
 	// CUBIC to the minimum window of two datagrams (§7.2, 2 × DatagramSize,
 	// so 2400 bytes at the smallest size), BBR to what is in flight plus one
-	// datagram. A window that stays at that minimum on a connection that
-	// keeps writing is a path losing packets faster than it recovers.
+	// datagram, but not below its own floor of four (draft-ietf-ccwg-bbr
+	// §5.6.4.3, 4800 bytes at the smallest size). A window that stays at its
+	// floor on a connection that keeps writing is a path losing packets
+	// faster than it recovers.
 	CongestionWindow int
 
 	// Algorithm is the congestion controller this end sends with
