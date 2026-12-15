@@ -782,6 +782,20 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 			t.Errorf("%s: passed = %v, want refused and named\n%s", id, ok, out)
 		}
 	}
+	// The forms a Go identifier takes, which cannot hold a dash: a dated one,
+	// whatever letters, digits and underscores come before the date, and a
+	// probe template without a date, in a Go file.
+	for _, id := range []string{
+		"RP" + "h3_20261214_02", "RP" + "h1h2_20261117_01", "RP" + "Archi20261030_01",
+		"RP" + "_20261214_quict_02", "RP" + "quict20261214_02", "Test" + "RPsecnet01Foo",
+	} {
+		if out, ok := run("See " + id + "."); ok || !strings.Contains(out, id) {
+			t.Errorf("%s: passed = %v, want refused and named\n%s", id, ok, out)
+		}
+	}
+	if out, ok := run("See Test" + "RPCServer."); !ok {
+		t.Errorf("an identifier of the RPC family is refused:\n%s", out)
+	}
 }
 
 // Commit messages are one line in Conventional Commits form with a scope

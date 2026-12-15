@@ -33,10 +33,20 @@ fi
 
 # Identifiers of the maintainers' private notes (RP-<date>-<topic>, the date
 # compact or with dashes) name nothing a reader of this repository can open:
-# the commit and the test carry the story, the comment states the rule.
+# the commit and the test carry the story, the comment states the rule. A Go
+# identifier cannot hold a dash, so the same identifier is also written
+# RP<letters, digits, underscores><date> (a test named after it), which is
+# refused in every file; and in a Go file a test named TestRP<lowercase,
+# digit or underscore> is the probe template of a note, dated or not. A
+# TestRP followed by a capital (TestRPCServer) is a name of the code's own.
 if git ls-files -z -- . ':!scripts/check-hygiene.sh' \
-    | xargs -0 grep -InE 'RP-20[0-9-]{6,10}-[a-z]' -- 2>/dev/null; then
+    | xargs -0 grep -InE 'RP-20[0-9-]{6,10}-[a-z]|RP[A-Za-z0-9_]*20[0-9]{6}' -- 2>/dev/null; then
   echo "check-hygiene: the lines above cite private notes no reader can open" >&2
+  status=1
+fi
+if git ls-files -z -- '*.go' ':!scripts/check-hygiene.sh' \
+    | xargs -0 grep -InE '\bTestRP[a-z0-9_]' -- 2>/dev/null; then
+  echo "check-hygiene: the lines above name a test after a private note" >&2
   status=1
 fi
 
