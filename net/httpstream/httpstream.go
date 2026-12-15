@@ -75,8 +75,9 @@ var ErrMalformed = errors.New("httpstream: malformed request")
 // grows past the larger of [Config.MaxBodyBytes] and
 // [Config.MaxStreamedBodyBytes], its body stream ends with ErrTooLarge, and
 // the handler answers (413 is the status owed). Over HTTP/2 and HTTP/3 the
-// bodies held whole together are also bounded, at four times MaxBodyBytes
-// per connection, and the stream that crosses it is reset with no status.
+// bodies still arriving to be held whole are also bounded, at four times
+// MaxBodyBytes per connection, and the stream that crosses it is reset with
+// no status.
 // [Request.ReadAll] returns ErrTooLarge too, against the bound its caller
 // passes. When legitimate requests reach it, raise the [Config] bound the
 // refused part runs into: the body, the request line or the header fields.
