@@ -403,6 +403,9 @@ func (c *Conn) sendCloseLocked(code uint64, app bool) {
 		return
 	}
 	c.closeSent = true
+	// Whatever a writer holds queued when the close has left goes nowhere:
+	// the peer is in the draining state by then and drops it.
+	defer c.sendHalted.Store(true)
 
 	// The most recent level with a sealer is the one the peer most likely
 	// reads; everything below it is sealable insurance pre-confirmation.

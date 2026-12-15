@@ -711,10 +711,12 @@ func (c *Conn) flushDatagramLocked() {
 func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []byte, opts sendOpts, now time.Time) error {
 	// Every packet passes here — acknowledgements, probes, retransmissions
 	// and control frames included, not only what sendPacketLocked guards —
-	// so this is where the two closed states refuse them. RFC 9000 §10.2.1:
-	// once this end's CONNECTION_CLOSE left, it "MUST NOT send further
-	// packets" other than that close; §10.2.2: an endpoint in the draining
-	// state "MUST NOT send any packets". The close itself is the exception
+	// so this is where the two closed states refuse them. RFC 9000 §10.2.2:
+	// an endpoint in the draining state "MUST NOT send any packets". Once
+	// this end's CONNECTION_CLOSE left, §10.2.1 has the closing state keep
+	// "only enough information to generate a packet containing a
+	// CONNECTION_CLOSE frame": no MUST NOT, a choice, that nothing else
+	// leaves. The close itself is the exception
 	// (sendCloseLocked sets closeSent before writing it, and the closing
 	// state replays the kept datagram without coming through here).
 	if c.draining || (c.closeSent && !opts.close) {

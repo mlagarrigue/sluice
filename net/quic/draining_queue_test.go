@@ -164,3 +164,27 @@ func TestDrainingStopsTheWriterBetweenDatagramsOfOneEntry(t *testing.T) {
 		t.Errorf("%d datagrams written, want only the one already in the system call", len(got))
 	}
 }
+
+// The same when this end is the one that closes: its CONNECTION_CLOSE leaves
+// beside the writer, and what the writer still holds queued must not follow
+// it (RFC 9000 §10.2.1: the closing state keeps only enough to generate a
+// CONNECTION_CLOSE).
+func TestNothingQueuedLeavesAfterTheLocalConnectionClose(t *testing.T) {
+	var entries []queuedWrite
+	for _, s := range []string{"one", "two", "three"} {
+		entries = append(entries, queuedWrite{b: []byte(s), seg: len(s), n: 1})
+	}
+	w := newGatedWriter(t, entries...)
+	if err := w.c.Close(); err != nil {
+		t.Fatalf("Close = %v", err)
+	}
+	got := w.wait(t)
+	for _, d := range got {
+		if s := string(d); s == "two" || s == "three" {
+			t.Errorf("queued datagram %q left after the CONNECTION_CLOSE", s)
+		}
+	}
+	if len(got) != 2 { // the call in progress, and the close beside it
+		t.Errorf("%d datagrams written, want 2", len(got))
+	}
+}
