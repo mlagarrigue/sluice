@@ -796,6 +796,8 @@ func TestHygieneRefusesPrivateNoteIdentifiers(t *testing.T) {
 		// A code that begins with a digit, and a date whose separators are
 		// underscores.
 		"RP" + "-20261214-3gpp-01", "RP" + "_2026_12_14_quict_02",
+		// A code that begins with a capital, and a date followed by a space.
+		"RP" + "-20261020-T4-02", "RP" + "-20261023 secapp-C1a",
 	} {
 		if out, ok := run("See " + id + "."); ok || !strings.Contains(out, id) {
 			t.Errorf("%s: passed = %v, want refused and named\n%s", id, ok, out)
