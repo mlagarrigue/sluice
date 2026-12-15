@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -31,7 +32,9 @@ func printedWays(v any) map[string]string {
 // them. The Request, served over the same connection, reached no secret
 // through its fields, so its case is a defence and not a fix. The check is
 // structural, so it needs no knowledge of the Conn: no output holds fmt's
-// bad-verb dump of a pointer, and none names a Conn.
+// bad-verb dump of a pointer, and none names a Conn. An address is looked for
+// in full: since Go 1.27 a Request's JSON holds the server's certificate
+// (tls.ConnectionState.LocalCertificate), and "0x" turns up in its base64.
 func TestServerPrintedHidesItsConnections(t *testing.T) {
 	serverPC, clientPC := dgram.Pair()
 	t.Cleanup(func() { _ = serverPC.Close(); _ = clientPC.Close() })
@@ -56,9 +59,10 @@ func TestServerPrintedHidesItsConnections(t *testing.T) {
 
 	outs := <-got
 	readH3Body(t, s)
+	address := regexp.MustCompile(`0x[0-9a-f]{8,}`)
 	for typ, ways := range outs {
 		for way, out := range ways {
-			if strings.Contains(out, "%!") || strings.Contains(out, "quic.Conn") || strings.Contains(out, "0x") {
+			if strings.Contains(out, "%!") || strings.Contains(out, "quic.Conn") || address.MatchString(out) {
 				t.Errorf("%s printed by %s dumps its fields: %.160s", typ, way, out)
 			}
 		}
