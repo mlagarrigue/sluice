@@ -106,6 +106,13 @@ type Part struct {
 // wrapped next to [ErrPipelineAborted] — and the transaction is aborted, as
 // after any failed part.
 //
+// # What a part cannot be
+//
+// A part is not a COPY: COPY ... FROM STDIN fails the part, as it does through
+// [Conn.Query], and the connection stays usable; COPY ... TO STDOUT, which
+// this package has no API to receive, breaks the connection. Use
+// [Conn.CopyFrom] for the former.
+//
 // # The rows belong to the batch
 //
 // fn is called once per part that produced rows, with the batch valid only for
@@ -243,6 +250,8 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 
 // readPipeline consumes the answers to a pipelined sequence, in order.
 //
+// The loop is a dispatch, one case per message type the server answers with.
+//
 // The state it tracks is which part is being answered and whether the current
 // part is the set_config or the query. Nothing separates them on the wire —
 // they are two extended-query sequences back to back — so the reader counts
@@ -358,6 +367,20 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 			}
 			// Everything after this is discarded by the backend until the
 			// Sync, so there is nothing left to read but the ReadyForQuery.
+
+		case pgwire.BackendCopyInResponse:
+			// A part that is COPY ... FROM STDIN: the backend now waits for
+			// CopyData and ignores Sync, so it is refused with CopyFail (see
+			// refuseCopyIn), which the Sync of the pipeline's end does not
+			// replace. The part fails as it does through Query; the ErrorResponse
+			// the CopyFail draws, and the discarding of the later parts up to
+			// the Sync, follow like after any failed part.
+			if err := c.refuseCopyIn(true); err != nil {
+				return err
+			}
+			if failed == nil {
+				failed, failedAt = errCopyFromStdin, part
+			}
 
 		case pgwire.BackendReadyForQuery:
 			c.noteTxStatus(m.Body)

@@ -306,3 +306,32 @@ func TestIntegrationPipelineSettingDoesNotOutliveItsTransaction(t *testing.T) {
 		t.Fatalf("the pipeline's tenant leaked into the next transaction: %v", got)
 	}
 }
+
+// Against a real server: a COPY ... FROM STDIN in a pipeline fails the part,
+// as it does through Query, and the connection stays usable.
+func TestIntegrationPipelinedCopyFromStdinKeepsTheConnection(t *testing.T) {
+	conn := dial(t)
+	ctx := t.Context()
+	tx, err := conn.Begin(ctx, postgres.TxConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // the test ends here
+	if err := tx.Exec(ctx, "CREATE TEMP TABLE pipelined_copy (v int) ON COMMIT DROP"); err != nil {
+		t.Fatal(err)
+	}
+	err = tx.Pipeline(ctx, []postgres.Part{{SQL: "COPY pipelined_copy FROM STDIN"}}, postgres.QueryConfig{},
+		func(int, sluice.Batch[postgres.Row]) bool { return true })
+	if err == nil {
+		t.Fatal("a pipelined COPY FROM STDIN returned nil")
+	}
+	if conn.Err() != nil {
+		t.Errorf("the pipelined COPY broke the connection: %v", conn.Err())
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Errorf("rolling back after the refused part: %v", err)
+	}
+	if err := conn.Exec(ctx, "SELECT 1"); err != nil {
+		t.Errorf("the connection is not usable after the refused part: %v", err)
+	}
+}

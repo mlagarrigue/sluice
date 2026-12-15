@@ -604,3 +604,36 @@ func TestPipelineCountsThePartsAFailureSkipped(t *testing.T) {
 		t.Fatalf("Pipeline = %v, want part 1 failing and 2 later parts skipped", err)
 	}
 }
+
+// A part whose statement is COPY ... FROM STDIN draws a CopyInResponse, and
+// the backend then waits for CopyData and ignores Sync (§53.2.6): the client
+// owes it a CopyFail. Query and ExecParams send one and keep the connection;
+// the pipeline fails the part the same way rather than break the connection
+// with the backend left in copy-in.
+func TestPipelineAnswersCopyInWithCopyFail(t *testing.T) {
+	var first []byte
+	first = append(first, beSimple(pgwire.BackendParseComplete)...)
+	first = append(first, beSimple(pgwire.BackendBindComplete)...)
+	first = append(first, beSimple(pgwire.BackendNoData)...)
+	first = append(first, frame(pgwire.BackendCopyInResponse, "\x01\x00\x01\x00\x01")...)
+
+	srv := &fakeServer{responses: [][]byte{
+		first,
+		beErrorResponse("57014", "COPY from stdin failed"), // answers the CopyFail
+		beReadyForQuery(), // answers the Sync
+	}}
+	conn := NewConn(srv, Config{})
+	tx := &Tx{conn: conn}
+
+	err := tx.Pipeline(t.Context(), []Part{{SQL: "COPY t FROM STDIN"}}, QueryConfig{},
+		func(int, sluice.Batch[Row]) bool { return true })
+	if !errors.Is(err, errCopyFromStdin) {
+		t.Errorf("a pipelined COPY FROM STDIN returned %v, want errCopyFromStdin", err)
+	}
+	if types := srv.clientMessages(t); !bytes.ContainsRune(types, rune(pgwire.FrontendCopyFail)) {
+		t.Errorf("client messages %q carry no CopyFail: the backend is left in copy-in mode", types)
+	}
+	if conn.Err() != nil {
+		t.Errorf("the pipelined COPY broke the connection, where Query refuses the statement and keeps it: %v", conn.Err())
+	}
+}
