@@ -1996,6 +1996,10 @@ func (c *Conn) settleProbeLocked(out ackOutcome) {
 	if out.probeLost {
 		c.cc.onLifted(out.probeLostBytes)
 		c.pmtuProbeLostLocked(out.probeLostPN)
+		// A probe lost is reported apart from lostCount and may be the last
+		// packet of the flight, with no further probe to follow: drain waits
+		// on cond for the flight to empty.
+		c.cond.Broadcast()
 	}
 	if out.probeAcked {
 		c.pmtuProbeAckedLocked(out.probeAckedPN)
