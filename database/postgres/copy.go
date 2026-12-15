@@ -866,8 +866,7 @@ const copyFailReason = "the client issued COPY FROM STDIN outside CopyFrom and c
 // statement without FORMAT BINARY.
 const copyTextReason = "the client writes binary rows and the COPY statement does not say FORMAT BINARY"
 
-// refuseCopyIn answers an unexpected CopyInResponse with CopyFail, followed
-// by a Sync when the statement's own Sync has already gone out.
+// refuseCopyIn answers an unexpected CopyInResponse with CopyFail.
 //
 // Sending something is not optional: the backend is now waiting for CopyData
 // and *ignores Flush and Sync while it waits* (§53.2.6), so a drain that
@@ -876,13 +875,22 @@ const copyTextReason = "the client writes binary rows and the COPY statement doe
 // copy-in from here; the ErrorResponse it draws is the acknowledgement.
 //
 // synced says the Sync that was to end the sequence left with the query —
-// the FetchAll shape, which ExecParams always takes. That Sync was ignored
-// with the rest of copy-in, and after the CopyFail the backend "will discard
-// frontend messages until a Sync message is received" (§53.2.6): the
-// ReadyForQuery the caller is about to read for would never come. The
-// refusal invalidated that Sync, so the refusal replaces it, in the same
-// write. A batched read has no Sync out yet and sends its own in resync; a
-// simple Query has none to send, the backend reports ready on its own.
+// the FetchAll shape, which ExecParams always takes. Whether that Sync was
+// ignored cannot be told from here: a backend still waiting for CopyData
+// ignored it, and CopyFail then makes it skip to the next Sync; one that
+// failed straight after the CopyInResponse (a view as the target, FREEZE on a
+// table the transaction did not create, a statement trigger that raises) had
+// skipped to it and answered ReadyForQuery already, and takes the CopyFail
+// for what a frontend may still send after a failed COPY — accepted, ignored.
+// The two orders leave one or two ReadyForQuery to read, and counting one
+// reads every later answer a statement late. So the refusal ends in a
+// position of its own: CopyFail, a Sync, and an empty Query whose
+// EmptyQueryResponse no earlier statement can have drawn, then everything up
+// to and including the ReadyForQuery after it is read here. The caller finds
+// the connection idle and must not wait for a ReadyForQuery. A batched read
+// has no Sync out yet and sends its own in resync, which answers once in
+// either order; a simple Query has none to send, the backend reports ready
+// on its own.
 func (c *Conn) refuseCopyIn(synced bool) error {
 	if c.sending != nil {
 		// Met while a pipelined write may still be flushing: the Writer is
@@ -895,11 +903,44 @@ func (c *Conn) refuseCopyIn(synced bool) error {
 	c.w.Message(pgwire.FrontendCopyFail, append([]byte(copyFailReason), 0))
 	if synced {
 		c.w.Sync()
+		c.w.Query("")
 	}
 	if err := c.w.Flush(); err != nil {
 		return c.breakConn(fmt.Errorf("refusing an unexpected copy-in: %w", err))
 	}
+	if synced {
+		return c.drainToEmptyQuery()
+	}
 	return nil
+}
+
+// drainToEmptyQuery reads and drops everything up to the ReadyForQuery that
+// follows an EmptyQueryResponse — the end of refuseCopyIn's sequence. Every
+// ReadyForQuery before it belongs to the refused statement or to the Sync
+// that preceded the empty Query, and the server errors on the way are the
+// refusal's own echo; the last ReadyForQuery's transaction status is the one
+// kept.
+func (c *Conn) drainToEmptyQuery() error {
+	empty := false
+	for {
+		m, err := c.r.Next()
+		if err != nil {
+			return c.breakConn(eofToUnexpected(err))
+		}
+		switch m.Type {
+		case pgwire.BackendEmptyQuery:
+			empty = true
+		case pgwire.BackendReadyForQuery:
+			c.noteTxStatus(m.Body)
+			if empty {
+				return nil
+			}
+		case pgwire.BackendParameterStatus:
+			if err := c.recordParameter(m.Body); err != nil && c.broken != nil {
+				return err
+			}
+		}
+	}
 }
 
 // drainToReady reads to the next ReadyForQuery, returning a server error if

@@ -1524,36 +1524,57 @@ func TestQueryCopyFromStdinFailsCleanlyWithCopyFail(t *testing.T) {
 }
 
 // The same refusal on the FetchAll path, which ExecParams always takes. Here
-// the Sync left with the query, and the backend ignored it while it waited
-// for CopyData (§53.2.6): after the CopyFail it discards everything until a
-// Sync. So the CopyFail must be followed by a second Sync, in the same write,
-// and resync reads the ReadyForQuery that one draws.
+// the Sync left with the query, and a backend still in copy-in ignored it
+// (§53.2.6): after the CopyFail it discards everything until a Sync. A
+// backend that failed straight after the CopyInResponse had answered that Sync
+// already, and ignores the CopyFail. The refusal cannot tell the two apart, so
+// it sends CopyFail, Sync and an empty Query, and reads to the ReadyForQuery
+// that follows the EmptyQueryResponse.
 func TestExecParamsCopyFromStdinFailsCleanlyWithCopyFail(t *testing.T) {
-	var first []byte
-	first = append(first, beSimple(pgwire.BackendParseComplete)...)
-	first = append(first, beSimple(pgwire.BackendBindComplete)...)
-	first = append(first, frame(pgwire.BackendCopyInResponse, "\x01\x00\x01\x00\x01")...)
-	// One chunk for the one write: the ErrorResponse answers the CopyFail,
-	// the ReadyForQuery the Sync behind it. A backend that still had the
-	// query's Sync to answer would never reach this ReadyForQuery.
-	var second []byte
-	second = append(second, beErrorResponse("57014", "COPY from stdin failed")...)
-	second = append(second, beReadyForQuery()...)
-
-	srv := &fakeServer{responses: [][]byte{first, second}}
-	conn := NewConn(srv, Config{})
-
-	_, err := conn.ExecParams(t.Context(), "COPY t FROM STDIN", nil)
-	if err == nil || !strings.Contains(err.Error(), "CopyFrom") {
-		t.Fatalf("error = %v, want a refusal naming Conn.CopyFrom", err)
+	copyIn := func() []byte {
+		var first []byte
+		first = append(first, beSimple(pgwire.BackendParseComplete)...)
+		first = append(first, beSimple(pgwire.BackendBindComplete)...)
+		return append(first, frame(pgwire.BackendCopyInResponse, "\x01\x00\x01\x00\x01")...)
 	}
-	if conn.Err() != nil {
-		t.Fatalf("the refusal broke the connection: %v", conn.Err())
+	// What the server answers to the refusal's three messages, in one chunk,
+	// and then to the resync's own Sync.
+	refusal := func(lead ...[]byte) []byte {
+		b := bytes.Join(lead, nil)
+		b = append(b, beReadyForQuery()...) // the Sync
+		b = append(b, beSimple(pgwire.BackendEmptyQuery)...)
+		return append(b, beReadyForQuery()...) // the empty Query
 	}
-	types := srv.clientMessages(t)
-	want := []byte{pgwire.FrontendCopyFail, pgwire.FrontendSync}
-	if i := bytes.IndexByte(types, pgwire.FrontendCopyFail); i < 0 || !bytes.HasPrefix(types[i:], want) {
-		t.Errorf("client messages %q: want the CopyFail followed by a Sync — the backend ignored the query's Sync during copy-in", types)
+	for name, srv := range map[string]*fakeServer{
+		"the backend was waiting for CopyData": {responses: [][]byte{
+			copyIn(),
+			refusal(beErrorResponse("57014", "COPY from stdin failed")), // the CopyFail drew the error
+			beReadyForQuery(),
+		}},
+		"the backend had failed and answered the query's Sync": {responses: [][]byte{
+			append(copyIn(), append(beErrorResponse("42809", "cannot copy to view"), beReadyForQuery()...)...),
+			refusal(), // the CopyFail was ignored
+			beReadyForQuery(),
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := NewConn(srv, Config{})
+			_, err := conn.ExecParams(t.Context(), "COPY t FROM STDIN", nil)
+			if err == nil || !strings.Contains(err.Error(), "CopyFrom") {
+				t.Fatalf("error = %v, want a refusal naming Conn.CopyFrom", err)
+			}
+			if conn.Err() != nil {
+				t.Fatalf("the refusal broke the connection: %v", conn.Err())
+			}
+			types := srv.clientMessages(t)
+			want := []byte{pgwire.FrontendCopyFail, pgwire.FrontendSync, pgwire.FrontendQuery}
+			if i := bytes.IndexByte(types, pgwire.FrontendCopyFail); i < 0 || !bytes.HasPrefix(types[i:], want) {
+				t.Errorf("client messages %q: want the CopyFail, a Sync and an empty Query", types)
+			}
+			if srv.pos != len(srv.responses) || srv.readBuf.Len() != 0 {
+				t.Errorf("%d of %d answers read, %d bytes pending: a ReadyForQuery is left in the stream", srv.pos, len(srv.responses), srv.readBuf.Len())
+			}
+		})
 	}
 }
 

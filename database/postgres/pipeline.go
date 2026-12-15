@@ -108,10 +108,11 @@ type Part struct {
 //
 // # What a part cannot be
 //
-// A part is not a COPY: COPY ... FROM STDIN fails the part, as it does through
-// [Conn.Query], and the connection stays usable; COPY ... TO STDOUT, which
-// this package has no API to receive, breaks the connection. Use
-// [Conn.CopyFrom] for the former.
+// A part is not a COPY ... FROM STDIN or a COPY ... TO STDOUT: the one has to
+// be fed and the other drained, and nothing in a pipeline does either. The
+// backend ignores the Sync that ends the pipeline while it waits for CopyData,
+// and a refusal cannot count the ReadyForQuery it would draw, so the
+// connection is closed with an error that names COPY.
 //
 // # The rows belong to the batch
 //
@@ -368,19 +369,13 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 			// Everything after this is discarded by the backend until the
 			// Sync, so there is nothing left to read but the ReadyForQuery.
 
-		case pgwire.BackendCopyInResponse:
-			// A part that is COPY ... FROM STDIN: the backend now waits for
-			// CopyData and ignores Sync, so it is refused with CopyFail (see
-			// refuseCopyIn), which the Sync of the pipeline's end does not
-			// replace. The part fails as it does through Query; the ErrorResponse
-			// the CopyFail draws, and the discarding of the later parts up to
-			// the Sync, follow like after any failed part.
-			if err := c.refuseCopyIn(true); err != nil {
-				return err
-			}
-			if failed == nil {
-				failed, failedAt = errCopyFromStdin, part
-			}
+		case pgwire.BackendCopyInResponse, pgwire.BackendCopyOutResponse:
+			// A COPY statement, whatever its text. The
+			// backend is waiting for CopyData, or about to stream it, and
+			// the Sync already out is ignored while it waits: a CopyFail
+			// would need a second Sync of which nobody can say how many
+			// ReadyForQuery it draws. A lost connection is the honest answer.
+			return c.pipelinedCopy(m.Type == pgwire.BackendCopyOutResponse)
 
 		case pgwire.BackendReadyForQuery:
 			c.noteTxStatus(m.Body)
@@ -426,6 +421,15 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 			return c.breakConn(fmt.Errorf("%w: unexpected message type %q in a pipeline", ErrProtocol, m.Type))
 		}
 	}
+}
+
+// pipelinedCopy breaks the connection that met a COPY inside a pipeline.
+func (c *Conn) pipelinedCopy(out bool) error {
+	dir := "FROM STDIN"
+	if out {
+		dir = "TO STDOUT"
+	}
+	return c.breakConn(fmt.Errorf("postgres: a pipelined part is a COPY ... %s, which a pipeline cannot run: the connection is closed", dir))
 }
 
 // checkPipelinePart refuses a result cycle beyond the parts that were sent.

@@ -1658,11 +1658,14 @@ func (q *query) readChunk(yield func(sluice.Batch[Row]) bool) (done bool, err er
 			// until the socket deadline. With it, the statement fails and the
 			// connection is recovered like any other failed query. Fetched
 			// whole, the query's Sync was among the ignored, and resync will
-			// not send another: the refusal carries the one the backend now
-			// waits for — see refuseCopyIn.
+			// not send another: the refusal reads on to a position of its
+			// own, with no ReadyForQuery left owed — see refuseCopyIn.
 			if err := c.refuseCopyIn(q.synced); err != nil {
 				return false, err
 			}
+			// Nothing is owed any more, so the resync sends the one Sync it
+			// would have read for, and reads its answer.
+			q.synced = false
 			return false, errCopyFromStdin
 
 		case pgwire.BackendCopyOutResponse:
