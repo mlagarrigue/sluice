@@ -64,15 +64,19 @@ import (
 // other wire protocol in this repository.
 var ErrMalformed = errors.New("httpstream: malformed request")
 
-// ErrTooLarge reports a request past one of [Config]'s bounds. When the
-// request line, the header fields or an announced length pass a bound, the
-// server answers itself, before any handler runs — 413, or 414 for the
+// ErrTooLarge reports a request past one of [Config]'s bounds. The server
+// answers it itself, before any handler runs, when the request line, the
+// header fields or an announced length pass a bound — 413, or 414 for the
 // request line and 431 for the header fields, where the protocol has a
-// status for them. A body of unannounced length that grows past
-// [Config.MaxStreamedBodyBytes] on the way is different: the handler is
-// already running, its body stream ends with ErrTooLarge, and the handler
-// answers (413 is the status owed). When legitimate requests reach it,
-// raise the [Config] bound the refused part runs into: the body, the
+// status for them — and, under [BodyWhole], when a body of unannounced
+// length passes [Config.MaxBodyBytes] on the way, since the body is held
+// whole before the handler sees it. Under [BodyStreamed] a body of
+// unannounced length is different: the handler is already running when it
+// grows past the larger of [Config.MaxBodyBytes] and
+// [Config.MaxStreamedBodyBytes], its body stream ends with ErrTooLarge, and
+// the handler answers (413 is the status owed). [Request.ReadAll] returns it
+// too, against the bound its caller passes. When legitimate requests reach
+// it, raise the [Config] bound the refused part runs into: the body, the
 // request line or the header fields.
 var ErrTooLarge = errors.New("httpstream: request exceeds a configured bound")
 
