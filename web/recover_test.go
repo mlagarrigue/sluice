@@ -206,8 +206,8 @@ func TestA101IsFinalOverHTTP1AndInterimOverHTTP2ForBothBoundaries(t *testing.T) 
 			switch {
 			case h2 && (err != nil || res.StatusCode != http.StatusInternalServerError):
 				t.Errorf("%s over HTTP/2: got %v, %v; want a 500 answer", name, res, err)
-			case !h2 && err == nil && res.StatusCode == http.StatusInternalServerError:
-				t.Errorf("%s over HTTP/1.1: a 500 followed the 101, want it left as the final status", name)
+			case !h2 && err == nil:
+				t.Errorf("%s over HTTP/1.1: answered %d after the 101, want the connection cut", name, res.StatusCode)
 			}
 			if err == nil {
 				_ = res.Body.Close()
