@@ -39,8 +39,9 @@ import (
 // a loss is, less the retransmission: a marked round cuts the short-term
 // model by 0.7 (onMarked), and marks count with losses against the 2% a
 // probe may cause, so a probe that marks more than that bounds
-// inflight_longterm and goes DOWN. Not the DCTCP-style response Linux
-// gives L4S marks, which this end never asks for (it marks ECT(0)).
+// inflight_longterm and goes DOWN. In Startup they change nothing, on
+// purpose (onMarked). Not the DCTCP-style response Linux gives L4S marks,
+// which this end never asks for (it marks ECT(0)).
 //
 // Every loss test is the draft's, per packet: RS.lost and RS.tx_in_flight
 // from the stamps each packet took when it left (lostPacket, ackEvent).
@@ -1048,6 +1049,17 @@ func (b *bbr3) noteCongestion() {
 // The bound is set even application-limited: a mark is a count without
 // packets (markEvent), so no P.is_app_limited to read, and the flight it
 // names is the one the network marked now.
+//
+// Marks do not end Startup: the bandwidth plateau does, or losses. Ending it
+// on a marked round was built and measured on an emulated path (50 Mbit/s,
+// 20 ms, 4 MiB; docs/benchmarks.md, "QUIC, on an emulated path"). Behind a
+// queue that marks at 5 ms it shortens the queue and the transfer; behind
+// one that marks at 1 ms, the bursts of the first rounds are marked while the
+// estimate is still an eighth to two fifths of the line's rate, Startup ends
+// there, and the transfer takes 3.4 times as long. Waiting for a round
+// without growth, or for two rounds half marked as Linux does, avoids that
+// and costs 4 to 7%. A rule that shortens the queue without slowing the path
+// that marks early would change this.
 func (b *bbr3) onMarked(ev markEvent) {
 	b.noteCongestion()
 	b.markedInRound += ev.packets * b.maxDatagram

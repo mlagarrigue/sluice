@@ -1005,3 +1005,35 @@ func TestBBRAggregationPredictsPastTwoGibibytes(t *testing.T) {
 		t.Errorf("interval begun %v ago with %d bytes, want it started over with 1200", now.Sub(b.extraAckedIntervalStart), b.extraAckedDelivered)
 	}
 }
+
+// Marks do not end Startup, whatever their number (onMarked says why): three
+// rounds whose every datagram came back marked leave it on while the rate
+// still grows, with no bound on the volume, and the plateau ends it as it
+// would without them.
+func TestBBRMarksDoNotEndStartup(t *testing.T) {
+	p, b := bbr3AtLink(t)
+	marked := func() {
+		p.send(100)
+		p.now = p.now.Add(p.rtt)
+		p.mark(100)
+		p.ack(100)
+		// The first acknowledgement of a packet sent after the marks closes
+		// the round that saw them.
+		p.send(100)
+		p.now = p.now.Add(p.rtt)
+		p.ack(100)
+	}
+	for range 3 {
+		b.fullBwCount = 0 // the rate still grows
+		marked()
+	}
+	if b.state != bbr3Startup || b.fullBwReached || b.inflightLongterm != bbr3Unbounded || b.inflightShortterm != bbr3Unbounded {
+		t.Fatalf("state %d, full pipe %v, bounds %d and %d after marked rounds, want Startup and no bound", b.state, b.fullBwReached, b.inflightLongterm, b.inflightShortterm)
+	}
+	for range 3 {
+		marked()
+	}
+	if b.state == bbr3Startup || !b.fullBwReached {
+		t.Errorf("state %d, full pipe %v after flat rounds, want Startup ended on the plateau", b.state, b.fullBwReached)
+	}
+}

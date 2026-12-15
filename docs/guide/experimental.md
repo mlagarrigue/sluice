@@ -177,14 +177,22 @@ window equals the threshold ("below", RFC 9002 §7.3.1, against "no more
 than", RFC 9438 §4.10). The PTO stops doubling at the eleventh PTO in a
 row, so that a duration cannot overflow (RFC 9002 §6.2.1). A PMTU probe is
 declared lost by QUIC's loss detection, without RFC 8899 §5.1.1's
-one-second PROBE_TIMER (RFC 9000 §14.3). BBR has no
-minimum RTT of its own for the whole connection, the draft's `C.min_rtt`:
-it reads RFC 9002's `min_rtt`, which restarts after persistent congestion
-(RFC 9002 §5.2) and on a new path (RFC 9000 §9.4), because a minimum kept
+one-second PROBE_TIMER (RFC 9000 §14.3).
+
+BBR has no minimum RTT of its own for the whole connection, the draft's
+`C.min_rtt`: it reads RFC 9002's `min_rtt`, which restarts after
+persistent congestion (RFC 9002 §5.2) and on a new path (RFC 9000 §9.4), because a minimum kept
 across a path change describes the old path. BBR keeps neither
 `pending_transmissions`, `lost_out` nor `retrans_out`: an application-limited
 sample is read from an empty retransmission queue and a send batch flushed
 before the window is waited for.
+
+BBR does not answer congestion marks (ECN) in Startup, its first phase, where the rate doubles every round trip:
+Startup ends when the rate stops growing, or on losses. The draft's §3.7
+wants every mark treated as congestion and gives no response to apply; the
+responses tried here slowed transfers down on a network that marks
+early ([measurements](../benchmarks.md)). After Startup, marks count as
+losses do.
 
 ## Deployments
 

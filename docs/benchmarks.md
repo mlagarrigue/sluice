@@ -1420,6 +1420,33 @@ buffer: every marked round is a window cut, and a 5 ms threshold on a
 against a real client, and the marking AQM is the emulator's: a step at
 a threshold, not CoDel's or PIE's.
 
+Marks do not end BBR's Startup, the first phase, where the rate doubles
+every round trip: the end of the growth does, or losses. Ending it on
+marks was built and measured on 2026-12-15 — a round with at least six
+marked packets and more than 2% of its volume marked, and lower floors for
+the cut a marked round makes afterwards. It was not kept. Twenty-four
+transfers per version and path, the versions alternated; the path is
+50 Mbit/s with a 20 ms round trip and a mark at 5 ms of queue, except for
+what each row names. The round trip is the transfer's mean, over the
+smallest one seen:
+
+| Path | Transfer | Mean time, marks ignored in Startup | Marks end Startup | Mean round trip |
+|---|---|---|---|---|
+| as above | 4 MiB | 840 ms | 824 ms | 1.33 → 1.18 |
+| mark at 1 ms | 4 MiB | 794 ms | **2662 ms** | 1.37 → 1.07 |
+| 10 Mbit/s | 768 KiB | 747 ms | 849 ms | 1.46 → 1.13 |
+| 200 Mbit/s | 16 MiB | 884 ms | 909 ms | 1.28 → 1.16 |
+| round trip of 5 ms | 4 MiB | 733 ms | 763 ms | 1.75 → 1.54 |
+
+Where the network marks early, the first rounds' bursts are marked while
+BBR's estimate is still an eighth to two fifths of the line's rate; Startup
+ends there, and the slow probes of the next phase have to find the rest.
+Two later exits were tried, a marked round that also stopped growing and
+Linux's rule of two rounds in a row with half their packets marked: both
+avoid that collapse, and both, with the same lower floors, cost about 7%
+on that path and 4% on the first one. The price of ignoring marks is a
+longer queue, in the last column.
+
 The gate (`gate-path.sh`) runs once per controller: CI sets
 `SLUICE_QUIC_CC` to reno, cubic and bbr in three parallel jobs, and
 both sides of the A/B run the same controller. A controller nobody
