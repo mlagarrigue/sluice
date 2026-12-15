@@ -484,14 +484,21 @@ func TestABatchIsNotOverwrittenByTheNextRead(t *testing.T) {
 	})
 
 	c := dial(t, addr)
-	// Two whole requests, then the beginning of a third: the reader parses
-	// two, and holds a tail it must not shift over their bodies.
-	_, _ = fmt.Fprint(c, "POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\naaaaa")
-	_, _ = fmt.Fprint(c, "POST /b HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nbbbbb")
-	_, _ = fmt.Fprint(c, "POST /c HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\ncc")
+	// Two whole requests, then the beginning of a third, in one write: the
+	// reader parses two, and holds a tail it must not shift over their
+	// bodies. Separate writes would let the server read the first request
+	// alone, with no tail, and the test would pass whatever the code did.
+	if _, err := io.WriteString(c, "POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\naaaaa"+
+		"POST /b HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nbbbbb"+
+		"POST /c HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\ncc"); err != nil {
+		t.Fatal(err)
+	}
 
 	select {
 	case bodies := <-seen:
+		if len(bodies) != 2 {
+			t.Fatalf("the first batch held %d requests, want the two whole ones", len(bodies))
+		}
 		for i, got := range bodies {
 			want := strings.Repeat(string(rune('a'+i)), 5)
 			if got != want {
