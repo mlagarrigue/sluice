@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,6 +341,31 @@ func TestH3AnswersAtTheirEdges(t *testing.T) {
 	}
 	if string(body) != string(transportError(500).Body) {
 		t.Errorf("the refused response's 500 carried %q", body)
+	}
+}
+
+// A HEAD answered with a streamed response over HTTP/3 sends HEADERS and the
+// FIN, no DATA (RFC 9110 §9.3.2), and the producer is never pulled.
+func TestH3StreamedAnswerToHeadHasNoData(t *testing.T) {
+	var pulled atomic.Bool
+	stream := func(yield func(sluice.Batch[[]byte]) bool) {
+		pulled.Store(true)
+		yield(sluice.Batch[[]byte]{Items: [][]byte{[]byte("body")}})
+	}
+	conn, _, _ := startH3(t, quic.DefaultConfig(), func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+		out := make([]Response, b.Len())
+		for i := range out {
+			out[i] = Response{Status: 200, Stream: stream}
+		}
+		return sluice.Batch[Response]{Items: out}
+	})
+	for _, f := range h3Ask(t, conn, h3Request("HEAD", "/h")) {
+		if f.Type == h3Data {
+			t.Errorf("a streamed answer to HEAD carried DATA %q", f.Payload)
+		}
+	}
+	if pulled.Load() {
+		t.Error("the producer was pulled for a HEAD answer")
 	}
 }
 
