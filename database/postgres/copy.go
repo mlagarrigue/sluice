@@ -917,14 +917,29 @@ func (c *Conn) refuseCopyIn(synced bool) error {
 // drainToEmptyQuery reads and drops everything up to the ReadyForQuery that
 // follows an EmptyQueryResponse — the end of refuseCopyIn's sequence. Every
 // ReadyForQuery before it belongs to the refused statement or to the Sync
-// that preceded the empty Query, and the server errors on the way are the
-// refusal's own echo; the last ReadyForQuery's transaction status is the one
+// that preceded the empty Query; the last one's transaction status is the one
 // kept.
+//
+// The server errors that come before the first ReadyForQuery are the
+// refusal's own echo (the CopyFail's, or the statement's failure) and are
+// dropped. One that comes after it is ambiguous: the Sync may have drawn it,
+// which leaves the empty Query's two answers to read, or the empty Query may
+// have been cancelled or timed out, which leaves it none — the
+// EmptyQueryResponse never comes, and waiting for it waits for ever. Taking
+// it for either would leave an answer too many or hang, so the connection is
+// closed instead, with the error named.
 func (c *Conn) drainToEmptyQuery() error {
-	empty := false
+	var (
+		empty     bool
+		ready     int
+		serverErr error // the first, for closedAfter: a FATAL ends the stream
+	)
 	for {
 		m, err := c.r.Next()
 		if err != nil {
+			if closed := c.closedAfter(serverErr, err); closed != nil {
+				return closed
+			}
 			return c.breakConn(eofToUnexpected(err))
 		}
 		switch m.Type {
@@ -932,12 +947,29 @@ func (c *Conn) drainToEmptyQuery() error {
 			empty = true
 		case pgwire.BackendReadyForQuery:
 			c.noteTxStatus(m.Body)
+			ready++
 			if empty {
 				return nil
+			}
+		case pgwire.BackendErrorResponse:
+			var e error
+			e, parseErr := parseError(m.Body)
+			if parseErr != nil {
+				e = parseErr
+			}
+			if serverErr == nil {
+				serverErr = e
+			}
+			if ready > 0 {
+				return c.breakConn(fmt.Errorf("postgres: refusing a COPY ... FROM STDIN: the server answered an error after its first ReadyForQuery, so how many answers are still owed is unknown: %w", e))
 			}
 		case pgwire.BackendParameterStatus:
 			if err := c.recordParameter(m.Body); err != nil && c.broken != nil {
 				return err
+			}
+		default:
+			if !pgwire.KnownBackendType(m.Type) {
+				return c.breakConn(fmt.Errorf("%w: unexpected message type %q while refusing a COPY", ErrProtocol, m.Type))
 			}
 		}
 	}
