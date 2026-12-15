@@ -359,10 +359,12 @@ func TestH3StreamedAnswerToHeadHasNoData(t *testing.T) {
 		}
 		return sluice.Batch[Response]{Items: out}
 	})
-	for _, f := range h3Ask(t, conn, h3Request("HEAD", "/h")) {
-		if f.Type == h3Data {
-			t.Errorf("a streamed answer to HEAD carried DATA %q", f.Payload)
-		}
+	frames := h3Ask(t, conn, h3Request("HEAD", "/h"))
+	if len(frames) != 1 || frames[0].Type != h3Headers {
+		t.Fatalf("a streamed answer to HEAD is %d frames %+v, want one HEADERS", len(frames), frames)
+	}
+	if got := h3Status(t, frames[0]); got != "200" {
+		t.Errorf("the answer to HEAD has :status %q, want 200", got)
 	}
 	if pulled.Load() {
 		t.Error("the producer was pulled for a HEAD answer")
