@@ -321,6 +321,8 @@ func (c *httpCall) finish() {
 		}
 		if len(c.buf) > 0 {
 			c.resp.Body = c.buf
+		} else {
+			c.statesHeadLength()
 		}
 		c.decide()
 	case streaming:
@@ -446,12 +448,27 @@ func (c *httpCall) FlushError() error {
 	return nil
 }
 
+// statesHeadLength gives the answer to a HEAD the Content-Length its handler
+// set, which responseFields took out of the fields: the transport states a
+// length for a HEAD only from a Body or a Stream with a ContentLength, and a
+// stream that yields nothing is never pulled for a HEAD. A status with no
+// body states none, as under net/http.
+func (c *httpCall) statesHeadLength() {
+	if c.req.Method == http.MethodHead && bodyAllowed(c.status) && c.length > 0 {
+		c.resp.Stream, c.resp.ContentLength = noBytes, c.length
+	}
+}
+
+// noBytes is the stream of a HEAD answer: it carries the length and no byte.
+func noBytes(func(sluice.Batch[[]byte]) bool) {}
+
 // begin decides a buffered answer as a streamed one, or as one without a
 // body when its method or status has none, and hands over what was written.
 func (c *httpCall) begin() {
 	if c.req.Method == http.MethodHead || !bodyAllowed(c.status) {
 		c.state = discarding
 		c.resp = httpstream.Response{Status: c.status, Headers: c.headFields()}
+		c.statesHeadLength()
 		c.buf = nil
 		c.decide()
 		return
