@@ -81,8 +81,11 @@ type Stats struct {
 	SmoothedRTT time.Duration
 
 	// MinRTT is the smallest round trip sampled (§5.2, min_rtt): the path's
-	// propagation delay, as close as this end can know it. It only ever
-	// falls, except across a migration, which starts it over.
+	// propagation delay, as close as this end can know it. It falls with
+	// each smaller sample, and starts over twice: across a migration, and
+	// after persistent congestion, when RFC 9002 §5.2 has the newest sample
+	// replace it. On a path that did not change, a MinRTT that rises is
+	// therefore a persistent-congestion verdict, not a migration.
 	MinRTT time.Duration
 
 	// RTTVariance is the mean deviation of the samples from SmoothedRTT
@@ -100,10 +103,16 @@ type Stats struct {
 	LatestRTT time.Duration
 
 	// CongestionWindow is how many bytes the congestion controller lets
-	// this end have in flight (RFC 9002 §7): it grows on every ACK, halves
-	// on a loss epoch and collapses on persistent congestion (§7.6).
-	// A window that stays near 2 × 1200 on a connection that keeps writing
-	// is a path losing packets faster than it recovers.
+	// this end have in flight (RFC 9002 §7). What a loss does to it is the
+	// controller's, [Config.Congestion]: NewReno halves it on a loss epoch
+	// and grows it a datagram per round trip, CUBIC cuts it to seven tenths
+	// and regrows it along a cubic curve, and BBR sets it from its model of
+	// the path, a loss lowering it as [CongestionBBR] describes. Persistent
+	// congestion (§7.6) collapses it under every controller: NewReno and
+	// CUBIC to the minimum window of two datagrams (§7.2, 2 × DatagramSize,
+	// so 2400 bytes at the smallest size), BBR to what is in flight plus one
+	// datagram. A window that stays at that minimum on a connection that
+	// keeps writing is a path losing packets faster than it recovers.
 	CongestionWindow int
 
 	// Algorithm is the congestion controller this end sends with
@@ -161,8 +170,10 @@ type Stats struct {
 	// took to send and the time they took to be acknowledged. Samples taken
 	// while the application had nothing to send, or while BBR's ProbeRTT
 	// held the flight down on purpose, are skipped — they measure the
-	// sender, not the path — and so are intervals shorter than MinRTT. Zero until the first such sample. It is what the path carried,
-	// not what CongestionWindow allowed: over a bottleneck it reads the line
+	// sender, not the path — and so are intervals shorter than MinRTT. Zero
+	// until the first such sample, and again after a migration, until the new
+	// path yields one. It is what the path carried, not what CongestionWindow
+	// allowed: over a bottleneck it reads the line
 	// rate while the window covers the bandwidth-delay product, and the
 	// window per round trip once a loss has cut the window below it.
 	DeliveryRate float64
