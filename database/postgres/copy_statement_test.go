@@ -23,13 +23,32 @@ func TestStdioCopyReadsTheSource(t *testing.T) {
 		{"COPY t FROM PROGRAM 'stdin'", false, false},
 		{"COPY t TO PROGRAM 'cat' WITH (FORMAT csv, NULL 'STDOUT')", false, false},
 		{"COPY (SELECT 1) TO '/tmp/f'", false, false},
-		{"COPY t FROM STDOUT", false, false},
-		{"COPY t TO STDIN", false, false},
 		{"SELECT 'COPY t FROM STDIN'", false, false},
 		{"COPY", false, false},
 		{"COPY t FROM", false, false},
 		{"COPY (SELECT 1", false, false},
 		{"", false, false},
+
+		// The server takes either word on either side: FROM or TO alone
+		// says which way the data goes.
+		{"COPY t FROM STDOUT", true, false},
+		{"COPY t TO STDIN", false, true},
+		{"COPY (SELECT 1) TO STDIN", false, true},
+
+		// Quoted names, strings and tags that look like something else.
+		{`COPY (SELECT "a""b)", 1) TO STDOUT`, false, true},
+		{`COPY "t""x" FROM STDIN`, true, false},
+		{"COPY (SELECT 'it''s )') TO STDOUT", false, true},
+		{"COPY (SELECT e'a\\')', 1) TO STDOUT", false, true},
+		{"COPY (SELECT tue'\\', 1) TO STDOUT", false, true},
+		{"COPY (SELECT é'a', 1) TO STDOUT", false, true},
+		{"COPY été FROM STDIN", true, false},
+		{"COPY (SELECT $a1$ ) $a1$, 1) TO STDOUT", false, true},
+		{"COPY (SELECT $1, ')') TO STDOUT", false, true},
+
+		// Left to the reader's fallback, said so in stdioCopy: U&"..." names
+		// and E strings continued on the next line are not followed.
+		{"COPY U&\"d\\0061ta\" FROM STDIN", false, false},
 	} {
 		in, out := stdioCopy(tc.sql)
 		if in != tc.in || out != tc.out {

@@ -6,12 +6,18 @@ import "strings"
 // or drain: COPY ... FROM STDIN (in) or COPY ... TO STDOUT (out). A COPY of a
 // file or a PROGRAM is the server's own work and is neither.
 //
+// Which way the data goes is FROM or TO alone: the server takes either word
+// after it, so COPY t FROM STDOUT and COPY t TO STDIN are COPYs too, and are
+// refused like the usual spellings.
+//
 // It reads the grammar's one fixed shape — COPY, an optional BINARY, a target
 // with an optional column list, FROM or TO, a source — far enough to see the
 // source, stepping over comments, a quoted name that happens to be spelt
 // stdin, and a parenthesised query. A statement it cannot read is reported as
 // neither: the pipeline's reader still refuses a COPY the server announces
-// (see [Conn.pipelinedCopy]).
+// (see [Conn.pipelinedCopy]). Two spellings are left to that fallback, not
+// followed here: a name written U&"..." and an E string continued on the
+// next line.
 func stdioCopy(sql string) (in, out bool) {
 	word, rest := leadingKeyword(sql)
 	if !strings.EqualFold(word, "copy") {
@@ -45,10 +51,13 @@ func stdioCopy(sql string) (in, out bool) {
 	pos = end
 	next()
 	source, _ := sqlWord(s, pos)
+	if !strings.EqualFold(source, "stdin") && !strings.EqualFold(source, "stdout") {
+		return false, false
+	}
 	switch {
-	case strings.EqualFold(direction, "from") && strings.EqualFold(source, "stdin"):
+	case strings.EqualFold(direction, "from"):
 		return true, false
-	case strings.EqualFold(direction, "to") && strings.EqualFold(source, "stdout"):
+	case strings.EqualFold(direction, "to"):
 		return false, true
 	}
 	return false, false
@@ -103,7 +112,7 @@ func skipQuoted(s string, pos int, quote byte) int {
 
 // skipParenthesised returns the offset just past the parenthesis that closes
 // the one opened at pos, stepping over what may hold a parenthesis that is
-// not one: strings (E” ones with their backslash escapes), quoted names,
+// not one: strings (the E-prefixed ones with their backslash escapes), quoted names,
 // dollar-quoted bodies and comments.
 func skipParenthesised(s string, pos int) int {
 	depth := 0
