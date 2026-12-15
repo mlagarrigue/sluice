@@ -605,16 +605,71 @@ func TestPipelineCountsThePartsAFailureSkipped(t *testing.T) {
 	}
 }
 
+// A part whose statement is COPY ... FROM STDIN or TO STDOUT cannot be run by
+// a pipeline: the backend would wait for CopyData the pipeline has no way to
+// send, or stream data it has no way to receive, and the single Sync that
+// ends the pipeline is ignored while it waits. Which of the answers a
+// refusal would then draw — one ReadyForQuery or two — depends on whether the
+// backend failed straight after its CopyInResponse, which the client cannot
+// know. So the part is refused before anything is sent, and named.
+func TestPipelineRefusesACopyPartBeforeSendingAnything(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts []Part
+		want  error
+		index string
+	}{
+		{"from stdin", []Part{{SQL: "COPY t FROM STDIN"}}, errCopyFromStdin, "part 0"},
+		{"to stdout", []Part{{SQL: "COPY t TO STDOUT"}}, errCopyToStdout, "part 0"},
+		{"after a select", []Part{{SQL: "SELECT 1"}, {SQL: " /* c */ copy t (a) from stdin (freeze)"}}, errCopyFromStdin, "part 1"},
+		{"after a setting", []Part{{Setting: "app.t", Value: "1", SQL: "SELECT 1"}, {SQL: "COPY (SELECT 1) TO STDOUT"}}, errCopyToStdout, "part 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &fakeServer{responses: oneRow()}
+			conn := NewConn(srv, Config{})
+			tx := &Tx{conn: conn}
+			err := tx.Pipeline(t.Context(), tc.parts, QueryConfig{},
+				func(int, sluice.Batch[Row]) bool { return true })
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "pipeline "+tc.index) {
+				t.Errorf("err = %v, want %v naming %q", err, tc.want, "pipeline "+tc.index)
+			}
+			if srv.sent.Len() != 0 {
+				t.Errorf("%d bytes reached the server from a pipeline that was refused", srv.sent.Len())
+			}
+			if conn.Err() != nil {
+				t.Errorf("the refusal broke the connection: %v", conn.Err())
+			}
+		})
+	}
+}
+
 // A COPY the statement text does not give away, and that the backend answers
 // as one, cannot be refused with a CopyFail either: the connection is closed,
-// with an error that names COPY, and nothing is sent or waited for.
+// with an error that names COPY, and nothing is sent or waited for. The same
+// whether the answer is met by the reader, by the drain after a panicking
+// callback, or by the drain after an unreadable row.
 func TestPipelineClosesTheConnectionOnACopyItDidNotSee(t *testing.T) {
+	part := func() []byte {
+		var b []byte
+		b = append(b, beSimple(pgwire.BackendParseComplete)...)
+		b = append(b, beSimple(pgwire.BackendBindComplete)...)
+		b = append(b, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
+		b = append(b, beDataRow(int8Val(1))...)
+		return append(b, beCommandComplete("SELECT 1")...)
+	}
 	copyAnswer := func(typ byte) []byte {
 		var b []byte
 		b = append(b, beSimple(pgwire.BackendParseComplete)...)
 		b = append(b, beSimple(pgwire.BackendBindComplete)...)
 		b = append(b, beSimple(pgwire.BackendNoData)...)
 		return append(b, frame(typ, "\x01\x00\x01\x00\x01")...)
+	}
+	badRow := func() []byte {
+		var b []byte
+		b = append(b, beSimple(pgwire.BackendParseComplete)...)
+		b = append(b, beSimple(pgwire.BackendBindComplete)...)
+		b = append(b, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
+		return append(b, frame(pgwire.BackendDataRow, string(dataRow(int8Val(1), int8Val(2))))...)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -624,6 +679,8 @@ func TestPipelineClosesTheConnectionOnACopyItDidNotSee(t *testing.T) {
 	}{
 		{"the reader meets CopyIn", copyAnswer(pgwire.BackendCopyInResponse), func(int, sluice.Batch[Row]) bool { return true }, false},
 		{"the reader meets CopyOut", copyAnswer(pgwire.BackendCopyOutResponse), func(int, sluice.Batch[Row]) bool { return true }, false},
+		{"the drain after a panic meets CopyIn", append(part(), copyAnswer(pgwire.BackendCopyInResponse)...), func(int, sluice.Batch[Row]) bool { panic("the caller's bug") }, true},
+		{"the drain after an unreadable row meets CopyIn", append(badRow(), copyAnswer(pgwire.BackendCopyInResponse)...), func(int, sluice.Batch[Row]) bool { return true }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &fakeServer{responses: [][]byte{tc.answer}}

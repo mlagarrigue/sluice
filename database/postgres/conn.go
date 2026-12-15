@@ -14,6 +14,7 @@
 //	tx.go            transactions and Exec
 //	pipeline.go      Pipeline: several statements in one round trip
 //	copy.go          COPY FROM: CopyFrom and the binary tuple encoders
+//	copy_statement.go  stdioCopy: a COPY ... FROM STDIN or TO STDOUT in statement text
 //	cancel.go        cancellation: CancelKey, the second connection
 //	listen.go        LISTEN and NOTIFY
 //	replicate.go     logical replication; pgoutput.go its messages, LSN
@@ -201,6 +202,12 @@ type Conn struct {
 	// returned, so a write the read must make — refusing a copy-in it did
 	// not ask for (refuseCopyIn) — waits for it first.
 	sending func() error
+
+	// inPipeline is true while [Tx.Pipeline] has its Sync out: whatever the
+	// connection drains then is answered by that one Sync, so a COPY the
+	// drain meets cannot be refused (the CopyFail would wait on a Sync the
+	// backend has already ignored) and breaks the connection instead.
+	inPipeline bool
 
 	// stmts is the prepared-statement cache, nil when off. See
 	// [Config.StatementCacheSize] — including the two places where it loses.

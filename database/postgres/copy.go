@@ -854,7 +854,7 @@ func (c *Conn) execRolledBack(sql string) (rolledBack bool, err error) {
 // connections: in both cases the conversation is steered back to ReadyForQuery
 // and the connection stays usable.
 var (
-	errCopyFromStdin = errors.New("postgres: the statement is a COPY ... FROM STDIN, which Exec and Query cannot run — use Conn.CopyFrom")
+	errCopyFromStdin = errors.New("postgres: the statement is a COPY ... FROM STDIN, which Exec, Query and Tx.Pipeline cannot run — use Conn.CopyFrom")
 	errCopyToStdout  = errors.New("postgres: the statement is a COPY ... TO STDOUT, which this package has no API to receive — the statement failed rather than have its data silently discarded")
 )
 
@@ -987,6 +987,9 @@ func (c *Conn) drainToReadyRolledBack() (rolledBack bool, err error) {
 				rolledBack = string(m.Body) == "ROLLBACK\x00"
 			}
 		case pgwire.BackendCopyInResponse:
+			if c.inPipeline {
+				return rolledBack, c.pipelinedCopy(false)
+			}
 			// Exec met a COPY ... FROM STDIN. Refused with CopyFail — see
 			// refuseCopyIn for why silence here is a deadlock, not a skip.
 			if err := c.refuseCopyIn(false); err != nil {
@@ -999,6 +1002,9 @@ func (c *Conn) drainToReadyRolledBack() (rolledBack bool, err error) {
 				serverErr = errCopyFromStdin
 			}
 		case pgwire.BackendCopyOutResponse:
+			if c.inPipeline {
+				return rolledBack, c.pipelinedCopy(true)
+			}
 			// COPY ... TO STDOUT through Exec. The data that follows is
 			// unwanted and legally discardable (§53.2.6), and the loop's
 			// default case does discard it — but the statement must fail

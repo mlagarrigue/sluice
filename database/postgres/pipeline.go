@@ -109,10 +109,11 @@ type Part struct {
 // # What a part cannot be
 //
 // A part is not a COPY ... FROM STDIN or a COPY ... TO STDOUT: the one has to
-// be fed and the other drained, and nothing in a pipeline does either. The
-// backend ignores the Sync that ends the pipeline while it waits for CopyData,
-// and a refusal cannot count the ReadyForQuery it would draw, so the
-// connection is closed with an error that names COPY.
+// be fed and the other drained, and nothing in a pipeline does either. Such a
+// part is refused before anything is sent, naming it, and the connection is
+// untouched; use [Conn.CopyFrom] for the former. COPY of a file or a PROGRAM
+// is the server's own work and passes. A COPY the statement text does not
+// give away, and which the server answers as one, closes the connection.
 //
 // # The rows belong to the batch
 //
@@ -172,12 +173,19 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 				return fmt.Errorf("pipeline part %d, its setting: %w", i, err)
 			}
 		}
+		if in, out := stdioCopy(p.SQL); in {
+			return fmt.Errorf("pipeline part %d: %w", i, errCopyFromStdin)
+		} else if out {
+			return fmt.Errorf("pipeline part %d: %w", i, errCopyToStdout)
+		}
 	}
 
 	if err := c.beginBusy(); err != nil {
 		return err
 	}
 	defer c.endBusy()
+	c.inPipeline = true
+	defer func() { c.inPipeline = false }()
 
 	// Everything is buffered before anything is sent. The statement cache is
 	// deliberately not consulted: a cached name would have to be prepared in
@@ -370,7 +378,7 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 			// Sync, so there is nothing left to read but the ReadyForQuery.
 
 		case pgwire.BackendCopyInResponse, pgwire.BackendCopyOutResponse:
-			// A COPY statement, whatever its text. The
+			// Not a COPY the statement text gave away (see stdioCopy). The
 			// backend is waiting for CopyData, or about to stream it, and
 			// the Sync already out is ignored while it waits: a CopyFail
 			// would need a second Sync of which nobody can say how many
