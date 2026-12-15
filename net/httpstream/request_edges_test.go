@@ -419,7 +419,7 @@ func TestTheTransportsStatusesHaveTheirNames(t *testing.T) {
 	for status, want := range map[int]string{
 		400: "400 Bad Request\n", 408: "408 Request Timeout\n", 413: "413 Content Too Large\n",
 		414: "414 URI Too Long\n", 431: "431 Request Header Fields Too Large\n",
-		501: "501 Not Implemented\n", 505: "505 HTTP Version Not Supported\n",
+		500: "500 Internal Server Error\n", 501: "501 Not Implemented\n", 505: "505 HTTP Version Not Supported\n",
 	} {
 		if got := string(transportError(status).Body); got != want {
 			t.Errorf("transportError(%d).Body = %q, want %q", status, got, want)

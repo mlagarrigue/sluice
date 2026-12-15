@@ -1916,3 +1916,30 @@ func TestTransportErrorCarriesBody(t *testing.T) {
 		t.Errorf("HEAD: %q followed the head, want no body", rest)
 	}
 }
+
+// The 501, 505 and 500 the transport writes on HTTP/1.1 carry the same
+// one-line text/plain explanation as the 400 (RFC 9110 §15.5, §15.6).
+func TestTransportErrorCarriesBodyOnH1For5xx(t *testing.T) {
+	addr, _ := serveTest(t, Config{}, func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+		if string(b.Items[0].Target) == "/boom" {
+			panic("handler bug")
+		}
+		return echoTarget(ctx, b)
+	})
+	for _, tc := range []struct{ name, raw, status, body string }{
+		{"501", "POST /x HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", "HTTP/1.1 501", "501 Not Implemented\n"},
+		{"505", "GET /x HTTP/3.0\r\nHost: h\r\n\r\n", "HTTP/1.1 505", "505 HTTP Version Not Supported\n"},
+		{"500", "GET /boom HTTP/1.1\r\nHost: h\r\n\r\n", "HTTP/1.1 500", "500 Internal Server Error\n"},
+	} {
+		c := dial(t, addr)
+		fmt.Fprint(c, tc.raw)
+		status, headers, body := readResponseWithHeaders(t, bufio.NewReader(c))
+		if !strings.HasPrefix(status, tc.status) {
+			t.Errorf("%s: status %q", tc.name, status)
+			continue
+		}
+		if headers["content-type"] != "text/plain; charset=utf-8" || body != tc.body {
+			t.Errorf("%s: content-type %q, body %q; want text/plain and %q", tc.name, headers["content-type"], body, tc.body)
+		}
+	}
+}
