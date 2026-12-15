@@ -441,7 +441,14 @@ func (c *Conn) cancelUnconfirmed(ctx context.Context, cerr error, completed bool
 	if errors.Is(cerr, errCancelNoEffect) {
 		what = "the cancellation did not end the statement"
 	}
-	c.broken = fmt.Errorf("%w: %s, so the connection was closed: %w", ErrConnBroken, what, cerr)
+	if c.broken != nil && !closedByReader(c.broken) {
+		// The read broke the connection first, for a reason of its own that
+		// the cancellation must not hide. A read that only met the watch's
+		// own close has none: that close is the cancellation's doing.
+		c.broken = fmt.Errorf("%w; %s, so the connection was closed: %w", c.broken, what, cerr)
+	} else {
+		c.broken = fmt.Errorf("%w: %s, so the connection was closed: %w", ErrConnBroken, what, cerr)
+	}
 	c.log().LogAttrs(context.WithoutCancel(ctx), slog.LevelWarn, "postgres: "+what+", connection closed",
 		slog.Uint64("pid", uint64(c.backendKey().PID)),
 		slog.Bool("statement_completed", completed),
