@@ -17,16 +17,16 @@ import (
 func TestAPrintedConnHidesItsCancelSecret(t *testing.T) {
 	const secret = "s3cr3t-cancel-key-0123456789abcd"
 	c := NewConn(&fakeServer{}, Config{})
-	c.cancelKey = CancelKey{PID: 4242, Secret: secret}
+	c.cancelKey = &CancelKey{PID: 4242, Secret: secret}
 
 	// Control: the key itself is redacted under every verb.
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
 		if s := fmt.Sprintf(verb, c.CancelKey()); strings.Contains(s, secret) {
 			t.Fatalf("control: CancelKey under %s prints its secret: %s", verb, s)
 		}
 	}
 
-	for _, verb := range []string{"%v", "%+v", "%#v"} {
+	for _, verb := range []string{"%v", "%+v", "%#v", "%d", "%t", "%e", "%c", "%U"} {
 		if s := fmt.Sprintf(verb, c); strings.Contains(s, secret) {
 			t.Errorf("a *Conn under %s prints the cancellation secret", verb)
 		}

@@ -294,7 +294,7 @@ func TestCancelRequestRefusesAnUnknownKey(t *testing.T) {
 func TestCancelKeyStringHidesTheSecret(t *testing.T) {
 	key := CancelKey{PID: 1234, Secret: "s3cr3t-s3cr3t"}
 	s := key.String()
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
 		if got := fmt.Sprintf(verb, key); strings.Contains(got, "s3cr3t") {
 			t.Errorf("Sprintf(%s) = %q, and the secret is in it", verb, got)
 		}
@@ -311,7 +311,7 @@ func TestCancelKeyStringHidesTheSecret(t *testing.T) {
 // program most often prints whole when a connection fails.
 func TestConfigStringHidesThePassword(t *testing.T) {
 	cfg := Config{User: "app", Database: "orders", Password: "hunter2-pw"}
-	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
 		got := fmt.Sprintf(verb, cfg)
 		if strings.Contains(got, "hunter2") {
 			t.Errorf("Sprintf(%s) = %q, and the password is in it", verb, got)
@@ -474,7 +474,7 @@ func TestQueryCancelsTheRunningStatementThroughTheRecipe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
 		key := CancelKey{PID: 4242, Secret: "\x00\x00\x5e\xca"}
-		conn.cancelKey = key
+		conn.cancelKey = &key
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)
@@ -559,7 +559,7 @@ func TestQueryCancelsTheRunningStatementThroughTheRecipe(t *testing.T) {
 func TestExecCancelsTheRunningStatementThroughTheRecipe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)
@@ -655,7 +655,7 @@ func cancelHolding(hold time.Duration, packets chan<- []byte) DialFunc {
 func TestTheStatementWaitsForTheServerToConfirmTheCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		conn.cancelDial = cancelHolding(2*time.Second, packets)
 
@@ -689,7 +689,7 @@ func TestTheStatementWaitsForTheServerToConfirmTheCancellation(t *testing.T) {
 func TestAnUnconfirmedCancellationBreaksTheConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 7, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 7, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		conn.cancelDial = cancelHolding(-1, packets)
 		conn.cancelTimeout = 2 * time.Second
@@ -739,7 +739,7 @@ func TestAnUnconfirmedCancellationBreaksTheConnection(t *testing.T) {
 func TestQueryReportsACancellationThatCouldNotBeSent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		errDial := errors.New("no route to the server")
 		dials := 0
 		conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {
@@ -776,7 +776,7 @@ func TestQueryReportsACancellationThatCouldNotBeSent(t *testing.T) {
 func TestACompletedStatementKeepsItsResultWhenTheCancellationFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		conn.cancelDial = func(ctx context.Context) (io.ReadWriteCloser, error) {
 			<-ctx.Done() // a dial that hangs to the bound
 			return nil, ctx.Err()
@@ -825,7 +825,7 @@ func TestACompletedStatementKeepsItsResultWhenTheCancellationFails(t *testing.T)
 func TestARecipeReturningTheMainConnectionIsRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) { return conn.rw, nil }
 		logs := &recordHandler{}
 		conn.logger = slog.New(logs)
@@ -875,7 +875,7 @@ func TestCancelWatchIsNotArmedWithoutItsThreeInputs(t *testing.T) {
 	if w := conn.watchCancel(ctx); w != nil {
 		t.Error("armed without a key")
 	}
-	conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+	conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 	if w := conn.watchCancel(context.Background()); w != nil {
 		t.Error("armed on a context that can never end")
 	}
@@ -980,7 +980,7 @@ func checkNextQuery(t *testing.T, conn *Conn) {
 func TestAnEarlyStopOfAFetchAllCancelsTheRest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)
@@ -1023,7 +1023,7 @@ func TestAnEarlyStopOfAFetchAllCancelsTheRest(t *testing.T) {
 func TestAShortRestIsReadRatherThanCancelled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)
@@ -1057,7 +1057,7 @@ func TestAnEarlyStopDrainsWhatACancellationWouldRollBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, conn := newPipeServer(t)
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				conn.inTx = tc.inTx
 				packets := make(chan []byte, 1)
 				dials := 0
@@ -1094,7 +1094,7 @@ func TestAnEarlyStopDrainsWhatACancellationWouldRollBack(t *testing.T) {
 func TestAnEarlyStopWaitsForItsCancellationBeforeTheNextStatement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		conn.cancelDial = cancelHolding(2*time.Second, packets)
 
@@ -1140,7 +1140,7 @@ func TestAnEarlyStopWaitsForItsCancellationBeforeTheNextStatement(t *testing.T) 
 func TestAnUnconfirmedEarlyStopCancellationBreaksTheConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 9, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 9, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		conn.cancelDial = cancelHolding(-1, packets)
 		conn.cancelTimeout = 2 * time.Second
@@ -1205,7 +1205,7 @@ func TestReadsOnly(t *testing.T) {
 func TestAConfirmedCancellationThenSilenceStillEndsTheStatement(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		conn.cancelDial = cancelHolding(0, packets) // confirms at once
 		conn.cancelTimeout = 2 * time.Second
@@ -1270,7 +1270,7 @@ func TestTxControlStatementsEndWithTheirContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, conn := newPipeServer(t)
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				packets := make(chan []byte, 1)
 				conn.cancelDial = cancelHolding(0, packets) // confirms at once
 				conn.cancelTimeout = time.Second
@@ -1318,7 +1318,7 @@ func TestTxControlStatementsEndWithTheirContext(t *testing.T) {
 func TestACommitCancelledBeforeItRanLeavesNoBlockOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)
@@ -1382,7 +1382,7 @@ func TestABlockTheRollbackCannotEndBreaksTheConnection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, conn := newPipeServer(t)
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				packets := make(chan []byte, 1)
 				dials := 0
 				conn.cancelDial = cancelPipe(&dials, packets)
@@ -1445,7 +1445,7 @@ func TestTheOwedReadyForQueryIsReadUnderWatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, conn := newScriptedPipe(t)
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				packets := make(chan []byte, 1)
 				conn.cancelDial = cancelHolding(0, packets) // confirms at once
 				conn.cancelTimeout = time.Second
@@ -1514,7 +1514,7 @@ func TestNothingIsWrittenAfterTheCtxEndedOnTheOwedReady(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, conn := newScriptedPipe(t)
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				packets := make(chan []byte, 1)
 				conn.cancelDial = cancelHolding(0, packets) // confirms at once
 				conn.cancelTimeout = time.Second
@@ -1566,7 +1566,7 @@ func TestNothingIsWrittenAfterTheCtxEndedOnTheOwedReady(t *testing.T) {
 func TestARowsPerTxCommitCancelledBeforeItRanLeavesNoBlockOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newScriptedPipe(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		conn.cancelDial = cancelHolding(0, packets) // confirms at once
 		conn.cancelTimeout = time.Second
@@ -1633,7 +1633,7 @@ func TestACopyCommitCancelledBeforeItRanLeavesNoBlockOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv, conn := newPipeServer(t)
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				packets := make(chan []byte, 1)
 				dials := 0
 				conn.cancelDial = cancelPipe(&dials, packets)
@@ -1702,7 +1702,7 @@ func TestCancelSendsTheLongestSecret(t *testing.T) {
 func TestAnEarlyStopCancelsPastTheByteBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)
@@ -1736,7 +1736,7 @@ func TestAnEarlyStopCancelsPastTheByteBudget(t *testing.T) {
 func TestCopyAbortEndsTheBlockItsCancelledRollbackLeft(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, conn := newPipeServer(t)
-		conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 		packets := make(chan []byte, 1)
 		dials := 0
 		conn.cancelDial = cancelPipe(&dials, packets)

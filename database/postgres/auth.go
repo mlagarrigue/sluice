@@ -427,8 +427,13 @@ func (cfg Config) String() string {
 	return fmt.Sprintf("postgres.Config%+v", p)
 }
 
-// GoString hides the password from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (cfg Config) GoString() string { return cfg.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (cfg Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, cfg.String()) }
 
 // LogValue hides it from slog: the JSON handler calls neither String nor
 // GoString, and marshals the exported fields.
@@ -712,7 +717,7 @@ func (c *Conn) authenticate(cfg Config, ts tlsStater) error {
 			if err != nil {
 				return c.breakConn(err)
 			}
-			c.cancelKey = key
+			c.cancelKey = &key
 
 		case pgwire.BackendNoticeResponse:
 			// Out of band, and may arrive at any point.

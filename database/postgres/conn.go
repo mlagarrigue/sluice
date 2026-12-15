@@ -156,7 +156,12 @@ type Conn struct {
 	// once, there, and read-only afterwards — which is what makes
 	// [Conn.CancelKey] the one method another goroutine may call while a
 	// query is running. Zero for a Conn built by NewConn.
-	cancelKey CancelKey
+	//
+	// It is a pointer on purpose: fmt prints a *Conn found inside a struct
+	// under %s by dumping its fields, whatever methods Conn has, and the
+	// secret must then show an address and not itself. Read it through
+	// backendKey, which is the zero key when none was sent.
+	cancelKey *CancelKey
 
 	// protocol is the version the server settled on during startup, written
 	// once there, like cancelKey. Zero for a Conn built by NewConn.
@@ -1956,7 +1961,7 @@ func (q *query) oweReady() error {
 func (q *query) cancelRest() *cancelWatch {
 	c := q.conn
 	q.cancelOnStop = false
-	if !readsOnly(q.sql) || q.ctx.Err() != nil || c.cancelDial == nil || !c.cancelKey.Known() {
+	if !readsOnly(q.sql) || q.ctx.Err() != nil || c.cancelDial == nil || !c.backendKey().Known() {
 		return nil
 	}
 	return c.cancelNow(q.ctx)

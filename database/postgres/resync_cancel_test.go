@@ -34,7 +34,7 @@ func TestResyncEndsItsCancelWatchOnEveryExit(t *testing.T) {
 		t.Helper()
 		synctest.Test(t, func(t *testing.T) {
 			srv, conn := newPipeServer(t)
-			conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+			conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 			conn.cancelTimeout = 10 * time.Second
 			packets := make(chan []byte, 1)
 			conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {

@@ -58,9 +58,13 @@ func (k CancelKey) String() string {
 	return fmt.Sprintf("postgres.CancelKey{PID: %d, Secret: <redacted>}", k.PID)
 }
 
-// GoString hides the secret from %#v too, which would otherwise print the
-// fields one by one and the secret among them.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (k CancelKey) GoString() string { return k.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %d or %t would print the struct field by field.
+func (k CancelKey) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.String()) }
 
 // LogValue hides the secret from slog as String hides it from fmt: the JSON
 // handler calls neither String nor GoString, and marshalled the exported
@@ -76,14 +80,19 @@ func (c *Conn) String() string {
 	switch {
 	case c == nil:
 		return "postgres.Conn(nil)"
-	case !c.cancelKey.Known():
+	case !c.backendKey().Known():
 		return "postgres.Conn{}"
 	}
 	return fmt.Sprintf("postgres.Conn{PID: %d}", c.cancelKey.PID)
 }
 
-// GoString hides the secret from %#v too.
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
 func (c *Conn) GoString() string { return c.String() }
+
+// Format prints as String does under every verb: fmt calls String for v, s,
+// x, X and q only, and %t or %e would reach the key's pointer by reflection.
+func (c *Conn) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // CancelKey returns the cancellation key the server sent during startup, for
 // use with [CancelRequest]. It is zero — and [CancelKey.Known] is false — on a
@@ -93,7 +102,15 @@ func (c *Conn) GoString() string { return c.String() }
 // query is running: it reads a field written once during startup and never
 // again. Everything else on a Conn is a position in a conversation, and there
 // is only one conversation.
-func (c *Conn) CancelKey() CancelKey { return c.cancelKey }
+func (c *Conn) CancelKey() CancelKey { return c.backendKey() }
+
+// backendKey is the cancellation key, the zero key when the server sent none.
+func (c *Conn) backendKey() CancelKey {
+	if c.cancelKey == nil {
+		return CancelKey{}
+	}
+	return *c.cancelKey
+}
 
 // CancelRequest asks the server to interrupt whatever the backend named by key
 // is currently running.
@@ -220,7 +237,7 @@ type cancelWatch struct {
 // nothing, when there is no dialer to open the second connection with, no
 // key to name the backend by, or a context that can never end.
 func (c *Conn) watchCancel(ctx context.Context) *cancelWatch {
-	if c.cancelDial == nil || ctx.Done() == nil || !c.cancelKey.Known() {
+	if c.cancelDial == nil || ctx.Done() == nil || !c.backendKey().Known() {
 		return nil
 	}
 	w := &cancelWatch{done: make(chan struct{}), over: make(chan struct{})}
@@ -345,7 +362,7 @@ func (c *Conn) sendCancel(ctx context.Context) error {
 	// deadline would need a net.Conn, and the recipe returns less.
 	stop := context.AfterFunc(dctx, func() { _ = rw.Close() })
 	defer stop()
-	if err := writeCancel(rw, c.cancelKey); err != nil {
+	if err := writeCancel(rw, c.backendKey()); err != nil {
 		return cancelErr(dctx, timeout, fmt.Errorf("sending the cancellation: %w", err))
 	}
 	if _, err := io.Copy(io.Discard, rw); err != nil {
@@ -416,7 +433,7 @@ func (c *Conn) cancelUnconfirmed(ctx context.Context, cerr error, completed bool
 	}
 	c.broken = fmt.Errorf("%w: %s, so the connection was closed: %w", ErrConnBroken, what, cerr)
 	c.log().LogAttrs(context.WithoutCancel(ctx), slog.LevelWarn, "postgres: "+what+", connection closed",
-		slog.Uint64("pid", uint64(c.cancelKey.PID)),
+		slog.Uint64("pid", uint64(c.backendKey().PID)),
 		slog.Bool("statement_completed", completed),
 		slog.String("error", cerr.Error()))
 }

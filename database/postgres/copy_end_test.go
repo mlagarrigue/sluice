@@ -44,7 +44,7 @@ func TestTheEndOfACopyIsBounded(t *testing.T) {
 						}
 					}
 				})
-				conn.cancelKey = CancelKey{PID: 1, Secret: testSecret}
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 				packets := make(chan []byte, 4)
 				conn.cancelDial = cancelHolding(0, packets) // confirms at once
 				conn.cancelTimeout = time.Second
