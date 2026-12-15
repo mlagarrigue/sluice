@@ -552,15 +552,16 @@ func h3OKHandler(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Respon
 }
 
 // waitServedUnder waits for ServeH3Conn to return within limit after its
-// context was cancelled, and checks it reports the forced stop or nothing.
+// context was cancelled, and checks it returns nil: no request was in flight,
+// so the grace cut none (ADR 0017 §3).
 // The client's close unblocks a server that does not return, so the
 // helper's cleanup can reap it.
 func waitServedUnder(t *testing.T, conn *quic.Conn, served <-chan error, limit time.Duration, why string) {
 	t.Helper()
 	select {
 	case err := <-served:
-		if err != nil && !errors.Is(err, ErrShutdownForced) {
-			t.Errorf("ServeH3Conn returned %v, wanted nil or ErrShutdownForced", err)
+		if err != nil {
+			t.Errorf("ServeH3Conn returned %v, wanted nil: the grace cut no request", err)
 		}
 	case <-time.After(limit):
 		_ = conn.Close()

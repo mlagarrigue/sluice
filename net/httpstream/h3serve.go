@@ -78,7 +78,8 @@ import (
 // The cancellation of ctx stops the connection normally, as below; when
 // [Config.ShutdownGrace] passes before the drain ends, the connection is
 // closed under its handler, whose context is cancelled, and ServeH3Conn returns
-// [ErrShutdownForced]. The handler's context carries ctx's values but not
+// [ErrShutdownForced] when a request was in flight; a grace that passes over
+// a connection with none returns nil. The handler's context carries ctx's values but not
 // its cancellation, which is the normal stop and not the handler's to see.
 //
 // Experimental: it takes net/quic's types, and net/quic is experimental, so
@@ -102,12 +103,7 @@ func ServeH3Conn(ctx context.Context, c *quic.Conn, cfg Config, handle Handler) 
 	var graceTimer atomic.Pointer[time.Timer]
 	var cut h3Cut
 	stop := context.AfterFunc(ctx, func() {
-		graceTimer.Store(time.AfterFunc(cfg.ShutdownGrace, func() {
-			// Before the force: it cancels the handlers, which may return
-			// and leave nothing in flight by the time anything looks.
-			cut.mark()
-			force()
-		}))
+		graceTimer.Store(time.AfterFunc(cfg.ShutdownGrace, func() { cut.stop(c, force) }))
 	})
 	defer func() {
 		stop()
@@ -139,9 +135,8 @@ func ServeH3Conn(ctx context.Context, c *quic.Conn, cfg Config, handle Handler) 
 // connection's end, wake what is still waiting and wait for the calls and
 // writers, the forced stop bounding that wait.
 //
-// cut is where a grace timer records what was in flight when it fired (see
-// h3Cut); nil for a caller with no such timer, [Server], whose Close counts
-// the connections it cut itself.
+// cut is where the stop that forces the connection records what was in
+// flight when it came (see h3Cut): ServeH3Conn's grace timer, or [Server.Close].
 func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Handler, cut *h3Cut) error {
 	// The state as the connection was handed over, the handshake possibly
 	// still under way for a connection accepted in 0-RTT (h3Serving.tlsState).
@@ -189,9 +184,7 @@ func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Han
 	s := &h3Serving{
 		c: c, cfg: cfg, handle: handle, forced: forced, state: state, control: control, a: a, cut: cut,
 	}
-	if cut != nil {
-		cut.s.Store(s)
-	}
+	cut.publish(s)
 	c.OnStreamFrames(credit, func(frames []quic.Frame) error {
 		s.amu.Lock()
 		defer s.amu.Unlock()
@@ -313,7 +306,8 @@ func h3Credit(c *quic.Conn, cfg Config, a *h3Assembler) quic.CreditPolicy {
 // A client that withheld the credit until the write timeout passed is
 // closed the same way, with H3_INTERNAL_ERROR: a connection whose control
 // stream cannot open is one nobody can serve. Under the forced stop, its
-// close ended the write, and the stop is what ServeH3Conn reports.
+// close ended the write; no request was admitted yet, so the stop cut
+// nothing and ServeH3Conn reports none (ADR 0017 §3).
 func settingsFailed(forced context.Context, c *quic.Conn, control *quic.Stream, err error) error {
 	if code, reset := control.WasReset(); reset {
 		_ = c.CloseWithError(h3ClosedCriticalStream)
@@ -321,7 +315,7 @@ func settingsFailed(forced context.Context, c *quic.Conn, control *quic.Stream, 
 	}
 	_ = c.CloseWithError(h3InternalError)
 	if forced.Err() != nil {
-		return ErrShutdownForced
+		return nil //nolint:nilerr // the forced stop closed the connection under the write: err is that close, and no request was admitted yet
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return fmt.Errorf("httpstream: the client's credit on the control stream took no SETTINGS within the write timeout: %w", err)
@@ -435,7 +429,8 @@ type h3Serving struct {
 	cfg    Config
 	handle Handler
 	forced context.Context
-	// cut is the grace timer's record, nil without one (serveH3).
+	// cut is the forced stop's record (serveH3); nil only in tests that
+	// build the state by hand.
 	cut   *h3Cut
 	state tls.ConnectionState
 	// stateDone is the TLS state once the handshake completed, taken once
@@ -453,7 +448,6 @@ type h3Serving struct {
 	warm     warmGoroutines
 	launchMu sync.Mutex
 	ended    bool // under launchMu; see launch
-	running  int  // under launchMu: launched goroutines not yet returned
 	// cancels maps each request stream handed to a handler to its batch's
 	// context: a RESET_STREAM or STOP_SENDING from the client takes the
 	// request out of it, the connection's end takes them all.
@@ -565,63 +559,88 @@ func (s *h3Serving) launch(wg *sync.WaitGroup, f func()) bool {
 	s.launchMu.Lock()
 	defer s.launchMu.Unlock()
 	if !s.ended {
-		s.running++
 		wg.Add(1)
 		s.warm.Go(func() { s.run(wg, f) })
 	}
 	return !s.ended
 }
 
-// run is a launched goroutine: f, then its count in wg and in running.
+// run is a launched goroutine: f, then its count in wg.
 func (s *h3Serving) run(wg *sync.WaitGroup, f func()) {
 	defer wg.Done()
-	defer func() {
-		s.launchMu.Lock()
-		s.running--
-		s.launchMu.Unlock()
-	}()
 	f()
 }
 
-// inFlight ends launching, as the wait in end does, and reports whether a
-// launched call or writer has not returned and the connection is not closing
-// idle: the forced stop is ErrShutdownForced only then. Looking at finished
-// alone raced its own goroutine, which an idle connection closed at the
-// grace had only just started.
-func (s *h3Serving) inFlight() bool {
+// stopLaunching ends launching, as the wait in end does: a call that
+// starts after the forced stop has looked could hold end for as long as its
+// handler lasts.
+func (s *h3Serving) stopLaunching() {
 	s.launchMu.Lock()
-	defer s.launchMu.Unlock()
 	s.ended = true
-	return s.running > 0 && !s.idleClosing.Load()
+	s.launchMu.Unlock()
 }
 
-// h3Cut is what the grace found in flight. The forced stop cancels every
+// inFlight ends launching and reports whether a request stream is admitted
+// and not yet retired — still arriving, queued, being handled or being
+// answered, ADR 0017 §5 — and the connection is not closing idle: the forced
+// stop is ErrShutdownForced only then. The assembler's count covers a
+// request still arriving and a response still being written, which a count
+// of the goroutines launched does not: a body held back by the client's
+// credit has no handler running.
+func (s *h3Serving) inFlight() bool {
+	s.stopLaunching()
+	return s.a.inFlight.Load() > 0 && !s.idleClosing.Load()
+}
+
+// h3Cut is what the forced stop found in flight. The stop cancels every
 // handler, and one that obeys its context returns, and its writer fails on
 // the closed connection, before end looks at the counts: end would then see
-// a drain that ended in time. So the grace timer asks (mark) in the instant
-// it fires, before it cancels anything, and end reads that answer.
+// a drain that ended in time. So whoever forces the stop asks (mark) in the
+// instant it comes, before it closes or cancels anything, and end reads that
+// answer. The answer is about the state then, not about which of the handler
+// and the counter was faster.
 type h3Cut struct {
-	s   atomic.Pointer[h3Serving] // set once serveH3 has built it
-	hit atomic.Bool               // something was in flight when the grace fired
+	s     atomic.Pointer[h3Serving] // set by publish, once serveH3 has built it
+	fired atomic.Bool               // mark has run
+	hit   atomic.Bool               // a request was in flight when it did
 }
 
-// mark records whether the grace fired with a call or a writer in flight,
-// and ends launching, as inFlight does. A grace that fires before serveH3
-// has built its state found nothing in flight.
+// mark records whether a request is in flight, and ends launching. A stop
+// that comes before serveH3 has published its state found no request in
+// flight, and publish ends launching for it.
 func (c *h3Cut) mark() {
+	c.fired.Store(true)
 	if s := c.s.Load(); s != nil && s.inFlight() {
 		c.hit.Store(true)
 	}
 }
 
-// forcedStop reports whether the stop that ended the connection was a forced
-// one that cut something. Under a grace timer that is its record, taken when
-// it fired; without one, what is in flight now.
-func (s *h3Serving) forcedStop() bool {
-	if s.cut != nil {
-		return s.cut.hit.Load()
+// stop is the grace passing: what is in flight is read first, then the
+// connection is closed, and only then are the handlers cancelled by force. A
+// handler that obeys its context returns at once, and whatever it answers must
+// find the connection closed, not reach the client after the grace.
+func (c *h3Cut) stop(conn *quic.Conn, force context.CancelFunc) {
+	c.mark()
+	_ = conn.CloseWithError(h3GracefulCode())
+	force()
+}
+
+// publish hands c the connection's state. A mark that ran before it found
+// nothing: no request had been admitted, the delivery callback not being
+// registered yet. The state it publishes must not launch anything either,
+// or a handler that starts after the stop would hold end for as long as it
+// lasts, the connection being closed already.
+func (c *h3Cut) publish(s *h3Serving) {
+	c.s.Store(s)
+	if c.fired.Load() {
+		s.stopLaunching()
 	}
-	return s.inFlight()
+}
+
+// forcedStop reports whether the stop that ended the connection cut a
+// request: what was in flight when it came.
+func (s *h3Serving) forcedStop() bool {
+	return s.cut != nil && s.cut.hit.Load()
 }
 
 // arm sets the expiry timer to the assembler's earliest deadline. Callers

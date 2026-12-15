@@ -421,11 +421,15 @@ type Config struct {
 	// ShutdownGrace is how long [Serve], [ServeH2Conn] or [ServeH3Conn], once its
 	// context is cancelled, waits for the requests already in flight to be
 	// answered before it closes the connections still open, cancels their
-	// handlers' context and returns [ErrShutdownForced]. Zero means 5s.
+	// handlers' context and, if a request was in flight on one of them,
+	// returns [ErrShutdownForced]. Zero means 5s.
 	// Every protocol. What it bounds is the handler and the response's writes
 	// together, not either alone: WriteTimeout governs one write, this
 	// governs how long a stopping server stays up for a response that was
-	// owed. Idle connections are closed at once and do not spend it. A
+	// owed. An HTTP/1.1 connection with no request in flight is closed at
+	// once and spends none of it; an idle HTTP/2 or HTTP/3 peer that does not
+	// answer the drain's PING holds its connection open for all of it, and
+	// the grace then closes it, returning nil. A
 	// [Server] does not read it: the context given to [Server.Shutdown] is
 	// its bound. See docs/design/adr/0017.
 	ShutdownGrace time.Duration

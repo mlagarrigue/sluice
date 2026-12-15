@@ -1,7 +1,7 @@
 # ADR 0017 — Shutdown drains, it does not cut
 
 - **Created:** 2026-10-15
-- **Revised:** 2026-11-19 (the closers are `web.Drainer`s, the gateway has no `Close`; `LingerTimeout` under `Config.Advanced`), 2026-11-12 (Rationale under subheadings); 6 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-15 (§3: a grace that passes over no request in flight is not a forced stop); 8 earlier, from 2026-10-15, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -38,7 +38,7 @@ sequenceDiagram
     C-->>S: the PING's acknowledgement, one round trip later
     S->>C: second GOAWAY, the last stream actually taken
     Note over S,C: the open streams finish, the connection closes
-    S-->>M: nil, or ErrShutdownForced once ShutdownGrace has passed
+    S-->>M: nil, or ErrShutdownForced if requests were still in flight when ShutdownGrace passed
     M->>G: stop, its pending batches go out, nothing new is accepted
     M->>B: close the PostgreSQL pools and clients
 ```
@@ -69,10 +69,18 @@ sequenceDiagram
    keep the same contract: the cancellation of `ctx` is the normal stop,
    the grace passing the forced one. Their handler receives a context that
    carries `ctx`'s values but not its cancellation: the normal stop is not
-   the handler's business, only the forced one cancels it. When the grace
-   passes, `Serve`, `ServeH2Conn` and `ServeH3Conn` return `ErrShutdownForced` and
-   `Config.Logger` receives a warning with the number of connections cut;
-   a drain that ends within the grace returns `nil`.
+   the handler's business, only the forced one cancels it.
+
+   When the grace passes with requests in flight (5), `Serve`,
+   `ServeH2Conn` and `ServeH3Conn` return `ErrShutdownForced` and
+   `Config.Logger` receives a warning with the number of connections cut.
+   A drain that ends within the grace returns `nil`. So does a grace that
+   passes over connections with no request in flight, as when an HTTP/2 or
+   HTTP/3 peer never acknowledges the drain's PING: nothing was cut. What
+   is in flight is read at the instant the grace passes, before the
+   connection is closed and the handlers are cancelled, so a handler that
+   obeys its context and returns at once does not turn a cut into a clean
+   drain.
 
 ### What closes, what finishes
 
@@ -86,6 +94,14 @@ sequenceDiagram
 5. **What finishes.** A connection on which a request has begun to arrive,
    is being handled or is being answered. The response goes out whole; no
    new request is read after it.
+
+   "Has begun to arrive" is where each protocol first knows of the
+   request: on HTTP/1.1, its first byte once the reader has reported it;
+   on HTTP/2, its HEADERS frame once whole (a frame half received is not
+   yet a stream); on HTTP/3, the admission of its stream, which begins
+   once the control stream's SETTINGS are written (a client that withholds
+   the credit for them has no request in flight). A grace that passes
+   before that cut nothing.
 
 ### What each protocol tells the client
 

@@ -105,6 +105,14 @@ behavior that keep the signatures — a value now refused — come last.
   first. Write `Advanced: httpstream.AdvancedConfig{InitialWindowSize: 1 << 20}` in a literal and
   `cfg.Advanced.InitialWindowSize` elsewhere; the defaults, the bounds and what each field does are
   unchanged, and an error now names the field `Config.Advanced.InitialWindowSize`.
+- **A grace that cuts no request is no longer a forced stop** (fix(httpstream): report a grace only when it cut a request, ADR 0017):
+  `Serve` and `ServeH2Conn` returned `ErrShutdownForced`, and warned, whenever `ShutdownGrace`
+  passed before the drain ended, an HTTP/2 peer that never acknowledged the PING included. They now
+  return `nil` and stay silent when no request was in flight, as `ServeH3Conn` does, and
+  `ServeH3Conn` returns the error when the grace cuts a request whose handler obeys its context.
+  Code that treated `ErrShutdownForced` as "the process was stopped by the grace" now reads it as
+  "a request was cut". `Server.Close` counts the same way: an idle HTTP/3 connection is no longer
+  among the connections its warning says it cut.
 
 ### Web: `web`, `web/stream` and `gateway`
 

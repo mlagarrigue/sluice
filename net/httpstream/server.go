@@ -15,7 +15,10 @@ import (
 // ErrShutdownForced is what [Serve], [ServeH2Conn] and [ServeH3Conn] return when
 // [Config.ShutdownGrace] passed before the requests in flight were answered,
 // and the connections still carrying them were closed under their handlers.
-// A drain that ends within the grace returns nil.
+// A request is in flight from the moment it begins to arrive until its
+// response is written: on HTTP/1.1 from its first byte, on HTTP/2 from its
+// whole HEADERS frame, on HTTP/3 from the admission of its stream. A drain that ends within the grace returns nil, and so
+// does a grace that passes over connections with no request in flight.
 var ErrShutdownForced = errors.New("httpstream: the shutdown grace passed with requests in flight")
 
 // Server serves HTTP/1.1 and HTTP/2 on the listeners ([net.Listener]) handed to
@@ -57,7 +60,7 @@ type Server struct {
 	// its connections before it closes its listener, so they are the HTTP/3
 	// half of what Shutdown waits for.
 	quicLoops sync.WaitGroup
-	h3Conns   map[*quic.Conn]struct{} // HTTP/3 connections being served
+	h3Conns   map[*quic.Conn]*h3Cut // HTTP/3 connections being served, with what each had in flight at a forced stop
 }
 
 // RefusedConns reports how many connections Serve has closed unread since
@@ -82,7 +85,7 @@ func (s *Server) init() error {
 		s.live = newConnSet(s.cfg)
 		s.forced, s.force = context.WithCancel(context.Background())
 		s.listeners = map[net.Listener]struct{}{}
-		s.h3Conns = map[*quic.Conn]struct{}{}
+		s.h3Conns = map[*quic.Conn]*h3Cut{}
 	})
 	return s.err
 }
@@ -230,11 +233,12 @@ func (s *Server) ServeQUIC(ln *quic.Listener) error {
 				continue
 			}
 			conns.Add(1)
-			s.h3Conns[c] = struct{}{}
+			cut := &h3Cut{}
+			s.h3Conns[c] = cut
 			s.mu.Unlock()
 			go func() {
 				defer conns.Done()
-				err := serveH3(s.live.draining, s.forced, c, s.cfg, s.Handler, nil)
+				err := serveH3(s.live.draining, s.forced, c, s.cfg, s.Handler, cut)
 				reportConnEnd(s.cfg.logger(), "h3", c.RemoteAddr(), err)
 				s.mu.Lock()
 				delete(s.h3Conns, c)
@@ -305,15 +309,31 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // [quic.Listener] ends what it carries with the transport's own NO_ERROR,
 // which tells an HTTP/3 client the connection ended below its protocol.
 func (s *Server) Close() error {
+	_ = s.closeCounting()
+	return nil
+}
+
+// closeCounting is Close, and returns the number of connections it cut with
+// a request in flight (ADR 0017 §5): an HTTP/3 connection counts once the
+// request it carries has begun to arrive, as an HTTP/1.1 or HTTP/2 one does
+// by its phase. What is in flight is read before anything closes.
+func (s *Server) closeCounting() int {
 	_ = s.init()
 	s.stop()
 	s.mu.Lock()
 	h3 := make([]*quic.Conn, 0, len(s.h3Conns))
-	for c := range s.h3Conns {
-		h3 = append(h3, c)
+	cuts := make([]*h3Cut, 0, len(s.h3Conns))
+	for c, cut := range s.h3Conns {
+		h3, cuts = append(h3, c), append(cuts, cut)
 	}
 	s.mu.Unlock()
-	cut := s.live.busy() + len(h3)
+	cut := s.live.closeBusy()
+	for _, c := range cuts {
+		c.mark()
+		if c.hit.Load() {
+			cut++
+		}
+	}
 	for _, c := range h3 {
 		_ = c.CloseWithError(h3GracefulCode())
 	}
@@ -325,7 +345,7 @@ func (s *Server) Close() error {
 	if cut > 0 {
 		s.cfg.logger().Warn("httpstream: server closed with requests in flight", "connections", cut)
 	}
-	return nil
+	return cut
 }
 
 // stop begins the normal stop, once. The drain is armed before the

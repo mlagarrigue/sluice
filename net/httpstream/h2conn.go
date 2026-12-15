@@ -476,7 +476,9 @@ const maxWindow = 1<<31 - 1
 // and a PING, the streams already open answered whole, then the close. When
 // [Config.ShutdownGrace] passes before the drain ends, the connection is
 // closed under its handler, whose context is cancelled, the [Config.Logger]
-// is told, and ServeH2Conn returns [ErrShutdownForced]. The handler's context
+// is told, and ServeH2Conn returns [ErrShutdownForced] — when a request was in
+// flight: a grace that passes over a connection with none, a peer that never
+// acknowledged the PING, returns nil. The handler's context
 // carries ctx's values but not its cancellation, which is the normal stop
 // and not the handler's to see.
 //
@@ -509,10 +511,15 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 	forced, force := context.WithCancel(context.WithoutCancel(ctx))
 	defer force()
 	var graceTimer atomic.Pointer[time.Timer]
-	var cut atomic.Bool
+	var cut, closed atomic.Bool
+	st := &connState{drain: ctx}
 	stop := context.AfterFunc(ctx, func() {
 		graceTimer.Store(time.AfterFunc(cfg.ShutdownGrace, func() {
-			cut.Store(true)
+			// A connection with no request in flight owes nothing: the grace
+			// closed it, and that cut no request (ADR 0017 §3). The phase is
+			// read before the close, which ends the requests it would show.
+			cut.Store(st.stopCalls())
+			closed.Store(true)
 			_ = c.Close()
 			force()
 		}))
@@ -530,19 +537,32 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 	// the grace for as long as it stays blocked. The connection's goroutine
 	// ends when that code returns, as under Serve and ServeH3Conn.
 	served := make(chan error, 1)
-	go func() { served <- serveH2Conn(forced, c, &connState{drain: ctx}, cfg, handle) }()
+	go func() { served <- serveH2Conn(forced, c, st, cfg, handle) }()
 	select {
 	case err = <-served:
 	case <-forced.Done():
-		select {
-		case err = <-served:
-		default:
+		if cut.Load() {
+			select {
+			case err = <-served:
+			default:
+			}
+		} else {
+			// Nothing was in flight, so no handler can hold the wait: the
+			// close of the socket unwinds the connection, and what it
+			// returns says whether the peer had failed it before.
+			err = <-served
 		}
 	}
 	if cut.Load() {
 		cfg.logger().Warn("httpstream: the shutdown grace passed with requests in flight",
 			"connections", 1, "grace", cfg.ShutdownGrace)
 		return ErrShutdownForced
+	}
+	if closed.Load() && (errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)) && !errors.Is(err, ErrH2Protocol) && !errors.Is(err, ErrHPACK) {
+		// The grace closed the socket under a connection with nothing in
+		// flight: the read error that ended it is this close's own. An error
+		// the peer caused is still the connection's.
+		return nil
 	}
 	return err
 }
@@ -600,6 +620,12 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		settled:  make(chan struct{}, 1),
 	}
 	s.w.answered = s.answered
+	if st != nil {
+		// open is read before inFlight, as the drained check below does:
+		// a stream mid-hand-off is counted at least once.
+		live := func() bool { return s.open.Load() > 0 || s.inFlight.Load() > 0 }
+		st.live.Store(&live)
+	}
 
 	go s.w.run()
 	if err := s.hello(); err != nil {
@@ -716,7 +742,9 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		s.phaseMu.Unlock()
 		if len(ready) > 0 {
 			b := h2Batch{reqs: ready, ids: ids, ctx: s.calls.register(s.ctx, ids)}
-			calls.Go(func() { s.call(b, in) })
+			if !st.start(func() { calls.Go(func() { s.call(b, in) }) }) {
+				return false
+			}
 		}
 		if !live && s.drainStep.Load() == drainAnnounced {
 			// Drained with nothing left to answer: the second GOAWAY is out
@@ -797,6 +825,7 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		// outright: the two-stage close HTTP/1.1 uses (RFC 9112 §9.6,
 		// tearDown) applies here too. A peer that closed first has nothing
 		// left to send, and is not waited for.
+		st.set(connClosing)
 		linger(c, cfg)
 	}
 	return errors.Join(err, s.w.failure())

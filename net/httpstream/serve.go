@@ -200,7 +200,8 @@ type Handler func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Res
 // [ErrShutdownForced] without waiting for the goroutines still inside one —
 // a handler that has not returned by then is the handler's bug, and holding
 // the process up for it would turn the bug into a hang. A drain that ends
-// within the grace returns nil.
+// within the grace returns nil, and so does a grace that passes over
+// connections with no request in flight.
 //
 // What Serve speaks on a bare TCP listener is cleartext HTTP/1.1, with
 // prior-knowledge HTTP/2 sniffed from the preface. Cleartext is kept for
@@ -233,8 +234,12 @@ func Serve(ctx context.Context, ln net.Listener, cfg Config, handle Handler) err
 	grace, cancel := context.WithTimeout(context.Background(), resolved.ShutdownGrace)
 	defer cancel()
 	if srv.Shutdown(grace) != nil {
-		_ = srv.Close()
-		err = errors.Join(err, ErrShutdownForced)
+		// The grace passing is a forced stop only if it cut a request: an
+		// idle HTTP/2 or HTTP/3 connection whose peer never acknowledged
+		// the drain's PING is closed with nothing owed (ADR 0017 §3).
+		if srv.closeCounting() > 0 {
+			err = errors.Join(err, ErrShutdownForced)
+		}
 	}
 	if served != nil {
 		// Shutdown closed the listener, so this returns now: nil, or the
@@ -322,6 +327,16 @@ type connState struct {
 	// RFC 9112 §9.8 makes the closure alert that body's only end marker, so
 	// a valid alert after a cut body would pass the cut off as the end.
 	bodyToEOF atomic.Bool
+	// live, set by an HTTP/2 connection, says whether a stream is open or in
+	// flight at this instant: a stream is opened before its phase is
+	// updated, and the shutdown must not read the connection as idle in
+	// between (busy).
+	live atomic.Pointer[func() bool]
+	// callMu orders the hand-over of a request to its handler (start)
+	// against the forced stop's look at the connection (stopCalls); stopped
+	// is set by the latter, under callMu, and refuses every hand-over after.
+	callMu  sync.Mutex
+	stopped bool
 }
 
 // The phases a connection moves through, as the shutdown sees them.
@@ -334,7 +349,61 @@ const (
 	// answered — on HTTP/2, a stream is open or in flight. The shutdown
 	// waits for it, up to the grace.
 	connBusy
+	// connClosing: the last response is written and the connection waits,
+	// up to LingerTimeout, for the peer to close first (tearDown). No
+	// request is in flight, so a grace that passes cuts none and busy does
+	// not count it; and it is not idle, which the shutdown closes at once,
+	// where a reset could erase the answer's tail the peer has not read.
+	connClosing
 )
+
+// busy reports whether a request is in flight on the connection: its phase
+// says so, or, on HTTP/2, a stream is open or in flight whose phase has not
+// caught up yet. A connection lingering after its last response is not busy
+// whatever else is open on it: it is ending on the error that closed it.
+func (st *connState) busy() bool {
+	switch st.phase.Load() {
+	case connBusy:
+		return true
+	case connClosing:
+		return false
+	}
+	live := st.live.Load()
+	return live != nil && (*live)()
+}
+
+// stopCalls ends the hand-over of requests to handlers and reports whether a
+// request is in flight, in one step against the HTTP/2 reader (start): a
+// request it has already taken is either handed over first, and counted, or
+// refused, and never runs. Read apart from the refusal, a request taken just
+// before the connection closes would be handed over after the look found it
+// idle, and its handler would hold ServeH2Conn, which waits for the
+// connection. The HTTP/1.1 reader does not go through start: a request it
+// reads at that instant may still reach its handler, on a closed socket,
+// uncounted, and the forced stop does not wait for it.
+func (st *connState) stopCalls() bool {
+	st.callMu.Lock()
+	defer st.callMu.Unlock()
+	st.stopped = true
+	return st.busy()
+}
+
+// start runs f, which hands a request to its handler, unless stopCalls has
+// run, and reports whether it did. It is taken once per batch of requests, not
+// per frame. A nil state is a connection nothing watches.
+func (st *connState) start(f func()) bool {
+	if st == nil {
+		f()
+		return true
+	}
+	st.callMu.Lock()
+	defer st.callMu.Unlock()
+	if st.stopped {
+		return false
+	}
+	f()
+	return true
+}
 
 // set records the phase. A nil state is a connection nothing watches — a
 // test driving serveConn directly — and takes no note.
@@ -413,7 +482,23 @@ func (s *connSet) busy() int {
 	defer s.mu.Unlock()
 	n := 0
 	for _, st := range s.conns {
-		if st.phase.Load() == connBusy {
+		if st.busy() {
+			n++
+		}
+	}
+	return n
+}
+
+// closeBusy is busy for the forced stop: it also ends the hand-over of
+// requests on every HTTP/2 connection, so that none starts there after the
+// count that closeAll is about to cut (connState.stopCalls says what is left
+// on HTTP/1.1).
+func (s *connSet) closeBusy() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, st := range s.conns {
+		if st.stopCalls() {
 			n++
 		}
 	}
@@ -443,7 +528,7 @@ func (s *connSet) drain() {
 	s.beginDrain()
 	var idle []net.Conn
 	for c, st := range s.conns {
-		if st.phase.Load() != connBusy && !st.h2.Load() {
+		if st.phase.Load() == connIdle && !st.h2.Load() {
 			idle = append(idle, c)
 		}
 	}
@@ -728,6 +813,7 @@ func serveConn(ctx context.Context, c *prefixConn, st *connState, cfg Config, ha
 		closeCut(c.Conn)
 		return
 	}
+	st.set(connClosing)
 	tearDown(c, cfg)
 }
 
