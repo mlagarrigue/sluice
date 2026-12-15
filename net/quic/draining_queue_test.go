@@ -99,7 +99,9 @@ func newGatedWriter(t *testing.T, entries ...queuedWrite) *gatedWriter {
 	c, peer := newKeyedConnOn(t, g, peerPC)
 	c.mu.Lock()
 	for _, e := range entries {
-		e.pc, e.to = g, c.peer
+		if e.pc == nil {
+			e.pc, e.to = g, c.peer
+		}
 		c.sendQ = append(c.sendQ, e)
 	}
 	c.mu.Unlock()
@@ -186,5 +188,64 @@ func TestNothingQueuedLeavesAfterTheLocalConnectionClose(t *testing.T) {
 	}
 	if len(got) != 2 { // the call in progress, and the close beside it
 		t.Errorf("%d datagrams written, want 2", len(got))
+	}
+}
+
+// loopbackPair is a connected-less UDP socket pair on the loopback: what a
+// queued entry written in one segmented call goes through.
+func loopbackPair(t *testing.T) (send, recv *net.UDPConn) {
+	t.Helper()
+	recv, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Skipf("no loopback UDP socket: %v", err)
+	}
+	t.Cleanup(func() { _ = recv.Close() })
+	send, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Skipf("no loopback UDP socket: %v", err)
+	}
+	t.Cleanup(func() { _ = send.Close() })
+	return send, recv
+}
+
+// received counts the datagrams the socket gets within a short wait.
+func received(recv *net.UDPConn) int {
+	n := 0
+	buf := make([]byte, 64)
+	for {
+		_ = recv.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+		if _, _, err := recv.ReadFrom(buf); err != nil {
+			return n
+		}
+		n++
+	}
+}
+
+// An entry that goes out in one segmented system call has no gap for a
+// per-datagram check: only the check before the entry keeps it from leaving
+// once the close has arrived. Where the platform offers no segmentation the
+// entry goes datagram by datagram and the per-datagram check holds it back
+// as well, so the test stays true there for the same reason.
+func TestDrainingStopsTheWriterBeforeASegmentedEntry(t *testing.T) {
+	for _, closeIt := range []bool{false, true} {
+		send, recv := loopbackPair(t)
+		if !offersSegmentation(send) {
+			t.Log("no segmentation offload here: the per-datagram check holds the entry back")
+		}
+		w := newGatedWriter(t,
+			queuedWrite{b: []byte("first"), seg: 5, n: 1},
+			queuedWrite{b: []byte("aaaabbbbcccc"), seg: 4, n: 3, pc: send, to: recv.LocalAddr()},
+		)
+		if closeIt {
+			w.peerCloses(t)
+		}
+		_ = w.wait(t)
+		got, want := received(recv), 3
+		if closeIt {
+			want = 0
+		}
+		if got != want {
+			t.Errorf("close %v: %d datagrams of the segmented entry arrived, want %d", closeIt, got, want)
+		}
 	}
 }

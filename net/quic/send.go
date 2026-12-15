@@ -2812,17 +2812,13 @@ func (c *Conn) sendOutLocked() bool {
 	if !c.sending && len(c.sendQ) > 0 {
 		c.sending, released = true, true
 		for len(c.sendQ) > 0 {
-			if c.sendHalted.Load() {
-				c.dropQueuedLocked()
-				break
-			}
 			q := c.sendQ
 			c.sendQ = c.sendSpare[:0]
 			noGSO := c.noGSO
 			c.mu.Unlock()
 			for i := range q {
 				if c.sendHalted.Load() {
-					break // the connection was halted while an entry was out
+					break // halted: what is left of the queue is settled unwritten
 				}
 				c.writeQueued(&q[i], &noGSO)
 			}
@@ -2850,16 +2846,6 @@ func (c *Conn) sendOutLocked() bool {
 func (c *Conn) enterDrainingLocked() {
 	c.draining = true
 	c.sendHalted.Store(true)
-}
-
-// dropQueuedLocked discards what sendQ holds once sends are halted: a
-// connection in the draining state MUST NOT send any packet (RFC 9000
-// §10.2.2), and one whose CONNECTION_CLOSE has left sends nothing else
-// (§10.2.1). The datagrams were sealed before either happened. Callers hold
-// mu.
-func (c *Conn) dropQueuedLocked() {
-	clear(c.sendQ)
-	c.sendQ = c.sendQ[:0]
 }
 
 // drainLocked writes sendQ under mu, for a datagram that must leave behind
