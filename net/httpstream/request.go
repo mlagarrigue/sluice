@@ -502,7 +502,9 @@ func checkTarget(method, target []byte, protocolErr error) error {
 // which was answered before this. The authority is not judged here: it
 // replaces the Host, and
 // checkFraming holds it to the one rule a Host is held to, which refuses it
-// empty (RFC 9110 §4.2.1) and with a userinfo (§4.2.4).
+// empty (RFC 9110 §4.2.1) and with a userinfo (§4.2.4). On an HTTP/1.0
+// request with no Host, parseRequest gives it the authority as its Host so
+// that this rule reaches it.
 //
 // An empty path is "/" (RFC 9110 §4.2.1); "http://h" points at the "/" of
 // its own "://", so no byte is written or allocated for it. "http://h?q=1"
@@ -785,6 +787,25 @@ func parseRequest(buf []byte, cfg Config, arena []Header, progress *chunkProgres
 	if err != nil {
 		return req, 0, out, err
 	}
+	// RFC 9112 §3.2.2: an origin server that receives an absolute-form
+	// target MUST ignore the received Host and use the target's authority.
+	// It is substituted here, before checkFraming judges the Host, so the
+	// handler reads one host under one name whatever form the client chose,
+	// and a missing Host on HTTP/1.1 is still the 400 §3.2 asks for. An
+	// HTTP/1.0 request without a Host takes the authority as its Host: it is
+	// the only host information the request has, and checkFraming judges it
+	// like any other.
+	if authority != nil {
+		seen := false
+		for i := start; i < len(out); i++ {
+			if equalFold(out[i].Name, "host") {
+				out[i].Value, seen = authority, true
+			}
+		}
+		if !seen && !http11 {
+			out = append(out, Header{Name: hostFieldName, Value: capped(authority)})
+		}
+	}
 	// A view into the arena, taken after every append: appending may move the
 	// backing array, so a sub-slice handed out mid-parse would dangle the way
 	// a retained batch does. The caller re-slices once the batch is complete.
@@ -792,20 +813,6 @@ func parseRequest(buf []byte, cfg Config, arena []Header, progress *chunkProgres
 	headersEnd := len(out)
 	consumed += n
 	rest = rest[n:]
-
-	// RFC 9112 §3.2.2: an origin server that receives an absolute-form
-	// target MUST ignore the received Host and use the target's authority.
-	// It is substituted here, before checkFraming judges the Host, so the
-	// handler reads one host under one name whatever form the client chose,
-	// and a missing Host on HTTP/1.1 is still the 400 §3.2 asks for. An
-	// HTTP/1.0 request without a Host keeps none, as it did in origin-form.
-	if authority != nil {
-		for i := range req.Headers {
-			if equalFold(req.Headers[i].Name, "host") {
-				req.Headers[i].Value = authority
-			}
-		}
-	}
 
 	chunked, err := checkFraming(req, http11)
 	if err != nil {
