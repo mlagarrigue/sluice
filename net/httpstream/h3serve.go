@@ -100,8 +100,14 @@ func ServeH3Conn(ctx context.Context, c *quic.Conn, cfg Config, handle Handler) 
 	forced, force := context.WithCancel(context.WithoutCancel(ctx))
 	defer force()
 	var graceTimer atomic.Pointer[time.Timer]
+	var cut h3Cut
 	stop := context.AfterFunc(ctx, func() {
-		graceTimer.Store(time.AfterFunc(cfg.ShutdownGrace, force))
+		graceTimer.Store(time.AfterFunc(cfg.ShutdownGrace, func() {
+			// Before the force: it cancels the handlers, which may return
+			// and leave nothing in flight by the time anything looks.
+			cut.mark()
+			force()
+		}))
 	})
 	defer func() {
 		stop()
@@ -110,7 +116,7 @@ func ServeH3Conn(ctx context.Context, c *quic.Conn, cfg Config, handle Handler) 
 			t.Stop()
 		}
 	}()
-	err = serveH3(ctx, forced, c, cfg, handle)
+	err = serveH3(ctx, forced, c, cfg, handle, &cut)
 	if errors.Is(err, ErrShutdownForced) {
 		cfg.logger().Warn("httpstream: the shutdown grace passed with requests in flight",
 			"connections", 1, "grace", cfg.ShutdownGrace)
@@ -132,7 +138,11 @@ func ServeH3Conn(ctx context.Context, c *quic.Conn, cfg Config, handle Handler) 
 // held for the handshake when it arrived in 0-RTT; and last, at the
 // connection's end, wake what is still waiting and wait for the calls and
 // writers, the forced stop bounding that wait.
-func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Handler) error {
+//
+// cut is where a grace timer records what was in flight when it fired (see
+// h3Cut); nil for a caller with no such timer, [Server], whose Close counts
+// the connections it cut itself.
+func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Handler, cut *h3Cut) error {
 	// The state as the connection was handed over, the handshake possibly
 	// still under way for a connection accepted in 0-RTT (h3Serving.tlsState).
 	state := c.ConnectionState()
@@ -177,7 +187,10 @@ func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Han
 	defer stop()
 
 	s := &h3Serving{
-		c: c, cfg: cfg, handle: handle, forced: forced, state: state, control: control, a: a,
+		c: c, cfg: cfg, handle: handle, forced: forced, state: state, control: control, a: a, cut: cut,
+	}
+	if cut != nil {
+		cut.s.Store(s)
 	}
 	c.OnStreamFrames(credit, func(frames []quic.Frame) error {
 		s.amu.Lock()
@@ -422,7 +435,9 @@ type h3Serving struct {
 	cfg    Config
 	handle Handler
 	forced context.Context
-	state  tls.ConnectionState
+	// cut is the grace timer's record, nil without one (serveH3).
+	cut   *h3Cut
+	state tls.ConnectionState
 	// stateDone is the TLS state once the handshake completed, taken once
 	// (doneOnce) by the first batch handled after it: state is the copy
 	// taken when the connection was handed over, before the handshake of a
@@ -569,15 +584,44 @@ func (s *h3Serving) run(wg *sync.WaitGroup, f func()) {
 }
 
 // inFlight ends launching, as the wait in end does, and reports whether a
-// launched call or writer has not returned: the forced stop is
-// ErrShutdownForced only then. Looking at finished alone raced its own
-// goroutine, which an idle connection closed at the grace had only just
-// started.
+// launched call or writer has not returned and the connection is not closing
+// idle: the forced stop is ErrShutdownForced only then. Looking at finished
+// alone raced its own goroutine, which an idle connection closed at the
+// grace had only just started.
 func (s *h3Serving) inFlight() bool {
 	s.launchMu.Lock()
 	defer s.launchMu.Unlock()
 	s.ended = true
-	return s.running > 0
+	return s.running > 0 && !s.idleClosing.Load()
+}
+
+// h3Cut is what the grace found in flight. The forced stop cancels every
+// handler, and one that obeys its context returns, and its writer fails on
+// the closed connection, before end looks at the counts: end would then see
+// a drain that ended in time. So the grace timer asks (mark) in the instant
+// it fires, before it cancels anything, and end reads that answer.
+type h3Cut struct {
+	s   atomic.Pointer[h3Serving] // set once serveH3 has built it
+	hit atomic.Bool               // something was in flight when the grace fired
+}
+
+// mark records whether the grace fired with a call or a writer in flight,
+// and ends launching, as inFlight does. A grace that fires before serveH3
+// has built its state found nothing in flight.
+func (c *h3Cut) mark() {
+	if s := c.s.Load(); s != nil && s.inFlight() {
+		c.hit.Store(true)
+	}
+}
+
+// forcedStop reports whether the stop that ended the connection was a forced
+// one that cut something. Under a grace timer that is its record, taken when
+// it fired; without one, what is in flight now.
+func (s *h3Serving) forcedStop() bool {
+	if s.cut != nil {
+		return s.cut.hit.Load()
+	}
+	return s.inFlight()
 }
 
 // arm sets the expiry timer to the assembler's earliest deadline. Callers
@@ -844,11 +888,17 @@ func (s *h3Serving) end() error {
 	}()
 	select {
 	case <-finished:
+		if s.cut != nil && s.cut.hit.Load() {
+			return ErrShutdownForced // the grace fired, and the handlers obeyed it
+		}
 	case <-s.forced.Done():
 		select {
 		case <-finished:
+			if s.forcedStop() {
+				return ErrShutdownForced
+			}
 		default:
-			if s.inFlight() && !s.idleClosing.Load() {
+			if s.forcedStop() {
 				return ErrShutdownForced
 			}
 			// Nothing in flight — an idle connection whose peer let the
