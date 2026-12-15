@@ -82,11 +82,18 @@ import (
 // reaches the server's Logger with its value and the handler's stack — a
 // 500, or the stream reset once the head is out; one raised on a HEAD, or
 // after a Flush on an answer that has no body (a 204), goes to [slog.Default]
-// instead, since no stream is pulled to carry it to the Logger. ErrAbortHandler
-// ends the response unterminated, without a log line, as under net/http —
-// except for a HEAD, which has no body to cut and whose connection the
-// transport cannot close: it is answered 500, still without a log line, as is
-// a HEAD whose write deadline passed.
+// instead, since no stream is pulled to carry it to the Logger.
+// ErrAbortHandler before the answer is decided ends it unterminated, without
+// a log line, as under net/http — except for a HEAD, which has no body to cut
+// and which the transport has no way to end unterminated: it is answered 500,
+// still without a log line, as is a HEAD whose write deadline passed. After a
+// Flush the stream is reset or left unterminated all the same, but the
+// transport, which knows a producer's panic by nothing else, logs it with its
+// stack.
+//
+// What the handler sets in the Trailer fields after a Flush that decided an
+// answer without a body (a HEAD, a 204, a 205) is not sent: the trailers are
+// read when the answer is decided.
 //
 // A HEAD answer states the Content-Length its handler set, as net/http does,
 // when it is above zero: a Content-Length of 0 cannot be carried (the
@@ -471,7 +478,13 @@ func (c *httpCall) statesHeadLength() {
 func (c *httpCall) answerWhole() {
 	c.resp = httpstream.Response{Status: c.status, Headers: c.headFields()}
 	if len(c.declared) > 0 || hasTrailerPrefix(c.head) {
-		c.resp.Trailers = c.trailers
+		// Read now, on the handler's goroutine: a Flush decides this answer
+		// while the handler still runs, and the transport calling c.trailers
+		// would iterate the header map the handler is writing. What the
+		// handler sets after the Flush is lost, as the answer has no body for
+		// it to follow.
+		snap := c.trailers()
+		c.resp.Trailers = func() []httpstream.Header { return snap }
 	}
 	if len(c.buf) > 0 {
 		c.resp.Body = c.buf
@@ -489,7 +502,7 @@ func noBytes(func(sluice.Batch[[]byte]) bool) {}
 // cut is the answer of a handler that aborts or misses its write deadline
 // before the answer is decided: one byte promised and none sent, which ends
 // the response unterminated. A HEAD has no body to cut and the transport has
-// no way to close the connection of a bodiless answer, so it is answered 500.
+// no way to end a bodiless answer unterminated, so it is answered 500.
 func (c *httpCall) cut() httpstream.Response {
 	if c.req.Method == http.MethodHead {
 		return httpstream.Response{Status: http.StatusInternalServerError}
@@ -502,8 +515,12 @@ func (c *httpCall) cut() httpstream.Response {
 func (c *httpCall) begin() {
 	if c.req.Method == http.MethodHead || !bodyAllowed(c.status) {
 		c.state = discarding
+		// The head is taken before the buffer goes: the Content-Type is
+		// sniffed from what was written, which answerWhole would not see.
+		fields := c.headFields()
 		c.buf = nil
 		c.answerWhole()
+		c.resp.Headers = fields
 		c.decide()
 		return
 	}
