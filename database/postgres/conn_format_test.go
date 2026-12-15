@@ -10,7 +10,8 @@ import (
 
 // A *Conn handed to a format verb, or to slog's text handler, does not
 // print its cancellation key's secret. CancelKey hides it under every verb
-// (String, GoString), but the Conn keeps the key in an unexported field,
+// (its Format, with String and GoString for the code that calls them), but
+// the Conn keeps the key in an unexported field,
 // on which fmt calls no method: the struct was printed field by field, the
 // secret's bytes among them — what Config.Logger promises is never logged.
 // The control is the key itself.
