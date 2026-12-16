@@ -18,6 +18,7 @@ func (s *h2Conn) consume(frames []h2Frame) ([]Request, []uint32, error) {
 		ready []Request
 		ids   []uint32
 	)
+	s.cancelled = s.cancelled[:0]
 	for _, f := range frames {
 		st, err := s.frame(f)
 		if err != nil {
@@ -520,9 +521,11 @@ func (s *h2Conn) frame(f h2Frame) (*h2Stream, error) {
 		s.retire(f.StreamID, stateClosed)
 		// The cancellation reaches the response being written for it, which
 		// is what stops a producer working for a caller who walked away,
-		// and the handler's context once no request of its batch is left.
+		// and the handler's context once no request of its batch is left —
+		// a batch not registered yet included (cancelled).
 		s.w.forget(f.StreamID)
 		s.calls.leave(f.StreamID)
+		s.cancelled = append(s.cancelled, f.StreamID)
 		return nil, nil
 
 	case frameGoAway:

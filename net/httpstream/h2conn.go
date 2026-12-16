@@ -290,8 +290,13 @@ type h2Conn struct {
 	// until the batch is answered: a RST_STREAM takes the stream's request
 	// out of it. The reader adds and removes, the responder removes.
 	calls streamCalls[uint32]
-	dec   *hpackDecoder
-	w     *h2Writer
+	// cancelled is the streams the client reset in the frame batch being
+	// consumed: one whose request the same batch completed is in no batch of
+	// calls yet, and leaves the one serveH2Conn registers. Reused across
+	// batches.
+	cancelled []uint32
+	dec       *hpackDecoder
+	w         *h2Writer
 
 	// streams is the open streams, the ones still being assembled.
 	streams map[uint32]*h2Stream
@@ -768,6 +773,9 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		s.phaseMu.Unlock()
 		if len(ready) > 0 {
 			b := h2Batch{reqs: ready, ids: ids, ctx: s.calls.register(s.ctx, ids)}
+			for _, id := range s.cancelled {
+				s.calls.leave(id)
+			}
 			if !st.start(func() { calls.Go(func() { s.call(b, in) }) }) {
 				return false
 			}

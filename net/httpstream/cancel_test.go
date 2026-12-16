@@ -92,6 +92,56 @@ func TestH2ClientResetCancelsTheContext(t *testing.T) {
 	})
 }
 
+// A request and the RST_STREAM that cancels it, read in one batch of frames:
+// the request is in its batch already, and counts as given up before the
+// handler is called. The context is ended on entry when the batch has no
+// client left, and otherwise the last stream still waiting ends it.
+func TestH2ResetReadWithItsRequestCancelsTheContext(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		requests []uint32
+		beside   []uint32 // reset in the write that carries the requests
+		later    []uint32 // reset once the handler runs
+	}{
+		{"the only request", []uint32{1}, []uint32{1}, nil},
+		{"every request", []uint32{1, 3}, []uint32{1, 3}, nil},
+		{"one of two, the other later", []uint32{1, 3}, []uint32{1}, []uint32{3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWaitingHandler(10 * time.Second)
+			onEntry := make(chan error, 1)
+			addr, _ := serveTest(t, Config{}, func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+				onEntry <- ctx.Err()
+				return w.handle(ctx, b)
+			})
+			c := dialH2(t, addr)
+			for _, id := range tc.requests {
+				c.request(id, "GET", "/slow")
+			}
+			for _, id := range tc.beside {
+				c.frame(rstFrame(id))
+			}
+			c.flush()
+			if n := <-w.entered; n != len(tc.requests) {
+				t.Fatalf("the handler got a batch of %d, want %d", n, len(tc.requests))
+			}
+			var want error
+			if len(tc.later) == 0 {
+				want = context.Canceled
+			}
+			if err := <-onEntry; !errors.Is(err, want) {
+				t.Errorf("the context on entry: %v, want %v", err, want)
+			}
+			for _, id := range tc.later {
+				rstStream(c, id)
+			}
+			if err := <-w.left; !errors.Is(err, context.Canceled) {
+				t.Errorf("with every stream reset: %v, want context.Canceled", err)
+			}
+		})
+	}
+}
+
 // RFC 9114 §4.1.1: on HTTP/3 a client gives a request up with STOP_SENDING
 // or RESET_STREAM on its stream, and the handler's context learns it.
 func TestH3ClientCancelCancelsTheContext(t *testing.T) {
