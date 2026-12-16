@@ -6,12 +6,11 @@ import (
 	"time"
 )
 
-// Each QPACK instruction consumed used to move what was left of the buffer
-// to its front, so a delivery of n one-byte instructions — Set Dynamic Table
-// Capacity 0 on the encoder stream, Stream Cancellation on the decoder
-// stream, both legal — cost O(n²): 12.7 ms for 64 KiB. One pass and one
-// compaction make it linear; sixteen times the bytes must cost well under
-// the 256 times a quadratic walk would.
+// A delivery of n one-byte instructions — Set Dynamic Table Capacity 0 on the
+// encoder stream, Stream Cancellation on the decoder stream, both legal — is
+// walked once and compacted once. Moving the rest of the buffer to its front
+// at each instruction would cost O(n²), 12.7 ms for 64 KiB: sixteen times the
+// bytes must cost well under the 256 times of such a walk.
 func TestQPACKInstructionStreamsAreLinear(t *testing.T) {
 	a := testAssembler(Config{})
 	for _, tc := range []struct {
@@ -27,30 +26,33 @@ func TestQPACKInstructionStreamsAreLinear(t *testing.T) {
 			// deliveries as fill 20 ms of the clock: Windows reads the
 			// monotonic clock at the system timer's resolution, half a
 			// millisecond or coarser, where one 4 KiB delivery takes
-			// microseconds and timed alone reads zero — which made the
-			// ratio 2,000× there, for a walk that was linear.
+			// microseconds and timed alone reads zero.
 			cost := func(n int) time.Duration {
 				src := bytes.Repeat([]byte{tc.insn}, n)
-				best := time.Duration(1<<63 - 1)
-				for range 3 {
-					rounds := 0
-					start := time.Now()
-					for rounds == 0 || time.Since(start) < 20*time.Millisecond {
-						rest, err := tc.consume(append([]byte(nil), src...))
-						if err != nil {
-							t.Fatal(err)
-						}
-						if len(rest) != 0 {
-							t.Fatalf("%d bytes left after %d whole instructions", len(rest), n)
-						}
-						rounds++
+				rounds := 0
+				start := time.Now()
+				for rounds == 0 || time.Since(start) < 20*time.Millisecond {
+					rest, err := tc.consume(append([]byte(nil), src...))
+					if err != nil {
+						t.Fatal(err)
 					}
-					best = min(best, time.Since(start)/time.Duration(rounds))
+					if len(rest) != 0 {
+						t.Fatalf("%d bytes left after %d whole instructions", len(rest), n)
+					}
+					rounds++
 				}
-				return best
+				return time.Since(start) / time.Duration(rounds)
 			}
-			small, large := cost(4<<10), cost(64<<10)
-			if ratio := float64(large) / float64(small); ratio > 64 {
+			// The least of three timings of each size, the sizes in turn. A
+			// machine busy elsewhere can slow every timing of one size, so a
+			// ratio over the bound is timed again: the least cost of a
+			// quadratic walk stays quadratic however often it is timed.
+			small, large := time.Duration(1<<63-1), time.Duration(1<<63-1)
+			ratio := func() float64 { return float64(large) / float64(small) }
+			for i := 0; i < 3 || (i < 50 && ratio() > 64); i++ {
+				small, large = min(small, cost(4<<10)), min(large, cost(64<<10))
+			}
+			if ratio := ratio(); ratio > 64 {
 				t.Errorf("64 KiB of instructions cost %v, 4 KiB %v: %.0f×, want linear (16×, under 64×)", large, small, ratio)
 			}
 		})
