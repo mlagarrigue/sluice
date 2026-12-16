@@ -3,6 +3,7 @@ package nats
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 )
@@ -45,5 +46,54 @@ func TestCloseEndsACallWithoutADeadline(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the call outlived Close")
+	}
+}
+
+// closeCounter is a transport whose Close fails once it has been closed, as
+// a TCP or a TLS connection's does.
+type closeCounter struct {
+	net.Conn
+	closes int
+}
+
+func (c *closeCounter) Close() error {
+	c.closes++
+	if c.closes > 1 {
+		return net.ErrClosed
+	}
+	return c.Conn.Close()
+}
+
+// A deferred Close after an explicit one, or after the package closed the
+// connection itself on a failed call, has nothing left to close: it returns
+// nil, as a postgres.Conn's does, and not the transport's "already closed".
+func TestCloseOfAClosedConnectionReturnsNil(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		closed func(*Conn) error
+	}{
+		{"by an earlier Close", (*Conn).Close},
+		{"by a failed call", func(c *Conn) error {
+			_ = c.fail(t.Context(), errors.New("a reply that could not be read"))
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Connect(t.Context(), silentServer(t), Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			nc := &closeCounter{Conn: c.nc}
+			c.nc = nc
+			if err := tc.closed(c); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Close(); err != nil {
+				t.Errorf("Close = %v, want nil", err)
+			}
+			if nc.closes != 1 {
+				t.Errorf("the transport was closed %d times, want once", nc.closes)
+			}
+		})
 	}
 }

@@ -50,6 +50,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mlagarrigue/sluice/internal/ctxmutex"
@@ -158,6 +159,7 @@ type Conn struct {
 	r      reader
 	wb     []byte
 	broken error
+	closed atomic.Bool // nc is closed: see closeNC
 	inbox  string
 	sid    int
 	// maxPub is the server's max_payload: a message past it is refused
@@ -374,7 +376,7 @@ func (c *Conn) fail(ctx context.Context, err error) error {
 		err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
 	}
 	c.broken = err
-	_ = c.nc.Close()
+	_ = c.closeNC()
 	return fmt.Errorf("%w (%w)", ErrConnBroken, err)
 }
 
@@ -603,20 +605,31 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("nats: status %d %s", e.Code, clip(e.Description))
 }
 
-// Close closes the connection. Calls after it return [ErrConnBroken].
+// Close closes the connection. Calls after it return [ErrConnBroken]. On a
+// connection that is already closed, by an earlier Close or by the call that
+// broke it, Close returns nil.
 func (c *Conn) Close() error {
 	// Closed before the lock is taken: a call holding it, whose context has
 	// neither deadline nor cancellation, waits on a read that only the
 	// server or this close ends. Its read fails, it breaks the connection,
 	// and the lock comes free. nc is set once Connect returns; a net.Conn's
 	// Close is safe beside its Read and Write.
-	err := c.nc.Close()
+	err := c.closeNC()
 	_ = c.mu.Lock(context.Background()) // which never ends
 	defer c.mu.Unlock()
 	if c.broken == nil {
 		c.broken = net.ErrClosed
 	}
 	return err
+}
+
+// closeNC closes the transport once: the first call returns what the
+// transport's Close says, a later one nil. It is safe from any goroutine.
+func (c *Conn) closeNC() error {
+	if c.closed.Swap(true) {
+		return nil
+	}
+	return c.nc.Close()
 }
 
 func appendUnsub(dst []byte, sid string) []byte {
