@@ -381,7 +381,12 @@ func TestAPeerThatShutItsReadSideDoesNotHoldTheCall(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer nc.Close()
-			defer func() { (<-peer).Close() }()
+			// Awaited before the call: a peer that shuts its read side after the
+			// buffers are full leaves the write waiting for room that a one-way
+			// close does not wake, and the call would then be held by nothing
+			// this test is about.
+			sp := <-peer
+			defer sp.Close()
 			c := NewConn(nc, Config{})
 			res := make(chan error, 1)
 			go func() { res <- op.run(t.Context(), c) }()
