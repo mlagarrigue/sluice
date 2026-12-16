@@ -83,7 +83,9 @@ In the directory given to `phase.Dir`: `<job>.json`, the record, and
 store := &postgres.PhaseStore{Dial: postgres.DialTCP(addr), Config: cfg, Table: "etl.phases"}
 ```
 
-The table is created on first use. Its lock is the server's: an
+The table is created on first use, which takes the right to create in its
+schema; once it is there, the job's role needs only `USAGE` on the schema
+and `SELECT`, `INSERT` and `UPDATE` on the table. Its lock is the server's: an
 **advisory lock** — a lock the application names itself — taken on a
 connection of the job's own; a process that dies releases it at once, with
 its connection, without waiting for a lease to run out. The library keeps

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +25,9 @@ import (
 // it with its connection, and the next run takes it at once. The record is
 // written on that same connection, so a connection lost — and the lock with
 // it — fails the next write with [phase.ErrLeaseLost]: no process writes a
-// record without holding the lock. The table is created on first use.
+// record without holding the lock. The table is created on first use, which
+// takes the CREATE right on its schema; once it is there, USAGE on the schema
+// and SELECT, INSERT and UPDATE on the table are enough.
 //
 // The job's connection must be a server session of its own from start to
 // end. Behind a pooler that lends a server session for one transaction at a
@@ -36,46 +37,79 @@ import (
 // dies for as long as the pooler keeps the session. Dial the server
 // directly, or a pooler in session mode.
 //
-// The lock's key is a 64-bit hash of the table and the job's name: jobs of
-// two tables never exclude each other, and a collision between two names
-// would make them exclude each other, never share a lock silently.
+// The lock's key is a 64-bit hash of the table and the job's name, the table
+// being the one the server resolves, schema included: "phases" and
+// "etl.phases" are one lock when the search path leads to etl, and two
+// tables are two locks. A collision between two names would make their jobs
+// exclude each other, never share a lock silently.
 type PhaseStore struct {
 	// Dial and Config open the job's connection, as for [Connect].
 	Dial   DialFunc
 	Config Config
 
-	// Table is where the records live, "schema.table" or "table" (the
-	// search path's), each part a letter or '_' followed by letters, digits
-	// and '_'.
+	// Table is where the records live, "schema.table" or "table" (the first
+	// of that name on the search path, or a new one in the path's first
+	// schema when there is none), each part a letter or '_' followed by
+	// letters, digits and '_'.
 	Table string
 }
 
 // phaseCreateLock is the first key of the lock that serialises a
-// PhaseStore's table creation; the second is a hash of the table's name.
+// PhaseStore's table creation; the second is a hash of the table's name as the
+// server resolves it.
 const phaseCreateLock = 0x736c6331 // "slc1"
 
-var phaseIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+// phaseName is a PhaseStore's Table: a schema, if it names one, and a table.
+var phaseName = regexp.MustCompile(`^(?:([A-Za-z_][A-Za-z0-9_]*)\.)?([A-Za-z_][A-Za-z0-9_]*)$`)
 
-// table is the store's table, each part quoted.
-func (s *PhaseStore) table() (string, error) {
-	parts := strings.Split(s.Table, ".")
-	if len(parts) > 2 {
-		return "", fmt.Errorf("postgres: PhaseStore.Table %q: want table or schema.table", s.Table)
+// names splits Table into its schema, empty when it names none, and its table.
+func (s *PhaseStore) names() (schema, table string, err error) {
+	m := phaseName.FindStringSubmatch(s.Table)
+	if m == nil {
+		return "", "", fmt.Errorf("postgres: PhaseStore.Table %q: want table or schema.table, each a letter or '_' followed by letters, digits and '_'", s.Table)
 	}
-	for i, p := range parts {
-		if !phaseIdent.MatchString(p) {
-			return "", fmt.Errorf("postgres: PhaseStore.Table %q: %q is not a letter or '_' followed by letters, digits and '_'", s.Table, p)
+	return m[1], m[2], nil
+}
+
+// resolvePhaseTable asks the server which table a name is, schema empty when
+// it gives none: the one the name reaches, or, when there is none yet, the
+// one CREATE TABLE would make. The casts to name cut a long name where the
+// server cuts it, so that the answer is the same before and after the table's
+// creation.
+func resolvePhaseTable(ctx context.Context, conn *Conn, schema, table string) (inSchema, named string, exists bool, err error) {
+	name := quoteIdent(table)
+	if schema != "" {
+		name = quoteIdent(schema) + "." + name
+	}
+	text := pgtype.TextCodec()
+	src := conn.Query(ctx, `SELECT coalesce(n.nspname, nullif($2, '')::name, current_schema())::text,
+			coalesce(c.relname, $3::name)::text, (c.oid IS NOT NULL)::text
+		FROM (SELECT to_regclass($1) AS oid) AS named
+		LEFT JOIN pg_class AS c ON c.oid = named.oid
+		LEFT JOIN pg_namespace AS n ON n.oid = c.relnamespace`,
+		[]Param{ParamOf(text, name), ParamOf(text, schema), ParamOf(text, table)}, QueryConfig{})
+	for b := range src.Stream() {
+		for _, r := range b.Items {
+			s, _ := r.Value(0)
+			t, _ := r.Value(1)
+			there, _ := r.Value(2)
+			inSchema, named, exists = string(s), string(t), string(there) == "true"
 		}
-		parts[i] = `"` + p + `"`
 	}
-	return strings.Join(parts, "."), nil
+	if err := src.Err(); err != nil {
+		return "", "", false, fmt.Errorf("postgres: resolving PhaseStore.Table %s: %w", name, err)
+	}
+	if inSchema == "" {
+		return "", "", false, fmt.Errorf("postgres: PhaseStore.Table %s names no schema, and the connection's search_path has none to create it in — write it schema.table", name)
+	}
+	return inSchema, named, exists, nil
 }
 
 // Lock opens the job's connection, takes its advisory lock, or fails at
 // once with an error wrapping [phase.ErrBusy] when another session holds
 // it.
 func (s *PhaseStore) Lock(ctx context.Context, job string) (phase.Lease, error) {
-	table, err := s.table()
+	schema, name, err := s.names()
 	if err != nil {
 		return nil, err
 	}
@@ -83,15 +117,25 @@ func (s *PhaseStore) Lock(ctx context.Context, job string) (phase.Lease, error) 
 	if err != nil {
 		return nil, err
 	}
+	schema, name, exists, err := resolvePhaseTable(ctx, conn, schema, name)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	// Every statement of the lease names the table the lock is for, whatever
+	// the search path leads to later.
+	full, table := schema+"."+name, quoteIdent(schema)+"."+quoteIdent(name)
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(s.Table + "/" + job))
+	_, _ = h.Write([]byte(full + "/" + job))
 	key := int64(h.Sum64()) //nolint:gosec // G115: a hash's bits, reinterpreted as the bigint the lock takes
 	got, _, err := queryOne(ctx, conn, `SELECT pg_try_advisory_lock($1)::text`,
 		[]Param{ParamOf(pgtype.Int8Codec(), key)})
 	if err == nil && got != "true" {
-		err = fmt.Errorf("%w: job %q of %s is locked by another session (advisory lock %d)", phase.ErrBusy, job, s.Table, key)
+		err = fmt.Errorf("%w: job %q of %s is locked by another session (advisory lock %d)", phase.ErrBusy, job, full, key)
 	}
-	if err == nil {
+	if err == nil && !exists {
+		// Only when it is missing: CREATE TABLE IF NOT EXISTS asks for the
+		// CREATE right on the schema even when the table is there.
+		//
 		// The job's lock does not serialise the table's creation: two jobs
 		// hold two locks, and the server does not serialise two CREATE TABLE
 		// IF NOT EXISTS of one name either — the second sees 23505, 42P07 or
@@ -101,7 +145,7 @@ func (s *PhaseStore) Lock(ctx context.Context, job string) (phase.Lease, error) 
 		// bigint keys (PostgreSQL, "Advisory Lock Functions"), so a job
 		// holding its lock for a whole run never stands in its way.
 		t := fnv.New32a()
-		_, _ = t.Write([]byte(s.Table))
+		_, _ = t.Write([]byte(full))
 		err = conn.Exec(ctx, fmt.Sprintf(`SELECT pg_advisory_xact_lock(%d, %d); `, phaseCreateLock, int32(t.Sum32()))+ //nolint:gosec // G115: a hash's bits, reinterpreted as the int4 the lock takes
 			`CREATE TABLE IF NOT EXISTS `+table+
 			` (job text PRIMARY KEY, record jsonb NOT NULL, updated timestamptz NOT NULL DEFAULT now())`)

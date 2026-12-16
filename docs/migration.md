@@ -82,6 +82,14 @@ behavior that keep the signatures — a value now refused — come last.
   the value and its sign are unchanged — seconds west of UTC, the wire's convention, so UTC+2 is
   -7200. Rename the field; a value filled as Go states offsets (+7200 for UTC+2) was four hours out,
   and `pgtype.TimeTZOf(t)` now builds one from a `time.Time` instead.
+- **A `PhaseStore`'s lock follows the table, not the spelling of its name**
+  (fix(postgres)!: lock the phase table the server resolves, ADR 0027): `phases` and `etl.phases`
+  took two locks for one table, and two runs of one job could hold them together. The key is now the
+  hash of `schema.table` as the server resolves it. A `Table` written with its schema keeps its key.
+  One written without gets a new key: during a deployment, a run of the old version and one of the new
+  do not exclude each other, so let the old runs end before you start the new version. An unqualified
+  name now also reaches an existing table further down the search path, where it used to create
+  another in the first schema.
 
 ### Messaging: `nats`
 

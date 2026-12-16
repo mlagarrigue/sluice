@@ -338,3 +338,134 @@ func TestIntegrationARunAgainstAMuteServerReturns(t *testing.T) {
 		t.Errorf("Run returned no error against a server that stopped answering")
 	}
 }
+
+// The job's lock belongs to the table the server resolves, not to the way
+// its name is written: "t" on the search path and "schema.t" are one table,
+// whether it exists yet or the first Lock creates it, and one job of it runs
+// at a time. A table of the same name in another schema is another table.
+func TestIntegrationTwoSpellingsOfAPhaseTableShareItsLock(t *testing.T) {
+	qualified, admin := phaseStore(t)
+	schema, name, _ := strings.Cut(qualified.Table, ".")
+	elsewhere := testSchema(t, admin)
+	onPath := func(path string) *postgres.PhaseStore {
+		cfg := qualified.Config
+		cfg.Params = map[string]string{"search_path": path}
+		return &postgres.PhaseStore{Dial: qualified.Dial, Config: cfg, Table: name}
+	}
+	for _, tc := range []struct {
+		name          string
+		first, second *postgres.PhaseStore
+	}{
+		{"unqualified first, the table created by it", onPath(schema), qualified},
+		{"qualified first, the table already there", qualified, onPath(schema)},
+		{"found further down the path", qualified, onPath(elsewhere + "," + schema)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held, err := tc.first.Lock(t.Context(), "nightly")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := held.Release(t.Context()); err != nil {
+					t.Error(err)
+				}
+			}()
+			if other, err := tc.second.Lock(t.Context(), "nightly"); !errors.Is(err, phase.ErrBusy) {
+				if err == nil {
+					_ = other.Release(t.Context())
+				}
+				t.Errorf("the same job of the same table, its name written %q then %q: %v, want ErrBusy", tc.first.Table, tc.second.Table, err)
+			}
+			apart, err := onPath(elsewhere).Lock(t.Context(), "nightly")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := apart.Release(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := admin.Exec(t.Context(), "DROP TABLE "+elsewhere+"."+name); err != nil {
+				t.Errorf("the table of %s's own schema: %v", name, err)
+			}
+		})
+	}
+}
+
+// PostgreSQL cuts a name at 63 bytes, and the lock is for the name it kept:
+// the run that created the table and the one that finds it are one job.
+func TestIntegrationALongPhaseTableNameKeepsOneLock(t *testing.T) {
+	store, _ := phaseStore(t)
+	store.Table += strings.Repeat("_long", 14)
+	held, err := store.Lock(t.Context(), "nightly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := store.Lock(t.Context(), "nightly"); !errors.Is(err, phase.ErrBusy) {
+		if err == nil {
+			_ = again.Release(t.Context())
+		}
+		t.Errorf("a second run, once the first created the table: %v, want ErrBusy", err)
+	}
+	if err := held.Release(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+// A path that names no schema leaves an unqualified table nowhere to be
+// created: Lock says so, and takes no lock.
+func TestIntegrationAPhaseTableWithNoSchemaIsRefused(t *testing.T) {
+	store, _ := phaseStore(t)
+	_, store.Table, _ = strings.Cut(store.Table, ".")
+	store.Config.Params = map[string]string{"search_path": "sluice_no_such_schema"}
+	if _, err := store.Lock(t.Context(), "nightly"); err == nil || !strings.Contains(err.Error(), "search_path") {
+		t.Errorf("Lock = %v, want an error that names search_path", err)
+	}
+}
+
+// A role that may use the table but create nothing in its schema runs a job
+// once the table is there: an administrator creates it, the job does not
+// need CREATE.
+func TestIntegrationAnExistingPhaseTableNeedsNoCreateRight(t *testing.T) {
+	store, admin := phaseStore(t)
+	schema, _, _ := strings.Cut(store.Table, ".")
+	lease, err := store.Lock(t.Context(), "nightly") // creates the table
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	role, password := schema+"_run", "run-"+schema
+	if err := admin.Exec(t.Context(), "CREATE ROLE "+role+" LOGIN PASSWORD '"+password+"'"); err != nil {
+		var pgErr *postgres.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			t.Skipf("%s may not create roles: %v", store.Config.User, err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		// The grants go first: a role that holds one cannot be dropped, and
+		// the schema outlives this cleanup.
+		if err := admin.Exec(ctx, "REVOKE ALL ON "+store.Table+" FROM "+role+
+			"; REVOKE ALL ON SCHEMA "+schema+" FROM "+role+"; DROP ROLE "+role); err != nil {
+			t.Errorf("role %s left behind: %v", role, err)
+		}
+	})
+	if err := admin.Exec(t.Context(), "GRANT USAGE ON SCHEMA "+schema+" TO "+role+
+		"; GRANT SELECT, INSERT, UPDATE ON "+store.Table+" TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	store.Config.User, store.Config.Password = role, password
+	lease, err = store.Lock(t.Context(), "nightly")
+	if err != nil {
+		t.Fatalf("Lock by a role without CREATE on the schema, the table there: %v", err)
+	}
+	if err := lease.Save(t.Context(), phase.Record{Fingerprint: "f"}); err != nil {
+		t.Error(err)
+	}
+	if err := lease.Release(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
