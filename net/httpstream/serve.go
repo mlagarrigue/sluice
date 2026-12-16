@@ -134,12 +134,12 @@ import (
 // connection would also amortize is not in these figures:
 //
 //	depth   ns/request   buffer
-//	    1        139       4.7 KB
-//	    2        107       5.1 KB
-//	    8         84.5     7.9 KB
-//	   64         81       37 KB
+//	    1        185       4.7 KB
+//	    2        148       5.1 KB
+//	    8        119       7.9 KB
+//	   64        115       37 KB
 //
-// −42% per request at depth 64, and the curve is flat past 8: the read, the
+// −38% per request at depth 64, and the curve is flat past 8: the read, the
 // refill and the hand-off are paid once per batch while the parse is paid
 // once per request, so what batching removes runs out. Depth 8 is the number
 // to set [AdvancedConfig.MaxRequestsPerBatch] from rather than a reason to raise it.
@@ -519,11 +519,11 @@ func (s *connSet) closeBusy() int {
 // then closes in two stages, up to LingerTimeout.
 //
 // The connections are closed after mu is released, each on a goroutine of
-// its own: a Close that blocks — a tls.Conn's sends its close_notify, up to
-// the connection's write deadline, to a peer that stopped reading — would
-// otherwise hold add, remove and the stop behind it, and Server.stop holds
-// Server.mu across this call, which Close, Serve and Shutdown's own wait on
-// ctx are behind. Nothing is in flight on these, so no order is owed.
+// its own: a Close that blocks — a tls.Conn's sends its close_notify, for
+// closeTimeout or so, to a peer that stopped reading — would otherwise hold
+// add, remove and the stop behind it, and Server.stop holds Server.mu across
+// this call, which Close, Serve and Shutdown's own wait on ctx are behind.
+// Nothing is in flight on these, so no order is owed.
 func (s *connSet) drain() {
 	s.mu.Lock()
 	s.closed = true
@@ -536,7 +536,7 @@ func (s *connSet) drain() {
 	}
 	s.mu.Unlock()
 	for _, c := range idle {
-		go func() { _ = c.Close() }()
+		go closeConn(c)
 	}
 }
 
@@ -561,7 +561,7 @@ func (s *connSet) closeAll() {
 				closeCut(c)
 				return
 			}
-			_ = c.Close()
+			closeConn(c)
 		})
 	}
 	closing.Wait()
@@ -574,12 +574,13 @@ func (s *connSet) closeAll() {
 // §9.8 makes the body's end marker. On a plain socket a FIN is all there is:
 // cleartext HTTP/1.0 cannot tell a cut body from a complete one, which is the
 // weakness §9.8 names. Close on the TLS connection afterwards finds the
-// socket gone and sends nothing.
+// socket gone and sends nothing. A wrapper that hides the NetConn of the
+// tls.Conn under it hides the transport too: its close sends the close_notify.
 func closeCut(c net.Conn) {
-	if tc, ok := c.(*tls.Conn); ok {
+	if tc, ok := c.(interface{ NetConn() net.Conn }); ok {
 		_ = tc.NetConn().Close()
 	}
-	_ = c.Close()
+	closeConn(c)
 }
 
 // outRetainMax is the largest output buffer an HTTP/1.1 connection keeps
@@ -1089,11 +1090,13 @@ func (b writeBound) write(setDeadline func(time.Time) error, write func([]byte) 
 //
 // The peeked bytes are handed on rather than re-read, since a connection
 // cannot be rewound.
-func serveAny(ctx context.Context, c net.Conn, st *connState, cfg Config, handle Handler) {
+func serveAny(ctx context.Context, conn net.Conn, st *connState, cfg Config, handle Handler) {
+	c := newPrefixConn(conn, cfg)
 	peek, isH2, err := sniffPreface(c, cfg)
 	if err != nil {
 		return // silent past ReadTimeout, or gone: nothing to hand on
 	}
+	c.head = peek
 	if isH2 {
 		// Idle until the reader opens a stream: the preface promises none,
 		// and a client that sends it and stops has nothing in flight — busy
@@ -1104,14 +1107,14 @@ func serveAny(ctx context.Context, c net.Conn, st *connState, cfg Config, handle
 		if st != nil {
 			st.h2.Store(true)
 		}
-		err := serveH2Conn(ctx, prefixed(c, peek), st, cfg, handle)
+		err := serveH2Conn(ctx, c, st, cfg, handle)
 		reportConnEnd(cfg.logger(), "h2", c.RemoteAddr(), err)
 		return
 	}
 	// The peeked bytes are the start of a request: busy from here, and the
 	// reader takes over the phase from its first read.
 	st.set(connBusy)
-	serveConn(ctx, &prefixConn{Conn: c, head: peek}, st, cfg, handle)
+	serveConn(ctx, c, st, cfg, handle)
 }
 
 // sniffPreface reads only as far as it must to tell the protocols apart.
@@ -1134,7 +1137,8 @@ func sniffPreface(c net.Conn, cfg Config) (peek []byte, isH2 bool, err error) {
 	// between two requests: nothing has been asked yet, and two minutes of
 	// a goroutine, a buffer and a descriptor per silent dial is what a
 	// slowloris that never sends a byte would buy otherwise. The TLS
-	// handshake, driven by this first Read, is under the same bound.
+	// handshake, driven by this first Read, is under the same bound, its
+	// writes included (prefixConn.SetReadDeadline).
 	if err := c.SetReadDeadline(time.Now().Add(cfg.ReadTimeout)); err != nil {
 		return nil, false, err
 	}
@@ -1157,20 +1161,15 @@ func sniffPreface(c net.Conn, cfg Config) (peek []byte, isH2 bool, err error) {
 var prefaceBytes = []byte(Preface)
 
 // prefixConn puts bytes already read back in front of a connection, since
-// a connection cannot be rewound.
+// a connection cannot be rewound, and keeps its two deadlines consistent
+// (see deadlines).
 type prefixConn struct {
 	net.Conn
+	deadlines
 	head []byte
 	// scratch is the watch's read buffer, kept for the connection: one watch
 	// runs at a time, and a buffer per watch went to the heap every batch.
 	scratch []byte
-}
-
-func prefixed(c net.Conn, head []byte) net.Conn {
-	if len(head) == 0 {
-		return c
-	}
-	return &prefixConn{Conn: c, head: head}
 }
 
 // peer is what a connection knows of its client, written into each request
@@ -1589,7 +1588,9 @@ func watchPeerThen(c *prefixConn, limit int, ended func(*peerWatch)) *peerWatch 
 	}
 	// No deadline while watching: the request reader set one for the request
 	// it read, and that clock says nothing about how long a response may
-	// take to produce. stop sets it to the past to end the read, and the
+	// take to produce. What the watch's read writes has none either: the
+	// handler holds the connection meanwhile, and the next write, stop or
+	// the close bounds it. stop sets it to the past to end the read, and the
 	// request reader sets its own again before its next read.
 	if err := c.SetReadDeadline(time.Time{}); err != nil {
 		w.gone.Store(true) // a connection that refuses a deadline is closed
@@ -1644,7 +1645,7 @@ func (w *peerWatch) end(ended func(*peerWatch)) {
 // watching goroutine has, so the connection has a single reader again.
 func (w *peerWatch) stop() {
 	w.stopping.Store(true)
-	_ = w.c.SetReadDeadline(time.Unix(1, 0))
+	w.c.interruptRead()
 	<-w.done
 	switch {
 	case len(w.got) == 0:

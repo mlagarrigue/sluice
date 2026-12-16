@@ -10,6 +10,7 @@
 //	print.go         how a Server prints: no connection
 //	body.go          a streamed request body; body_queue.go its HTTP/2 queue
 //	response.go      Response: fields, trailers, checks; date.go the Date field
+//	deadline.go      the read and write deadlines of a connection, its close
 //	failure.go       a handler's panic or error reported, a connection's end
 //	h2conn.go        HTTP/2: a connection, its windows, its errors
 //	h2read.go        HTTP/2 in: frames read, streams assembled, resets counted
@@ -60,16 +61,29 @@ import (
 // caller answers with a status and closes, since a stream whose framing is in
 // doubt cannot be resynchronised. A configuration [Config] refuses is
 // reported the same way, by a stream that yields nothing.
+//
+// [Config.ReadTimeout] and [Config.IdleTimeout] bound every read, and over
+// TLS what it writes too: the handshake, which the first one drives, and the
+// answer to a key update. A read still waiting a second past its deadline,
+// since the client does not read, has the writes under way on c failed.
+//
+// The responses are the caller's to write on c, under write deadlines of its
+// own, which the reads otherwise leave as they are. A 100 (Continue) replaces
+// the one in force by its own, [Config.WriteTimeout], and leaves none: set
+// one before each response. Over TLS, a deadline left in the past while the
+// connection rests (SetWriteDeadline with the zero time lifts it) fails the
+// answer to a key update, and with it every later write.
 func Requests(c net.Conn, cfg Config) sluice.Source[Request] {
 	cfg, err := cfg.resolve()
 	if err != nil {
 		return sluice.NewSource(func(func(sluice.Batch[Request]) bool) {}, func() error { return err })
 	}
-	return newRequestReader(c, nil, cfg)
+	r := &h1Conn{conn: borrow(c), cfg: cfg, borrowed: true}
+	return sluice.NewSource(sluice.Stream[Request](r.stream), func() error { return r.err })
 }
 
-// newRequestReader is Requests with the shutdown's view of the connection attached,
-// which [Serve] has and a caller of Requests does not. cfg is resolved.
+// newRequestReader is the reader of a connection [Serve] owns, with the
+// shutdown's view of it attached. cfg is resolved.
 func newRequestReader(c net.Conn, st *connState, cfg Config) sluice.Source[Request] {
 	r := &h1Conn{conn: c, cfg: cfg, state: st}
 	r.held, _ = c.(interface{ buffered() bool })
@@ -125,6 +139,10 @@ type h1Conn struct {
 	// while buf is empty, so the connection is not idle.
 	held interface{ buffered() bool }
 
+	// borrowed says the connection's write side is the caller's, as under
+	// [Requests].
+	borrowed bool
+
 	// deadline is the current request's absolute read deadline, held fixed
 	// once set rather than re-armed on every read. A sliding per-read
 	// deadline is not a timeout on the request at all: a client sending one
@@ -176,6 +194,9 @@ type h1Conn struct {
 }
 
 func (r *h1Conn) stream(yield func(sluice.Batch[Request]) bool) {
+	if c, ok := r.conn.(*borrowedConn); ok {
+		defer c.late.finish()
+	}
 	for {
 		batch, ok := r.next()
 		if !ok {
@@ -559,6 +580,11 @@ func (r *h1Conn) write100Continue() error {
 		return err
 	}
 	_, err := r.conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
+	if r.borrowed {
+		// The caller's response, or what TLS writes under a read, may come
+		// long after.
+		_ = r.conn.SetWriteDeadline(time.Time{})
+	}
 	return err
 }
 

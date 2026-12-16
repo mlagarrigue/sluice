@@ -86,6 +86,24 @@ const tlsAlert = 21
 // apart — stricter clients (OpenSSL 3) do.
 func serveTLS10(t *testing.T, h Handler) (*tls.Conn, *wireListener) {
 	t.Helper()
+	return serveTLS10Behind(t, func(ln net.Listener) net.Listener { return ln }, h)
+}
+
+// embeddingListener hands its TLS connections over in a wrapper that embeds
+// them, as a listener that counts or logs may.
+type embeddingListener struct{ net.Listener }
+
+func (l embeddingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return struct{ *tls.Conn }{c.(*tls.Conn)}, nil
+}
+
+// serveTLS10Behind is serveTLS10 with the TLS listener behind wrap.
+func serveTLS10Behind(t *testing.T, wrap func(net.Listener) net.Listener, h Handler) (*tls.Conn, *wireListener) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +116,7 @@ func serveTLS10(t *testing.T, h Handler) (*tls.Conn, *wireListener) {
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); _ = Serve(ctx, tlsLn, Config{}, h) }()
+	go func() { defer close(done); _ = Serve(ctx, wrap(tlsLn), Config{}, h) }()
 	t.Cleanup(func() { cancel(); <-done })
 
 	c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
@@ -121,7 +139,17 @@ func serveTLS10(t *testing.T, h Handler) (*tls.Conn, *wireListener) {
 // alert has been received" — so the close must not send close_notify, or the
 // client takes the cut body for whole. No alert record may follow the body.
 func TestTruncatedCloseDelimitedBodyClosesWithoutCloseNotify(t *testing.T) {
-	c, rec := serveTLS10(t, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+	t.Run("tls.Conn", func(t *testing.T) {
+		truncatedBodyHasNoCloseNotify(t, func(ln net.Listener) net.Listener { return ln })
+	})
+	t.Run("embeds *tls.Conn", func(t *testing.T) {
+		truncatedBodyHasNoCloseNotify(t, func(ln net.Listener) net.Listener { return embeddingListener{ln} })
+	})
+}
+
+func truncatedBodyHasNoCloseNotify(t *testing.T, wrap func(net.Listener) net.Listener) {
+	t.Helper()
+	c, rec := serveTLS10Behind(t, wrap, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
 		return sluice.Batch[Response]{Items: []Response{{
 			Status: 200,
 			Stream: func(yield func(sluice.Batch[[]byte]) bool) {

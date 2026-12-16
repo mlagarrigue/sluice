@@ -538,7 +538,7 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 			// read before the close, which ends the requests it would show.
 			cut.Store(st.stopCalls())
 			closed.Store(true)
-			_ = c.Close()
+			closeConn(c)
 			force()
 		}))
 	})
@@ -631,7 +631,19 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 // the calls and the responder, send the last GOAWAY with the code the end
 // deserves, and linger after an error or a drain so that the last frames are
 // read.
-func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, handler Handler) error {
+func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, handler Handler) error {
+	c, sniffed := conn.(*prefixConn)
+	if !sniffed {
+		c = newPrefixConn(conn, cfg)
+		// A TLS handshake still to come is driven by the first write, the
+		// SETTINGS, and reads under whatever deadline is set by then: the
+		// reader's own may come after it, since it waits for the handshake
+		// to learn the peer (peerOf).
+		if err := c.SetReadDeadline(time.Now().Add(cfg.ReadTimeout)); err != nil {
+			return err
+		}
+	}
+	c.outlived = true
 	s := &h2Conn{
 		cfg:      cfg,
 		handler:  handler,

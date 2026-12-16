@@ -1383,7 +1383,7 @@ func (w *h2Writer) failure() error {
 func (w *h2Writer) setErr(err error) {
 	if w.err == nil {
 		w.err = err
-		_ = w.conn.Close()
+		closeConn(w.conn)
 	}
 	for _, j := range w.jobs {
 		w.settle(j, w.err)
