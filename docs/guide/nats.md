@@ -84,7 +84,10 @@ if err := src.Err(); err != nil {
 for its acknowledgement. The acknowledgements leave with the next pull, in
 the same write, and when the stream stops. The stream runs until `ctx`
 ends, which it notices between two pulls — at most `Expires` later — and
-then ends cleanly: the connection stays usable and `Err` is nil. A consumer
+then ends cleanly: the connection stays usable and `Err` is nil. If another
+call holds the connection for `Expires` past the end of `ctx`, the
+acknowledgements still owed are not sent: `Err` says so, and the next stream
+of the same `Consumer` sends them. A consumer
 that does not exist ends it with a `*nats.StatusError` (503, no
 responders).
 
@@ -101,7 +104,7 @@ round trip for the batch, not one per message.
 ```go
 acks, err := conn.PublishAcked(ctx, msgs)
 if err != nil && acks == nil {
-	return err // the connection broke: nothing is known
+	return err // nothing sent, or nothing known of what was stored
 }
 for i, a := range acks {
 	if a.Err != nil {
@@ -115,10 +118,27 @@ for i, a := range acks {
 It returns one `PubAck` per message, in the batch's order: `Stream` and
 `Sequence`, its place in the stream, or `Err` — a `*nats.StatusError` of
 code 503 when no stream listens on the subject, a `*nats.APIError` when the
-stream refused it (its `max_msgs` reached with `discard: new`, for one).
-The error returned is not nil as soon as one message was not stored, and
-names the first. A batch of a few thousand messages is the measure: the
+stream refused it (its `max_msgs` reached with `discard: new`, for one), a
+`*nats.Error` when the server refused it, on a subject the user may not
+publish to. The error returned is not nil as soon as one message was not
+stored, and names the first; the connection is kept. A batch of a few thousand messages is the measure: the
 server holds the acknowledgements until the write ends.
+
+A nil slice with an error says one of two things. Nothing was sent: a
+message was refused as below, the connection was already broken, or `ctx`
+ended while another call held the connection. Or the batch was sent and
+nothing is known of what was stored: the connection broke — `ctx` ending
+before the last acknowledgement breaks it — or the server refused the
+subscription the call receives its acknowledgements on, which is a
+`*nats.Error` and keeps the connection: the user needs the permission to
+subscribe to `_INBOX.>`.
+
+`Publish` reads nothing, so it cannot tell you that the server refused a
+message. The next `PublishAcked` or `Request` on the connection does: its
+error then holds a `*nats.Error` that says it answers an earlier call,
+beside a result that stands — the slice is there, and a message whose `Err`
+is nil was stored. A consumer's stream that meets such a refusal ends with
+it.
 
 Both refuse, before anything is sent, a subject that is empty or holds white
 space, and a payload past the server's `max_payload` (`nats.ErrTooLarge`,

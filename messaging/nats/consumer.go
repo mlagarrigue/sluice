@@ -124,21 +124,35 @@ func (k *Consumer) Ack(replies ...string) {
 	k.mu.Unlock()
 }
 
+// owed returns how many acknowledgements wait for a write.
+func (k *Consumer) owed() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.acks)
+}
+
 // Messages returns the consumer's messages as a stream of batches, at most
 // [ConsumerConfig.BatchMessages] each: one pull per batch, which the server
 // answers with as many messages as it has, up to the batch, within
 // [ConsumerConfig.Expires].
 //
 // The stream runs until ctx ends, which it notices between two pulls, at
-// most Expires later; it then sends the acknowledgements still owed and
-// ends, the connection left usable, and [sluice.Source.Err] reports nil.
+// most Expires later, and at once while it waits for its turn on the
+// connection; it then sends the acknowledgements still owed and ends, the
+// connection left usable, and [sluice.Source.Err] reports nil. When another
+// call holds the connection for Expires past ctx's end, the acknowledgements
+// owed are not sent: Err says so, the connection stays usable, and they stay
+// owed to the next call of Messages on this Consumer.
+//
 // Any other end is an error Err reports: a [*StatusError] for a consumer the
 // server cannot serve (409: deleted, push-based; 503: no JetStream, or no
-// such consumer); an error that is both [ErrTooLarge] and a [*StatusError] for
-// a message past what a pull may carry (the connection kept, but every pull
-// would draw it again: raise [Config.MaxPayloadBytes] or remove the message
-// on the server); or the connection's, which leaves it broken. A caller that
-// stops early ends the stream the same way.
+// such consumer); an [*Error] for a refusal the server sent meanwhile, of the
+// pull, of an acknowledgement or of what an earlier [Conn.Publish] sent on
+// the connection, which is kept; an error that is both [ErrTooLarge] and a
+// [*StatusError] for a message past what a pull may carry (the connection
+// kept, but every pull would draw it again: raise [Config.MaxPayloadBytes] or
+// remove the message on the server); or the connection's, which leaves it
+// broken. A caller that stops early ends the stream the same way.
 func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 	var srcErr error
 	stream := func(yield func(sluice.Batch[Msg]) bool) {
@@ -146,16 +160,28 @@ func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 		// later call starts from the full bound again.
 		st := &pullState{maxBytes: k.pullMaxBytes()}
 		sid, inbox, err := k.subscribe(ctx)
-		if err != nil {
-			srcErr = err
-			return
-		}
+		// Set before err is looked at: acknowledgements may be owed from an
+		// earlier stream, whether or not this one got to subscribe.
 		defer func() {
 			if err := k.finish(ctx, sid); err != nil && srcErr == nil {
 				srcErr = err
 			}
 		}()
-		for ctx.Err() == nil {
+		if err != nil {
+			if errors.Is(err, ErrConnBroken) {
+				srcErr = err
+			}
+			return // ctx ended: the stream's ordinary end
+		}
+		for {
+			// The turn is waited for under ctx, and the pull is not: see
+			// exchange.
+			if err := k.c.begin(ctx); err != nil {
+				if errors.Is(err, ErrConnBroken) {
+					srcErr = err
+				}
+				return
+			}
 			batch, err := k.pull(ctx, sid, inbox, st)
 			if err != nil {
 				srcErr = err
@@ -172,7 +198,7 @@ func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 // subscribe opens the inbox the pulls are answered on: every pull has a
 // reply subject of its own under it (see pull), so that a status the server
 // sends for a pull already handed over, after the last message, cannot be read
-// as the answer to the next one.
+// as the answer to the next one. With an error, sid is empty.
 func (k *Consumer) subscribe(ctx context.Context) (sid, inbox string, err error) {
 	c := k.c
 	if berr := c.begin(ctx); berr != nil {
@@ -187,33 +213,33 @@ func (k *Consumer) subscribe(ctx context.Context) (sid, inbox string, err error)
 	c.sid++
 	sid = strconv.Itoa(c.sid)
 	inbox = c.inbox + ".p" + sid
-	if _, werr := c.nc.Write([]byte("SUB " + inbox + ".* " + sid + "\r\n")); werr != nil {
+	c.wb = append(c.wb, "SUB "+inbox+".* "+sid+"\r\n"...)
+	if _, werr := c.nc.Write(c.wb); werr != nil {
 		return "", "", c.fail(ctx, werr)
 	}
 	return sid, inbox, nil
 }
 
-// exchange holds the connection for one round of the consumer: it takes the
-// acknowledgements owed, writes them into the connection's buffer, and hands
-// over to then, which adds what the round sends and does the I/O. The I/O
-// does not end with ctx — ending the stream is noticed between pulls, and
-// interrupting a read would break the connection — but within Expires plus
-// a margin, so a server that stops answering still ends it.
+// exchange is one round of the consumer on the connection, which the caller
+// has taken (begin) and exchange releases: it takes the acknowledgements
+// owed, writes them into the connection's buffer, and hands over to then,
+// which adds what the round sends and does the I/O. The I/O does not end with
+// ctx — ending the stream is noticed between pulls, and interrupting a read
+// would break the connection — but within Expires plus a margin, so a server
+// that stops answering still ends it.
 func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context.Context) error) error {
+	c := k.c
+	defer c.mu.Unlock()
 	k.mu.Lock()
 	acks := k.acks
 	k.acks = nil
 	k.mu.Unlock()
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.cfg.Expires+30*time.Second)
+	// Saturated: an Expires near the largest Duration would wrap into the past.
+	const margin = 30 * time.Second
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(k.cfg.Expires, math.MaxInt64-margin)+margin)
 	defer cancel()
-	c := k.c
-	if err := c.begin(rctx); err != nil {
-		return err
-	}
-	defer c.mu.Unlock()
 	stop := c.bound(rctx)
 	defer stop()
-	c.wb = c.wb[:0]
 	for _, a := range acks {
 		c.wb = appendPub(c.wb, a, "", []byte("+ACK"))
 	}
@@ -359,10 +385,33 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (
 }
 
 // finish, at the stream's end, sends the acknowledgements owed and closes
-// the inbox.
+// the inbox, sid, empty when the stream never subscribed. It waits for its
+// turn until ctx ends, and Expires more from there: ctx has ended in the
+// ordinary case. Without its turn it leaves the inbox to the next call, and
+// reports the acknowledgements, when some are owed.
 func (k *Consumer) finish(ctx context.Context, sid string) error {
+	if sid == "" && k.owed() == 0 {
+		return nil
+	}
+	err := k.c.begin(ctx)
+	if err != nil && ctx.Err() != nil {
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), k.cfg.Expires)
+		defer cancel()
+		err = k.c.begin(last)
+	}
+	if err != nil {
+		if sid != "" {
+			k.c.endLater(sid)
+		}
+		if n := k.owed(); n > 0 {
+			return fmt.Errorf("nats: %d acknowledgements not sent as the stream ended: %w", n, err)
+		}
+		return nil
+	}
 	return k.exchange(ctx, func(c *Conn, rctx context.Context) error {
-		c.wb = append(c.wb, "UNSUB "+sid+"\r\n"...)
+		if sid != "" {
+			c.wb = appendUnsub(c.wb, sid)
+		}
 		if _, err := c.nc.Write(c.wb); err != nil {
 			return c.fail(rctx, err)
 		}

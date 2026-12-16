@@ -1,7 +1,7 @@
 # ADR 0026 — The three connectors after PostgreSQL: CSV and JSON Lines, Redis, NATS JetStream
 
 - **Created:** 2026-11-12
-- **Revised:** 2026-11-12 (each protocol fact read in its published text and cited; Redis and NATS written, the acknowledged shape confirmed twice; NATS over TLS and publishing acknowledged by the stream added), 2026-11-16 (ADR 0022's fixed pool)
+- **Revised:** 2026-12-16 (NATS: a message the server refuses is reported in its place); 2 earlier, from 2026-11-12, in its `git log`
 - **Theme:** core
 
 ## Problem
@@ -88,12 +88,21 @@ Publishing acknowledged by the stream, `Conn.PublishAcked`, is the batch
 again: one write carries every message with a reply subject of its own
 under one wildcard subscription, which ends itself after as many replies as
 messages (UNSUB's `max_msgs`), and the acknowledgements are read after the
-write, one round trip for the batch. Each reply is returned in its place — a sequence in the stream, the
-503 of a subject no stream listens on, or the JetStream API's `error`
-object ([nats-io ADR-1](https://github.com/nats-io/nats-architecture-and-design/blob/main/adr/ADR-1.md)) —
-and the error the call returns names the first message not stored. Left
-out: the server's `handshake_first`, TLS before the INFO, until a deployment
-asks for it.
+write, one round trip for the batch. Each reply is returned in its place — a
+sequence in the stream, the 503 of a subject no stream listens on, or the
+JetStream API's `error` object
+([nats-io ADR-1](https://github.com/nats-io/nats-architecture-and-design/blob/main/adr/ADR-1.md)) —
+and the error the call returns names the first message not stored.
+
+A message the server refuses, on a subject the user may not publish to, has
+no reply: the server sends an `-ERR` and keeps the connection. The write
+therefore opens and ends with a PING. The server handles what it reads in
+order, so the refusals between the two PONGs are the batch's, returned in
+their messages' places, and those before the first PONG answer an earlier
+call.
+
+Left out: the server's `handshake_first`, TLS before the INFO, until a
+deployment asks for it.
 
 ### What is not among them
 

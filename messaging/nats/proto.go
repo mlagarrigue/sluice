@@ -31,12 +31,23 @@ var (
 // Error is an -ERR the server sent. The server closes the connection after
 // most of them (an authorization violation, a parser error, a stale
 // connection); after a permissions violation or an invalid subject it keeps
-// it, and so does this package.
+// it, and so does this package. Message is the whole text; Error prints its
+// first 512 bytes.
 type Error struct {
 	Message string
 }
 
-func (e *Error) Error() string { return "nats: server error: " + e.Message }
+func (e *Error) Error() string { return "nats: server error: " + clip(e.Message) }
+
+// clip bounds what an error's text repeats of the server's bytes, whose length
+// is the server's choice, up to MaxPayloadBytes.
+func clip(s string) string {
+	const most = 512
+	if len(s) <= most {
+		return s
+	}
+	return fmt.Sprintf("%s... (%d bytes)", s[:most], len(s))
+}
 
 // maxControlLine bounds a line of the server: an INFO, a MSG's subject,
 // reply and sizes. The server's own INFO lists its cluster's URLs and is
@@ -98,7 +109,7 @@ func (r *reader) read() (op, error) {
 	case eqFold(verb, "INFO"):
 		return op{kind: opInfo, arg: bytes.Clone(rest)}, nil
 	}
-	return op{}, fmt.Errorf("%w: operation %q", ErrProtocol, verb)
+	return op{}, fmt.Errorf("%w: operation %q", ErrProtocol, clip(string(verb)))
 }
 
 // msg reads a MSG or HMSG after its verb: subject, sid, an optional reply
@@ -176,7 +187,7 @@ func (r *reader) line() ([]byte, error) {
 // size reads a byte count: decimal digits, at most nine.
 func size(b []byte) (int, error) {
 	if len(b) == 0 || len(b) > 9 {
-		return 0, fmt.Errorf("%w: a size of %q", ErrProtocol, b)
+		return 0, fmt.Errorf("%w: a size of %q", ErrProtocol, clip(string(b)))
 	}
 	n := 0
 	for _, c := range b {

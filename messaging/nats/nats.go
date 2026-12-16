@@ -50,6 +50,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mlagarrigue/sluice/internal/ctxmutex"
 )
 
 // DialFunc opens the transport a [Conn] runs over.
@@ -146,9 +148,11 @@ func (c Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String(
 func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // Conn is one connection to a NATS server. Its methods may be called from
-// several goroutines; they run one at a time.
+// several goroutines; they run one at a time. A call whose context ends while
+// it waits for its turn returns the context's error, having sent nothing: the
+// connection stays usable.
 type Conn struct {
-	mu     sync.Mutex
+	mu     ctxmutex.Mutex
 	nc     net.Conn
 	r      reader
 	wb     []byte
@@ -158,6 +162,16 @@ type Conn struct {
 	// maxPub is the server's max_payload: a message past it is refused
 	// before it is sent, as the server would close the connection on it.
 	maxPub int
+
+	// ended holds the subscriptions left to end: those of the streams that
+	// ended without getting the connection back, and that of a refused ask.
+	// Whoever takes the connection next, under begin, sends their UNSUB and
+	// empties the list. Subscribing needs the connection, so it empties the
+	// list before it can add to it, once: the list holds at most one entry
+	// for each stream that was open at the same time, and one for an ask.
+	// endedMu guards it, as those streams do not hold mu.
+	endedMu sync.Mutex
+	ended   []string
 }
 
 type serverInfo struct {
@@ -262,7 +276,7 @@ func (c *Conn) info(ctx context.Context) (serverInfo, error) {
 	}
 	var info serverInfo
 	if err := json.Unmarshal(o.arg, &info); err != nil {
-		return serverInfo{}, fmt.Errorf("%w: INFO: %w", ErrProtocol, err)
+		return serverInfo{}, fmt.Errorf("%w: INFO: %s", ErrProtocol, clip(err.Error()))
 	}
 	return info, nil
 }
@@ -312,9 +326,14 @@ func (c *Conn) bound(ctx context.Context) func() {
 	}
 }
 
-// begin takes the connection for one call.
+// begin takes the connection for one call, which releases it with
+// c.mu.Unlock. Its error is [ErrConnBroken], or ctx's. It starts the write
+// buffer, c.wb, with the UNSUB of those in c.ended: the call appends
+// what it sends and writes the whole.
 func (c *Conn) begin(ctx context.Context) error {
-	c.mu.Lock()
+	if err := c.mu.Lock(ctx); err != nil {
+		return err
+	}
 	if c.broken != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("%w (%w)", ErrConnBroken, c.broken)
@@ -323,7 +342,22 @@ func (c *Conn) begin(ctx context.Context) error {
 		c.mu.Unlock()
 		return err
 	}
+	c.wb = c.wb[:0]
+	c.endedMu.Lock()
+	for _, sid := range c.ended {
+		c.wb = appendUnsub(c.wb, sid)
+	}
+	c.ended = nil
+	c.endedMu.Unlock()
 	return nil
+}
+
+// endLater leaves the UNSUB of sid to the next call that takes the
+// connection.
+func (c *Conn) endLater(sid string) {
+	c.endedMu.Lock()
+	c.ended = append(c.ended, sid)
+	c.endedMu.Unlock()
 }
 
 // fail breaks the connection with err, unless err is a server -ERR the
@@ -351,6 +385,12 @@ func recoverable(msg string) bool {
 	return strings.HasPrefix(m, "invalid subject") || strings.HasPrefix(m, "permissions violation")
 }
 
+// refusesPublish says whether the -ERR answers a PUB, rather than a SUB: the
+// server writes "Permissions Violation for Publish to "<subject>"".
+func refusesPublish(msg string) bool {
+	return strings.HasPrefix(strings.ToLower(msg), "permissions violation for publish")
+}
+
 // Outbound is one message to publish; what is received is a [Msg].
 type Outbound struct {
 	Subject string
@@ -358,7 +398,10 @@ type Outbound struct {
 }
 
 // Publish sends msgs in one write, core NATS: the server takes them in
-// order and confirms nothing. A subject a JetStream stream listens on is
+// order and confirms nothing. One it refuses without closing the connection,
+// on a subject the user may not publish to, is reported by the next call that
+// reads from it: see [Conn.PublishAcked], [Conn.Request] and
+// [Consumer.Messages]. A subject a JetStream stream listens on is
 // stored, without the stream's acknowledgement — enough for a test or a
 // feed whose loss the caller accepts; [Conn.PublishAcked] waits for it. A
 // subject that is empty or holds white space, and a payload past the
@@ -373,7 +416,6 @@ func (c *Conn) Publish(ctx context.Context, msgs []Outbound) error {
 	defer c.mu.Unlock()
 	stop := c.bound(ctx)
 	defer stop()
-	c.wb = c.wb[:0]
 	for _, m := range msgs {
 		c.wb = appendPub(c.wb, m.Subject, "", m.Data)
 	}
@@ -401,37 +443,125 @@ func (c *Conn) check(msgs []Outbound) error {
 // JetStream API's way of being called ($JS.API.STREAM.CREATE.<name> and
 // the others). A subject no one answers on returns a [*StatusError] of
 // code 503 (no responders).
+//
+// A permission the server refuses, to publish on subject or to subscribe to
+// the reply, is an [*Error]; the connection is kept. With a reply, an error
+// that is an [*Error] is not about this request: the server refused what an
+// earlier call sent, a [Conn.Publish] most likely.
 func (c *Conn) Request(ctx context.Context, subject string, data []byte) (Msg, error) {
-	if err := c.check([]Outbound{{Subject: subject, Data: data}}); err != nil {
-		return Msg{}, err
+	var m Msg
+	var failed error
+	earlier, err := c.ask(ctx, []Outbound{{Subject: subject, Data: data}}, func(_ int, o op, refused error) {
+		switch code, desc, ok := o.statusOnly(); {
+		case refused != nil:
+			failed = refused
+		case ok:
+			failed = &StatusError{Code: code, Description: desc}
+		default:
+			m = Msg{Subject: o.subject, Reply: o.reply, Header: o.header, Data: o.data}
+		}
+	})
+	return m, errors.Join(err, failed, earlier)
+}
+
+// ask publishes msgs in one write, each with a reply subject under one
+// subscription of the call's own, and gives answer the outcome of each, once:
+// the first reply to it, or the server's refusal to publish it.
+//
+// The write opens and ends with a PING. The server handles what it reads in
+// order and answers a message it refuses with one -ERR and nothing else, so
+// the refusals of these messages are those between the two PONGs, in msgs'
+// order: once the others have their replies, the first refusal is that of the
+// first message left without one. The subject a refusal names is not needed,
+// and would not do: the server names the one its account's mappings made of
+// the message's. A refusal before the first PONG answers an earlier call;
+// earlier counts them and wraps the first.
+//
+// err says that nothing is known of msgs, whatever answer was called with:
+// they were not sent, or the connection broke, or the server refused the
+// subscription, which keeps the connection and does not say whether the
+// messages were published.
+func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op, refused error)) (earlier, err error) {
+	if err := c.check(msgs); err != nil {
+		return nil, err
 	}
 	if err := c.begin(ctx); err != nil {
-		return Msg{}, err
+		return nil, err
 	}
 	defer c.mu.Unlock()
 	stop := c.bound(ctx)
 	defer stop()
 	c.sid++
 	sid := strconv.Itoa(c.sid)
-	reply := c.inbox + ".r" + sid
-	c.wb = append(c.wb[:0], "SUB "+reply+" "+sid+"\r\nUNSUB "+sid+" 1\r\n"...)
-	c.wb = appendPub(c.wb, subject, reply, data)
-	if _, err := c.nc.Write(c.wb); err != nil {
-		return Msg{}, c.fail(ctx, err)
+	inbox := c.inbox + ".a" + sid + "."
+	// The subscription ends itself once every message has its reply.
+	c.wb = append(c.wb, "PING\r\nSUB "+inbox+"* "+sid+"\r\nUNSUB "+sid+" "+strconv.Itoa(len(msgs))+"\r\n"...)
+	var idx []byte
+	for i, m := range msgs {
+		idx = strconv.AppendInt(append(idx[:0], inbox...), int64(i), 10)
+		c.wb = appendPub(c.wb, m.Subject, string(idx), m.Data)
 	}
-	for {
-		o, err := c.next()
-		if err != nil {
-			return Msg{}, c.fail(ctx, err)
+	c.wb = append(c.wb, "PING\r\n"...)
+	if _, err := c.nc.Write(c.wb); err != nil {
+		return nil, c.fail(ctx, err)
+	}
+
+	var refusals []error // of these messages, in their order
+	var unsubscribed error
+	others := 0
+	defer func() {
+		if others > 0 {
+			earlier = fmt.Errorf("nats: the server refused what an earlier call sent, %d in all; the first: %w", others, earlier)
 		}
-		if o.kind != opMsg || o.sid != sid {
+		if unsubscribed != nil || len(refusals) > 0 {
+			c.endLater(sid) // its count will not be reached
+		}
+	}()
+	seen := make([]bool, len(msgs))
+	for pongs, got := 0, 0; pongs < 2 || unsubscribed == nil && got+len(refusals) < len(msgs); {
+		o, err := c.next()
+		var se *Error
+		switch {
+		case errors.As(err, &se) && recoverable(se.Message):
+			switch {
+			case strings.Contains(se.Message, strconv.Quote(inbox+"*")):
+				unsubscribed = err
+			case pongs == 1 && refusesPublish(se.Message) && got+len(refusals) < len(msgs):
+				refusals = append(refusals, err)
+			default:
+				others++
+				if others == 1 {
+					earlier = err
+				}
+			}
+			continue
+		case err != nil:
+			return earlier, c.fail(ctx, err)
+		case o.kind == opPong:
+			pongs++
+			continue
+		case o.kind != opMsg || o.sid != sid:
 			continue // what a stopped consumer left on its inbox
 		}
-		if code, desc, ok := o.statusOnly(); ok {
-			return Msg{}, &StatusError{Code: code, Description: desc}
+		i, err := strconv.Atoi(strings.TrimPrefix(o.subject, inbox))
+		if err != nil || !strings.HasPrefix(o.subject, inbox) || i < 0 || i >= len(msgs) || seen[i] {
+			return earlier, c.fail(ctx, fmt.Errorf("%w: a publish reply on %q", ErrProtocol, clip(o.subject)))
 		}
-		return Msg{Subject: o.subject, Reply: o.reply, Header: o.header, Data: o.data}, nil
+		seen[i] = true
+		got++
+		answer(i, o, nil)
 	}
+	if unsubscribed != nil {
+		return earlier, fmt.Errorf("nats: the subscription to the replies was refused, nothing is known of what was published: %w", unsubscribed)
+	}
+	next := 0
+	for i := range msgs {
+		if !seen[i] {
+			answer(i, op{}, refusals[next])
+			next++
+		}
+	}
+	return earlier, nil
 }
 
 // StatusError is a status the server sent as a message with headers and no
@@ -443,7 +573,7 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("nats: status %d %s", e.Code, e.Description)
+	return fmt.Sprintf("nats: status %d %s", e.Code, clip(e.Description))
 }
 
 // Close closes the connection. Calls after it return [ErrConnBroken].
@@ -454,12 +584,16 @@ func (c *Conn) Close() error {
 	// and the lock comes free. nc is set once Connect returns; a net.Conn's
 	// Close is safe beside its Read and Write.
 	err := c.nc.Close()
-	c.mu.Lock()
+	_ = c.mu.Lock(context.Background()) // which never ends
 	defer c.mu.Unlock()
 	if c.broken == nil {
 		c.broken = net.ErrClosed
 	}
 	return err
+}
+
+func appendUnsub(dst []byte, sid string) []byte {
+	return append(append(append(dst, "UNSUB "...), sid...), "\r\n"...)
 }
 
 func appendPub(dst []byte, subject, reply string, data []byte) []byte {

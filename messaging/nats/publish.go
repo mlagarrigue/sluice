@@ -3,9 +3,8 @@ package nats
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 )
 
 // PubAck is a JetStream stream's answer to one published message: where it
@@ -18,7 +17,8 @@ type PubAck struct {
 	// Err is why the message was not stored: a [*StatusError] of code 503
 	// when no stream listens on its subject, an [*APIError] when the stream
 	// refused it (a limit reached with discard new, a wrong expected
-	// sequence). Stream and Sequence are then empty.
+	// sequence), an [*Error] when the server did (a subject the user may not
+	// publish to). Stream and Sequence are then empty.
 	Err error
 }
 
@@ -33,67 +33,48 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("nats: JetStream error %d (%d): %s", e.Code, e.ErrCode, e.Description)
+	return fmt.Sprintf("nats: JetStream error %d (%d): %s", e.Code, e.ErrCode, clip(e.Description))
 }
 
 // PublishAcked publishes msgs in one write, each with a reply subject, and
 // returns the stream's acknowledgement of each, in msgs' order, read once
 // the write is done: one round trip for the batch, not one per message.
 //
-// The error is non-nil when any message was not stored. With the slice
-// nil, nothing is known — the connection broke, or ctx ended before every
-// acknowledgement came, which also breaks it, as replies would still be on
-// their way. With the slice, each [PubAck.Err] says which messages were not
-// stored, and the error names the first; the others were.
+// With the slice, the outcome of every message is known: each [PubAck.Err]
+// says which were not stored, the error names the first, and the others were
+// stored. The connection is kept, a refused subject included.
+//
+// With the slice nil and an error, there are two cases. Nothing was sent: a
+// message refused as said below, a connection already broken, or ctx ended
+// while another call held the connection. Or it was sent and nothing is known
+// of what was stored: the connection broke, ctx ending before every
+// acknowledgement came included, as replies would still be on their way
+// ([ErrConnBroken]); or the server refused the call's own subscription to the
+// replies, an [*Error], and the connection is kept.
+//
+// The server may also have refused what an earlier [Conn.Publish] sent, which
+// confirms nothing. The first call to read from the connection then reports it
+// in its error, as an [*Error], beside its own outcome: the slice is there,
+// and the messages whose Err is nil were stored.
 //
 // A subject that is empty or holds white space, and a payload past the
 // server's max_payload, are refused before anything is sent. The server
 // holds the acknowledgements, about a hundred bytes each, until the write
 // ends: a batch of a few thousand messages is the measure, not millions.
 func (c *Conn) PublishAcked(ctx context.Context, msgs []Outbound) ([]PubAck, error) {
-	if err := c.check(msgs); err != nil {
-		return nil, err
-	}
 	if len(msgs) == 0 {
 		return nil, nil
 	}
-	if err := c.begin(ctx); err != nil {
-		return nil, err
-	}
-	defer c.mu.Unlock()
-	stop := c.bound(ctx)
-	defer stop()
-	c.sid++
-	sid := strconv.Itoa(c.sid)
-	inbox := c.inbox + ".a" + sid + "."
-	// The subscription ends itself once every message has its reply: one
-	// per message, the acknowledgement or the 503 of no responders.
-	c.wb = append(c.wb[:0], "SUB "+inbox+"* "+sid+"\r\nUNSUB "+sid+" "+strconv.Itoa(len(msgs))+"\r\n"...)
-	var idx []byte
-	for i, m := range msgs {
-		idx = strconv.AppendInt(append(idx[:0], inbox...), int64(i), 10)
-		c.wb = appendPub(c.wb, m.Subject, string(idx), m.Data)
-	}
-	if _, err := c.nc.Write(c.wb); err != nil {
-		return nil, c.fail(ctx, err)
-	}
 	acks := make([]PubAck, len(msgs))
-	seen := make([]bool, len(msgs))
-	for got := 0; got < len(msgs); {
-		o, err := c.next()
-		if err != nil {
-			return nil, c.fail(ctx, err)
+	earlier, err := c.ask(ctx, msgs, func(i int, o op, refused error) {
+		if refused != nil {
+			acks[i] = PubAck{Err: refused}
+		} else {
+			acks[i] = pubAck(o)
 		}
-		if o.kind != opMsg || o.sid != sid {
-			continue // what a stopped consumer left on its inbox
-		}
-		i, err := strconv.Atoi(strings.TrimPrefix(o.subject, inbox))
-		if err != nil || !strings.HasPrefix(o.subject, inbox) || i < 0 || i >= len(msgs) || seen[i] {
-			return nil, c.fail(ctx, fmt.Errorf("%w: a publish reply on %q", ErrProtocol, o.subject))
-		}
-		seen[i] = true
-		got++
-		acks[i] = pubAck(o)
+	})
+	if err != nil {
+		return nil, errors.Join(err, earlier)
 	}
 	failed, first := 0, -1
 	for i := range acks {
@@ -106,9 +87,9 @@ func (c *Conn) PublishAcked(ctx context.Context, msgs []Outbound) ([]PubAck, err
 		}
 	}
 	if failed > 0 {
-		return acks, fmt.Errorf("nats: %d of %d messages not stored; message %d: %w", failed, len(msgs), first, acks[first].Err)
+		err = fmt.Errorf("nats: %d of %d messages not stored; message %d: %w", failed, len(msgs), first, acks[first].Err)
 	}
-	return acks, nil
+	return acks, errors.Join(err, earlier)
 }
 
 // pubAck reads one reply to a published message.
@@ -126,13 +107,13 @@ func pubAck(o op) PubAck {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(o.data, &r); err != nil {
-		return PubAck{Err: fmt.Errorf("%w: a publish acknowledgement: %w", ErrProtocol, err)}
+		return PubAck{Err: fmt.Errorf("%w: a publish acknowledgement: %s", ErrProtocol, clip(err.Error()))}
 	}
 	if r.Error != nil {
 		return PubAck{Err: &APIError{Code: r.Error.Code, ErrCode: r.Error.ErrCode, Description: r.Error.Description}}
 	}
 	if r.Stream == "" {
-		return PubAck{Err: fmt.Errorf("%w: a publish acknowledgement without a stream: %q", ErrProtocol, o.data)}
+		return PubAck{Err: fmt.Errorf("%w: a publish acknowledgement without a stream: %q", ErrProtocol, clip(string(o.data)))}
 	}
 	return PubAck{Stream: r.Stream, Sequence: r.Sequence}
 }

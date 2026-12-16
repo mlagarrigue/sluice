@@ -396,3 +396,31 @@ func TestAStoppedStreamLeavesNoMessageToNoOne(t *testing.T) {
 		}
 	}
 }
+
+// nats-server answers a message it refuses with one -ERR, in order and before
+// the PONG of the PING that follows, which is what puts each refusal in its
+// message's place. "$NRG." is reserved to the server: it refuses the subject to
+// every client, without a configuration of permissions.
+func TestAMessageTheServerRefusesKeepsTheRestOfTheBatch(t *testing.T) {
+	c, cfg := jetstream(t, 0, 30*time.Second)
+	stored := nats.Outbound{Subject: cfg.Stream + ".orders", Data: []byte("x")}
+	refused := nats.Outbound{Subject: "$NRG.refused", Data: []byte("x")}
+	for range 2 { // the second finds the connection in step
+		acks, err := c.PublishAcked(t.Context(), []nats.Outbound{refused, stored, refused, stored, {Subject: "no.stream.listens"}})
+		if err == nil || len(acks) != 5 {
+			t.Fatalf("PublishAcked = %+v, %v; want 5 outcomes and an error", acks, err)
+		}
+		var e *nats.Error
+		var s *nats.StatusError
+		if !errors.As(acks[0].Err, &e) || !errors.As(acks[2].Err, &e) || acks[1].Err != nil || acks[3].Err != nil || !errors.As(acks[4].Err, &s) {
+			t.Errorf("outcomes %+v; want refused, stored, refused, stored, 503", acks)
+		}
+	}
+	var e *nats.Error
+	if _, err := c.Request(t.Context(), "$NRG.refused", nil); !errors.As(err, &e) || errors.Is(err, nats.ErrConnBroken) {
+		t.Errorf("Request on a refused subject: %v, want an *Error on a live connection", err)
+	}
+	if _, err := c.Request(t.Context(), "$JS.API.INFO", nil); err != nil {
+		t.Errorf("the connection after the refusals: %v", err)
+	}
+}
