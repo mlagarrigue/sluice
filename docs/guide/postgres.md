@@ -211,7 +211,10 @@ return the batch's own bytes, valid until the next batch, where their
 codecs (`ByteaCodec()` and its siblings) copy. The `Scan*` functions of
 `postgres` do the same for **a whole column** of a batch in one pass
 (`ScanInt8(dst, rows, col)`) — the shape that produces the next array of
-keys to send as `= ANY`.
+keys to send as `= ANY`. Their `rows` is the batch's storage, reached by
+`b.Items[0].Block()`: it holds every row the query read for that batch,
+those a `Take`, a `Drop` or a `Filter` left out included. Behind one of
+these, read the column row by row, with `row.Value(col)`.
 
 ## Hydrating: from rows to structs, without reflection
 
@@ -254,7 +257,7 @@ for b := range src.Stream() {
         plan, err = entity.BindOrder(b.Items[0].Fields()) // once per result
         bound = true
     }
-    orders, err = entity.HydrateOrder(orders[:0], b.Items[0].Block(), plan)
+    orders, err = entity.HydrateOrder(orders[:0], b.Items, plan)
     // …
 }
 ```
@@ -263,7 +266,9 @@ for b := range src.Stream() {
 position, and checks the **types**: if a migration changed a column from
 `int4` to `bigint`, or a `SELECT` reordered two columns, the error comes
 when the result opens, not in the middle of a batch as plausible, wrong
-values. `HydrateOrder` then fills a slice from each batch. A binding
+values. `HydrateOrder` then fills a slice from the rows it is given, the
+batch's `Items`: behind a `sluice.Take` or a `sluice.Filter`, the rows left
+out stay out. A binding
 refused, a value that will not decode, or a NULL a field cannot express
 returns an error that wraps `pgtype.ErrCodec`: `errors.Is(err,
 pgtype.ErrCodec)` tells them from a failure of the server or the

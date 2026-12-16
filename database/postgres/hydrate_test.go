@@ -412,10 +412,11 @@ func BenchmarkHydrateRowMajorBatchOne(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N), "ns/row")
 }
 
-// Row.Block is the bridge from a Query's batch of Row views to the scanners and
-// generated hydration functions, which take the whole *RowBlock: every view of one
-// batch reaches the same RowBlock, and a view retained past its query panics the
-// same way Value does rather than reading the next result's bytes.
+// Row.Block is the bridge from a Query's batch of Row views to the scanners,
+// which take the whole *RowBlock, and, with Row.Index, to the generated
+// hydration functions: every view of one batch reaches the same RowBlock, at
+// its own index, and a view retained past its query panics the same way Value
+// does rather than reading the next result's bytes.
 func TestRowReachesItsRows(t *testing.T) {
 	rows := newRows(1, 4, 0)
 	for i := range 3 {
@@ -427,9 +428,12 @@ func TestRowReachesItsRows(t *testing.T) {
 	var got *RowBlock
 	c.emitRows(t.Context(), rows, nil, func(b sluice.Batch[Row]) bool {
 		got = b.Items[0].Block()
-		for _, r := range b.Items {
+		for i, r := range b.Items {
 			if r.Block() != got {
 				t.Fatal("two rows of one batch view different RowBlocks")
+			}
+			if r.Index() != i {
+				t.Errorf("row %d is at index %d of its block", i, r.Index())
 			}
 		}
 		dst, err := ScanInt8(nil, got, 0)

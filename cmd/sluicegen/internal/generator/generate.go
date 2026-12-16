@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -45,7 +46,7 @@ type column struct {
 // the generated code calls: it changes when the generated code's shape
 // changes, so a file produced by an older generator can be told apart from
 // one that merely needs regenerating.
-const generatedFormat = 3
+const generatedFormat = 4
 
 // entity is what the template renders.
 type entity struct {
@@ -58,6 +59,13 @@ type entity struct {
 	// name, and the type's name followed by Plan, unexported when the type
 	// is — a hydrator is as visible as what it hydrates.
 	Plan, Bind, Hydrate, Collect string
+}
+
+// Fallible says whether hydrating a row can fail, so that the template
+// declares what only its error branches read when there is one: a struct of
+// nullable strings has none.
+func (e entity) Fallible() bool {
+	return slices.ContainsFunc(e.Columns, func(c column) bool { return !c.Nullable || !c.Infallible })
 }
 
 // typeMapping says how each supported Go type is decoded and which PostgreSQL
@@ -426,22 +434,28 @@ func {{.Bind}}(fields []postgres.Field) ({{.Plan}}, error) {
 {{end}}	return p, nil
 }
 
-// {{.Hydrate}} appends one batch of rows to dst.
+// {{.Hydrate}} appends rows to dst: a batch's Items, those it is given and
+// in their order, so a row that a Take or a Filter left out stays out.
 //
 // On an error dst is returned as it stood before this batch — capacity and
 // prior contents intact — so a caller that logs and moves on keeps its reuse
 // buffer rather than having it replaced by nil.
-func {{.Hydrate}}(dst []{{.Type}}, rows *postgres.RowBlock, p {{.Plan}}) ([]{{.Type}}, error) {
+func {{.Hydrate}}(dst []{{.Type}}, rows []postgres.Row, p {{.Plan}}) ([]{{.Type}}, error) {
+{{- if .Fallible}}
 	before := len(dst)
+{{- end}}
 	// Reserved up front with amortized growth: the batch's row count is
 	// known, and slices.Grow both skips append's per-batch reallocation on a
 	// fresh buffer and gives a buffer accumulating batch after batch the
 	// headroom an exact-fit reservation would deny it.
-	dst = slices.Grow(dst, rows.Len())
-	for i := range rows.Len() {
+	dst = slices.Grow(dst, len(rows))
+	for {{if .Fallible}}i{{else}}_{{end}}, row := range rows {
+		// Once per row, not per column: Block is what panics on a row
+		// retained past its query.
+		block, at := row.Block(), row.Index()
 		var e {{.Type}}
 {{range .Columns}}		{
-			b, isNull := rows.Value(i, p.col{{.Field}})
+			b, isNull := block.Value(at, p.col{{.Field}})
 {{- if .Nullable}}
 			if !isNull {
 {{- if .Infallible}}
@@ -496,7 +510,7 @@ func {{.Collect}}(dst []{{.Type}}, src sluice.Source[postgres.Row]) ([]{{.Type}}
 			}
 			bound = true
 		}
-		if dst, err = {{.Hydrate}}(dst, b.Items[0].Block(), p); err != nil {
+		if dst, err = {{.Hydrate}}(dst, b.Items, p); err != nil {
 			return dst[:before], err
 		}
 	}

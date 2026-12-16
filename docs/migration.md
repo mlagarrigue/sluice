@@ -53,8 +53,15 @@ behavior that keep the signatures — a value now refused — come last.
 
 - **`Rows` is renamed `RowBlock`, and `Row.Rows` becomes `Row.Block`**
   (`4490fc0`): `Rows` read as the cursor of `database/sql`.
-  Rename the type and the calls; regenerate the hydration functions with `sluicegen`, or replace `*postgres.Rows` with
-  `*postgres.RowBlock` and `.Rows()` with `.Block()` in the generated files.
+  Rename the type and the calls, and regenerate the hydration functions with `sluicegen`.
+- **A generated `Hydrate<T>` takes the batch's rows, not its block**
+  (fix(postgres)!: hydrate the rows of the batch, not its whole block):
+  `rows` becomes a `[]postgres.Row` in place of a `*postgres.RowBlock`. The block holds every row the
+  query read for it, so behind a `sluice.Take`, `Drop` or `Filter` the hydration, and `Collect<T>` with it,
+  returned the rows the operator had left out. Run `go generate` again and write
+  `HydrateOrder(dst, b.Items, plan)` for `HydrateOrder(dst, b.Items[0].Block(), plan)`. A file v0.5.1
+  generated (`(format 2)` in its header) no longer compiles, `Rows` being renamed; one generated from
+  `main` since (`(format 3)`) still compiles, and still has the defect. The new header says `(format 4)`.
 - **`pgtype.DecodeBytea`, `DecodeJSON` and `DecodeJSONB` are renamed `BorrowBytea`, `BorrowJSON`
   and `BorrowJSONB`** (`afb8849`):
   they borrow the batch's storage, where `ByteaCodec`, `JSONCodec` and `JSONBCodec` copy. Rename the

@@ -3,7 +3,9 @@ package generator
 import (
 	"bytes"
 	"go/ast"
+	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -133,7 +135,7 @@ type Thing struct {
 		{"an unexported field is not a column", "hidden", false},
 		{"the type OID is checked", "pgtype.OIDInt8", true},
 		{"a text column accepts varchar", "pgtype.OIDVarchar", true},
-		{"the loop is row-major", "for i := range rows.Len()", true},
+		{"the loop is row-major", "for i, row := range rows {", true},
 		// Two same-named result columns — an ordinary join — used to bind
 		// last-wins with no error: silent wrong data chosen by the SELECT's
 		// column order. The binder must refuse a column it already bound.
@@ -152,6 +154,39 @@ type Thing struct {
 				t.Errorf("output contains %q = %v, want %v\n%s", tt.want, !tt.found, tt.found, got)
 			}
 		})
+	}
+}
+
+// A struct of nullable strings hydrates without an error to report, and the
+// variables only an error reads must go with it: an unused one does not
+// compile.
+func TestGeneratedCodeDeclaresOnlyWhatItUses(t *testing.T) {
+	for name, field := range map[string]string{
+		"no column can fail": "Note *string",
+		"one column can":     "Note *string; ID int64",
+	} {
+		src := "package fixture\n\ntype Thing struct {\n\t" + field + "\n}\n"
+		out, err := generate([]byte(src), "thing.go", "Thing")
+		if err != nil {
+			t.Fatalf("%s: generate returned %v", name, err)
+		}
+		fset := token.NewFileSet()
+		var files []*ast.File
+		for file, text := range map[string]string{"thing.go": src, "thing_hydrate.go": string(out)} {
+			f, err := parser.ParseFile(fset, file, text, 0)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			files = append(files, f)
+		}
+		// The imports are not resolved: what is looked for is in the
+		// functions' own scopes, which the checker judges without them.
+		conf := types.Config{Error: func(err error) {
+			if strings.Contains(err.Error(), "declared and not used") {
+				t.Errorf("%s: %v\n%s", name, err, out)
+			}
+		}}
+		_, _ = conf.Check("fixture", fset, files, nil)
 	}
 }
 

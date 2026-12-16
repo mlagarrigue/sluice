@@ -108,6 +108,9 @@ const (
 var ErrNullValue = fmt.Errorf("%w: NULL in a column scanned as not-null", pgtype.ErrCodec)
 
 // ScanNulls appends the NULL mask of a column: one bool per row.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanNulls(dst []bool, rows *RowBlock, col int) []bool {
 	for i := range rows.Len() {
 		_, isNull := rows.Value(i, col)
@@ -117,6 +120,11 @@ func ScanNulls(dst []bool, rows *RowBlock, col int) []bool {
 }
 
 // ScanInt8 appends column col of every row, decoded as int8 (int64).
+//
+// Every row is the block's: one that a [sluice.Take], a [sluice.Drop] or a
+// [sluice.Filter] left out of the batch's Items is still in it (see
+// [Row.Block]), and is appended with the others. Behind such an operator,
+// read the column from the Items, with [Row.Value].
 func ScanInt8(dst []int64, rows *RowBlock, col int) ([]int64, error) {
 	if err := checkColumn(rows, col, "ScanInt8", pgtype.OIDInt8); err != nil {
 		return dst, err
@@ -136,6 +144,9 @@ func ScanInt8(dst []int64, rows *RowBlock, col int) ([]int64, error) {
 }
 
 // ScanInt4 appends column col of every row, decoded as int4 (int32).
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanInt4(dst []int32, rows *RowBlock, col int) ([]int32, error) {
 	if err := checkColumn(rows, col, "ScanInt4", pgtype.OIDInt4); err != nil {
 		return dst, err
@@ -155,6 +166,9 @@ func ScanInt4(dst []int32, rows *RowBlock, col int) ([]int32, error) {
 }
 
 // ScanFloat8 appends column col of every row, decoded as float8 (float64).
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanFloat8(dst []float64, rows *RowBlock, col int) ([]float64, error) {
 	if err := checkColumn(rows, col, "ScanFloat8", pgtype.OIDFloat8); err != nil {
 		return dst, err
@@ -174,6 +188,9 @@ func ScanFloat8(dst []float64, rows *RowBlock, col int) ([]float64, error) {
 }
 
 // ScanBool appends column col of every row, decoded as bool.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanBool(dst []bool, rows *RowBlock, col int) ([]bool, error) {
 	if err := checkColumn(rows, col, "ScanBool", pgtype.OIDBool); err != nil {
 		return dst, err
@@ -205,6 +222,9 @@ func ScanBool(dst []bool, rows *RowBlock, col int) ([]bool, error) {
 // not, so a borrowed one would change under its holder at the next batch.
 // That copy is the one allocation hydration cannot avoid, and it is per value
 // rather than per row.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanText(dst []string, rows *RowBlock, col int) ([]string, error) {
 	if err := checkColumn(rows, col, "ScanText", pgtype.OIDText, pgtype.OIDVarchar, oidBpchar, oidNameType, pgtype.OIDJSON, oidUnknown,
 		pgtype.OIDXML, pgtype.OIDRefcursor); err != nil {
@@ -227,6 +247,9 @@ func ScanText(dst []string, rows *RowBlock, col int) ([]string, error) {
 }
 
 // ScanTimestampTZ appends column col of every row as UTC times.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanTimestampTZ(dst []time.Time, rows *RowBlock, col int) ([]time.Time, error) {
 	if err := checkColumn(rows, col, "ScanTimestampTZ", pgtype.OIDTimestampTZ); err != nil {
 		return dst, err
@@ -278,17 +301,26 @@ func scanColumn[T any](dst []T, rows *RowBlock, col int, name string, dec func([
 }
 
 // ScanInt2 appends column col of every row, decoded as int2 (int16).
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanInt2(dst []int16, rows *RowBlock, col int) ([]int16, error) {
 	return scanColumn(dst, rows, col, "ScanInt2", pgtype.DecodeInt2, pgtype.OIDInt2)
 }
 
 // ScanFloat4 appends column col of every row, decoded as float4 (float32).
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanFloat4(dst []float32, rows *RowBlock, col int) ([]float32, error) {
 	return scanColumn(dst, rows, col, "ScanFloat4", pgtype.DecodeFloat4, pgtype.OIDFloat4)
 }
 
 // ScanBytea appends column col of every row as byte slices. Each is a copy,
 // for the reason [ScanText] gives: the batch's buffer is reused.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanBytea(dst [][]byte, rows *RowBlock, col int) ([][]byte, error) {
 	return scanColumn(dst, rows, col, "ScanBytea", cloneBytes, pgtype.OIDBytea)
 }
@@ -301,12 +333,18 @@ func cloneBytes(v []byte) ([]byte, error) {
 }
 
 // ScanUUID appends column col of every row, decoded as uuid.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanUUID(dst [][16]byte, rows *RowBlock, col int) ([][16]byte, error) {
 	return scanColumn(dst, rows, col, "ScanUUID", pgtype.DecodeUUID, pgtype.OIDUUID)
 }
 
 // ScanNumeric appends column col of every row, decoded as numeric — exact,
 // as [pgtype.DecodeNumeric] keeps it.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanNumeric(dst []pgtype.Numeric, rows *RowBlock, col int) ([]pgtype.Numeric, error) {
 	return scanColumn(dst, rows, col, "ScanNumeric", pgtype.DecodeNumeric, pgtype.OIDNumeric)
 }
@@ -314,12 +352,18 @@ func ScanNumeric(dst []pgtype.Numeric, rows *RowBlock, col int) ([]pgtype.Numeri
 // ScanTimestamp appends column col of every row as times without a zone,
 // as [pgtype.DecodeTimestamp] returns them. It reads timestamp only: a timestamptz
 // column holds instants, and [ScanTimestampTZ] is the scanner that says so.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanTimestamp(dst []time.Time, rows *RowBlock, col int) ([]time.Time, error) {
 	return scanColumn(dst, rows, col, "ScanTimestamp", pgtype.DecodeTimestamp, pgtype.OIDTimestamp)
 }
 
 // ScanDate appends column col of every row as midnight UTC times, as
 // [pgtype.DecodeDate] returns them.
+//
+// Like [ScanInt8], it reads every row of the block, those an operator left
+// out of the batch included.
 func ScanDate(dst []time.Time, rows *RowBlock, col int) ([]time.Time, error) {
 	return scanColumn(dst, rows, col, "ScanDate", pgtype.DecodeDate, pgtype.OIDDate)
 }

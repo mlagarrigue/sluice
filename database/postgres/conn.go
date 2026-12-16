@@ -83,18 +83,28 @@ func (r Row) Value(col int) (b []byte, isNull bool) {
 	return r.rows.Value(r.idx, col)
 }
 
-// Block returns the batch this row is a view into, for the column scanners
-// ([ScanInt8] and its siblings) and the hydration functions sluicegen
-// generates, which walk a whole batch at once rather than a row at a time.
-// Every Row of one [sluice.Batch] views the same RowBlock, so one call on any
-// item — the first, say — reaches the batch they all came from. Like
-// [Row.Value], it refuses a row retained past its query.
+// Block returns the storage this row is a view into, for the column scanners
+// ([ScanInt8] and its siblings), which walk a whole block at once rather than
+// a row at a time. Every Row of one [sluice.Batch] a query delivers views the
+// same RowBlock, so one call on any item — the first, say — reaches it.
+//
+// The block holds every row the query read for that batch. An operator
+// between the query and the reader — [sluice.Take], [sluice.Drop],
+// [sluice.Filter] — leaves rows out of the batch's Items, never out of the
+// block: behind one, read the Items, each at its [Row.Index], as the
+// hydration functions sluicegen generates do. Like [Row.Value], Block refuses
+// a row retained past its query.
 func (r Row) Block() *RowBlock {
 	if r.gen != r.rows.gen {
 		panic(ErrRowRetained)
 	}
 	return r.rows
 }
+
+// Index is the row's position in its [Row.Block], what [RowBlock.Value] takes
+// to read it: reading several columns of a row through the block checks once,
+// in Block, what [Row.Value] checks for each.
+func (r Row) Index() int { return r.idx }
 
 // Fields describes the columns, in order. It is the same slice for every row
 // of a result, which is why a column is addressed by index in the hot path and

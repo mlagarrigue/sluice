@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +16,9 @@ import (
 )
 
 // replay is a backend that has already answered: it drops what the client
-// sends and hands back one scripted result. The tests below reach a
-// *postgres.RowBlock the way every caller does, through a query, so what they
-// hydrate is the connection's own accumulator, reused from batch to batch.
+// sends and hands back what was scripted. The tests below reach their rows
+// the way every caller does, through a query, so what they hydrate views the
+// connection's own accumulator, reused from batch to batch.
 type replay struct{ *bytes.Reader }
 
 func (replay) Write(p []byte) (int, error) { return len(p), nil }
@@ -28,12 +29,12 @@ func (replay) Close() error                { return nil }
 // with each batch's rows, valid only for the call. Every batch but the last
 // is as long as the first: the server cuts a result at the row limit the
 // client asks for, and the first batch's length is that limit.
-func eachBatch(tb testing.TB, fields []postgres.Field, batches [][][]byte, fn func(rows *postgres.RowBlock)) {
+func eachBatch(tb testing.TB, fields []postgres.Field, batches [][][]byte, fn func(rows []postgres.Row)) {
 	tb.Helper()
 	src := scriptedQuery(tb, fields, batches, false)
 	for b := range src.Stream() {
 		if b.Len() > 0 {
-			fn(b.Items[0].Block())
+			fn(b.Items)
 		}
 	}
 	if err := src.Err(); err != nil {
@@ -45,6 +46,16 @@ func eachBatch(tb testing.TB, fields []postgres.Field, batches [][][]byte, fn fu
 // columns, its batches of DataRow bodies, and an end that is the command's
 // completion or, when fail is set, the server's error in its place.
 func scriptedQuery(tb testing.TB, fields []postgres.Field, batches [][][]byte, fail bool) sluice.Source[postgres.Row] {
+	tb.Helper()
+	conn := postgres.NewConn(replay{bytes.NewReader(answer(tb, fields, batches, fail))}, postgres.Config{})
+	return conn.Query(tb.Context(), "SELECT", nil, postgres.QueryConfig{
+		BatchRows: max(len(batches[0]), 1),
+		Fetch:     postgres.FetchBatches,
+	})
+}
+
+// answer is the server's side of one query: the messages of its result.
+func answer(tb testing.TB, fields []postgres.Field, batches [][][]byte, fail bool) []byte {
 	tb.Helper()
 	var script []byte
 	msg := func(typ byte, body []byte) {
@@ -74,12 +85,7 @@ func scriptedQuery(tb testing.TB, fields []postgres.Field, batches [][][]byte, f
 		msg('C', fmt.Appendf(nil, "SELECT %d\x00", total))
 	}
 	msg('Z', []byte("I"))
-
-	conn := postgres.NewConn(replay{bytes.NewReader(script)}, postgres.Config{})
-	return conn.Query(tb.Context(), "SELECT", nil, postgres.QueryConfig{
-		BatchRows: max(len(batches[0]), 1),
-		Fetch:     postgres.FetchBatches,
-	})
+	return script
 }
 
 // rowDescription builds a RowDescription body for fields, every column in
@@ -153,7 +159,7 @@ func TestGeneratedHydrator(t *testing.T) {
 	eachBatch(t, orderFields(), [][][]byte{{
 		orderRow(1, 12.5, at, &note, true, "first"),
 		orderRow(2, 0, at, nil, false, "second"),
-	}}, func(rows *postgres.RowBlock) {
+	}}, func(rows []postgres.Row) {
 		if orders, err = entity.HydrateOrder(orders, rows, plan); err != nil {
 			t.Fatalf("HydrateOrder returned %v", err)
 		}
@@ -183,6 +189,59 @@ func TestGeneratedHydrator(t *testing.T) {
 	if orders[1].Computed != 0 {
 		t.Errorf(`a db:"-" field was written: %d`, orders[1].Computed)
 	}
+}
+
+// Hydration reads the rows it is given, in their order, whatever the block
+// they view holds besides.
+func TestHydrateFollowsTheRowsGiven(t *testing.T) {
+	plan, err := entity.BindOrder(orderFields())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2024, 5, 4, 10, 0, 0, 0, time.UTC)
+	eachBatch(t, orderFields(), [][][]byte{{
+		orderRow(1, 1, at, nil, true, "a"), orderRow(2, 2, at, nil, true, "b"), orderRow(3, 3, at, nil, true, "c"),
+	}}, func(rows []postgres.Row) {
+		got, err := entity.HydrateOrder(nil, []postgres.Row{rows[2], rows[0]}, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0].ID != 3 || got[0].Label != "c" || got[1].ID != 1 || got[1].Label != "a" {
+			t.Errorf("hydrated %+v, want the orders 3 then 1", got)
+		}
+	})
+}
+
+// A row kept past its query views storage a later result owns: hydrating it
+// panics rather than returning that result's values.
+func TestHydrateRefusesARowKeptPastItsQuery(t *testing.T) {
+	plan, err := entity.BindOrder(orderFields())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2024, 5, 4, 10, 0, 0, 0, time.UTC)
+	script := answer(t, orderFields(), [][][]byte{{orderRow(1, 1, at, nil, true, "mine")}}, false)
+	script = append(script, answer(t, orderFields(), [][][]byte{{orderRow(2, 2, at, nil, true, "theirs")}}, false)...)
+	conn := postgres.NewConn(replay{bytes.NewReader(script)}, postgres.Config{StatementCacheSize: -1})
+	var kept []postgres.Row
+	for range 2 {
+		src := conn.Query(t.Context(), "SELECT", nil, postgres.QueryConfig{BatchRows: 1, Fetch: postgres.FetchBatches})
+		for b := range src.Stream() {
+			if kept == nil {
+				kept = slices.Clone(b.Items)
+			}
+		}
+		if err := src.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() {
+		if r := recover(); r != postgres.ErrRowRetained { //nolint:errorlint // a panic value, compared by identity
+			t.Errorf("recovered %v, want ErrRowRetained", r)
+		}
+	}()
+	got, err := entity.HydrateOrder(nil, kept, plan)
+	t.Errorf("hydrated %+v, %v from a row of an earlier query", got, err)
 }
 
 // The first silent failure the generator exists to prevent: a column whose
@@ -254,7 +313,7 @@ func TestHydrateRejectsUnexpectedNull(t *testing.T) {
 		pgtype.AppendBool(nil, true),
 		[]byte("x"),
 	)
-	eachBatch(t, orderFields(), [][][]byte{{body}}, func(rows *postgres.RowBlock) {
+	eachBatch(t, orderFields(), [][][]byte{{body}}, func(rows []postgres.Row) {
 		_, err = entity.HydrateOrder(nil, rows, plan)
 	})
 	if err == nil {
@@ -297,7 +356,7 @@ func TestHydrateKeepsTheCallersBufferWhenARowFails(t *testing.T) {
 	eachBatch(t, orderFields(), [][][]byte{
 		{orderRow(1, 10, at, nil, true, "a"), orderRow(2, 15, at, nil, true, "b")},
 		{orderRow(3, 20, at, nil, true, "c"), bad},
-	}, func(rows *postgres.RowBlock) {
+	}, func(rows []postgres.Row) {
 		batch++
 		if batch == 1 {
 			if dst, err = entity.HydrateOrder(dst, rows, plan); err != nil {
@@ -347,7 +406,7 @@ func BenchmarkGeneratedHydrate(b *testing.B) {
 	}
 
 	dst := make([]entity.Order, 0, n)
-	eachBatch(b, orderFields(), [][][]byte{bodies}, func(rows *postgres.RowBlock) {
+	eachBatch(b, orderFields(), [][][]byte{bodies}, func(rows []postgres.Row) {
 		b.ReportAllocs()
 		for b.Loop() {
 			dst, err = entity.HydrateOrder(dst[:0], rows, plan)
@@ -408,7 +467,7 @@ func TestGeneratedProductHydrator(t *testing.T) {
 	var got []entity.Product
 	var p entity.Product
 	batch := 0
-	eachBatch(t, productFields(pgtype.OIDDate), [][][]byte{first, second}, func(rows *postgres.RowBlock) {
+	eachBatch(t, productFields(pgtype.OIDDate), [][][]byte{first, second}, func(rows []postgres.Row) {
 		batch++
 		if batch > 1 {
 			// The bytes are the field's own: the row buffer is reused for
@@ -470,7 +529,7 @@ func TestNullFieldDoesNotAllocate(t *testing.T) {
 		eachBatch(t, productFields(pgtype.OIDDate), [][][]byte{{dataRow(
 			[]byte("A"), []byte("o"), []byte{1}, nil,
 			pgtype.AppendNumeric(nil, price), pgtype.AppendDate(nil, day), weight,
-		)}}, func(rows *postgres.RowBlock) {
+		)}}, func(rows []postgres.Row) {
 			n = testing.AllocsPerRun(100, func() {
 				if _, err := entity.HydrateProduct(dst[:0], rows, plan); err != nil {
 					t.Fatal(err)
