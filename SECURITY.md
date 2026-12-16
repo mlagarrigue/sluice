@@ -34,7 +34,11 @@ patch of it. A v0 minor may break the API; the
   a commit of its own, announced in the CHANGELOG;
 - the experimental packages (`net/quic` and `net/quic/udp` today) are fixed
   in the latest minor only, and a fix there may change their API, announced
-  with a `!` like any break of those packages.
+  with a `!` like any break of those packages. The same holds for the
+  experimental symbols of stable packages — HTTP/3's entry points in
+  `net/httpstream` and `web/stream`, and `gateway.Partitions` —, listed with
+  what would lift the label in the
+  [exit conditions](docs/reference/exit-conditions.md#experimental-symbols-of-stable-packages).
 
 A version published by mistake, or made dangerous by a defect, is withdrawn
 with the `retract` directive in `go.mod`.
@@ -54,7 +58,10 @@ reproducible breach of any of them is a vulnerability, in particular:
   process crash — excepting the documented sentinel panics (`ErrUnsorted`,
   `ErrOverflow` under `Fail`, the two `Split` sentinels and
   `parallel.ErrState`), which are the stated
-  contract and are what `Try` exists to catch at the boundary
+  contract and are what `Try` exists to catch at the boundary, and the two
+  programming errors `database/postgres` documents, which `Try` lets
+  through: `ErrRowRetained`, a row read after its batch, and `IndexError`, a
+  value read outside the rows or the columns
 - **goroutine leaks**, or an `iter.Pull` whose `stop` is never reached
 - **internal detail leaking to a client** through an error path
 - **silently wrong results** — a join or filter that drops or duplicates data

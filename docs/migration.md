@@ -1,12 +1,12 @@
 # Migrating between versions
 
-In v0, a minor version may break what the previous one offered; `main`
-groups the breaking changes for the next one, in a "Since v0.5.1" section
-once there are any. The page goes from the newest version to the oldest.
-Code written against v0.4.0 reads the first section; code written against
-an older version starts at the section that leaves its own version and
-reads up the page from there to the first, in the order the changes were
-made. The guide starts at v0.2.2; the breaks of the versions before it are
+In v0, a minor version may break what the previous one offered; `main` groups
+the breaking changes for the next one, in a "Since v0.5.1" section once there
+are any. The page goes from the newest version to the oldest. Code written
+against v0.5.1, the last version published, reads the first section; code
+written against an older version starts at the section that leaves its own
+version and reads up the page from there to the first, in the order the changes
+were made. The guide starts at v0.2.2; the breaks of the versions before it are
 listed in the CHANGELOG only.
 
 Each entry names the commit that made the change by its short hash
@@ -342,7 +342,7 @@ behavior that keep the signatures — a value now refused — come last.
   `quic.TransportParameters{…}` literal passed to `Dial` becomes
   `quic.Config{TransportParameters: …}`, and `Validate` moves to `Config`.
   In `net/httpstream`, `Config.TransportParameters()` becomes
-  `Config.QUICConfig()` and returns a `quic.Config`.
+  `Config.QUICConfig()` and returns a `quic.Config` and an error.
 - **`Conn.Migrations` is `Stats.Migrations`**
   (`a884f05`): the number of
   path changes is read beside the connection's other counters, in the
@@ -369,14 +369,14 @@ behavior that keep the signatures — a value now refused — come last.
   and packets only; a failed read of the socket goes to the new
   `Listener.ReadErrors` and `Stats.ReadErrors`. A monitor that watched
   `DiscardedPackets` for a broken socket watches `ReadErrors` too.
-
-## From v0.3.0 to v0.4.0
 - **A stream count past 65,536 is refused**
   (`fix(quic): stream counts past 65,536 are refused`): `Dial`, `DialEarly`
   and `NewListener` refuse `InitialMaxStreamsBidi` or `InitialMaxStreamsUni`
   above 65,536, where they accepted up to 2^60. One STREAM frame on a high
   identifier makes this end open every stream below it; a figure past
   65,536 was memory no peer should be able to claim with a few bytes.
+
+## From v0.3.0 to v0.4.0
 
 ### Fan-out: `parallel`
 

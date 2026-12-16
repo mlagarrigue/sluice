@@ -27,9 +27,8 @@
 #   CUBIC's beta at 0.5, measured the same day against the same Reno.
 # - bbr: BenchmarkTransferDeepBufferECN, the deep buffer behind a marking
 #   AQM. Every round, rtt_x — the final smoothed RTT over the smallest — is
-#   at most MAXRTTX: the "RTT within 1.5x min_rtt" the palette plan asked of
-#   a deep buffer, met by the draft through the marks (1.07-1.21 across eight
-#   rounds, 2026-10-14). Reno and CUBIC read marks as losses and are not
+#   at most MAXRTTX, 1.5: what a controller owes a deep buffer, met by the
+#   draft through the marks (1.07-1.21 across eight rounds, 2026-10-14). Reno and CUBIC read marks as losses and are not
 #   held to it.
 #
 # One binary, built from the working tree; one transfer per benchmark and

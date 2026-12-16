@@ -1,7 +1,7 @@
 # ADR 0014 — TLS stays in front of the transport
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-10-28 (the transport is supported, no longer experimental); 4 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-16 (the transport of the title is `net/httpstream`, supported; `net/quic`, under its HTTP/3, is experimental); 5 earlier, from 2026-10-15, in its `git log`
 - **Theme:** quic
 
 ## Problem

@@ -7,23 +7,35 @@ pgx. Every performance figure in the repository has a benchmark here and a
 denominator, and the page says why a figure taken alone is worth nothing on
 the machine that produced it.
 
-How the page is kept: the tables of "Measured in one session" are
-regenerated in one session by `internal/bench/scripts/consolidate.sh`, which
-rewrites only what lies between their `consolidate` markers, with the
-session's conditions; every other line is edited by hand. The figures the
-README quotes are copied from those tables by
-`internal/bench/scripts/readme-figures.sh`, and a test refuses a README
-figure that differs, to the character, from the median of its row.
+How the page is kept: `internal/bench/scripts/consolidate.sh` regenerates
+the tables between `consolidate` markers, under [Measured in one
+session](#measured-in-one-session), and rewrites nothing else; every other
+line is edited by hand, and the sections before that one are measurements of
+their own, each dated. The figures the README quotes are copied from those
+tables by `internal/bench/scripts/readme-figures.sh`, and a test refuses a
+README figure that differs, to the character, from the median of its row.
 
 ## Contents
 
+- [Reading the tables](#reading-the-tables)
 - [The ceiling and the budget](#the-ceiling-and-the-budget)
 - [The architecture's figures](#the-architectures-figures)
   - [The designs turned down](#the-designs-turned-down)
 - [Measuring on a laptop](#measuring-on-a-laptop)
-- [Reading the tables](#reading-the-tables)
 - [Not yet measured](#not-yet-measured)
 - [HTTP/2 and HTTP/3, from a real client](#http2-and-http3-from-a-real-client)
+  - [The cost of a batch](#the-cost-of-a-batch)
+  - [A request over HTTP/2 rather than
+    HTTP/1.1](#a-request-over-http2-rather-than-http11)
+  - [Why `bulk` is slower over HTTP/3](#why-bulk-is-slower-over-http3)
+  - [Batching the datagrams](#batching-the-datagrams)
+  - [The same batching on Windows](#the-same-batching-on-windows)
+  - [Where the rest goes](#where-the-rest-goes)
+  - [The system call, out of the connection's
+    lock](#the-system-call-out-of-the-connections-lock)
+  - [One datagram per exchange](#one-datagram-per-exchange)
+  - [First and last byte](#first-and-last-byte)
+  - [What a batch size decides](#what-a-batch-size-decides)
 - [Web pipeline, from a real client](#web-pipeline-from-a-real-client)
 - [Request bodies, whole or streamed](#request-bodies-whole-or-streamed)
 - [Authentication, in a request](#authentication-in-a-request)
@@ -35,6 +47,12 @@ figure that differs, to the character, from the median of its row.
 - [HTTP/1.1, watching for a client that leaves](#http11-watching-for-a-client-that-leaves)
 - [HTTP/1.1, a batch larger than the buffer kept](#http11-a-batch-larger-than-the-buffer-kept)
 - [QUIC, on an emulated path](#quic-on-an-emulated-path)
+  - [NewReno, the default](#newreno-the-default)
+  - [CUBIC](#cubic)
+  - [HyStart++](#hystart)
+  - [BBR](#bbr)
+  - [BBR with ECN](#bbr-with-ecn)
+  - [The gates, one per controller](#the-gates-one-per-controller)
 - [A QUIC socket in a burst](#a-quic-socket-in-a-burst)
 - [Stream deadlines that mature one by one](#stream-deadlines-that-mature-one-by-one)
 - [Credit a byte at a time](#credit-a-byte-at-a-time)
@@ -53,9 +71,30 @@ figure that differs, to the character, from the median of its row.
   - [Statement cache](#statement-cache)
   - [Paired verdicts](#paired-verdicts)
 
-`consolidate.sh` regenerates the tables under
-[Measured in one session](#measured-in-one-session); the sections before it
-are measurements of their own, each dated.
+## Reading the tables
+
+- **The columns.** One *op* is one run of what the benchmark measures, named
+  in the text beside the table. `B/op` is the memory allocated on the heap
+  per op, in bytes, and `allocs/op` the number of allocations it took: zero
+  means the garbage collector has nothing to do.
+- **×N is a ratio**: the row's time over its reference's, the ceiling below
+  unless the text names another. A cost of ×2 is twice the time; a gain of
+  ×2, or "×2 faster", is half of it.
+- **Read ratios, not absolutes.** Nanoseconds do not transfer between
+  sessions or machines; ratios within a session do.
+- **The spread** says how far apart a row's runs fall, in one of two forms
+  its column shows: two figures (`8,063–8,395`), the fastest and the slowest
+  run; or a ±. In the tables of [QUIC, on an emulated
+  path](#quic-on-an-emulated-path), ±5% means that the run farthest from the
+  median is 5% away from it; in every other table, that the slowest and the
+  fastest are 5% of the median apart, as `consolidate.sh` computes it. A ±
+  **above 15% is flagged `**`**, and the row must not be quoted; two figures
+  carry no flag, the range speaks for itself.
+- **Prefer the paired verdicts** at the end of the document to any single
+  row above them: a row is an order that invites ranking; the sign test says
+  which differences survive interleaving.
+- **A figure without its row is not quoted.** The README quotes only figures
+  present here, and a test checks it.
 
 ## The ceiling and the budget
 
@@ -186,12 +225,12 @@ them: 3,673 µs per run against 6,766 for the serial chain, ×1.84 of an ideal
 ×2 (`BenchmarkAsyncOverlap` against `BenchmarkAsyncOverlapSerial`,
 `internal/bench`, six runs of one second, medians, 2026-10-28).
 
-Where four workers start to pay: `BenchmarkParallelWorkSize` runs the same
-65,536 elements with the work per element doubled from one row to the next,
-one worker against `parallel.Ordered` and `parallel.Unordered` on four
-(`internal/bench`, six runs of one second, medians). The work per batch is
-the serial run divided by its 64 batches; a gain is the serial run divided
-by the parallel one.
+Where four workers start to pay: `BenchmarkParallelWorkSize` (2026-10-23,
+`07a1d3b`) runs the same 65,536 elements with the work per element doubled
+from one row to the next, one worker against `parallel.Ordered` and
+`parallel.Unordered` on four (`internal/bench`, six runs of one second,
+medians). The work per batch is the serial run divided by its 64 batches; a
+gain is the serial run divided by the parallel one.
 
 | rounds | work per batch, µs | serial, µs per run | `Ordered` ×4, µs per run | `Unordered` ×4, µs per run | `Ordered` gain | `Unordered` gain |
 |---|---|---|---|---|---|---|
@@ -378,21 +417,6 @@ of about 15% absolute speed; `powercfg` with `PROCTHROTTLEMIN 100` on
 Windows; `autoMemoryReclaim=disabled` and `pageReporting=false` in
 `.wslconfig`.
 
-## Reading the tables
-
-- **Read ratios, not absolutes.** Nanoseconds do not transfer between
-  sessions or machines; ratios within a session do.
-- **The spread** says how far apart a row's runs fall, in one of three
-  forms its column shows: two figures (`8,063–8,395`), the fastest and the
-  slowest run; a percentage, (slowest − fastest) / median; a ±, the run
-  farthest from the median. **A spread above 15% is flagged `**`** and the
-  row must not be quoted.
-- **Prefer the paired verdicts** at the end of the document to any single
-  row above them: a row is an order that invites ranking; the sign test says
-  which differences survive interleaving.
-- **A figure without its row is not quoted.** The README quotes only figures
-  present here, and a test checks it.
-
 ## Not yet measured
 
 - Cache-driven sizing with several batches alive at once: the existing
@@ -452,19 +476,20 @@ recalls the earlier session's figures.
 B/op and allocs/op count both sides, the third-party client included: read
 them as an order of magnitude, not as the cost of the server.
 
-**What the figures say.** Before 1ed3551, a streamed HTTP/2 response of three
-batches cost nearly three times the plain response: about 70 µs per batch
-pulled, whatever its size, which HTTP/3 did not pay for small batches. The
-mechanism is traced in `h2Writer.extend`: handing a batch to the HTTP/2 writer
-blocked the producer until the bytes were on the wire, so one TLS write, two
-hand-overs between goroutines and one TCP segment per batch, plus an empty
-DATA frame for END_STREAM; quic-go, for its part, copies and gives control
-back, and its send loop gathers what has piled up into one packet. Since
-then, the producer appends its bytes to the job still in the queue and only
-waits if that job holds one round's budget (`MaxWriteBufferBytes`) of unframed
-bytes; END_STREAM rides on the last DATA frame. Three batches now cost 1.6
-times the plain response (about 38 µs per batch) and `bulk` goes from 55 to
-127 MB/s, twice the throughput of HTTP/3 over loopback.
+### The cost of a batch
+
+Three batches cost 1.6 times the plain response, about 38 µs per batch, and
+`bulk` runs at 127 MB/s, twice the throughput of HTTP/3 over loopback. The
+producer does not wait for its bytes to be on the wire: it appends them to
+the job still in the writer's queue (`h2Streamer.body`), and waits only if
+that job holds one round's budget (`MaxWriteBufferBytes`) of unframed bytes;
+END_STREAM rides on the last DATA frame.
+
+The last column is the price of waiting for the wire at each batch, as the
+code did before 1ed3551: one TLS write, two hand-overs between goroutines
+and one TCP segment per batch, plus an empty DATA frame for END_STREAM. That
+is about 70 µs per batch pulled, whatever its size, and nearly three times
+the plain response for three batches.
 
 What remains is a cost of rhythm, not of code: the first batch leaves as soon
 as it arrives — holding it back would be delay added to a response that
@@ -474,40 +499,47 @@ batch; on the client side, each DATA frame received wakes up the body reader.
 HTTP/3 does not know this step for three batches of eight bytes because its
 first packet waits for its turn in the send loop.
 
-**What a request costs over HTTP/2 rather than HTTP/1.1 (measured
-2026-12-16).** With 64 connections kept busy, the comparison study's `static`
-scenario, client included, completes a request every 13.7 µs over HTTP/2 and
-every 10.7 µs over HTTP/1.1 (medians of five passes): about a quarter more.
-Over HTTP/2 a request crosses four goroutines — the one that reads the
-connection, the handler's, the one that prepares the responses and the one
-that writes them — where over HTTP/1.1 a single one does it all. On a server
-with little to do, each hand-over also wakes an idle processor, and the gap
-widens. No figure is given for it: at 2,000 requests a second, six passes of
-the same binary put the CPU of one HTTP/1.1 request anywhere between 22 and
-139 µs on this machine, a spread wider than the gap looked for.
+### A request over HTTP/2 rather than HTTP/1.1
 
-**Why `bulk` is slower over HTTP/3 (measured 2026-10-11).** Not the QUIC
-windows. Server side, `Config.QUICConfig` scaled by 1, 4 and 16
-leaves `bulk` at 47–56, 51–59 and 40–50 MB/s: the spread of one setting is
-wider than the gap between settings. Client side, quic-go's receive windows
-at 512 KiB (its default), 4 MiB and 16 MiB give 48, 50–54 and 53–55 MB/s; only
-64 KiB, the size of the whole body, is slower (41–43 MB/s). The body fits in
-the default windows, so none of them is ever the limit. The CPU profile of the
-server during the transfer points elsewhere: a fifth of the samples sit in
-`sendto`, once per packet, called from `Stream.Write` itself
-(`writePacketLocked`), and a quarter in the scheduler parking and waking
-goroutines. 64 KiB is some fifty packets, each its own system call, with no
-batching of datagrams and no pacing of their departure. That is the observed
-shape, not a proven split of the 1179 µs.
+Measured 2026-12-16 with the [comparison study](../comparison/README.md),
+the part of the repository that puts sluice and other servers, in Go and in
+other languages, under one load generator. With 64 connections kept busy,
+its `static` scenario, client included, completes a request every 13.7 µs
+over HTTP/2 and every 10.7 µs over HTTP/1.1 (medians of five passes): about
+a quarter more. Over HTTP/2 a request crosses four goroutines — the one that
+reads the connection, the handler's, the one that prepares the responses and
+the one that writes them — where over HTTP/1.1 a single one does it all. On
+a server with little to do, each hand-over also wakes an idle processor, and
+the gap widens. No figure is given for it: at 2,000 requests a second, six
+passes of the same binary put the CPU of one HTTP/1.1 request anywhere
+between 22 and 139 µs on this machine, a spread wider than the gap looked
+for.
 
-**Batching the datagrams (measured 2026-10-13).** The packets one
-`Stream.Write` builds are sealed back to back and leave in one `sendmsg`
-carrying `UDP_SEGMENT` (UDP segmentation offload, Linux 4.18): the kernel
-cuts the buffer into the same datagrams a write per packet gave, so the peer
-sees no difference, and a 4 KiB batch costs one system call instead of four.
-The standard library is enough (`WriteMsgUDPAddrPort` with a control
-message); no module was added. Paired A/B against one write per datagram,
-eight rounds alternated back to back, `-benchtime 2s`, medians:
+### Why `bulk` is slower over HTTP/3
+
+Measured 2026-10-11. Not the QUIC windows. Server side, `Config.QUICConfig`
+scaled by 1, 4 and 16 leaves `bulk` at 47–56, 51–59 and 40–50 MB/s: the
+spread of one setting is wider than the gap between settings. Client side,
+quic-go's receive windows at 512 KiB (its default), 4 MiB and 16 MiB give
+48, 50–54 and 53–55 MB/s; only 64 KiB, the size of the whole body, is slower
+(41–43 MB/s). The body fits in the default windows, so none of them is ever
+the limit. The CPU profile of the server during the transfer points
+elsewhere: a fifth of the samples sit in `sendto`, once per packet, called
+from `Stream.Write` itself (`writePacketLocked`), and a quarter in the
+scheduler parking and waking goroutines. 64 KiB is some fifty packets, each
+its own system call in that measurement; the next section measures them
+batched. That is the observed shape, not a proven split of the 1179 µs.
+
+### Batching the datagrams
+
+Measured 2026-10-13. The packets one `Stream.Write` builds are sealed back
+to back and leave in one `sendmsg` carrying `UDP_SEGMENT` (UDP segmentation
+offload, Linux 4.18): the kernel cuts the buffer into the same datagrams a
+write per packet gave, so the peer sees no difference, and a 4 KiB batch
+costs one system call instead of four. The standard library is enough
+(`WriteMsgUDPAddrPort` with a control message); no module was added. Paired
+A/B against one write per datagram, eight rounds alternated back to back,
+`-benchtime 2s`, medians:
 
 | benchmark | before | after | rounds won |
 |---|---|---|---|
@@ -523,17 +555,19 @@ keeps one write per datagram — it offers no public interface for
 segmentation —, as does a system that refuses the option (the first refusal
 turns batching into a loop of writes for the connection).
 
-**The same batching on Windows (measured 2026-10-19).** The one call carries
-`UDP_SEND_MSG_SIZE`, the Windows counterpart of `UDP_SEGMENT` (UDP
-segmentation offload: the system cuts the buffer into datagrams of the
-given size). Before the first send, sluice asks the system, once per
-process, whether it knows the option (`getsockopt`, as msquic does); if it
-does not, each datagram stays its own write. A laptop under Linux cannot
-measure this path: the figure comes from a GitHub `windows-latest` runner
-(4 cores, Go 1.27.2), through the hand-started `ab` workflow, with the
-protocol of the local A/B runs (`ab.sh`, two binary names, alternated
-order, sign test). `BenchmarkStreamWriteBurst` is one 16 KiB `Stream.Write`
-on a loopback socket, fourteen datagrams; twelve rounds of 2 s, medians:
+### The same batching on Windows
+
+Measured 2026-10-19. The one call carries `UDP_SEND_MSG_SIZE`, the Windows
+counterpart of `UDP_SEGMENT` (UDP segmentation offload: the system cuts the
+buffer into datagrams of the given size). Before the first send, sluice asks
+the system, once per process, whether it knows the option (`getsockopt`, as
+msquic does); if it does not, each datagram stays its own write. A laptop
+under Linux cannot measure this path: the figure comes from a GitHub
+`windows-latest` runner (4 cores, Go 1.27.2), through the hand-started `ab`
+workflow, with the protocol of the local A/B runs (`ab.sh`, two binary
+names, alternated order, sign test). `BenchmarkStreamWriteBurst` is one 16
+KiB `Stream.Write` on a loopback socket, fourteen datagrams; twelve rounds
+of 2 s, medians:
 
 | benchmark | before | after | rounds won |
 |---|---|---|---|
@@ -543,22 +577,26 @@ The benchmark measures the cost of sending one flight, not an HTTP/3
 exchange: the benchmarks against a third-party client
 (`BenchmarkH3FromQuicGo`) run under Linux only.
 
-**Where the rest goes (measured 2026-10-13).** Two causes, neither of them
-the QUIC protocol.
+### Where the rest goes
+
+Measured 2026-10-13. Two causes, neither of them the QUIC protocol.
 
 - *Dropped datagrams under load.* A `Listener` reads every connection's
   datagrams off one socket and queues them per connection; when a queue is
   full it drops the datagram rather than stall every other connection. The
-  queue held 8 datagrams. A 64 KiB response draws back a burst — the
-  client's acknowledgements and its next request — and on a busy machine the
-  connection's read loop drained it too slowly: 55 datagrams dropped in
-  1,200 requests, each loss stalling its request for the client's loss timer
-  (about 27 ms), nearly half the time between sending and receiving. The
-  queue now holds 64 (32 already dropped nothing). Paired A/B, eight rounds,
-  `-benchtime 2s`: neutral on a quiet machine (83 against 84 MB/s, 5 rounds
-  of 8) and on two cores (4 of 8); with fifteen CPU-bound processes running
-  beside it, 23.8 to 25.7 MB/s, 7 rounds of 8. The change buys steadiness
-  under load, not throughput at rest.
+  queue holds 64 datagrams. With 8, the burst a 64 KiB response draws back —
+  the client's acknowledgements and its next request — overran it on a busy
+  machine, where the connection's read loop drains it slowly: 55 datagrams
+  dropped in 1,200 requests, each loss stalling its request for the client's
+  loss timer (about 27 ms), nearly half the time between sending and
+  receiving; 32 already dropped nothing. Paired A/B of 64 against 8, eight
+  rounds, `-benchtime 2s`: neutral on a quiet machine (83 against 84 MB/s, 5
+  rounds of 8) and on two cores (4 of 8); with fifteen CPU-bound processes
+  running beside it, 25.7 against 23.8 MB/s (7 of 8). The longer queue buys
+  steadiness under load, not throughput at rest. `BenchmarkH3FromQuicGo`
+  reports `discarded`, the datagrams the `Listener`'s front door refused:
+  zero on all four routes on 2026-10-18, and a single refusal during `bulk`
+  fails the benchmark.
 - *The Go scheduler.* With every core available (`-cpu 15`), `bulk` reaches
   81 MB/s against 143 over HTTP/2; on two (`-cpu 2`), 167 against 157:
   HTTP/3 catches up with HTTP/2, and both run faster. A request crosses
@@ -568,85 +606,71 @@ the QUIC protocol.
   others wait on the connection's lock: `Stream.Write` for 54% of the
   waiting, the read loop for 12%, the timer loop for 9%.
 
-**What holds the connection's lock (measured 2026-10-18).** Since the
-batched send and the queue of 64, `bulk` reaches 118 MB/s over HTTP/3
-against 213 over HTTP/2 (three passes of `-benchtime 3s`, every core, same
-session): HTTP/3 stays at a little over half. The benchmark now reports
-`discarded`, the datagrams the `Listener`'s front door refused during the
-run: zero on all four routes, and a single refusal during `bulk` fails the
-benchmark. Queue losses are out of the picture.
+With the batched send and the queue of 64, `bulk` reached 118 MB/s over
+HTTP/3 against 213 over HTTP/2 on 2026-10-18 (three passes of
+`-benchtime 3s`, every core, one session): a little over half.
 
-The server's profile during `bulk` (`-cpuprofile`, `-mutexprofile`) names
-the next item. `Stream.Write` keeps the connection's lock (`mu`, a *mutex*:
-one goroutine at a time holds it) from one end of the write to the other:
-building the packets, sealing them, then handing them to the kernel in one
-`sendmsg` (`flushBatchLocked`). That system call weighs 13% of the
-process's CPU samples, about two thirds of the time spent in
-`Stream.Write`, and it runs with the lock held. The mutex profile says who
-makes the others wait on `mu`: `Stream.Write` for 50% of the waiting, the
-read loop for 13%, the timer loop for 10% — the same split as on
-2026-10-13, batched send or not. While the kernel copies the batch, the
-read loop cannot process the acknowledgements arriving, and they are what
-opens the window for the next batch. The scheduler remains the other item
-(a quarter of the samples, both sides together); taking the system call
-out of the lock is the first one the server can change on its own.
+### The system call, out of the connection's lock
 
-**Taking the system call out of the lock (measured 2026-10-19).** It was
-tried: the batches sealed under `mu` went into an ordered queue that one
-goroutine at a time wrote with the lock released, the others queuing
-behind it so that datagrams left in the order of their packet numbers. The
-mutex profile changed as expected: the process's total wait on
-`sync.Mutex` fell from 1.02 s to 0.26 s over one pass of `-benchtime 3s`,
-and `Stream.Write`'s share from 49% to 16%; the read loop waited a third as
-long, the timer loop hardly at all. Throughput did not follow: in a paired
-A/B (`internal/bench/scripts/ab.sh`, ten rounds of `-benchtime 2s`, every
-core), the version outside the lock was 2.2% slower in geometric mean, and
-slower in nine rounds of ten. The waiting left the connection's lock for
-the runtime's internal locks (352 ms → 623 ms in the same profile),
-`sendmsg` kept its share of the CPU (20%, then 22%) and the scheduler its
-own (a quarter of the samples). `bulk` sends its requests one at a time,
-with one writer per connection: what bounds its throughput is the round
-trip between goroutines, not mutual exclusion. The change was not kept
-then: `bulk` has one writer per connection, and contention on `mu` waited
-for a benchmark with several.
+`Stream.Write` builds and seals its packets under the connection's lock
+(`mu`, a *mutex*: one goroutine at a time holds it). The sealed batch then
+goes into an ordered queue, which one goroutine at a time hands to the
+kernel in one `sendmsg` with the lock released, the others queuing behind it
+so that datagrams leave in the order of their packet numbers. That system
+call weighs 13% of the process's CPU samples during `bulk`, about two thirds
+of the time spent in `Stream.Write` (2026-10-18); made under the lock, it
+keeps the read loop from processing the acknowledgements that open the
+window for the next batch. What the queue is worth depends on how many
+goroutines write at once.
 
-**Taken up again with several writers per connection (measured
-2026-11-18).** The review profiles of 2026-11-17 supplied that benchmark:
-the comparison study's HTTP/3 scenarios (`static-h3`, `list1000-h3`, 64
-requests at once over one connection) spent 40% (static) and 72% (list) of
-their wait on `mu` in `Stream.Write`, and the process used 4.7 cores where
-HTTP/1.1 used 8. The same queue was carried over to today's code, with two
-corrections the memory profile asked for: a batch's buffer is taken at the
-size the write announces (a buffer grown packet by packet, together with
-the buffers going round the queue, took `list1000-h3` from 322 to 476 KB
-allocated per request), and the buffers kept for the next batches go back
-to one only once the connection is idle (nothing in flight, no writer, the
-queue empty). Paired A/B (`ab.sh`, twelve rounds, every core) of
-`comparison/sluice`'s h3 variant: `BenchmarkStatic` −24.9%,
-`BenchmarkList1000` −13.8%, eleven rounds of eleven each;
-`BenchmarkH3FromQuicGo` (`plain`, `bulk`, one core and every core) stays
-in the noise, as in October. Bytes allocated per request unchanged (320
-against 322 KB on `list1000-h3`). The change is kept.
+- *One writer per connection: nothing* (`bulk`, measured 2026-10-19). The
+  process's total wait on `sync.Mutex` falls from 1.02 s to 0.26 s over one
+  pass of `-benchtime 3s`, and `Stream.Write`'s share of it from 49% to 16%.
+  Throughput does not follow: in a paired A/B
+  (`internal/bench/scripts/ab.sh`, ten rounds of `-benchtime 2s`, every
+  core), 2.2% slower in geometric mean, nine rounds of ten. The waiting
+  moves to the runtime's internal locks (352 ms → 623 ms), and `sendmsg`
+  keeps its share of the CPU: that day's profiles read 20% under the lock
+  and 22% out of it. With requests sent one at a time, what bounds the
+  throughput is the round trip between goroutines, not mutual exclusion.
+- *Several writers: a quarter less time* (measured 2026-11-18). In the
+  comparison study's HTTP/3 scenarios (`static-h3`, `list1000-h3`, 64
+  requests at once over one connection), `Stream.Write` under the lock was
+  40% (static) and 72% (list) of the wait on `mu`, and the process used 4.7
+  cores where HTTP/1.1 used 8. Paired A/B (`ab.sh`, twelve rounds, every
+  core) of `comparison/sluice`'s h3 variant: `BenchmarkStatic` −24.9%,
+  `BenchmarkList1000` −13.8%, eleven rounds of eleven each;
+  `BenchmarkH3FromQuicGo` (`plain`, `bulk`, one core and every core) stays
+  in the noise.
 
-> **In plain words.** When several responses leave on one connection, each
-> used to wait for the one before to finish handing its packets to the
-> kernel. Now one goroutine hands them over while the others prepare the
-> next ones: a quarter less time per request when 64 requests share a
-> connection, nothing changed when there is only one.
+Two rules keep the queue from costing memory: 320 KB allocated per request
+on `list1000-h3`, against 322 without it. A batch's buffer is taken at the
+size the write announces; grown packet by packet, together with the buffers
+going round the queue, it took 476 KB. And the buffers kept for the next
+batches go back to one only once the connection is idle (nothing in flight,
+no writer, the queue empty).
 
-**One datagram per exchange (measured 2026-10-23).** Three commits made a
-small HTTP/3 exchange cost the server one datagram rather than several: the response's data and the end of its stream (FIN) leave in one
-frame (`feat(quic): WriteClose sends data and FIN together`), the
-acknowledgements and the MAX_STREAMS credit ride the packets that carry
-data instead of leaving on their own (`fix(quic): ACKs ride data,
-MAX_STREAMS by eighths`), and a response rendered whole is written in one
-call (`perf(httpstream): one write for a buffered h3 response`). The tests
-`TestASmallExchangeCostsTheServerOneDatagram` and
-`TestH3SmallResponseIsOneDatagram` hold the count; this is what it is
-worth in time. Paired A/B of the commit before the first (bbf4745) against
-the last (ab5665f), `internal/bench/scripts/ab.sh`, twelve rounds of
-`-benchtime 2s` alternated back to back, every core, the first round
-discarded as warm-up, medians:
+> **In plain words.** When several responses leave on one connection, one
+> goroutine hands their packets to the kernel while the others prepare the
+> next ones, instead of each waiting for the one before to finish: a quarter
+> less time per request when 64 requests share a connection, no gain when
+> there is only one.
+
+### One datagram per exchange
+
+Measured 2026-10-23. A small HTTP/3 exchange costs the server one datagram
+rather than several, by three commits: the response's data and the end of
+its stream (FIN) leave in one frame (`feat(quic): WriteClose sends data and
+FIN together`), the acknowledgements and the MAX_STREAMS credit ride the
+packets that carry data instead of leaving on their own (`fix(quic): ACKs
+ride data, MAX_STREAMS by eighths`), and a response rendered whole is
+written in one call (`perf(httpstream): one write for a buffered h3
+response`). The tests `TestASmallExchangeCostsTheServerOneDatagram` and
+`TestH3SmallResponseIsOneDatagram` hold the count; this is what it is worth
+in time. Paired A/B of the commit before the first (bbf4745) against the
+last (ab5665f), `internal/bench/scripts/ab.sh`, twelve rounds of `-benchtime
+2s` alternated back to back, every core, the first round discarded as
+warm-up, medians:
 
 | benchmark | before | after | rounds won |
 |---|---|---|---|
@@ -660,14 +684,16 @@ one or two. This session ran faster than the one of the first table (`plain`
 at 294 µs before the change against 378): compare the ratios, not the
 figures.
 
-**First and last byte (measured 2026-10-13).** ns/op is a mean, and it
-only counts the last byte. The benchmark also records, request by request,
-two delays counted from the moment the request is sent: the first byte of
-the body (TTFB, *time to first byte*: the client sees the response start)
-and the last (TTLB, *time to last byte*: it has all of it). It reports them
-as a distribution — p50, p90, p99, p99.9, the delay under which 50%, 90%,
-99% and 99.9% of the requests fall — because a mean hides the slow
-requests. Median of three passes, `-benchtime 3s`, quiet machine, in µs:
+### First and last byte
+
+Measured 2026-10-13. ns/op is a mean, and it only counts the last byte. The
+benchmark also records, request by request, two delays counted from the
+moment the request is sent: the first byte of the body (TTFB, *time to first
+byte*: the client sees the response start) and the last (TTLB, *time to last
+byte*: it has all of it). It reports them as a distribution — p50, p90, p99,
+p99.9, the delay under which 50%, 90%, 99% and 99.9% of the requests fall —
+because a mean hides the slow requests. Median of three passes, `-benchtime
+3s`, quiet machine, in µs:
 
 | benchmark | TTFB p50 | p90 | p99 | p99.9 | TTLB p50 | p90 | p99 | p99.9 |
 |---|---|---|---|---|---|---|---|---|
@@ -691,7 +717,9 @@ seen above, not a late start. HTTP/3's tails (p99.9 around a millisecond
 from `plain` on) are nearly twice those of HTTP/2. A pass of `paced` counts
 only about 160 requests: its p99.9 is the slowest of them.
 
-**Verdict.** The cost per batch is explained and what remains is owned:
+### What a batch size decides
+
+The cost per batch is explained and what remains is owned:
 `docs/guide/httpstream.md` says it in one sentence for whoever sizes their
 batches. A bigger batch still divides the cost by as much.
 
@@ -729,11 +757,11 @@ cd interop && go test -run '^$' -bench 'WebStream' -count 6
 
 On 2026-10-19, on the same machine as the rest of this document (laptop, AMD
 Ryzen AI 9 465, WSL2, `GOMAXPROCS` 15, not pinned: a socket bench cannot be
-pinned), six passes of `-benchtime 1s`, one connection, requests in sequence.
-Median and [spread](#reading-the-tables), a percentage here, are computed as in
-`internal/bench/scripts/consolidate.sh`. `bare` and `stages` run back to back
-on each protocol, so that a machine drifting during the series moves both
-figures of a pair together.
+pinned), six passes of `-benchtime 1s`, one connection, requests in
+sequence. Median and [spread](#reading-the-tables), from the slowest to the
+fastest pass, are computed as in `internal/bench/scripts/consolidate.sh`.
+`bare` and `stages` run back to back on each protocol, so that a machine
+drifting during the series moves both figures of a pair together.
 
 | benchmark | median | spread | p99 (TTLB) | B/op | allocs/op |
 |---|---|---|---|---|---|
@@ -761,10 +789,10 @@ the shortest round trip measured here (162 µs), that is 0.17%. Nothing to
 optimise at this point: the cost of a request is the transport's, not the
 stages'.
 
-**What this measurement holds.** It is one of the two conditions under
-which these stages carry the compatibility promise; the other is a first
-real consumer building its request path on them
-([the httpstream guide](guide/httpstream.md)).
+**What this measurement holds.** The compatibility promise of these stages
+rests on two facts. One is this measurement; the other is a first real
+consumer, an application outside this repository that serves its requests
+through them ([the httpstream guide](guide/httpstream.md)).
 
 ## Request bodies, whole or streamed
 
@@ -828,16 +856,18 @@ asks for one.
 
 ## Arrays, one way to write them
 
-Before the 52 named array functions of `pgtype` (`AppendInt4Array`,
-`DecodeNullableTextArray`…) were removed, `AppendArray` and `DecodeArray`,
-which replace them, were measured against them by
+`AppendArray` and `DecodeArray` (`pgtype`) write and read an array of any
+element type, given its codec. The question is what that generality costs
+against a function written for one type, as the 52 named ones they replace
+were (`AppendInt4Array`…, [the migration
+guide](migration.md#from-v040-to-v050)). Paired by
 `internal/bench/scripts/ab.sh`: a copy of
 `database/postgres/pgtype/array_types_bench_test.go` whose every benchmark
-calls the named function, made by script on the same tree, against the
-file as it is. Twelve rounds of `-benchtime 300ms` on one core under
-`GOMAXPROCS=1`, a thousand elements and no NULL, the ratio taken inside
-each round, the verdict from the sign test, which needs 10 rounds of 11 to
-call a side faster. Measured 2026-11-12, go1.26.10.
+calls the named function, made by script on the same tree, against the file
+as it is. Twelve rounds of `-benchtime 300ms` on one core under
+`GOMAXPROCS=1`, a thousand elements and no NULL, the ratio taken inside each
+round, the verdict from the sign test, which needs 10 rounds of 11 to call a
+side faster. Measured 2026-11-12, go1.26.10.
 
 | benchmark | named, ns per op | generic, ns per op | rounds won by generic | verdict |
 |---|---|---|---|---|
@@ -872,13 +902,11 @@ Medians of the rounds. No benchmark is slower; 17 are faster, up to 71%;
 9 read as noise, among them the decoding of the two timestamps (+2.5%,
 won in 3 rounds of 11), where both sides run the same loop.
 
-On the CI runner the regression gate read the same change otherwise:
-`BenchmarkPGEncodeInt8Array`, now `AppendArray` over `Int8Codec()`, 34%
-slower than `AppendInt8Array` under two code layouts, although both run
-the same loop — two appends per element, each checking the capacity. The
-loops of the two- and eight-byte types now write each element's length
-and value in one append. Against the commit before, same protocol,
-2026-11-12:
+The loops of the two- and eight-byte types write each element's length and
+value in one append. With two, each checking the capacity, the CI runner's
+regression gate read `AppendArray` over `Int8Codec()` 34% slower than
+`AppendInt8Array` under two code layouts, although both ran the same loop.
+One append against two, same protocol, 2026-11-12:
 
 | benchmark | two appends, ns per op | one append, ns per op | rounds won by one append | verdict |
 |---|---|---|---|---|
@@ -891,16 +919,16 @@ The four-byte types keep two appends: one made `int4` 13.9% and `float4`
 `int8` 64% slower.
 
 **With NULLs.** The `…1000Nulls` benchmarks hold the same thousand values
-with one element in ten NULL. Against the `[]Null[T]` form they replaced
-(`56769bf`, the same benchmark written for it), the mask cost nothing past
-noise: medians of the paired after/before ratio 1.10 for decoding `int4`,
-1.04 `int8`, 1.06 `text`, and 0.77, 0.94, 1.06 for appending. But the type's
-loops stopped at the first NULL and left the rest to the general path, so a
-NULL in ten made decoding `int4` five times the array without. The loops
-now resume after each NULL, which `DecodeArray` and `AppendArray` handle
-themselves; paired by `ab.sh`, eleven rounds, 2026-11-12, mains power:
+with one element in ten NULL. The mask (`Nulls`) costs nothing past noise
+against a slice of `Null[T]` (`56769bf`, the same benchmark written for it):
+medians of the paired ratio 1.10 for decoding `int4`, 1.04 `int8`, 1.06
+`text`, and 0.77, 0.94, 1.06 for appending. What counts is that a type's
+loop resumes after each NULL, which `DecodeArray` and `AppendArray` handle
+themselves: stopping at the first one and leaving the rest to the general
+path made decoding `int4` with a NULL in ten five times the array without.
+Paired by `ab.sh`, eleven rounds, 2026-11-12, mains power:
 
-| benchmark | before, ns per op | after, ns per op | ratio |
+| benchmark | stopping at the first NULL, ns per op | resuming, ns per op | ratio |
 |---|---|---|---|
 | `BenchmarkArrayDecodeInt41000Nulls` | 3804 | 1052 | 0.28 |
 | `BenchmarkArrayDecodeInt81000Nulls` | 3723 | 1093 | 0.29 |
@@ -909,7 +937,7 @@ themselves; paired by `ab.sh`, eleven rounds, 2026-11-12, mains power:
 | `BenchmarkArrayAppendInt81000Nulls` | 1789 | 772 | 0.43 |
 | `BenchmarkArrayAppendText1000Nulls` | 3094 | 2200 | 0.71 |
 
-The arrays without NULL did not move (ratios 0.99 to 1.01).
+The arrays without NULL read the same either way (ratios 0.99 to 1.01).
 
 ## Two changes read as noise, paired
 
@@ -939,10 +967,10 @@ measures. It does not run the loop `bd2c9fd` changed at all.
 
 ## A streamed HTTP/2 response on a goroutine of its own
 
-Since 2026-11-12 each streamed HTTP/2 response is pulled on a goroutine of
-its own rather than on the connection's responder, so that it holds no other
-response ([ADR 0008](design/adr/0008-multiplexed-connection.md)). Measured
-against its parent commit by `internal/bench/scripts/ab.sh`: fifteen rounds
+Each streamed HTTP/2 response is pulled on a goroutine of its own rather
+than on the connection's responder, so that it holds no other response ([ADR
+0008](design/adr/0008-multiplexed-connection.md)). Measured against the
+commit before that choice by `internal/bench/scripts/ab.sh`: fifteen rounds
 of `-benchtime 300ms` on one core under `GOMAXPROCS=1`, the first round
 dropped, the verdict from the sign test, which needs 12 rounds of 14 to call
 a side faster or slower. Medians of the rounds, 2026-11-12, go1.26.10.
@@ -968,12 +996,11 @@ TLS (`BenchmarkH2FromNetHTTP`, in `interop/`), every route is within the
 noise, and the buffered path (`BenchmarkH2Consume`) is neutral.
 
 The goroutine is kept with its streamer between two answers, parked on a
-channel. A goroutine started per response read 1,418 ns before against
-2,686 after on `chunks=1`, +88%, most of the difference in the runtime
-growing each new goroutine's stack to what the pull needs. That run was
-taken while the benchmark's connection still kept every byte it was given;
-since this change it drops them, since the growing buffer was most of what
-`chunks=64` measured, and put that run over the container's memory.
+channel. One started per response reads 2,686 ns on `chunks=1` against 1,418
+on the responder, +88%, most of the difference in the runtime
+growing each new goroutine's stack to what the pull needs. Those two figures
+do not compare with the table: the benchmark's connection kept every byte it
+was given in that run, where it drops them in the table's.
 
 ## A net/http handler on the native transport
 
@@ -1036,10 +1063,10 @@ What a burst leaves behind. An HTTP/3 connection keeps the goroutines that
 served its requests for one second, so that the next request finds a stack
 already grown: without them `BenchmarkServeH3` is 17 to 47% slower,
 depending on the depth and on whether it is pinned to one core. It keeps 32
-at most. The bound was 256, and `TestH3BurstLeavesBoundedIdleGoroutines`
-reads what that held after a hundred responses in progress at once on a
-connection: 101 goroutines for that second, against 32, and 59 KB of heap
-of their own, against 20 (medians of nine runs). Just after the burst the
+at most. `TestH3BurstLeavesBoundedIdleGoroutines` reads what that holds
+after a hundred responses in progress at once on a connection: 32 goroutines
+for that second and 20 KB of heap of their own, where a bound of 256 holds
+101 and 59 KB (medians of nine runs, 2026-12-12). Just after the burst the
 stacks have fallen by only a quarter, from 0.81 to 0.60 MB: the runtime
 takes back those of the goroutines that ended at its next collection. Past
 the second the connection keeps none, under either bound.
@@ -1145,6 +1172,8 @@ back in its queue for the losses it declared, and the packets it declared
 lost. On a path that loses nothing, they count only spurious losses: a
 datagram that arrives late and that the sender took for lost.
 
+### NewReno, the default
+
 | Benchmark | Path | Transfer | Median | Goodput | Spread |
 |---|---|---|---|---|---|
 | `BenchmarkTransferClean` | 20 ms RTT, no loss | 8 MiB | 255.8 ms | 32.8 MB/s | ±6% |
@@ -1161,17 +1190,21 @@ datagram that arrives late and that the sender took for lost.
 | `BenchmarkTransferRTT80Shallow` | 80 ms RTT, 100 Mbit/s, 5 ms of buffer | 32 MiB | 8.80 s | 3.81 MB/s | ±2%, not gated |
 
 ```
-go test -run=XXX -bench='BenchmarkTransfer' -benchtime=1x -count=8 ./net/quic/ | tee after.txt
-benchstat before.txt after.txt
+go test -run=XXX -bench='BenchmarkTransfer' -benchtime=1x -count=8 ./net/quic/
 ```
 
-**These rows are ceilings.** Eight rounds on 2026-10-14, medians, go1.26.9,
-the same laptop as the rest of this document, not pinned: an emulation that
+The command replays the table; to compare two trees, `gate-path.sh`
+([the gates](#the-gates-one-per-controller)) alternates their transfers.
+
+The rows are ceilings. Eight rounds on 2026-10-14, medians, go1.26.9, the
+same laptop as the rest of this document, not pinned: an emulation that
 sleeps on timers in several goroutines must not be. The
-[spread](#reading-the-tables) is the farthest round from the median; where one round of eight sits far above
-it, the row says so, and that is why the statistic is the median. A change
-to `net/quic` that puts a median more than **15% below** its row is a
-regression until it is explained; one that puts it above replaces the row.
+[spread](#reading-the-tables) is the farthest round from the median; where
+one round of eight sits far above it, the row says so, and that is why the
+statistic is the median. A change to `net/quic` that makes a gated median
+more than **6%** slower than the tree before it, 10% on the few rows [the
+gates](#the-gates-one-per-controller) name, is a regression until it is
+explained; one that makes it faster replaces the row.
 
 `RTT80Shallow` is the congestion-avoidance benchmark: the 8 MiB of `RTT80`
 are gone before avoidance matters (the handshake and a slow start doubling
@@ -1192,29 +1225,32 @@ bound the benchmark sets. Does the transfer then lose more than
 (`SLUICE_QUIC_SS`) changes neither figure. Not gated: the figure comes
 behind two seconds of messages.
 
-The seven profiles below `Loss1pct`, plus `RTT80Shallow`, are the ones the
-congestion-control palette has to prove itself on, and the Reno rows are
-the starting ceiling, not a target. Reno fills a 200 ms buffer to the
-brim, declares loss on the reordering profile that the path never had,
-and on the shallow 80 ms path reaches three tenths of the line — those
-are the margins a new controller is measured against. The first one is
-CUBIC (RFC 9438, `CongestionCubic` in `quic.Config.Congestion`;
-NewReno — the classic congestion control of RFC 9002, which slows down on
-loss — stays the default until a controller has been measured against a
-real client):
+The seven profiles below `Loss1pct`, plus `RTT80Shallow`, are the ones
+another controller of the palette — those `quic.Config.Congestion` chooses
+among — has to prove itself on, and the Reno rows are the starting ceiling,
+not a target. Reno fills a 200 ms buffer to the brim, declares loss on the
+reordering profile that the path never had, and on the shallow 80 ms path
+reaches three tenths of the line — those are the margins a new controller is
+measured against. Reno stays the default until one has been measured against
+a real client.
+
+### CUBIC
+
+CUBIC is RFC 9438, `CongestionCubic` in `quic.Config.Congestion`, beside
+Reno:
 
 | Benchmark | Reno, same pass | CUBIC | Reno / CUBIC | CUBIC goodput | Spread |
 |---|---|---|---|---|---|
-| `BenchmarkTransferClean` | 284 ms | 288 ms | 0.98 | 29.1 MB/s | ±17% |
+| `BenchmarkTransferClean` | 284 ms | 288 ms | 0.98 | 29.1 MB/s | ±17% ** |
 | `BenchmarkTransferLoss1pct` | 4.47 s | 3.60 s | 1.24 | 1.17 MB/s | ±2% |
-| `BenchmarkTransferBurstLoss` | 766 ms | 483 ms | 1.59 | 8.68 MB/s | ±21% |
-| `BenchmarkTransferReorder` | 4.42 s | 3.72 s | 1.19 | 1.13 MB/s | ±31%, not gated |
+| `BenchmarkTransferBurstLoss` | 766 ms | 483 ms | 1.59 | 8.68 MB/s | ±21% ** |
+| `BenchmarkTransferReorder` | 4.42 s | 3.72 s | 1.19 | 1.13 MB/s | ±31% **, not gated |
 | `BenchmarkTransferBottleneck` | 883 ms | 905 ms | 0.98 | 4.63 MB/s | ±3% |
 | `BenchmarkTransferDeepBuffer` | 788 ms | 789 ms | 1.00 | 5.32 MB/s, `rtt_x` 8.1 (6.0 before HyStart++) | ±1% |
 | `BenchmarkTransferTwoFlows` | 1.51 s | 1.50 s | 1.01 | 5.59 MB/s, `share` 0.46–0.56 | ±13% |
-| `BenchmarkTransferRTT40` | 980 ms | 964 ms | 1.02 | 8.70 MB/s | ±22% |
+| `BenchmarkTransferRTT40` | 980 ms | 964 ms | 1.02 | 8.70 MB/s | ±22% ** |
 | `BenchmarkTransferRTT80` | 1.38 s | 1.33 s | 1.04 | 6.30 MB/s | ±1% |
-| `BenchmarkTransferRTT80Shallow` | 8.80 s | 5.04 s | 1.7 or 2.3 (two modes) | 6.66 MB/s | ±25%, not gated |
+| `BenchmarkTransferRTT80Shallow` | 8.80 s | 5.04 s | 1.7 or 2.3 (two modes) | 6.66 MB/s | ±25% **, not gated |
 
 Eight rounds on 2026-10-14, interleaved — one Reno transfer, one CUBIC
 transfer, eight times, the same test binary with `SLUICE_QUIC_CC=cubic`
@@ -1227,20 +1263,28 @@ gate watches, and the two agree within their spread except `Clean`, which
 is the one profile the machine's load moves (its 284 ms here against
 256 ms above).
 
-What CUBIC proved: the 1.7× to 2.3× on the shallow 80 ms path
-(two modes, depending on where the loss that ends the slow start lands) is
-its window curve — a loss costs it three tenths of the window instead of
-half, and the curve refills in seconds what Reno refills a datagram per
-round trip; the 1.24× on `Loss1pct` and 1.59× on `BurstLoss` are the same
-two facts on a short path. On the clean and bottleneck profiles it sits
-within 2.5% of Reno, which is the Reno-friendly region (RFC 9438 §4.3)
-doing its job; on the deep buffer it filled the queue as Reno does
-(`rtt_x` 6.0 against 5.9) before HyStart++, and leaves it fuller since
-(8.1, see HyStart++ below): CUBIC reads loss and nothing else, and a buffer
-that does not drop is a buffer it fills. `RTT80` itself moves 4%: an 8 MiB
-transfer is slow start and the handshake, not avoidance.
+```
+for r in 1 2 3 4 5 6 7 8; do for cc in reno cubic; do
+  SLUICE_QUIC_CC=$cc go test -run=XXX -bench='BenchmarkTransfer' -benchtime=1x -count=1 ./net/quic/ \
+    | sed "s/^/$cc /" >> ab.txt
+done; done
+```
 
-**HyStart++** (RFC 9406) ends CUBIC's initial slow start on the round
+What CUBIC proved is its window curve: a loss costs it three tenths of the
+window instead of half, and the curve refills in seconds what Reno refills a
+datagram per round trip. It shows on `Loss1pct`, 1.24× faster, and on the
+shallow 80 ms path, whose row above is too dispersed to quote and which the
+[controller gate](#the-gates-one-per-controller) therefore reads in pairs.
+On the bottleneck profile it sits within 2.5% of Reno, which is the
+Reno-friendly region (RFC 9438 §4.3) doing its job. On the deep buffer it
+fills the queue as Reno does (`rtt_x` 6.0 against 5.9) without HyStart++, and
+leaves it fuller with it (8.1, see below): CUBIC reads loss and nothing else,
+and a buffer that does not drop is a buffer it fills. `RTT80` itself moves
+4%: an 8 MiB transfer is slow start and the handshake, not avoidance.
+
+### HyStart++
+
+HyStart++ (RFC 9406) ends CUBIC's initial slow start on the round
 trip rising instead of on loss. Measured the same way, CUBIC against
 CUBIC without it, eight rounds on 2026-10-14: the eight gated medians
 within ±4%, `RTT80Shallow` unchanged (bimodal on both sides, 3.8 s or
@@ -1258,87 +1302,27 @@ slow start overflows a buffer no deeper than the bandwidth-delay product
 within that round — the loss comes first, and the exit is the loss as
 before.
 
-```
-for r in 1 2 3 4 5 6 7 8; do for cc in reno cubic; do
-  SLUICE_QUIC_CC=$cc go test -run=XXX -bench='BenchmarkTransfer' -benchtime=1x -count=1 ./net/quic/ \
-    | sed "s/^/$cc /" >> ab.txt
-done; done
-```
+### BBR
 
-**BBR version 1** (draft-cardwell-iccrg-bbr-congestion-control-00; BBR is a
-congestion control that measures the path's rate and delay instead of
-waiting for loss) is no
-longer in the palette: the IETF draft below beats it on every benchmark of
-this file, and version 1 never went past an individual draft, now expired.
-The figures that follow are the ones that decided it. It was the first
-model-based controller of the palette:
-it paces at the highest delivery rate measured over the last ten round
-trips and keeps about two bandwidth-delay products of window, probing
-for more bandwidth one round in eight and draining the path for 200 ms
-every ten seconds to re-measure its propagation delay; loss is not a
-signal to it. Measured the same way as CUBIC, eight rounds on
-2026-10-14, interleaved with the same binary and `SLUICE_QUIC_CC=bbr1`
-(a value removed with version 1),
-on the four profiles the controller was written for:
+BBR (draft-ietf-ccwg-bbr-07, the version Linux ships as BBRv3,
+`CongestionBBR`) keeps a model of the path, the rate and the round trip it
+measures, instead of waiting for loss, and reads loss as evidence about how
+much the path holds: a round that loses more than 2% while probing bounds
+the volume in flight, with 15% of that bound left free while cruising; a
+loss between probes cuts the rate and the volume to 0.7 of what they were
+until the next probe, two to three seconds later or as soon as a Reno flow
+of the same window would have grown back; Startup ends on six loss events in
+a round as well as on a plateau.
 
-| Benchmark | Reno, same pass | BBRv1 | Reno / BBRv1 | BBRv1 goodput | Spread |
-|---|---|---|---|---|---|
-| `BenchmarkTransferLoss1pct` | 4.31 s | 376 ms | 11.5 | 11.2 MB/s | ±13% |
-| `BenchmarkTransferBottleneck` | 881 ms | 818 ms | 1.08 | 5.13 MB/s (0.82 of the line), `rtt_x` 1.22 | ±4% |
-| `BenchmarkTransferDeepBuffer` | 788 ms | 782 ms | 1.01 | 5.37 MB/s, `rtt_x` 1.8 (Reno 5.9) | ±0.3% |
-| `BenchmarkTransferTwoFlows` | 1.51 s | 1.52 s | 0.99 | 5.53 MB/s, `share` 0.47–0.54 | ±2% |
+BBR version 1, an earlier draft, is not in the palette: beside a Reno flow it
+took 0.60 to 0.69 of the line where this one takes 0.56. Its median with 1%
+loss was 376 ms against 277 here, two separate runs and not a paired
+measure; on `DeepBuffer` and `TwoFlows` the two are within 1%. Its figures
+are in this page at `f209b83`.
 
-Three things it proved and two it did not. `Loss1pct` is the point of a
-model: a path that drops one datagram in a hundred still delivers at
-its rate, and BBRv1 sends at that rate where Reno halves its window at
-every loss (0.98 MB/s, the Mathis bound). On `DeepBuffer` it holds the
-queue instead of filling it — `rtt_x` 1.6 to 2.0 across the rounds
-against Reno's 5.9 and CUBIC's 9.3 — at the same goodput. On
-`Bottleneck` it moves 4 MiB in 818 ms against 881, with less of the
-spread Reno shows there (786–844 ms against 853–1195). What it did not
-reach: the 85% of the line the palette plan set for this profile (0.82
-here), and a smoothed round trip within 1.5× of the path's on the deep
-buffer (1.8).
-
-Both are the version's documented behaviour, read in the
-controller's trace. Startup detects the full pipe three rounds after the
-fact, pacing at 2/ln 2 of the estimate meanwhile, which on a 5 ms
-buffer loses (gain − 1) × BDP a round, 60 to 90 kB each, before Drain;
-and the max filter keeps the highest sample of ten rounds, which the
-acknowledgement timing of the emulated path inflates by 5 to 7% above
-the line, so the cruise paces above the link and only the window's gain
-of two bounds the queue — one bandwidth-delay product of it on a buffer
-that never drops, the 5 ms buffer's worth of loss on one that does.
-
-The ceiling of any controller on this transfer is 0.83 to 0.84 of the
-line (671 ms of line time, 80 to 90 ms of fixed cost and about 50 ms of
-ramp from 12 kB, worked out under the draft's table below), so the 85%
-the plan set is out of the measurement's reach, not the version's; what
-is version 1's is one or two hundredths under that ceiling (the Startup
-overshoot just described) and the spread, and the draft's later
-revisions (a Startup that exits on loss, an in-flight bound from the
-loss rate) are the next step of the palette, not a tuning of this one.
-
-Against a Reno flow on the same bottleneck (the `TwoFlows` link, one
-flow each, started together, four rounds, not a benchmark of the suite)
-BBRv1 takes 0.60 to 0.69 of the delivered rate — the version's known
-appetite, with no bound on what it leaves a loss-based flow; the
-draft's later revisions add one, and that figure is the next step's
-criterion. Reno stays the default: nothing here is a measurement
-against a real client.
-
-**BBR as the IETF drafts it** (draft-ietf-ccwg-bbr-07, the version Linux
-ships as BBRv3, `CongestionBBR`) keeps version 1's model of the path and
-reads loss as evidence about how much the path holds: a round that loses
-more than 2% while probing bounds the volume in flight, with 15% of that
-bound left free while cruising; a loss between probes cuts the rate and
-the volume to 0.7 of what they were until the next probe, two to three
-seconds later or as soon as a Reno flow of the same window would have
-grown back; Startup ends on six loss events in a round as well as on a
-plateau. Measured the same way, eight rounds on 2026-10-14, interleaved
-with the same binary and `SLUICE_QUIC_CC=bbr`, on the four profiles of
-BBRv1's table, the burst-loss one, and a new benchmark,
-`BenchmarkTransferTwoFlowsVsReno` — the `TwoFlows` link with the second
+BBR is measured the same way as CUBIC, eight rounds on 2026-10-14, interleaved
+with the same binary and `SLUICE_QUIC_CC=bbr`, on five of the profiles above
+and on `BenchmarkTransferTwoFlowsVsReno` — the `TwoFlows` link with the second
 flow on Reno whatever the variable says, `share` the first flow's:
 
 | Benchmark | Reno, same pass | BBR | Reno / BBR | BBR goodput | Spread |
@@ -1350,59 +1334,56 @@ flow on Reno whatever the variable says, `share` the first flow's:
 | `BenchmarkTransferTwoFlows` | 1.49 s | 1.53 s | 0.97 | 5.48 MB/s, `share` 0.45–0.55 | ±5% |
 | `BenchmarkTransferTwoFlowsVsReno` | 1.49 s | 1.62 s | 0.92 | 5.18 MB/s, `share` 0.56 (0.46–0.61) | ±8% |
 
-What changed from version 1. `Loss1pct` goes from 11.5× Reno to 16×,
-and `BurstLoss` — a profile BBRv1 was not measured on — from Reno's
-757 ms to 256 ms: a loss between probes costs a round at 0.7 of the
-rate and the volume, not a halved window. `Bottleneck` moves 4 MiB in
-797 ms against 876, in a 4% band where Reno spreads over 21%: Startup
-leaves on the first round that loses (one round of overshoot, 126 kB,
-where version 1 lost three), and the short-term bound then holds the
-flight at the product plus the buffer. On `DeepBuffer` the queue is
-what version 1 held, 1.8× the path's round trip at the end against
-Reno's 5.9, at the same goodput. Against a Reno flow BBR takes 0.56 of
-the line (0.46 to 0.61 across the rounds) where version 1 took 0.60 to
-0.69: the loss-rate bound and the headroom are what the draft added for
-this, and the criterion was 0.70 at most.
+`Loss1pct` runs at 16× Reno, and `BurstLoss` in 256 ms against 757: a loss
+between probes costs a round at 0.7 of the rate and the volume, not a halved
+window. `Bottleneck` moves 4 MiB in 797 ms against 876, in a 4% band where
+Reno spreads over 21%: Startup leaves on the first round that loses (one
+round of overshoot, 126 kB), and the short-term bound then holds the flight
+at the product plus the buffer. On `DeepBuffer` the queue ends at 1.8× the
+path's round trip against Reno's 5.9, at the same goodput. Against a Reno
+flow BBR takes 0.56 of the line (0.46 to 0.61 across the rounds), under the
+0.70 it is held to: the loss-rate bound and the headroom are what the draft
+has for this.
 
-The two figures the palette plan set and version 1 missed are missed
-again, by the draft rather than by this reading of it. 0.85 of the line
-on `Bottleneck`: 797 ms is 0.84, and the ceiling of the measurement is
-there — 671 ms of line time, 80 to 90 ms of fixed cost (a 64 kB transfer
-takes 91 to 104 ms on this profile, 25 ms of handshake included) and
-about 50 ms of ramp (four rounds under the line rate: 12, 24, 48, 96 kB
-against 125 kB a round) make 800 to 810 ms, 0.83 to 0.84. On a 16 MiB
-transfer (`BenchmarkTransferBottleneck16MiB`, eight rounds on
-2026-10-16 interleaved with Reno), out of that ceiling, BBR delivers
-0.93 of the line (2.88 s median, 2.870 to 2.886 s) against Reno's 0.81
-(3.33 s, 3.29 to 3.43 s).
+Two targets set before the measurement are missed, by the draft rather than
+by this reading of it. The first is 0.85 of the line on `Bottleneck`: 797 ms
+is 0.84, and the ceiling of the measurement is there — 671 ms of line time,
+80 to 90 ms of fixed cost (a 64 kB transfer takes 91 to 104 ms on this
+profile, 25 ms of handshake included) and about 50 ms of ramp (four rounds
+under the line rate: 12, 24, 48, 96 kB against 125 kB a round) make 800 to
+810 ms, 0.83 to 0.84. On a 16 MiB transfer
+(`BenchmarkTransferBottleneck16MiB`, eight rounds on 2026-10-16 interleaved
+with Reno), out of that ceiling, BBR delivers 0.93 of the line (2.88 s
+median, 2.870 to 2.886 s) against Reno's 0.81 (3.33 s, 3.29 to 3.43 s).
 
-A smoothed round trip within 1.5× of the path's on `DeepBuffer`: 1.77 here, and 2.25 as the
-median over a 16 MiB transfer. With no loss and no ECN (the mark a router
-sets on a packet when its queue builds, before it drops any) the draft bounds
-the queue by the window's gain alone (§5.3.1.1: (gain − 1) × the
-estimated product, plus `extra_acked`), and the estimate carries +5.6%:
-the emulated path's delivery-rate samples are noisy by ±3% either way
-(median 0.99 of the line, 1.01 at the ninetieth percentile, 1.04 at
-most in a round) and the max filter keeps the highest over two ProbeBW
-cycles, so the cruise paces at 0.99 × 1.056 of the line and adds 4% of
-a product to the queue every round, with nothing to drain it before the
-next probe (two to three seconds, or 63 rounds) or ProbeRTT (five
-seconds when this was measured, under draft -06; ten since draft -07). That figure is not a property of the draft on a path without
-a signal; it asks for ECN (§3.7: measured below) or an estimator that
-does not keep upward noise. Both criteria are rewritten as measured;
-nothing in the controller is tuned toward them. Reno stays the default:
-nothing here is a measurement against a real client.
+The second is a smoothed round trip within 1.5× of the path's on
+`DeepBuffer`: 1.77 here, and 2.25 as the median over a 16 MiB transfer. With
+no loss and no ECN (the mark a router sets on a packet when its queue
+builds, before it drops any) the draft bounds the queue by the window's gain
+alone (§5.3.1.1: (gain − 1) × the estimated product, plus `extra_acked`),
+and the estimate carries +5.6%: the emulated path's delivery-rate samples
+are noisy by ±3% either way (median 0.99 of the line, 1.01 at the ninetieth
+percentile, 1.04 at most in a round) and the max filter keeps the highest
+over two ProbeBW cycles, so the cruise paces at 0.99 × 1.056 of the line and
+adds 4% of a product to the queue every round, with nothing to drain it
+before the next probe (two to three seconds, or 63 rounds) or ProbeRTT (five
+seconds when this was measured, under draft -06; ten since draft -07). That
+figure is not a property of the draft on a path without a signal; it asks
+for ECN (§3.7: measured below) or an estimator that does not keep upward
+noise. Nothing in the controller is tuned toward either figure. Reno stays
+the default: nothing here is a measurement against a real client.
 
-**BBR with ECN.** draft-ietf-ccwg-bbr-07 §3.7 specifies no response to
-CE marks, only that a connection that marks its packets ECT MUST treat
-them as congestion. The response here reads a mark as a loss without the
-retransmission: a round that saw one between probes cuts the short-term
-model to 0.7, and while probing the marks count with the losses against
-the 2% that bounds `inflight_longterm`. Reno and CUBIC hear the same
-signal as RFC 9002 §7.3.2 and B.7 have it, a congestion event dated by
-the newest tracked packet the frame acknowledges, or by the frame's
-arrival when it acknowledges none: the window halves (Reno) or
-takes β (CUBIC), once per recovery period.
+### BBR with ECN
+
+draft-ietf-ccwg-bbr-07 §3.7 specifies no response to CE marks, only that a
+connection that marks its packets ECT MUST treat them as congestion. The
+response here reads a mark as a loss without the retransmission: a round
+that saw one between probes cuts the short-term model to 0.7, and while
+probing the marks count with the losses against the 2% that bounds
+`inflight_longterm`. Reno and CUBIC hear the same signal as RFC 9002 §7.3.2
+and B.7 have it, a congestion event dated by the newest tracked packet the
+frame acknowledges, or by the frame's arrival when it acknowledges none: the
+window halves (Reno) or takes β (CUBIC), once per recovery period.
 
 `BenchmarkTransferDeepBufferECN` is `DeepBuffer` behind an AQM that marks
 a datagram CE once it waits more than 5 ms for the line — the depth of
@@ -1424,7 +1405,7 @@ The queue BBR lets build falls from 1.7× the path's round trip to 1.1×
 at the same goodput: the marked rounds cut `inflight_shortterm` to 0.7
 of the window, the queue drains under the marking threshold, and the
 next probe finds the threshold again and goes DOWN on it. This is the
-`rtt_x` ≤ 1.5 the palette plan asked of `DeepBuffer`, met with the
+`rtt_x` ≤ 1.5 asked of `DeepBuffer` above, met with the
 signal the draft names and not without it. Reno and CUBIC hold the same
 queue and pay in goodput, as a loss-driven controller does on a shallow
 buffer: every marked round is a window cut, and a 5 ms threshold on a
@@ -1459,81 +1440,75 @@ avoid that collapse, and both, with the same lower floors, cost about 7%
 on that path and 4% on the first one. The price of ignoring marks is a
 longer queue, in the last column.
 
-The gate (`gate-path.sh`) runs once per controller: CI sets
-`SLUICE_QUIC_CC` to reno, cubic and bbr in three parallel jobs, and
-both sides of the A/B run the same controller. A controller nobody
-measures is one whose regressions pass green. On an identical tree
-(2026-10-16, eight rounds each) the eight rows hold within 0.978–1.012 for
-Reno, 0.991–1.011 for CUBIC and 0.990–1.013 for BBR.
+### The gates, one per controller
 
-Under CUBIC, two rows still turned the job red on CI on commits that
-touched no Go code: `Bottleneck` (1.076) and `TwoFlows` (1.083). Eighty
-interleaved rounds on an identical tree, on four cores, cut into ten passes
-of eight (2026-10-19), show why: `Bottleneck` holds within 0.948–1.059, one
-transfer landing anywhere between 797 and 954 ms; `TwoFlows` holds within
-0.992–1.015 but is bimodal — four transfers in five near 1.46 s, the rest
-at 1.53–1.64 s — and the median of eight changes mode when four land high.
-Resampled from those 160 transfers, the chance that one pass reads more
-than 6% slower is 3.9% for `Bottleneck` and 1.1% for `TwoFlows`; at 10%,
-0.03% and 0.01%. Those two rows are therefore judged at 10% under CUBIC,
-the others stay at 6%. Sixteen rounds at 6% would have left 1.2% and
-doubled the job. The initial window halved still turns the cubic job red,
-on rows that keep 6% (`Clean` 1.140, `RTT80` 1.077, `BurstLoss` 1.069);
+`gate-path.sh` runs once per controller: CI sets `SLUICE_QUIC_CC` to reno,
+cubic and bbr in three parallel jobs, and both sides of the A/B run the same
+controller. A controller nobody measures is one whose regressions pass
+green. On an identical tree (2026-10-16, eight rounds each) the eight rows
+hold within 0.978–1.012 for Reno, 0.991–1.011 for CUBIC and 0.990–1.013 for
+BBR.
+
+Under CUBIC, two rows still turned the job red on CI on commits that touched
+no Go code: `Bottleneck` (1.076) and `TwoFlows` (1.083). Eighty interleaved
+rounds on an identical tree, on four cores, cut into ten passes of eight
+(2026-10-19), show why: `Bottleneck` holds within 0.948–1.059, one transfer
+landing anywhere between 797 and 954 ms; `TwoFlows` holds within 0.992–1.015
+but is bimodal — four transfers in five near 1.46 s, the rest at 1.53–1.64 s
+— and the median of eight changes mode when four land high. Resampled from
+those 160 transfers, the chance that one pass reads more than 6% slower is
+3.9% for `Bottleneck` and 1.1% for `TwoFlows`; at 10%, 0.03% and 0.01%.
+Those two rows are therefore judged at 10% under CUBIC, the others stay at
+6%. Under BBR, `TwoFlows` alone is judged at 10%: it has the same two modes
+there, and one pass in a hundred and twenty would read more than 6% slower
+(0.84%, 80 rounds on 2026-10-24). Sixteen rounds at 6% would have left 1.2%
+and doubled the job. The initial window halved still turns the cubic job
+red, on rows that keep 6% (`Clean` 1.140, `RTT80` 1.077, `BurstLoss` 1.069);
 under CUBIC it moves neither `Bottleneck` (0.957) nor `TwoFlows` (1.038).
 
-Under Reno, `Bottleneck` turned the job red three times in one day (1.149,
-1.153, 1.138 against a bound of 10%), twice on commits that did not touch
-`net/quic`. Eighty interleaved rounds on an identical tree (2026-10-28,
-fifteen cores) showed a bimodal transfer: 86 of 160 between 824 and
-875 ms, 74 between 950 and 1,026 ms, and passes of eight read 0.927 to
-1.159. The row left Reno's gate the same day, and came back once the cause
-was traced: every transfer has one congestion event, in slow start, and
-it halved a window of about 160 kB or about 230 kB depending on which
-round overflowed the five-millisecond buffer. Reno paced its slow start at
-2.5 times the window per round trip; at twice the window
-(`newReno.pacingRate`) the early overflow is gone: 80 transfers of 80
+Under Reno every row keeps 6%, `Bottleneck` included, because Reno paces its
+slow start at twice the window per round trip (`newReno.pacingRate`). Every
+transfer there has one congestion event, in slow start. At 2.5 times the
+window it halved a window of about 160 kB or about 230 kB, depending on
+which round overflowed the five-millisecond buffer: 86 transfers of 160
+between 824 and 875 ms, 74 between 950 and 1,026 ms, and passes of eight
+from 0.927 to 1.159 on an identical tree (2026-10-28, fifteen cores). At
+twice the window the early overflow is gone: 80 transfers of 80
 within 816–856 ms, median 840 ms, so no two medians of eight can differ
-by more than 4.8%, and the row is back under 6%. The same change takes
-Reno's `RTT80Shallow` from 5.4 s to 4.6 s. CUBIC keeps 2.5: at twice it
-lost 15% on `RTT80Shallow` (3.8 s to 4.4 s) and gained nothing on
-`Bottleneck` (0.991 in its path gate).
+by more than 4.8%. `RTT80Shallow` gains too, 4.6 s against 5.4 s. CUBIC
+keeps 2.5: at twice it loses 15% on `RTT80Shallow` (3.8 s to 4.4 s) and
+gains nothing on `Bottleneck` (0.991 in its path gate).
 
-A second script, `gate-cc.sh`, holds the three controllers other than
+A second script, `gate-cc.sh`, holds the two controllers other than
 Reno to their own criteria, on one tree and without a base: the median of
-`share` on `TwoFlowsVsReno` is 0.70 at most for all three (measured: CUBIC
-0.51, BBRv1 0.61, BBR 0.50); the median round of `RTT80Shallow` is at
+`share` on `TwoFlowsVsReno` is 0.70 at most for both (measured: CUBIC
+0.51, BBR 0.50); the median round of `RTT80Shallow` is at
 least 1.15 times faster on CUBIC than on Reno in the same round (measured:
 1.21 to 1.23, median 1.22, 2026-10-28); every round of `DeepBufferECN`
 keeps `rtt_x` at 1.5 at most on BBR (measured: 1.05 to 1.09). Both sides of
-`RTT80Shallow` were bimodal, by where the slow start's exit loss lands —
+`RTT80Shallow` have been bimodal, by where the slow start's exit loss lands —
 CUBIC 3.7 s or 5.1 s, Reno 5.3 s or 8.6 s on 2026-10-21 — so the median
-round is judged, not the worst. The bound was 1.3 against the 1.40–1.48
-Reno's early slow-start exit left; once Reno stopped exiting early (Reno
-4.6 s, CUBIC 3.8 s), it moved to 1.15, between the measured gain and the
-injection below.
+round is judged, not the worst. The bound of 1.15 sits between the measured
+gain and the injection below.
 
-`gate-path.sh` sees a controller
-that gets worse from one commit to the next; `gate-cc.sh` sees one that
-never met its criterion, or drifts from it by less than 6% a commit.
-CUBIC's β brought from 0.7 to 0.5 turns the cubic job red in both scripts
-— `BurstLoss` 1.566 and `Loss1pct` 1.255 in `gate-path.sh`, every round
-of `RTT80Shallow` within 1.06–1.09 in `gate-cc.sh` (2026-10-28; 1.09–1.12
-against the former Reno) — and leaves the reno job green (0.991 to 1.007).
+`gate-path.sh` sees a controller that gets worse from one commit to the
+next; `gate-cc.sh` sees one that never met its criterion, or drifts from it
+by less than 6% a commit. CUBIC's β brought from 0.7 to 0.5 turns the cubic
+job red in both scripts — `BurstLoss` 1.566 and `Loss1pct` 1.255 in
+`gate-path.sh`, every round of `RTT80Shallow` within 1.06–1.09 in
+`gate-cc.sh` (2026-10-28) — and leaves the reno job green (0.991 to 1.007).
 
-**The CI gate watches the rows of its `GATED` list per controller** —
-eight on each — through a second script,
-`internal/bench/scripts/gate-path.sh`, run by its own CI job beside
-`gate.sh`'s on every pull request and every push to `main`. It differs
-from `gate.sh` in the three ways these rows require: it builds
+`gate-path.sh` watches the rows of its `GATED` list, run by its own CI job
+beside `gate.sh`'s on every pull request and every push to `main`. It
+differs from `gate.sh` in the three ways these rows require: it builds
 `net/quic`'s test binary rather than `internal/bench`'s; it runs the two
 binaries unpinned, with the runtime's own `GOMAXPROCS`, since the emulation
-sleeps on timers in several goroutines; and it rules on the median of
-eight transfers a side, interleaved before/after so drift cancels, red
-when the median after is more than 6% above the median before (10% for
-`Bottleneck` and `TwoFlows` under CUBIC, above) rather than on a 3% effect
-by sign test. Ten passes on an identical tree kept every
-ratio within 0.970–1.015; an initial window halved put four rows 11–24%
-above. One transfer per round (`-benchtime=1x`): the figure is a
+sleeps on timers in several goroutines; and it rules on the median of eight
+transfers a side, interleaved before/after so drift cancels, red when the
+median after is more than 6% above the median before (10% for the rows named
+above) rather than on a 3% effect by sign test. Ten passes on an identical
+tree kept every ratio within 0.970–1.015; an initial window halved put four
+rows 11–24% above. One transfer per round (`-benchtime=1x`): the figure is a
 transfer's wall clock, not a rate the harness scales.
 
 `Reorder` stays out of the gate:
@@ -1592,11 +1567,11 @@ fresh write deadline on a stream before each write, so n streams a peer
 starves of credit carry n deadlines that mature one after another. One op
 is that round — n `SetWriteDeadline` calls, then the timer loop's n
 wake-ups, the benchmark playing the loop — and the figure is the op divided
-by n. Before, each matured deadline walked every stream under the
-connection's lock: 1.6 µs, 15.9 µs and 147 µs per stream at 100, 1,024 and
-8,192 streams, the n². With the deadlines in a heap, 0.23 µs, 0.31 µs and
-0.36 µs: a log n per set and per maturity. Paired by `ab.sh`, eleven
-rounds, the medians of the before/after ratio are ×6.9, ×51 and ×410;
+by n. The deadlines are in a heap: 0.23 µs, 0.31 µs and 0.36 µs per stream
+at 100, 1,024 and 8,192 streams, a log n per set and per maturity. Walking
+every stream under the connection's lock for each matured deadline costs
+1.6 µs, 15.9 µs and 147 µs, the n². Paired by `ab.sh`, eleven
+rounds, the medians of the walk/heap ratio are ×6.9, ×51 and ×410;
 measured 2026-11-12 in the devcontainer, on mains power.
 
 ```
@@ -1604,19 +1579,18 @@ BINDIR=<dir> internal/bench/scripts/ab.sh StreamDeadlinesMature 11
 ```
 
 **Writers parked on their stream's credit.** A peer can starve n streams of
-credit and still acknowledge what the connection sends. Every
-acknowledgement that acknowledged something woke every parked writer, those
-waiting for MAX_STREAM_DATA included, to take the connection's lock and
-park again; each stream's credit is now waited on apart, and only its own
-MAX_STREAM_DATA, deadline, reset or the connection's end wakes it
+credit and still acknowledge what the connection sends. Each stream's credit
+is waited on apart, and only its own MAX_STREAM_DATA, deadline, reset or the
+connection's end wakes its writer. On one shared condition, every
+acknowledgement that acknowledged something wakes every parked writer, to
+take the connection's lock and park again
 (`BenchmarkAckWithWritersParkedOnStreamCredit`, `net/quic`: one op is one
 ACK through `handleAck`, with n real writers parked). The cost is the
 scheduler's, so the pairing ran unpinned (`CORE=`); eleven rounds,
-2026-11-12, medians per ACK: 279 ns before and 282 ns after with no writer,
-1,579 ns before and 287 ns after with 64, 50,257 ns before and 293 ns after
-with 1,024. Pinned to one core the two read alike: the woken writers run
-only when the benchmark is preempted, and their cost spreads over thousands
-of ACKs.
+2026-11-12, medians per ACK, shared then apart: 279 and 282 ns with no
+writer, 1,579 and 287 ns with 64, 50,257 and 293 ns with 1,024. Pinned to
+one core the two read alike: the woken writers run only when the benchmark
+is preempted, and their cost spreads over thousands of ACKs.
 
 ```
 CORE= BINDIR=<dir> internal/bench/scripts/ab.sh AckWithWritersParked 11
@@ -1626,31 +1600,33 @@ CORE= BINDIR=<dir> internal/bench/scripts/ab.sh AckWithWritersParked 11
 
 What one MAX_DATA frame costs when it raises a spent connection window by a
 single byte while N writers are parked on it (`BenchmarkCreditTrickle`,
-`net/quic`): a peer granting its credit a byte at a time. The writers used
-to wait on one condition, so every frame woke them all; one took the byte,
-the others parked again. They now wait on a condition of the connection's
-credit alone, which a MAX_DATA wakes one writer at a time, each passing the
-turn on when it leaves credit behind. Paired A/B, twelve alternated rounds,
-same machine, mean per frame and rounds won by the change:
+`net/quic`): a peer granting its credit a byte at a time. The writers out of
+the connection's credit form a queue, each waiting on its own stream's
+condition, and a MAX_DATA wakes the first, which passes the turn on when it
+leaves credit behind.
 
-| N | before | after | won |
+The measurement that led there compares one condition every frame wakes
+whole — one writer takes the byte, the others park again — with a condition
+of the connection's credit alone, woken one writer at a time. Paired A/B,
+twelve alternated rounds, same machine, 2026-11-12 (`3e80149`), mean per
+frame and rounds won by the second:
+
+| N | all woken | one at a time | won |
 |---|---|---|---|
 | 1 | 287 ns | 289 ns | 3/12, noise |
 | 64 | 1811 ns | 288 ns | 12/12 |
 | 1024 | 78698 ns | 434 ns | 12/12 |
 
-The cost no longer grows with N: a peer no longer buys N wake-ups with
+The cost does not grow with N: a peer does not buy N wake-ups with
 three bytes.
 
-The condition of the connection's credit has since given way to a queue:
-each writer waits on its own stream's condition, and a MAX_DATA wakes the
-first in the queue. On the shared condition, a write deadline, a reset or
-a STOP_SENDING on any stream woke them all for the one writer it ended
-(`BenchmarkStreamDeadlineBesideParkedWriters`, several cores: 140 ns,
-555 ns and 20 µs per deadline with 1, 64 and 1024 writers parked; 137, 141
-and 143 ns after). The queue costs a few nanoseconds per frame here: paired
-A/B, twelve rounds, 288 → 297, 306 → 317 and 303 → 325 ns at 1, 64 and
-1024, rounds won 5, 4 and 4 of 12.
+The queue adds what a shared condition cannot do: a write deadline, a reset
+or a STOP_SENDING wakes the one writer it ends, not all of them
+(`BenchmarkStreamDeadlineBesideParkedWriters`, several cores: 137, 141 and
+143 ns per deadline with 1, 64 and 1024 writers parked, against 140 ns, 555
+ns and 20 µs on the shared condition). It costs a few nanoseconds per frame
+here (2026-11-18, `f05f744`): paired A/B, twelve rounds, 288 → 297, 306 →
+317 and 303 → 325 ns at 1, 64 and 1024, rounds won 5, 4 and 4 of 12.
 
 ## A pool lend, looking at the idle connection
 
@@ -1714,11 +1690,13 @@ median, 2026-10-23, same machine.
 
 ## Measured in one session
 
-Produced by `internal/bench/scripts/consolidate.sh` in one session, on one
-machine. That is the point of this file: the repository's rule is that absolute
-figures do not transfer across sessions, and the tables it replaced had been
-assembled from a dozen runs over several hours — each honest, none comparable
-to the next.
+The tables between `consolidate` markers, which
+`internal/bench/scripts/consolidate.sh` writes, on one machine. Run whole,
+the script measures them in one session, because absolute figures do not
+transfer from one session to the next: those with no date of their own come
+from the session whose conditions follow. A table measured again since, and
+what the text adds to a table, gives its own date and conditions: compare
+the rows of one table, not two tables.
 
 ### Conditions
 
@@ -1753,17 +1731,17 @@ and settled at 285-298 µs across five runs of 1s.
 One connection each, `postgres.Pool` aside: the comparison measures the
 protocol and the codecs, and one across pools would measure pooling.
 
-**Re-measured on 2026-10-19, outside the session above.** The conditions
-differ from the "Conditions" table: Go 1.26.9, kernel
+**Measured on 2026-10-19, outside the session above.** The conditions differ
+from the "Conditions" table: Go 1.26.9, kernel
 6.18.54.1-microsoft-standard-WSL2, the same CPU (AMD Ryzen AI 9 465),
 PostgreSQL 17.11 in the devcontainer's `postgres` container (a Docker
-bridge, not loopback; data on a 512 MB tmpfs, `fsync` off). Same protocol:
-1 s × 3, median, core 14, `GOMAXPROCS=1`. The absolute values in this table
-do not compare with the other sections of this file; the ratios within it
-do. `bench_copy` is now `UNLOGGED` and emptied after every COPY, outside the
-timer: the two COPY rows no longer measure the server writing the WAL, which
-is the same work for both clients. The tables are loaded by
-`go run ./internal/bench/cmd/pgfixtures`, which reads `SLUICE_PG*`.
+bridge, not loopback; data on a 512 MB tmpfs, `fsync` off). Same protocol: 1
+s × 3, median, core 14, `GOMAXPROCS=1`. The absolute values in this table do
+not compare with the other sections of this file; the ratios within it do.
+`bench_copy` is `UNLOGGED` and emptied after every COPY, outside the timer:
+the two COPY rows leave out the server writing the WAL, which is the same
+work for both clients. The tables are loaded by `go run
+./internal/bench/cmd/pgfixtures`, which reads `SLUICE_PG*`.
 
 <!-- consolidate: connector -->
 | benchmark | median | spread | B/op | allocs/op |
@@ -1788,12 +1766,14 @@ is the same work for both clients. The tables are loaded by
 | `BenchmarkPGWideSluice` | 10178372 ns | ±3% | 6711 B | 23 |
 <!-- /consolidate -->
 
-**Point read with no option (measured 2026-10-13).** A connection now keeps
-its prepared statements by default (up to 512) and asks for the whole result
-of a statement whose last execution fit in one batch (`FetchAuto`).
-`BenchmarkPGPointSluice`, which sets nothing, therefore pays a single round
-trip from its second execution on: one write and one read per query
-(`writes/op` = 1, `reads/op` = 1 with `SLUICE_PG_COUNT=1`), as pgx does.
+#### A point read with no option
+
+Measured 2026-10-13. A connection keeps its prepared statements by default
+(up to 512) and asks for the whole result of a statement whose last
+execution fit in one batch (`FetchAuto`). `BenchmarkPGPointSluice`, which
+sets nothing, therefore pays a single round trip from its second execution
+on: one write and one read per query (`writes/op` = 1, `reads/op` = 1 with
+`SLUICE_PG_COUNT=1`), as pgx does.
 
 - Against pgx, in the same binary, 15 alternating rounds (plus one
   discarded), 2 s each, core 6, `GOMAXPROCS=1`: medians 196 µs against
@@ -1803,18 +1783,19 @@ trip from its second execution on: one write and one read per query
   184 µs against 367 µs (−50%), faster in 8 rounds of 8.
 
 Server: the `postgres` container (PostgreSQL 17.11, Docker bridge). The
-table above, re-measured on 2026-10-19 against the same server, measures the
-new default (155 µs against 142 for pgx in that unpaired run; the paired
+table above, measured on 2026-10-19 against the same server, has the same
+default (155 µs against 142 for pgx in that unpaired run; the paired
 verdict above is the one to read).
 
-**First and last batch of a wide read (measured 2026-10-13).** The table
-above gives a mean per complete read. The wide read (`bench_wide`, 20,000
-rows of eleven columns, about 2.5 MB on the wire) also records, query by
-query, two delays counted from the call: the first batch in the caller's
-hands (TTFB, *time to first batch*) and the end of the result (TTLB, *time
-to last batch*). pgx hands over one row at a time: its first batch is its
-first row. sluice hands over batches of 1,024 rows.
-`BenchmarkPGWideSluiceFetchAll` is the same read with `FetchAll`: one
+#### First and last batch of a wide read
+
+Measured 2026-10-13. The table above gives a mean per complete read. The
+wide read (`bench_wide`, 20,000 rows of eleven columns, about 2.5 MB on the
+wire) also records, query by query, two delays counted from the call: the
+first batch in the caller's hands (TTFB, *time to first batch*) and the end
+of the result (TTLB, *time to last batch*). pgx hands over one row at a
+time: its first batch is its first row. sluice hands over batches of 1,024
+rows. `BenchmarkPGWideSluiceFetchAll` is the same read with `FetchAll`: one
 `Execute` for the whole result, the server sends every row while the client
 decodes, and the caller receives the same batches of 1,024 rows.
 
@@ -1833,20 +1814,19 @@ one:
 
 Sign-test verdicts, 14 rounds:
 
-- `FetchAll` against the default: −22.5% in ns/op, 14 rounds of 14; TTLB
-  p50 −22.4%, 14 of 14; TTFB unchanged (noise). The 3.5 ms gap with pgx is
-  therefore first the round trip per batch: at the time, sluice sent the
-  `Execute` for the next batch only after delivering the previous one
-  (`database/postgres/conn.go`), and the server waited while the client
-  decoded. Twenty batches, twenty waits: 3.0 ms of the 3.5. Fixed since:
-  see the next paragraph.
+- `FetchAll` against the default: −22.5% in ns/op, 14 rounds of 14; TTLB p50
+  −22.4%, 14 of 14; TTFB unchanged (noise). The 3.5 ms gap with pgx is
+  therefore first the round trip per batch: in this measurement the default
+  read asked for one batch at a time, after delivering the previous one, and
+  the server waited while the client decoded. Twenty batches, twenty waits:
+  3.0 ms of the 3.5. Asking ahead, in the next section, removes them.
 - `FetchAll` against pgx: +4.2% in ns/op (13 rounds of 14), TTLB p50 +4.1%
   (12 of 14). 0.4 ms remain. It is not decoding: on a CPU profile, the
   sluice client spends 31% of the read idle, waiting on the socket, and
   decoding is a quarter of its busy time; pgx is busy throughout, mostly
   allocating (`mallocgc` 43%). Nor is it the number of reads: sluice makes
   about 300 `read` calls per query, 8 KiB each, pgx about 540. The
-  remainder is named in the next paragraph: an idle client is slow to wake.
+  remainder is named in the next section: an idle client is slow to wake.
 - sluice's TTFB (711 µs against 255) is the batch size, not a delay: 1,024
   rows at pgx's pace take about 510 µs, plus its first byte. A smaller batch
   arrives sooner; that is what `BatchRows` sets.
@@ -1855,14 +1835,18 @@ Sign-test verdicts, 14 rounds:
 cd benchmarks && go test -run '^$' -bench 'PGWide(Sluice|SluiceFetchAll|Pgx)$' -benchtime 2s
 ```
 
-**Two batches asked for ahead (measured 2026-10-13).** The default read now
-sends the `Execute` for the next two batches as soon as the portal
-suspends, before the batch in hand reaches the consumer: the server
-produces batch k+1 while the consumer works through batch k, and finds the
-request for k+2 waiting. Same protocol as above, fifteen paired rounds,
-the binary before the change and after it back to back in each round. The
-machine was slower than for the table above, so the absolute figures do not
-compare with it; the ratios within a round do:
+#### Two batches asked for ahead
+
+Measured 2026-10-13. The default read sends the `Execute` for the next two
+batches, more where the round trip is long
+([below](#asking-ahead-by-the-shortest-batch)), as soon as the portal
+suspends, before the batch in hand reaches the consumer: the server produces
+batch k+1 while the consumer works through batch k, and finds the request
+for k+2 waiting. Same protocol as above, fifteen paired rounds, a binary
+that asks for one batch at a time (before) and one that asks ahead (after)
+back to back in each round. The machine was slower than for the table above,
+so the absolute figures do not compare with it; the ratios within a round
+do:
 
 | benchmark | ns/op | TTFB p50 | p90 | p99 | p99.9 | TTLB p50 | p90 | p99 | p99.9 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -1874,7 +1858,7 @@ compare with it; the ratios within a round do:
 - After against before: −22.9% in ns/op, 15 rounds of 15; TTLB p50
   −21.9%, 15 of 15. The round trip per batch is gone.
 - The first batch pays for it: TTFB p50 +5.6% (worse in 14 rounds of 15),
-  about 70 µs, the write of the two `Execute` messages, which now goes out
+  about 70 µs, the write of the two `Execute` messages, which goes out
   before the first batch is handed over.
 - After against `FetchAll`: +6.1% in ns/op (worse in 13 of 15). The cause is
   the write once per batch, where `FetchAll` writes once per query. Counted
@@ -1905,9 +1889,10 @@ compare with it; the ratios within a round do:
   be read before it hears of k+2), and two batches kept asked for but
   topped up after delivery (−13.6%, 15 of 15, TTFB unchanged: the server
   idles while the consumer works).
-- An early stop now drains up to two batches instead of none
-  (`QueryConfig.BatchRows`). A `Demand` keeps one request per batch, after
-  delivery, because the request depends on what the consumer says.
+- An early stop drains the batches asked for ahead, two here, where asking
+  one at a time drains none (`QueryConfig.BatchRows`). A `Demand` whose
+  bound moves keeps one request per batch, because the request depends on
+  what the consumer says ([below](#under-a-demand-that-holds)).
 
 `SLUICE_PG_COUNT=1` adds the socket counts to the output of the wide reads,
 `SLUICE_PG_SPIN=300us` the consumer's work per batch.
@@ -1972,8 +1957,8 @@ changed code: it is each series' control.
   benchmarks (the default at 24.81 against 22.97): that is the machine's
   state on the day, which the control carries too.
 - The top-up leaves before the batch is delivered, as without a demand.
-  Sent after delivery, a first version stayed 15% behind the default on
-  loopback with as many Executes in flight; sent before, the gap is gone.
+  Sent after delivery, it stays 15% behind the default on
+  loopback with as many Executes in flight; sent before, there is no gap.
 - What the demand pays: a bound that moves while batches are asked ahead
   makes them worthless (they continue the old portal), so they are read
   and dropped up to the re-bind's `BindComplete` — about one round trip of
@@ -2079,17 +2064,17 @@ Measured apart from the session above, by the same method: 2026-11-12 09:43 UTC,
 | `BenchmarkSocketSluice` | 198264 ns | ±3% | 10325 B | 117 |
 <!-- /consolidate -->
 
-**What `nosniff` costs (2026-11-12).** The table above gives
-`BenchmarkSocketSluice` 117 allocations per request, `BenchmarkSocketNetHTTP`
-111. `aa573c2` sends `X-Content-Type-Options: nosniff` with every JSON
-document (`web.WriteJSON`); on the benchmark's client, `net/textproto`
-allocates that header's key, which is not in its table of common headers,
-and the other contenders do not send it. On the server, `WriteJSON` now
-sets its three or four header values in one slice per response rather than
-one per `Header.Set`: 115 instead of 117 (`BenchmarkWebSluice` 23 instead
-of 25), time at noise (paired A/B, 7 rounds of 11). The 112 this page
-showed before does not reproduce: the commit that published it measures
-115, under Go 1.26.0 as under 1.26.10.
+#### What `nosniff` costs (2026-11-12)
+
+The table above gives 117 allocations per request to `BenchmarkSocketSluice`
+and 111 to `BenchmarkSocketNetHTTP`. `web.WriteJSON` sends
+`X-Content-Type-Options: nosniff` with every JSON document; on the
+benchmark's client, `net/textproto` allocates that header's key, which is
+not in its table of common headers, and the other contenders do not send it.
+On the server, `WriteJSON` sets its three or four header values in one slice
+per response rather than one per `Header.Set`: 115 instead of the table's
+117 (`BenchmarkWebSluice` 23 instead of 25), time at noise (paired A/B, 7
+rounds of 11).
 
 #### The connection budget and the batch bound (2026-10-14)
 
@@ -2097,18 +2082,19 @@ showed before does not reproduce: the commit that published it measures
 `Config.MaxRequestsPerConn` requests (1024 by default), and a client that
 does not pipeline — `net/http`'s own client, most load generators — dials
 again: a TCP handshake and a full TLS 1.3 handshake that `net/http`'s server
-never asks for. `BenchmarkConnLimitTLS*` (`internal/bench/connlimit_test.go`)
-prices it on this machine (Ryzen AI 9 465 under WSL2, loopback, eight clients
-with one connection each, no session resumption, client and server on the
-same CPU), 15 paired rounds by `versus.sh`: 1024 against unbounded, **+3.7%
-per request** (the budget won 0 of 14 rounds); 16 against unbounded, +224%,
-which gives the handshake itself: (115.1 − 34.9) µs × 16 ≈ 1.3 ms for both
-halves, and 1.3 ms ÷ 1024 ≈ 1.25 µs predicts +3.6% of a 35 µs round trip. The
-measured gap is the handshake and nothing else. On a deployment only the
-server's half lands on its CPU. The default stays. What this does not
-measure is the tail: over a 20 ms network each reconnection holds one request
-in 1024 for two extra round trips, which is exactly the p99.9 the comparison
-study measures (axis D).
+never asks for. `BenchmarkConnLimitTLS*`
+(`internal/bench/connlimit_test.go`) prices it on this machine (Ryzen AI 9
+465 under WSL2, loopback, eight clients with one connection each, no session
+resumption, client and server on the same CPU), 15 paired rounds by
+`versus.sh`: 1024 against unbounded, **+3.7% per request** (the budget won 0
+of 14 rounds); 16 against unbounded, +224%, which gives the handshake
+itself: (115.1 − 34.9) µs × 16 ≈ 1.3 ms for both halves, and 1.3 ms ÷ 1024 ≈
+1.25 µs predicts +3.6% of a 35 µs round trip. The measured gap is the
+handshake and nothing else. On a deployment only the server's half lands on
+its CPU. The default stays. What this does not measure is the tail: over a
+20 ms network each reconnection holds one request in 1024 for two extra
+round trips, which is what the p99.9 of the [comparison
+study](../comparison/README.md) is there to show.
 
 `Config.Advanced.MaxRequestsPerBatch` only binds for a client that pipelines.
 `BenchmarkBatchLimitTLS*`, one connection with 256 requests written before
@@ -2151,9 +2137,8 @@ those of a query of about 1 ms. Three runs of 2 s, median, 2026-10-22,
 
 `BatchedNothingBehind` is the gateway's own price, with nothing to
 amortise. `LoneCall` is one caller under a `Within` of 500 µs: it waits for
-the clock, not for company. The "65 times slower" of earlier versions came
-from a first benchmark with no bound on the resource, since removed; the
-benchmark's comment tells why.
+the clock, not for company. The bound on the resource is what makes the
+comparison one: the benchmark's comment tells why.
 
 ### Partitioning by principal
 
@@ -2166,13 +2151,12 @@ benchmark's comment tells why.
 
 ### Statement cache
 
-This table is measured apart from the rest of the page, by the same
-method on the same machine (core 14 pinned, `GOMAXPROCS=1`, 1 s × 3,
-median); the dated line inside its markers says when. `PGPrepareOff` runs
-with the cache off since `aa67ba7`; off, it pays the parse on every query:
-14% over the hit (648 against 568 ns). `PGPrepareMissUnbounded` grows its
-table while it is measured, and its spread stays wide from one run to the
-next (±19% and ±22% in the last two).
+This table is measured apart from the rest of the page, by the same method
+on the same machine (core 14 pinned, `GOMAXPROCS=1`, 1 s × 3, median); the
+dated line inside its markers says when. `PGPrepareOff` runs with the cache
+off, and pays the parse on every query: 14% over the hit (648 against 568
+ns). `PGPrepareMissUnbounded` grows its table while it is measured, and its
+spread stays wide from one run to the next (±19% and ±22% in the last two).
 
 <!-- consolidate: statement-cache -->
 Measured apart from the session above, by the same method: 2026-10-30 08:00 UTC, go1.26.9, load 0.54.

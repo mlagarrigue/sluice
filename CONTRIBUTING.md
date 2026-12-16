@@ -65,9 +65,10 @@ against the design, not work around it.
    of the module beyond `internal/`, and a test checks it.
 6. **A batch is valid for the call that receives it.** An operator that
    retains a batch beyond that copies it first: upstream operators reuse
-   their output buffers. Test the property with `X(Convert(...))`, never
-   with `X(Of(...))`: `Of` hands out slices of the caller's own array, which
-   are stable, and that is precisely the source that hides the defect.
+   their output buffers. Test the property with `X(Convert(...))`: an
+   operator in front of X is what it meets in a program, and `Convert`
+   writes every batch into one buffer. Make the stream longer than one
+   batch, or nothing is overwritten and the defect stays hidden.
 
 ## Where things go
 
@@ -98,7 +99,8 @@ go test -race -shuffle=on ./...
 go generate ./...        # generated files are committed; drift fails a test
 ```
 
-`scripts/check.sh` runs the first four — vet, format, lint, then the tests —
+`scripts/check.sh` runs vet — for this system, then for Windows and macOS —,
+the format, the lint and the tests,
 and stops at the first failure, then vets and lints the nested modules
 (`interop`, `benchmarks`, `comparison/*`, `audit`) and runs the tests of
 all but `benchmarks`, then `scripts/check-hygiene.sh`,
@@ -249,13 +251,14 @@ is deliberate, for two reasons:
 `.devcontainer/local/` is ignored by git. A `devcontainer.json` placed there
 shows up as a second configuration when VS Code reopens the folder in a
 container. Three files are enough. Two services of the overlay build the
-image you work in, beside the database:
+image you work in, beside the test servers:
 
 ```text
 .devcontainer/Dockerfile        ──build──▶  dev-public   built, never started
                                                  │  FROM public
 .devcontainer/local/Dockerfile  ──build──▶  dev          your container
-                                            postgres     the test database
+                                            postgres, valkey, nats
+                                                         the test servers
 ```
 
 `.devcontainer/local/devcontainer.json` takes the public service and adds a
@@ -266,7 +269,7 @@ Compose file:
   "name": "sluice (local)",
   "dockerComposeFile": ["../compose.yml", "compose.local.yml"],
   "service": "dev",
-  "runServices": ["dev", "postgres"],
+  "runServices": ["dev"],
   "workspaceFolder": "/workspaces/sluice",
   "remoteUser": "dev"
 }
@@ -284,6 +287,10 @@ services:
       dockerfile: Dockerfile
     command: "true"
   dev:                   # your layers on top
+    extends:             # its mount, variables, command and servers
+      file: compose.yml
+      service: devcontainer
+    image: sluice-devcontainer:local
     build:
       context: local
       dockerfile: Dockerfile
@@ -313,8 +320,14 @@ Why this arrangement rather than a copy of the public configuration:
   version, your overlay follows without copying anything.
   `additional_contexts` with `service:` is what hands that image to your
   Dockerfile; it needs a recent Docker Compose.
-- **`runServices` keeps `dev-public` off.** That service exists only to be
-  built; without the line, Compose would start it too.
+- **`extends` takes the rest of the public service.** The repository's
+  mount, the `SLUICE_*` variables of the integration tests, the command that
+  keeps the container alive and the servers it depends on come from
+  `devcontainer`; only the image is yours, under a tag of its own.
+- **`runServices` keeps `dev-public` and `devcontainer` off.** The first
+  exists only to be built, the second is the container yours replaces;
+  without the line, Compose would start them too. The test servers start
+  because `dev` depends on them.
 - **Mounts go in `compose.local.yml`.** To mount a folder from your machine
   (credentials, say), declare it under `dev.volumes` with `:ro` (read-only).
   In a Compose configuration, the devcontainer CLI ignores `readonly` in
@@ -423,15 +436,16 @@ Three places, depending on what the peer or the benchmark needs:
   `web.NewHMACVerifier` on a short secret.
 
   The exception gives the caller of `quic.NewListener` one path to handle
-  rather than two. The reason for the panic is rule 4: an `error` a caller may ignore (`rt, _ :=`) on a value the
-  program itself wrote is a silent failure waiting for its first request,
-  while a panic at startup is a crash with a name. A configuration the
-  program reads at deployment is checked first with its type's `Validate`
-  (`gateway.Config`, `httpstream.Config`, `postgres.Config`,
-  `quic.ListenerConfig`, `quic.Config`), which returns the
-  same refusals as the constructor, from the same code. A type the program
-  writes in its own code (`postgres.QueryConfig`, `CopyConfig`) has none:
-  its constructor's refusal is what the program's first test meets.
+  rather than two. The reason for the panic is rule 4: an `error` a caller may
+  ignore (`rt, _ :=`) on a value the program itself wrote is a silent failure
+  waiting for its first request, while a panic at startup is a crash with a
+  name. A configuration the program reads at deployment is checked first with
+  its type's `Validate` (`gateway.Config`, `httpstream.Config`,
+  `postgres.Config`, `redis.Config`, `nats.Config`, `quic.ListenerConfig`,
+  `quic.Config`), which returns the same refusals as the constructor, from the
+  same code. A type the program writes in its own code (`postgres.QueryConfig`,
+  `CopyConfig`) has none: its constructor's refusal is what the program's first
+  test meets.
 - **The godoc of every exported symbol starts with its name**, says what it
   retains and what it costs where that matters, and links to the
   architecture's named anchors, never to section numbers.
@@ -473,7 +487,7 @@ Three places, depending on what the peer or the benchmark needs:
   (`scripts/interop-http3.Dockerfile`). Every base image is pinned by
   digest, which `repo_test.go` checks on every tracked `Dockerfile`. The
   study's stages and tags follow the rule of `comparison/README.md`.
-- Windows: use WSL; the scripts are `sh`.
+- Windows: use WSL; the scripts need `bash`.
 
 ## Releases and versions
 

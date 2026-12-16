@@ -111,9 +111,9 @@ the code; this section states the policy once so the labels have a spine.
 
 ### A complete web example — a PATCH
 
-Every arrow is a stream operator, without exception. Each stage is a
-`Stream[T]`, which is a sequence of `Batch[T]`: the batch is in every arrow
-without being written.
+Every arrow is a batch-shaped stage: a batch in, a batch out. The diagram
+writes each one in the operator form, as a `Stream[T]`, which is a sequence
+of `Batch[T]`: the batch is in every arrow without being written.
 
 ```
 Stream[byte]               ← socket read, pooled buffers
