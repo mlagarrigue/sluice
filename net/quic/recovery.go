@@ -1656,8 +1656,22 @@ type pacer struct {
 	// tokens is how many bytes may leave now. One send may drive it
 	// negative; the deficit is what the next sender waits out.
 	tokens int64
-	burst  int64
-	last   time.Time // when tokens last refilled; zero until the first send
+	// burst is the bucket's capacity, the initial window of the datagram
+	// size in use (setMaxDatagram).
+	burst int64
+	last  time.Time // when tokens last refilled; zero until the first send
+}
+
+// setMaxDatagram makes the bucket the initial window of datagrams of this
+// size, the burst RFC 9002 §7.7 allows: "If the maximum datagram size
+// changes during the connection, the initial congestion window SHOULD be
+// recalculated with the new size" (§7.2). It is two datagrams at least, so
+// until always has a packet the bucket can hold whole. A larger bucket is
+// not credited, only allowed to fill at the pacing rate; a smaller one loses
+// what it no longer holds.
+func (p *pacer) setMaxDatagram(bytes int) {
+	p.burst = int64(initialWindow(bytes))
+	p.tokens = min(p.tokens, p.burst)
 }
 
 // refill credits the time elapsed since the last call at rate bytes per

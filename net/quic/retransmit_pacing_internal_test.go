@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -103,4 +104,65 @@ func TestRetransmitRestLeavesByTheTimerBeforeThePTO(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	})
+}
+
+// A datagram the path has proven it carries leaves at the first
+// retransmission pass that finds the bucket full, however large: the bucket
+// is the initial window of the datagram size in use (RFC 9002 §7.2). Left
+// at the one of 1200 bytes, it never held a larger datagram whole, and a
+// lost one left only with a probe timeout.
+func TestALostPayloadOfTheProvenSizeLeavesOnAFullBucket(t *testing.T) {
+	for _, size := range []int{1452, 8952, 60000, pmtuMaxSize} {
+		c, cc := appConn(t)
+		c.mu.Lock()
+		c.pmtu.inFlight, c.pmtu.probePN, c.pmtu.size = true, 7, size
+		c.pmtuProbeAckedLocked(7)
+		cc.cwnd = 1 << 22
+		sp := &c.spaces[spaceApplication]
+		sp.retrans = [][]byte{slices.Repeat([]byte{framePing}, 2*size)}
+		c.pacer.tokens, c.pacer.last = c.pacer.burst, time.Now()
+		before := sp.nextPN
+		c.retransmitLocked()
+		if sp.nextPN == before {
+			t.Errorf("a lost payload of a path proven at %d bytes stays queued with the bucket full at %d", size, c.pacer.burst)
+		}
+		c.mu.Unlock()
+	}
+}
+
+// The bucket's capacity follows the datagram size both ways, and the change
+// itself lets nothing more out: a larger one fills at the pacing rate, and
+// what a smaller one cannot hold is gone, at a black hole as at a new path.
+func TestThePacerBucketFollowsTheDatagramSize(t *testing.T) {
+	const jumbo = 60000
+	for _, tc := range []struct {
+		name   string
+		shrink func(*Conn)
+	}{
+		{"black hole", (*Conn).blackHoleLocked},
+		{"new path", (*Conn).resetPathStateLocked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := appConn(t)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if got, want := c.pacer.burst, int64(initialWindow(1200)); got != want {
+				t.Fatalf("bucket of a new connection = %d, want %d", got, want)
+			}
+			c.pacer.tokens, c.pacer.last = 100, time.Now()
+			c.pmtu.inFlight, c.pmtu.probePN, c.pmtu.size = true, 7, jumbo
+			c.pmtuProbeAckedLocked(7)
+			if got, want := c.pacer.burst, int64(initialWindow(jumbo)); got != want {
+				t.Errorf("bucket at %d bytes a datagram = %d, want %d", jumbo, got, want)
+			}
+			if c.pacer.tokens != 100 {
+				t.Errorf("the larger size credited the bucket: %d tokens, want the 100 it held", c.pacer.tokens)
+			}
+			c.pacer.tokens = c.pacer.burst
+			tc.shrink(c)
+			if got, want := c.pacer.burst, int64(initialWindow(1200)); got != want || c.pacer.tokens > want {
+				t.Errorf("back at 1200 bytes: bucket %d holding %d, want at most %d", got, c.pacer.tokens, want)
+			}
+		})
+	}
 }

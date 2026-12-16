@@ -389,9 +389,7 @@ func assembleConn(pc net.PacketConn, peer net.Addr, dcid, scid []byte, isClient 
 		c.peerCIDSet = true
 	}
 	c.cc = newController(c.params.Congestion, c.maxDatagram, &c.delivery)
-	// §7.7: the pacer's bucket is the initial window, which is also the
-	// freshly-built controller's cwnd.
-	c.pacer.burst = int64(c.cc.window())
+	c.pacer.setMaxDatagram(c.maxDatagram)
 	if c.idleTimeout != 0 {
 		c.idleDeadline = time.Now().Add(c.idleTimeout)
 	}

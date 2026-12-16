@@ -150,8 +150,17 @@ func pmtuEarnedAfter() int { return 2 * initialWindow(pmtuBaseSize) }
 // bytes every path carries, and the next probe leaves once the path is
 // validated. Callers hold mu.
 func (c *Conn) resetPMTULocked() {
-	c.maxDatagram = pmtuBaseSize
+	c.setMaxDatagramLocked(pmtuBaseSize)
 	c.pmtu = pmtuState{}
+}
+
+// setMaxDatagramLocked takes a new datagram size, with the two figures that
+// follow it: the congestion controller's per-datagram unit and the pacer's
+// bucket. Callers hold mu.
+func (c *Conn) setMaxDatagramLocked(bytes int) {
+	c.maxDatagram = bytes
+	c.cc.setMaxDatagram(bytes)
+	c.pacer.setMaxDatagram(bytes)
 }
 
 // maybeProbePMTULocked sends the next probe when one is due: the handshake
@@ -220,9 +229,10 @@ func (c *Conn) maybeProbePMTULocked() {
 // pmtuProbeAckedLocked is the proof: the probe's size is the path's from
 // here on, and the search moves on to the next size. The congestion
 // controller's per-datagram unit follows (RFC 9002 §7.3.3 grows the window
-// by one datagram per window acknowledged); its initial window does not.
-// RFC 9002 §7.2 says it SHOULD be recalculated with the new size, and the
-// SHOULD is set aside on purpose: by the time a probe is acknowledged the
+// by one datagram per window acknowledged), and so does the pacer's bucket;
+// the congestion window itself does not. RFC 9002 §7.2 says the initial one
+// SHOULD be recalculated with the new size, and the SHOULD is set aside on
+// purpose for the window: by the time a probe is acknowledged the
 // window has long left its initial value, and re-deriving it would be a
 // growth no acknowledgement earned. Callers hold mu.
 func (c *Conn) pmtuProbeAckedLocked(pn uint64) {
@@ -232,8 +242,7 @@ func (c *Conn) pmtuProbeAckedLocked(pn uint64) {
 	c.pmtu.inFlight = false
 	c.pmtu.tries = 0
 	if c.pmtu.size > c.maxDatagram {
-		c.maxDatagram = c.pmtu.size
-		c.cc.setMaxDatagram(c.pmtu.size)
+		c.setMaxDatagramLocked(c.pmtu.size)
 	}
 	c.maybeProbePMTULocked()
 }
@@ -284,6 +293,5 @@ func (c *Conn) blackHoleLocked() {
 	// A probe still out is the one the next acknowledgement or loss is
 	// matched against; its fate settles a size of the new search too.
 	c.pmtu.inFlight, c.pmtu.probePN, c.pmtu.size = probe.inFlight, probe.probePN, probe.size
-	c.cc.setMaxDatagram(pmtuBaseSize)
 	c.pmtuBlackHoles++
 }
