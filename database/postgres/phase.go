@@ -43,6 +43,15 @@ import (
 // exclude each other, never share a lock silently.
 type PhaseStore struct {
 	// Dial and Config open the job's connection, as for [Connect].
+	//
+	// Config.CancelTimeout also sets how soon a lost lease is seen: the
+	// session is looked at every third of it, 1.7 s at the default of 5 s,
+	// and a look not answered within that third is cancelled, which closes
+	// the connection, and loses the lease, when the cancellation fails too.
+	// The cancellation is itself bounded by CancelTimeout, so on a network
+	// gone silent the loss is seen after about five thirds of it: 8.3 s at the
+	// default, an hour and forty minutes for an hour. 300 ms gives the server
+	// 100 ms to answer each look.
 	Dial   DialFunc
 	Config Config
 

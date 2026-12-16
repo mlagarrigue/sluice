@@ -2,8 +2,11 @@
 // back, with no connection involved.
 //
 // Each type has an Append function, which writes a value at the end of a
-// buffer the caller owns, and a Decode function, which reads one from the
-// bytes the server sent; the OID constants name the types a Parse message
+// buffer the caller owns, and a function that reads one from the bytes the
+// server sent: Decode, or Borrow for the three whose value is a view of those
+// bytes and not a copy ([BorrowBytea], [BorrowJSON], [BorrowJSONB]). Types of
+// one form share them: a cidr is read by [DecodeInet], an xml by
+// [DecodeText]. The OID constants name the types a Parse message
 // carries and a RowDescription reports. An array of any type is written by
 // [AppendArray] and read by [DecodeArray], over the [Codec] of its elements,
 // and a column that may hold NULL decodes into a [Null] of its type. [Numeric],
@@ -21,9 +24,9 @@
 // the Scan functions read a batch of rows, and the COPY row framing belongs
 // to the copy protocol.
 //
-// A Decode function that returns [ErrCodec] has read bytes that do not match
-// the type it was told they were, which means the stream and its description
-// disagree, never that the data was merely surprising.
+// A Decode or Borrow function that returns [ErrCodec] has read bytes that do
+// not match the type it was told they were, which means the stream and its
+// description disagree, never that the data was merely surprising.
 //
 // The guide: docs/guide/postgres.md (Decoding); every type: docs/reference/postgres.md.
 package pgtype

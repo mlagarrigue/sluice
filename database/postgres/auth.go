@@ -390,6 +390,10 @@ type Config struct {
 	// and closes the connection the same way when it has not: the
 	// confirmation says the signal arrived, not that the server will speak
 	// again.
+	//
+	// On the connection a [PhaseStore] opens, it also sets how the job's
+	// lease is watched: the session is looked at every third of it, and each
+	// look has that third to answer.
 	CancelTimeout time.Duration
 
 	// Logger receives the warnings the connection has no error to return

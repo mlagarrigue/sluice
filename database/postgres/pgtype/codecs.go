@@ -20,7 +20,8 @@ import (
 // Every type this package encodes has a function that returns its Codec
 // ([Int4Codec], [NumericCodec], [TimestampTZCodec] …). They are functions
 // rather than variables so that no caller can reassign one for the whole
-// program; each call is a literal the compiler inlines.
+// program: each call returns a copy, of a literal the compiler inlines or,
+// for the built-in ranges and multiranges, of a Codec built once.
 //
 // A Codec is also how a type this package does not know is plugged in — an
 // extension's type, whose OID is looked up at run time, or a composite read

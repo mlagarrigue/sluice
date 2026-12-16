@@ -426,10 +426,12 @@ neighbours.
 
 ### The codecs
 
-Every type the codec covers has the same pair in `pgtype`, `AppendX`/`DecodeX`,
+A type the codec covers has a pair in `pgtype`, `AppendX`/`DecodeX`,
 named after the PostgreSQL type, and its codec, `XCodec()`, which opens the
-containers ([below](#containers-arrays-ranges-composites)). The table of
-every type, its Go type, its arrays and its column scanner:
+containers ([below](#containers-arrays-ranges-composites)). `bytea`, `json`
+and `jsonb` are read by `BorrowX` instead, as said above; the table gives the
+few other names that depart from the rule, with every type's Go type, arrays
+and column scanner:
 [reference](../reference/postgres.md#the-codecs). What is
 missing is listed in [Limits](limits.md), not discovered at use.
 
@@ -558,14 +560,14 @@ param := postgres.Param{OID: hstore.OID, Value: hstore.Append(nil, pgtype.Hstore
 
 PostGIS's types (`geometry`, `geography`) stay bytes: their binary form is
 EWKB, a geometry format that a geometry library decodes, not a connector.
-`Rows.Value` returns it as it is, or `ST_AsText` and `ST_AsGeoJSON` convert
+`Row.Value` returns it as it is, or `ST_AsText` and `ST_AsGeoJSON` convert
 it in the query. pgvector's `halfvec` and `sparsevec` have no codec: cast
 them with `::vector` in the query.
 
 ### The types not covered
 
 Every other built-in type of PostgreSQL 14 to 19, by family. A column of
-one of them still arrives: `Rows.Value` gives its raw binary bytes, for
+one of them still arrives: `Row.Value` gives its raw binary bytes, for
 you to decode, or the query casts it to `text`.
 
 | Family | Types |
@@ -948,8 +950,8 @@ The design is in [ADR 0024](../design/adr/0024-listen-notify.md).
 
 ## What is not there
 
-- **No connection pool**: a `Conn` is one connection; holding several is
-  the caller's.
+- **No pool settings**: `postgres.Pool` holds at most the number of
+  connections you give it; there is no idle timeout and no maximum lifetime.
 - **No automatic resumption of an interrupted load**: delivery is
   at-least-once, and the resumption point lives in your schema.
 - **No `COPY ... TO STDOUT`**.

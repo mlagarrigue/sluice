@@ -34,7 +34,7 @@ Each field left at zero takes the value of the "Zero" column; what
 | `MaxProtocol` | `Protocol32` | versions this package speaks | the version asked for |
 | `MinProtocol` | any known version | ≤ `MaxProtocol` | the version below which the connection is refused |
 | `StatementCacheSize` | 512 | negative: no cache | statements kept prepared on the server |
-| `CancelTimeout` | 5 s | 0 (the default) or ≥ 3 ns | how long a cancellation the connection sends may take |
+| `CancelTimeout` | 5 s | 0 (the default) or ≥ 3 ns | how long a cancellation the connection sends may take; a `PhaseStore` also looks at its job's session every third of it |
 | `Logger` | `slog.Default` | | warnings with no error to return through |
 
 ## Query settings
@@ -51,8 +51,9 @@ Each field left at zero takes the value of the "Zero" column; what
 | `Tag` | nothing copied | | receives the command tag, read once the source is consumed |
 | `Columns` | any width accepted | ≥ 0 | the columns the program reads by position; an answer of another width breaks the connection with `ErrProtocol` before its first batch |
 
-In a `Tx.Pipeline`, each part has a width of its own: `Part.Columns`, with
-the same meaning. `QueryConfig.Columns` is refused there.
+`Tx.Pipeline` reads `BatchRows` and `BatchBytes` alone. It refuses `Columns`,
+since each part has a width of its own there (`Part.Columns`, with the same
+meaning), and ignores the others.
 
 A `Row` is valid until the call that received its batch returns; read later,
 it panics with `ErrRowRetained`, or is a data race when goroutines are
@@ -99,15 +100,19 @@ batches goes after the stage that decodes or hydrates the rows
 
 ## The codecs
 
-Every type below has the same pair in `pgtype`, `AppendX`/`DecodeX`, named
-after the PostgreSQL type, and its codec, `XCodec()`, which opens the
+Every type below has the same pair in `pgtype`, `AppendX`/`DecodeX`, X being
+the column of that name, and its codec, `XCodec()`, which opens the
 containers (arrays, ranges, composites:
 [in the guide](../guide/postgres.md#containers-arrays-ranges-composites)):
 its arrays, of any shape and NULLs included, are written by `AppendArray`
-and read by `DecodeArray` over that codec. The first thirteen also carry a
-fast element loop, which those two take on their own, and a column scanner
-(`ScanX`). What is missing is listed in
-[Limits](../guide/limits.md), not discovered at use.
+and read by `DecodeArray` over that codec, and both take a fast element loop
+on their own for the first thirteen types, which also have a column scanner
+(`ScanX`). Where a name departs from that
+rule, the row gives it in brackets. A `BorrowX` stands in place of `DecodeX`
+for the three types whose value is a view of the batch's bytes and not a
+copy: it is valid as long as the batch, while the codec of the same type
+copies. What is missing is listed in [Limits](../guide/limits.md), not
+discovered at use.
 
 The types fall in three groups: the thirteen with a scanner,
 the other everyday types, and the system catalogue's own.
@@ -122,8 +127,8 @@ the other everyday types, and the system catalogue's own.
 | `int8` | `int64` | `Int8` | yes |
 | `float4` | `float32` | `Float4` | yes |
 | `float8` | `float64` | `Float8` | yes |
-| `text`, `varchar`, `char(n)`, `name` | `string` | `Text` | yes |
-| `bytea` | `[]byte` | `Bytea` | yes |
+| `text`, `varchar`, `char(n)`, `name` | `string` | `Text` (and `VarcharCodec`, `BPCharCodec`, `NameCodec`) | yes |
+| `bytea` | `[]byte` | `Bytea` (`BorrowBytea`) | yes |
 | `uuid` | `[16]byte` | `UUID` | yes |
 | `timestamptz` | `time.Time` (UTC) | `TimestampTZ` | yes |
 | `timestamp` | `time.Time` (no zone) | `Timestamp` | yes |
@@ -134,18 +139,18 @@ the other everyday types, and the system catalogue's own.
 
 | PostgreSQL | Go | X | Scan |
 |---|---|---|---|
-| `json` | `[]byte` | `JSON` | as text |
-| `jsonb` | `[]byte` | `JSONB` | — |
-| `inet`, `cidr` | `netip.Prefix` | `Inet`, `CIDR` (one decoder) | — |
+| `json` | `[]byte` | `JSON` (`BorrowJSON`) | as text |
+| `jsonb` | `[]byte` | `JSONB` (`BorrowJSONB`) | — |
+| `inet`, `cidr` | `netip.Prefix` | `Inet`, `CIDR` (`DecodeInet` reads both) | — |
 | `interval` | `Interval` | `Interval` | — |
 | `time` | `TimeOfDay` | `Time` | — |
 | `timetz` | `TimeTZ` | `TimeTZ` | — |
 | `macaddr`, `macaddr8` | `[6]byte`, `[8]byte` | `Macaddr`, `Macaddr8` | — |
-| `bit`, `varbit` | `Bits` | `Bits` | — |
+| `bit`, `varbit` | `Bits` | `Bits` (`BitCodec`, `VarbitCodec`) | — |
 | `point`, `line`, `lseg`, `box`, `circle` | `Point`, `Line`, `LSeg`, `Box`, `Circle` | `Point`, `Line`, `LSeg`, `Box`, `Circle` | — |
 | `path`, `polygon` | `Path`, `[]Point` | `Path`, `Polygon` | — |
 | `money` | `int64` (units) | `Money` | — |
-| `xml`, `refcursor` | `string` | `Text` | as text |
+| `xml`, `refcursor` | `string` | `Text` (`XMLCodec`, `RefcursorCodec`) | as text |
 | `jsonpath` | `string` | `JSONPath` | — |
 | `tsvector` | `[]Lexeme` | `TSVector` | — |
 | `tsquery` | `[]TSQueryItem` | `TSQuery` | — |
@@ -159,12 +164,12 @@ with its `Zone` method.
 
 | PostgreSQL | Go | X | Scan |
 |---|---|---|---|
-| `oid` and the `reg*` aliases (`regclass`, `regtype`…, `regdatabase` in 19) | `uint32` | `OID` | — |
+| `oid` and the `reg*` aliases (`regclass`, `regtype`…, `regdatabase` in 19) | `uint32` | `OID` (an alias has its own codec: `RegclassCodec`, `RegtypeCodec`…) | — |
 | `oid8` (19), `xid8` | `uint64` | `OID8`, `XID8` | — |
 | `xid`, `cid` | `uint32` | `XID`, `CID` | — |
 | `tid` | `TID` | `TID` | — |
 | `pg_lsn` | `uint64` (`postgres.LSN(v)`) | `PGLSN` | — |
-| `pg_snapshot`, `txid_snapshot` | `Snapshot` | `Snapshot` | — |
+| `pg_snapshot`, `txid_snapshot` | `Snapshot` | `Snapshot` (`PGSnapshotCodec`, `TxidSnapshotCodec`) | — |
 | `int2vector`, `oidvector` | `[]int16`, `[]uint32` | `Int2Vector`, `OIDVector` | — |
 | `char`, the quoted `"char"` (not `char(n)`) | `byte` | `Char` | — |
 
