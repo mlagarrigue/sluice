@@ -48,7 +48,7 @@ replies, err := conn.Pipeline(ctx, [][]string{
 	{"INCR", "visits"},
 })
 if err != nil {
-	return err // the connection's: it is broken, open another
+	return err // errors.Is(err, redis.ErrConnBroken): open another connection
 }
 for _, r := range replies {
 	if err := r.Err(); err != nil {
@@ -62,10 +62,14 @@ for _, r := range replies {
 A server error answers its own command and no other: it is that reply's
 (`Reply.Err`, an `*redis.Error` whose `Prefix` is the server's kind, such as
 `WRONGTYPE`), and the connection goes on. The error `Conn.Pipeline` returns
-is the connection's — the context ended, the network failed, a reply could
-not be read or passed `MaxReplyBytes` — and leaves it broken
-(`redis.ErrConnBroken`): the replies still owed are lost with their place in
-the stream. `Conn.Do` is a batch of one.
+is one of three. Two leave the connection as it was, since nothing was sent:
+a batch the package refuses (an empty command, `SUBSCRIBE`, `MONITOR`), and a
+context that ended before anything was sent, for instance while another call
+held the connection. The third wraps
+`redis.ErrConnBroken` — the context ended during the exchange, the network
+failed, a reply could not be read or passed `MaxReplyBytes`: the replies
+still owed are lost with their place in the stream, and you open another
+connection. `Conn.Do` is a batch of one, with the same errors.
 
 Arguments are strings, binary-safe, sent as RESP bulk strings: a command is
 never a line of text assembled from your values, so a value cannot become a

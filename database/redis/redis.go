@@ -45,6 +45,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mlagarrigue/sluice/internal/ctxmutex"
@@ -96,11 +97,14 @@ type Config struct {
 	// [DefaultMaxReplyBytes]; a negative value is refused. The server's own
 	// bound on a value is 512 MB by default (proto-max-bulk-len).
 	//
-	// It is not the reply's memory: an array element costs as little as
-	// three bytes on the wire and holds a 64-byte [Reply] once read, so an
-	// array of the shortest elements — the nils of an MGET of absent keys —
-	// holds about twenty-one times its wire size, a little more while it
-	// grows. Count twenty-five times MaxReplyBytes for a reply's memory.
+	// It is not the reply's memory: an array element holds a 64-byte [Reply]
+	// once read, however little it costs on the wire. An array of the nils
+	// an MGET returns for absent keys, five bytes each, holds about thirteen
+	// times its wire size; one of one-byte values, seven bytes each, about
+	// nine times; one of the shortest elements there are, empty simple
+	// strings of three bytes, about twenty-one times. It is a little more
+	// while the array grows. Count twenty-five times MaxReplyBytes for a
+	// reply's memory.
 	MaxReplyBytes int
 }
 
@@ -179,6 +183,7 @@ type Conn struct {
 	r      reader
 	max    int
 	broken error
+	closed atomic.Bool // nc is closed: see closeNC
 }
 
 // Connect opens a connection with dial and readies it: AUTH when
@@ -229,7 +234,8 @@ func Connect(ctx context.Context, dial DialFunc, cfg Config) (*Conn, error) {
 }
 
 // Do sends one command and returns its reply. A server error is the reply's
-// ([Reply.Err]), not Do's: Do's error is the connection's.
+// ([Reply.Err]), not Do's: Do's errors are [Conn.Pipeline]'s, and only one
+// that wraps [ErrConnBroken] says the connection is lost.
 func (c *Conn) Do(ctx context.Context, args ...string) (Reply, error) {
 	replies, err := c.Pipeline(ctx, [][]string{args})
 	if err != nil {
@@ -243,17 +249,24 @@ func (c *Conn) Do(ctx context.Context, args ...string) (Reply, error) {
 //
 // A server error answers its command and no other: it is that reply's
 // ([Reply.Err]), the replies after it are read as usual, and the connection
-// goes on. The error Pipeline returns is the connection's — ctx ended, the
-// write or a read failed, a reply could not be parsed or passed
-// [Config.MaxReplyBytes] — and leaves the connection broken: the replies
-// still owed are lost with their place in the stream, and every later call
-// returns [ErrConnBroken].
+// goes on. The error Pipeline returns is one of three, and
+// errors.Is(err, ErrConnBroken) tells the last from the first two:
+//
+//   - The batch is refused before anything is sent: a command is empty, or
+//     would end the pairing of one command with one reply (SUBSCRIBE and its
+//     pattern and shard forms, MONITOR, HELLO 3, CLIENT REPLY OFF or SKIP).
+//     The connection goes on.
+//   - ctx ended before anything was sent, for instance while another call
+//     held the connection: the error is ctx's alone, and the connection goes
+//     on.
+//   - The connection is broken: ctx ended during the round trip, the write
+//     or a read failed, a reply could not be parsed or passed
+//     [Config.MaxReplyBytes]. The replies still owed are lost with their
+//     place in the stream, and every later call returns [ErrConnBroken].
 //
 // ctx bounds the whole round trip: its deadline is the connection's, and
-// its end interrupts a write or a read in progress. It bounds the wait for
-// the connection too, while another call holds it; ended there, Pipeline
-// returns ctx's error alone and the connection is not broken. The replies'
-// bytes are the caller's to keep.
+// its end interrupts a write or a read in progress. The replies' bytes are
+// the caller's to keep.
 func (c *Conn) Pipeline(ctx context.Context, cmds [][]string) ([]Reply, error) {
 	if len(cmds) == 0 {
 		return nil, nil
@@ -365,22 +378,33 @@ func (c *Conn) fail(ctx context.Context, err error) error {
 		err = fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
 	}
 	c.broken = err
-	_ = c.nc.Close()
+	_ = c.closeNC()
 	return fmt.Errorf("%w (%w)", ErrConnBroken, err)
 }
 
-// Close closes the connection. Calls after it return [ErrConnBroken].
+// Close closes the connection. Calls after it return [ErrConnBroken]. On a
+// connection that is already closed, by an earlier Close or by the call that
+// broke it, Close returns nil.
 func (c *Conn) Close() error {
 	// Closed before the lock is taken: a call holding it, whose context has
 	// neither deadline nor cancellation, waits on a read that only the
 	// server or this close ends. Its read fails, it breaks the connection,
 	// and the lock comes free. nc is set once Connect returns; a net.Conn's
 	// Close is safe beside its Read and Write.
-	err := c.nc.Close()
+	err := c.closeNC()
 	_ = c.mu.Lock(context.Background()) // which never ends
 	defer c.mu.Unlock()
 	if c.broken == nil {
 		c.broken = net.ErrClosed
 	}
 	return err
+}
+
+// closeNC closes the transport once: the first call returns what the
+// transport's Close says, a later one nil. It is safe from any goroutine.
+func (c *Conn) closeNC() error {
+	if c.closed.Swap(true) {
+		return nil
+	}
+	return c.nc.Close()
 }

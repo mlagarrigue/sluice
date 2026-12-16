@@ -304,3 +304,30 @@ func TestAReplyHoldsAtMostTwentyFiveTimesTheBound(t *testing.T) {
 	}
 	t.Logf("%d elements, room for %d, of %d bytes: %.1f times the bound", n, cap(rep.Array), size, float64(held)/bound)
 }
+
+// Config.MaxReplyBytes and the limits guide say how many times its wire size
+// an array holds, per element: the shortest there is, the nil of an absent
+// key, a value of one byte. The figures are a Reply's size over the
+// element's, for elements the reader accepts.
+func TestTheDocumentedMultiplesAreTheElements(t *testing.T) {
+	size := int(reflect.TypeFor[Reply]().Size())
+	if size != 64 {
+		t.Skipf("a Reply is %d bytes here; the documentation counts a 64-bit platform's 64", size)
+	}
+	for _, tc := range []struct {
+		element string
+		times   int
+	}{
+		{"+\r\n", 21},
+		{"$-1\r\n", 13},
+		{"$1\r\nx\r\n", 9},
+	} {
+		rep, err := parse("*1\r\n"+tc.element, 1<<10)
+		if err != nil || len(rep.Array) != 1 {
+			t.Fatalf("%q: %d elements, %v", tc.element, len(rep.Array), err)
+		}
+		if got := (size + len(tc.element)/2) / len(tc.element); got != tc.times {
+			t.Errorf("%q holds about %d times its wire size, documented as %d", tc.element, got, tc.times)
+		}
+	}
+}
