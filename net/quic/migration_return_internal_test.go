@@ -162,7 +162,7 @@ func TestAReturnWithoutAnIdentifierWaitsForThePeer(t *testing.T) {
 	if !c.pathUnprovenLocked() || !c.amplActive {
 		t.Error("the path that never answered passes for validated")
 	}
-	if next := c.pathProbeDeadlineLocked(now.Add(time.Hour)); !next.IsZero() {
+	if next := runPathTimers(c, now.Add(time.Hour)); !next.IsZero() {
 		t.Errorf("a path timer is armed for %v without a packet of the peer's", next)
 	}
 	c.mu.Unlock()

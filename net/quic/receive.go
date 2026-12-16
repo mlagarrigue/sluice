@@ -261,8 +261,11 @@ func (c *Conn) receiveAt(datagram []byte, from net.Addr, now time.Time) error {
 		// resets the PTO timer" — any datagram, one whose packets are all
 		// discarded included: processPacket kicks the timer for the others
 		// only. Once the datagram is read, so that an acknowledgement in it
-		// is taken before a probe is sent for want of one.
-		defer c.kickTimer()
+		// is taken before a probe is sent for want of one. A whole pass,
+		// and not only an earlier deadline: it also sends the
+		// acknowledgement the spent budget withheld, which has none
+		// (ackTracker.rearm).
+		defer c.wakeTimer()
 	}
 	datagramLen := len(datagram)
 	// RFC 9000 §12.2: every packet coalesced into a datagram names the
@@ -2269,8 +2272,8 @@ func (c *Conn) SetKeepAlive(period time.Duration) error {
 	c.mu.Lock()
 	c.keepAlive = period
 	c.armKeepAliveLocked(time.Now())
-	c.mu.Unlock()
 	c.kickTimer()
+	c.mu.Unlock()
 	return nil
 }
 

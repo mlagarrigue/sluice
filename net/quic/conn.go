@@ -468,6 +468,9 @@ type Conn struct {
 	sendHalted atomic.Bool
 	once       sync.Once
 	timerKick  chan struct{}
+	// timerAt is the deadline timerLoop sleeps until, or has been woken to
+	// arm (kickTimer); zero when none is armed. Under mu.
+	timerAt time.Time
 	// closing is what a connection that holds the closing state keeps
 	// after its own CONNECTION_CLOSE left (RFC 9000 §10.2.1), or after the
 	// peer's for the draining state (§10.2.2);

@@ -359,6 +359,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 // Setting a deadline wakes a Read already parked, so the new bound applies
 // to it too.
 func (s *Stream) SetReadDeadline(t time.Time) error {
+	t = onOwnClock(t)
 	c := s.conn
 	c.mu.Lock() // mu, then s.mu: the one order the two locks allow
 	s.mu.Lock()
@@ -384,6 +385,7 @@ func (s *Stream) SetReadDeadline(t time.Time) error {
 // a peer starves of credit a wake-up each time any of their n streams set
 // its deadline, which the HTTP/3 server does before every write.
 func (s *Stream) SetWriteDeadline(t time.Time) error {
+	t = onOwnClock(t)
 	c := s.conn
 	c.mu.Lock()
 	s.writeDeadline = t

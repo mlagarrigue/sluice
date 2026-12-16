@@ -2558,8 +2558,25 @@ func (c *Conn) creditConsumed(streamID StreamID, n uint64, streamGrant bool, nex
 	c.flushControlLocked()
 }
 
-// kickTimer wakes the timer loop to re-read the deadlines it sleeps on.
+// kickTimer wakes the timer loop when a deadline now comes before the one it
+// sleeps until. One that only moved later needs no wake-up, and that is what
+// most packets do to the probe and idle timeouts: the loop wakes at the old
+// instant, finds nothing due and arms the new one. Callers hold mu, and have
+// made their change: the deadline the loop armed (timerAt) is written under
+// the same lock, so a change it did not read is compared with what it armed.
 func (c *Conn) kickTimer() {
+	next := c.nextDeadlineLocked()
+	if next.IsZero() || (!c.timerAt.IsZero() && !next.Before(c.timerAt)) {
+		return
+	}
+	c.timerAt = next
+	c.wakeTimer()
+}
+
+// wakeTimer makes the timer loop run a pass, whatever it sleeps until. The
+// channel holds one wake-up, so one sent between a pass and the sleep that
+// follows it is found there.
+func (c *Conn) wakeTimer() {
 	select {
 	case c.timerKick <- struct{}{}:
 	default:

@@ -206,7 +206,7 @@ func (d *pathDraw) silence() {
 	d.t.Helper()
 	d.log = append(d.log, "silence")
 	timers := 0
-	for next := d.now; !next.IsZero(); next = d.c.pathProbeDeadlineLocked(d.now) {
+	for next := d.now; !next.IsZero(); next = runPathTimers(d.c, d.now) {
 		timers++
 		if timers > 4*(pathProbeMaxRetransmits+2) {
 			d.fail("the path timers never run out")

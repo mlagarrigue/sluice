@@ -5,22 +5,20 @@ import "time"
 // The timer loop: one goroutine per connection that owns every deadline —
 // the delayed acknowledgement, the loss timer, the probe timeout and the
 // idle timeout. It sleeps until the earliest of them, acts, and recomputes.
-// Everything it does is also recomputed when the send or receive path kicks
-// it, so a deadline that moved is never waited out at its old value.
+// The send and receive paths kick it when a deadline moves before the one it
+// sleeps until (kickTimer). One that moves later is left alone: the loop
+// wakes at the old instant, finds nothing due and sleeps until the new one.
 
 // timerLoop runs from newConn until the connection closes.
 func (c *Conn) timerLoop() {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
-		now := time.Now()
-		next := c.actOnDeadlines(now)
-
-		var wait time.Duration
-		if next.IsZero() {
-			wait = time.Hour // nothing armed; a kick will wake us
-		} else if wait = next.Sub(now); wait < 0 {
-			wait = 0
+		wait := time.Hour // nothing armed; a kick will wake us
+		if next := c.actOnDeadlines(time.Now()); !next.IsZero() {
+			// Counted from here, not from the instant the pass was given:
+			// it waited for mu and wrote to the socket meanwhile.
+			wait = time.Until(next)
 		}
 		// Go ≥1.23 timers: Reset discards a pending expiry, no drain needed.
 		timer.Reset(wait)
@@ -79,7 +77,8 @@ func (c *Conn) effectiveIdleLocked() time.Duration {
 // PATH_CHALLENGE; wake a writer parked on the pacer; fire the streams' read
 // and write deadlines; re-announce a *_BLOCKED; then, per packet number space,
 // see whether its probe timeout matured and send the probes, counting a black
-// hole after repeated ones; and return the earliest deadline still ahead.
+// hole after repeated ones; and return the earliest deadline still ahead,
+// recorded as the one the loop sleeps until (timerAt).
 func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -90,14 +89,8 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 		c.mu.Unlock()
 		c.idleExpired()
 		c.mu.Lock()
-		return time.Time{}
-	}
-
-	var next time.Time
-	earlier := func(t time.Time) {
-		if !t.IsZero() && (next.IsZero() || t.Before(next)) {
-			next = t
-		}
+		c.timerAt = time.Time{}
+		return c.timerAt
 	}
 
 	// The keepalive (Conn.SetKeepAlive): a PING into silence, so that both
@@ -109,12 +102,11 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 			c.armKeepAliveLocked(now)
 			_ = c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{}) // ungated: see sendOpts.waitCwnd
 		}
-		earlier(c.keepAliveDeadline)
 	}
 
 	// An unanswered PATH_CHALLENGE on a migrated path retransmits on its own
 	// probe-timeout backoff — the same timer loop, not a second timer system.
-	earlier(c.pathProbeDeadlineLocked(now))
+	c.pathProbeDeadlineLocked(now)
 
 	// The pace deadline: a writer parked by sendPacketLocked, or a
 	// retransmission pass the pacer stopped. When it matures, run the
@@ -122,8 +114,6 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 	// then wake the writer to re-price behind it. The broadcast is cheap
 	// and the writer re-checks everything, so firing early (an ACK moved
 	// the deadline) or spuriously costs one loop turn, not correctness.
-	// The deadline is read again at the end of this pass: the loss timer
-	// below retransmits too, and may arm it.
 	if !c.paceDeadline.IsZero() && !now.Before(c.paceDeadline) {
 		c.paceDeadline = time.Time{}
 		c.retransmitLocked()
@@ -133,22 +123,16 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 	// A stream's read or write deadline (Stream.SetReadDeadline): the
 	// earliest one armed is what sleeps here; when it matures, the streams
 	// it holds are woken and the next earliest takes its place.
-	if !c.streamDeadline.IsZero() {
-		if !now.Before(c.streamDeadline) {
-			c.streamDeadline = c.expireStreamDeadlinesLocked(now)
-		}
-		earlier(c.streamDeadline)
+	if !c.streamDeadline.IsZero() && !now.Before(c.streamDeadline) {
+		c.streamDeadline = c.expireStreamDeadlinesLocked(now)
 	}
 
 	// A writer parked at a flow-control limit re-announces *_BLOCKED
 	// periodically (§4.1): with its one announcement acknowledged it has
 	// nothing else in flight, and silence is how a waiting sender gets
 	// idle-timed out by the very peer it is waiting on.
-	if !c.blockedResend.IsZero() {
-		if !now.Before(c.blockedResend) {
-			c.resendBlockedFramesLocked(now)
-		}
-		earlier(c.blockedResend)
+	if !c.blockedResend.IsZero() && !now.Before(c.blockedResend) {
+		c.resendBlockedFramesLocked(now)
 	}
 
 	// Spaces whose probe timeout matured this pass. The probes go out after
@@ -168,7 +152,6 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 		if sp.sealer != nil && sp.ack.owes(now) {
 			c.sendAckAloneLocked(sp, space, now)
 		}
-		earlier(sp.ack.due)
 
 		// The loss timer: packets an ACK left too young to declare. BBR
 		// §4.1.2.4's check at the beginning of a timer that may send,
@@ -194,7 +177,6 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 			}
 			c.settleProbeLocked(out)
 		}
-		earlier(sp.sent.lossTime)
 
 		// The probe timeout: ACKs stopped arriving entirely. Not while a
 		// loss timer is armed anywhere (RFC 9002 §6.2.1): the question a
@@ -203,12 +185,8 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 		if c.anyLossTimerArmedLocked() {
 			continue
 		}
-		if pto := c.ptoDeadlineLocked(sp, space); !pto.IsZero() {
-			if !now.Before(pto) {
-				expired[space], anyExpired = true, true
-			} else {
-				earlier(pto)
-			}
+		if pto := c.ptoDeadlineLocked(sp, space); !pto.IsZero() && !now.Before(pto) {
+			expired[space], anyExpired = true, true
 		}
 	}
 	if anyExpired {
@@ -264,12 +242,45 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 				// timer loop runs again at once, under mu, until the idle
 				// timeout.
 				sp.lastElicit = now
-				d = c.ptoDeadlineLocked(sp, space)
 			}
-			earlier(d)
 		}
 	}
+	// Read at the end, not as the pass goes: what one step sends may arm or
+	// move the deadline of another.
+	c.timerAt = c.nextDeadlineLocked()
+	return c.timerAt
+}
+
+// nextDeadlineLocked is the earliest of the deadlines actOnDeadlines acts
+// on, zero when none is armed. It changes nothing: kickTimer asks it whether
+// the timer loop sleeps too long. Callers hold mu.
+func (c *Conn) nextDeadlineLocked() time.Time {
+	var next time.Time
+	earlier := func(t time.Time) {
+		if !t.IsZero() && (next.IsZero() || t.Before(next)) {
+			next = t
+		}
+	}
+	if sp := &c.spaces[spaceApplication]; !sp.discarded && sp.sealer != nil {
+		earlier(c.keepAliveDeadline)
+	}
+	earlier(c.newPathDueLocked())
+	earlier(c.oldPathDueLocked())
 	earlier(c.paceDeadline)
+	earlier(c.streamDeadline)
+	earlier(c.blockedResend)
+	lossTimer := c.anyLossTimerArmedLocked()
+	for space := range c.spaces {
+		sp := &c.spaces[space]
+		if sp.discarded {
+			continue
+		}
+		earlier(sp.ack.due)
+		earlier(sp.sent.lossTime)
+		if !lossTimer { // a loss timer stands in for the probe timeout (actOnDeadlines)
+			earlier(c.ptoDeadlineLocked(sp, space))
+		}
+	}
 	earlier(c.idleDeadlineLocked())
 	return next
 }

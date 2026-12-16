@@ -2428,14 +2428,11 @@ func (c *Conn) abandonViaProbeLocked(now time.Time) {
 }
 
 // pathProbeDeadlineLocked runs the two path challenges that may be pending,
-// the path in use's and the path left's, each on its own deadline, and
-// returns the earlier, zero when neither is armed. Callers hold mu.
-func (c *Conn) pathProbeDeadlineLocked(now time.Time) time.Time {
-	next := c.newPathDeadlineLocked(now)
-	if old := c.oldPathDeadlineLocked(now); next.IsZero() || (!old.IsZero() && old.Before(next)) {
-		next = old
-	}
-	return next
+// the path in use's and the path left's, each on its own deadline
+// (newPathDueLocked, oldPathDueLocked). Callers hold mu.
+func (c *Conn) pathProbeDeadlineLocked(now time.Time) {
+	c.newPathDeadlineLocked(now)
+	c.oldPathDeadlineLocked(now)
 }
 
 // probeIntervalLocked is how long a PATH_CHALLENGE resent so many times
@@ -2447,32 +2444,46 @@ func (c *Conn) probeIntervalLocked(retransmits int) time.Duration {
 	return c.rtt.pto(c.peerMaxAckDelayLocked()) << min(retransmits, 10)
 }
 
-// oldPathDeadlineLocked resends the §9.3.3 challenge of the path left, as
-// often as the path in use's own, then gives it up: "if the path is no
-// longer viable, the validation attempt will time out and fail". The
-// resends toward an unproven address stay within its §8.1 books
-// (pathProbe.oldRecv). Returns the next deadline, zero when none is armed.
-// Callers hold mu.
-func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
+// newPathDueLocked is when the pending challenge of the path in use is next
+// acted on (newPathDeadlineLocked), zero when none is pending. Callers hold
+// mu.
+func (c *Conn) newPathDueLocked() time.Time {
+	p := &c.pathProbe
+	if !p.pending {
+		return time.Time{}
+	}
+	return p.sentAt.Add(c.probeIntervalLocked(p.retransmits))
+}
+
+// oldPathDueLocked is newPathDueLocked for the challenge of the path left
+// (oldPathDeadlineLocked). Callers hold mu.
+func (c *Conn) oldPathDueLocked() time.Time {
 	p := &c.pathProbe
 	if !p.oldPending {
 		return time.Time{}
 	}
-	if deadline := p.oldSentAt.Add(c.probeIntervalLocked(p.oldRetransmits)); now.Before(deadline) {
-		return deadline
+	return p.oldSentAt.Add(c.probeIntervalLocked(p.oldRetransmits))
+}
+
+// oldPathDeadlineLocked resends the §9.3.3 challenge of the path left, as
+// often as the path in use's own, then gives it up: "if the path is no
+// longer viable, the validation attempt will time out and fail". The
+// resends toward an unproven address stay within its §8.1 books
+// (pathProbe.oldRecv). Does nothing before the deadline, or when none is
+// armed. Callers hold mu.
+func (c *Conn) oldPathDeadlineLocked(now time.Time) {
+	p := &c.pathProbe
+	if !p.oldPending || now.Before(c.oldPathDueLocked()) {
+		return
 	}
 	if p.oldRetransmits >= pathProbeMaxRetransmits {
 		p.oldPending = false
 		c.retireUnusedPeerCIDsLocked()
-		return time.Time{}
+		return
 	}
 	p.oldRetransmits++
 	p.oldSentAt = now
 	c.sendOldPathChallengeLocked()
-	if !p.oldPending {
-		return time.Time{} // no identifier left for that path
-	}
-	return now.Add(c.probeIntervalLocked(p.oldRetransmits))
 }
 
 // newPathDeadlineLocked drives the challenge retransmission from the timer
@@ -2484,14 +2495,10 @@ func (c *Conn) oldPathDeadlineLocked(now time.Time) time.Time {
 // (abandonViaProbeLocked). A client's Rebind has no path to return to: from
 // its second resend, its challenges bring the server new identifiers to
 // answer under (renewLocalCIDsLocked), and the connection ends with the last.
-// Returns the next deadline, zero when none is armed. Callers hold mu.
-func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
-	if !c.pathProbe.pending {
-		return time.Time{}
-	}
-	deadline := c.pathProbe.sentAt.Add(c.probeIntervalLocked(c.pathProbe.retransmits))
-	if now.Before(deadline) {
-		return deadline
+// Does nothing before the deadline, or when none is armed. Callers hold mu.
+func (c *Conn) newPathDeadlineLocked(now time.Time) {
+	if !c.pathProbe.pending || now.Before(c.newPathDueLocked()) {
+		return
 	}
 	if c.pathProbe.retransmits >= pathProbeMaxRetransmits {
 		c.pathProbe.pending = false
@@ -2503,14 +2510,14 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 			// path in use may be owed its own validation, which then has
 			// its first deadline.
 			c.abandonViaProbeLocked(now)
-			return c.newPathDeadlineLocked(now)
+			return
 		}
 		if !c.isClient {
 			// A migrated path that never validated, or validated its
 			// address but not 1200 bytes of MTU: either way not a path
 			// QUIC can use (§9.3.2, §14).
 			c.revertToValidatedLocked()
-			return time.Time{}
+			return
 		}
 		// A preferred address the server never answered at: the
 		// connection stays where it is, on a path that works (§9.6.2
@@ -2526,7 +2533,7 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 			c.pathProbe.fatal = false
 			c.endSilentlyLocked(fmt.Errorf("quic: the path Rebind moved to never validated (%d PATH_CHALLENGEs unanswered)", pathProbeMaxRetransmits+1))
 		}
-		return time.Time{}
+		return
 	}
 	if c.pathProbe.fatal && c.pathProbe.retransmits == 1 {
 		// Once a Rebind, and not before its second resend, some three
@@ -2541,5 +2548,4 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) time.Time {
 	c.pathProbe.retransmits++
 	c.pathProbe.sentAt = now
 	c.sendPathChallengeLocked()
-	return now.Add(c.probeIntervalLocked(c.pathProbe.retransmits))
 }

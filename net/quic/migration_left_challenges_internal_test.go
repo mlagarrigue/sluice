@@ -324,7 +324,7 @@ func TestMovesPastTheBoundNeedOneSpareIdentifier(t *testing.T) {
 		}
 		prove(t, c, now)
 		c.mu.Lock()
-		if !sameAddr(c.peer, to) || c.pathUnprovenLocked() || !retired(c, i) || !c.pathProbeDeadlineLocked(now).IsZero() {
+		if !sameAddr(c.peer, to) || c.pathUnprovenLocked() || !retired(c, i) || !runPathTimers(c, now).IsZero() {
 			t.Errorf("move %d: at %v, unproven %v, identifier %d retired %v; want %v, proven, retired, and no timer armed", i+1, c.peer, c.pathUnprovenLocked(), i, retired(c, i), to)
 		}
 		c.mu.Unlock()

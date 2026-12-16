@@ -85,6 +85,17 @@ func moveTo(t *testing.T, c *Conn, addr net.Addr, size int, now time.Time) {
 	}
 }
 
+// runPathTimers runs the path timers once, at now, and returns the earlier
+// deadline they leave armed, zero for none. Callers hold mu.
+func runPathTimers(c *Conn, now time.Time) time.Time {
+	c.pathProbeDeadlineLocked(now)
+	next := c.newPathDueLocked()
+	if old := c.oldPathDueLocked(); next.IsZero() || (!old.IsZero() && old.Before(next)) {
+		next = old
+	}
+	return next
+}
+
 // runProbeTimers runs the path timers until every probe is given up.
 func runProbeTimers(c *Conn, now time.Time) time.Time {
 	c.mu.Lock()
@@ -269,7 +280,7 @@ func TestThePathLeftIsValidatedByItsResentChallenge(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	c.mu.Lock()
-	next := c.pathProbeDeadlineLocked(now)
+	next := runPathTimers(c, now)
 	second, pending := c.pathProbe.oldData, c.pathProbe.oldPending
 	c.mu.Unlock()
 	if !pending || second == first || next.IsZero() {
@@ -360,14 +371,16 @@ func wantOldPathCadence(t *testing.T, c *Conn, pc *recordingPC, left net.Addr, n
 		sent := len(writesTo(pc.recorded(), left))
 		due := now.Add(pto << k)
 		for _, early := range []time.Time{now, due.Add(-1)} {
-			if d := c.oldPathDeadlineLocked(early); !d.Equal(due) {
+			c.oldPathDeadlineLocked(early)
+			if d := c.oldPathDueLocked(); !d.Equal(due) {
 				t.Fatalf("challenge %d: at %v the deadline is %v after it, want %v", k+1, early.Sub(now), d.Sub(now), pto<<k)
 			}
 		}
 		if n := len(writesTo(pc.recorded(), left)) - sent; n != 0 {
 			t.Fatalf("challenge %d resent sooner than %v after it", k+1, pto<<k)
 		}
-		next := c.oldPathDeadlineLocked(due)
+		c.oldPathDeadlineLocked(due)
+		next := c.oldPathDueLocked()
 		n := len(writesTo(pc.recorded(), left)) - sent
 		if k == pathProbeMaxRetransmits {
 			if n != 0 || !next.IsZero() || c.pathProbe.oldPending {
@@ -416,11 +429,11 @@ func TestTheEarlierOfTwoPathDeadlinesIsArmed(t *testing.T) {
 	challengeOnPreferred(t, c, &recordingPC{addr: "earlier:preferred"}, probed)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if d := c.pathProbeDeadlineLocked(probed); !d.Equal(now.Add(pto)) {
+	if d := runPathTimers(c, probed); !d.Equal(now.Add(pto)) {
 		t.Errorf("deadline %v after the move, want %v, the path left's", d.Sub(now), pto)
 	}
 	// The path left's challenge resent, its next is two timeouts away.
-	if d := c.pathProbeDeadlineLocked(now.Add(pto)); !d.Equal(probed.Add(pto)) {
+	if d := runPathTimers(c, now.Add(pto)); !d.Equal(probed.Add(pto)) {
 		t.Errorf("after the path left's resend, deadline %v after the move, want %v, the preferred socket's", d.Sub(now), pto/2+pto)
 	}
 }

@@ -598,7 +598,7 @@ func TestAPreferredProbeLeavesTheFullSizeValidationOwed(t *testing.T) {
 			c.mu.Lock()
 			for range 1 + pathProbeMaxRetransmits {
 				now = now.Add(time.Hour)
-				if c.pathProbeDeadlineLocked(now).IsZero() {
+				if runPathTimers(c, now).IsZero() {
 					t.Error("no path timer is armed while B awaits its validation")
 				}
 			}
@@ -803,7 +803,7 @@ func TestAFullSizeAnswerOnThePreferredSocketOwesNothingMore(t *testing.T) {
 	answerProbe(t, c, now)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.pathUnprovenLocked() || !retired(c, 0) || !c.pathProbeDeadlineLocked(now.Add(time.Hour)).IsZero() || !sameAddr(c.peer, b) {
+	if c.pathUnprovenLocked() || !retired(c, 0) || !runPathTimers(c, now.Add(time.Hour)).IsZero() || !sameAddr(c.peer, b) {
 		t.Errorf("on %v, unproven %v, the fallback's identifier retired %v; want B, proven, with no timer left", c.peer, c.pathUnprovenLocked(), retired(c, 0))
 	}
 }

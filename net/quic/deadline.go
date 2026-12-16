@@ -62,6 +62,23 @@ func b2i(b bool) int {
 	return 0
 }
 
+// onOwnClock is the caller's deadline t, as far from now as it is when the
+// caller sets it, on the monotonic clock every other deadline of the
+// connection is read from; the zero time, no deadline, stays zero. A time
+// that was parsed, computed from a date or rounded has no monotonic reading,
+// and one such operand is enough for a comparison to use the wall clock:
+// stepped past t, it made every deadline the connection armed afterwards
+// look later than t, and the timer loop slept through them until t (kickTimer).
+// [net.Conn] deadlines are fixed the same way. A t centuries away saturates,
+// still past or still to come.
+func onOwnClock(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	now := time.Now()
+	return now.Add(t.Sub(now))
+}
+
 // setStreamDeadlineLocked records s's read or write deadline t in the heap —
 // the zero time removes it — and keeps Conn.streamDeadline on the earliest,
 // waking the timer loop when that moved earlier. Callers hold mu.
@@ -101,10 +118,11 @@ func (c *Conn) syncStreamDeadlineLocked() {
 	if len(c.deadlines) > 0 {
 		top = c.deadlines[0].at
 	}
-	if !top.IsZero() && (c.streamDeadline.IsZero() || top.Before(c.streamDeadline)) {
+	earlier := !top.IsZero() && (c.streamDeadline.IsZero() || top.Before(c.streamDeadline))
+	c.streamDeadline = top
+	if earlier {
 		c.kickTimer()
 	}
-	c.streamDeadline = top
 }
 
 // expireStreamDeadlinesLocked wakes whatever the deadlines matured by now
