@@ -55,13 +55,12 @@ type Stream struct {
 	// handed to the reader's side: the delta is in buf, or the batch callback
 	// has returned. Read reports EOF or the reset on this flag, never on
 	// recvDone: deliver sets recvDone under mu on the read loop *before* the
-	// delta reaches buf, and a Read looping between the two saw an empty buf
-	// and a finished stream, and returned EOF with the last frame's bytes
-	// still in flight. quic-go's client found that: one echo in twenty came
-	// back a frame short (interop/quicgo_test.go). The stream leaves the
-	// connection's table on this flag too (maybeRemoveLocked), for the same
-	// reason: retired on recvDone, a CloseWrite between the two dropped the
-	// last delta, which the hand-off looks the stream up to deliver.
+	// delta reaches buf, and a Read looping between the two would see an
+	// empty buf and a finished stream, and return EOF with the last frame's
+	// bytes still in flight. The stream leaves the connection's table on this
+	// flag too (maybeRemoveLocked), for the same reason: retired on recvDone,
+	// a CloseWrite between the two would drop the last delta, which the
+	// hand-off looks the stream up to deliver.
 	readEnded bool
 	// endTaken says the application is done with the receive side: a Read
 	// took the last byte or returned the end — EOF or the reset — or it
@@ -183,9 +182,9 @@ func (s *Stream) deliver(f Frame, dst []byte) (delta []byte, finished bool, high
 	}
 	// §4.5's other direction: a FIN that declares a final size below bytes
 	// already received retracts data the peer provably sent. Without this, a
-	// short FIN marked the stream finished at the shorter size and the bytes
-	// past it were silently dropped — abandon has always had the equivalent
-	// check for RESET_STREAM.
+	// short FIN would mark the stream finished at the shorter size and
+	// silently drop the bytes past it — abandon has the equivalent check for
+	// RESET_STREAM.
 	if f.Fin && end < s.recvQ.highest {
 		return dst, false, 0, &transportError{
 			code: transportFinalSize,
@@ -381,9 +380,9 @@ func (s *Stream) SetReadDeadline(t time.Time) error {
 // It wakes no one: a parked writer needs waking only once its deadline has
 // passed, and the timer loop does that when the deadline matures — at once
 // for a deadline already past, which moves the earliest one and kicks the
-// loop. Waking every parked writer here, as it once did, cost the n writers
-// a peer starves of credit a wake-up each time any of their n streams set
-// its deadline, which the HTTP/3 server does before every write.
+// loop. Waking every parked writer here would cost the n writers a peer
+// starves of credit a wake-up each time any of their n streams sets its
+// deadline, which the HTTP/3 server does before every write.
 func (s *Stream) SetWriteDeadline(t time.Time) error {
 	t = onOwnClock(t)
 	c := s.conn
@@ -584,12 +583,12 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 
 // streamFrames holds the buffers Stream.write builds its STREAM frames in,
 // handed back when the peer acknowledges the packet (sentTracker.release):
-// a buffer per packet sent was a tenth of the bytes a 1000-row HTTP/3
-// answer allocated. Only that path hands one back — a payload that left the
+// a buffer per packet sent would be a tenth of the bytes a 1000-row HTTP/3
+// answer allocates. Only that path hands one back — a payload that left the
 // record, lifted by a probe or queued after a loss, may still be read and
 // is left to the garbage collector — and a pool rather than a list per
 // connection: a response leaves whole before its first acknowledgement,
-// so a list let go of when the record empties was never reused, and one
+// so a list let go of when the record empties would never be reused, and one
 // kept would stay on every idle connection.
 var streamFrames = sync.Pool{New: func() any { return new(frameBuf) }}
 
@@ -597,7 +596,7 @@ var streamFrames = sync.Pool{New: func() any { return new(frameBuf) }}
 // of the largest Internet datagram (1,472 bytes of UDP payload over IPv4
 // at a 1,500-byte MTU, less maxStreamChunk's margin). A frame for a larger
 // datagram, which DPLPMTUD finds on loopback or a jumbo-frame path, is
-// allocated as before.
+// allocated on its own.
 type frameBuf [1536]byte
 
 // takeStreamFrame returns an empty buffer of at least n bytes' capacity,
@@ -661,7 +660,7 @@ func (s *Stream) Reset(code uint64) error {
 // recorded whose datagram the socket refused (errSentUnwritten) is not one
 // — recovery resends its frames when the loss is declared, and
 // Stats.WriteFailures counts it, as for every other packet. Returned, it
-// ended the connection under a caller that returns its error, the HTTP/3
+// would end the connection under a caller that returns its error, the HTTP/3
 // server's batch callback among them, for a refusal of the socket's
 // surroundings (a lost route, a firewall), not of the peer.
 func sentOrRecorded(err error) error {
@@ -708,15 +707,15 @@ func (s *Stream) StopSending(code uint64) error {
 	// buffer are credited by whoever reads them, and from here nobody
 	// does. §4.1 has the connection-level debt survive the stream, so a
 	// stream that ends with unread bytes and settles nothing takes that
-	// much off the window for the life of the connection. Measured before
-	// the fix: sixteen streams of 64 KiB with sixteen bytes read from each
-	// exhausted a 1 MiB window — 1 MiB received, 256 bytes given back —
-	// and the peer was left with no credit on a connection that was still
-	// answering. Batch mode (CreditOnDelivery) credits on delivery and was
-	// never affected. A stream with nothing left to stop owes the same: its
-	// FIN arrived whole with bytes nobody read, or the peer's RESET_STREAM,
-	// which settles only the bytes never delivered (abandon), left some in
-	// the buffer.
+	// much off the window for the life of the connection: sixteen streams of
+	// 64 KiB with sixteen bytes read from each would exhaust a 1 MiB window —
+	// 1 MiB received, 256 bytes given back — and leave the peer with no
+	// credit on a connection that still answers. Batch mode
+	// (CreditOnDelivery) credits on delivery and leaves nothing to settle.
+	// A stream with nothing left to stop owes the same: its FIN arrived
+	// whole with bytes nobody read, or the peer's RESET_STREAM, which
+	// settles only the bytes never delivered (abandon), left some in the
+	// buffer.
 	if n := s.dropUnreadLocked(); n > 0 && c.connRecv.consume(n) {
 		c.grants = appendFrame(c.grants, frameMaxData, c.connRecv.nextMax())
 	}
@@ -795,9 +794,9 @@ func (s *Stream) abandon(code, finalSize uint64) (highGrowth, neverConsumed uint
 // The stream is not retired here, though the direction it ends may be its
 // last: the caller does it once the packet's stream data is dispatched.
 // STREAM frames ahead of this one in the same packet are still in the
-// caller's batch, and a stream retired now dropped them unread — a peer that
-// sent its answer, its FIN and a STOP_SENDING together (nginx does) left
-// the reader waiting for bytes that had arrived.
+// caller's batch, and a stream retired now would drop them unread — a peer
+// that sends its answer, its FIN and a STOP_SENDING together (nginx does)
+// would leave the reader waiting for bytes that have arrived.
 func (s *Stream) onStopSendingLocked(code uint64) (stopped bool) {
 	if s.writeReset {
 		return false
@@ -984,8 +983,9 @@ func (c *Conn) OpenStream(ctx context.Context) (*Stream, error) {
 // The stream it returns refuses [Stream.Read] with an error rather than
 // blocking: the peer never writes on it, so nothing could ever arrive. For
 // a unidirectional stream whose number the application protocol fixes —
-// HTTP/3's control stream is stream 3 — use [Conn.OpenStreamsTo], which picks by
-// identifier and leaves conformance to the grant to the caller.
+// HTTP/3's control stream is stream 3 — use [Conn.OpenStreamsTo], which picks
+// by identifier and, rather than wait for credit, refuses one past the grant
+// with [ErrStreamLimit].
 func (c *Conn) OpenUniStream(ctx context.Context) (*Stream, error) {
 	return c.open(ctx, true)
 }
@@ -1116,7 +1116,7 @@ func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 		s.sendClosed = true
 		s.recvDone = true
 		// Its end handed to the reader and taken already: a Read answers
-		// io.EOF at once, where it waited for an end nothing would signal,
+		// io.EOF at once, rather than wait for an end nothing would signal,
 		// and does not retire a stream the table no longer holds.
 		s.readEnded, s.endTaken = true, true
 		return s, nil
@@ -1160,10 +1160,10 @@ func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 //
 // A stream the peer opened retires later than that: once it has left the
 // accept queue and the application has taken its end (endTaken) — RFC 9000
-// §3.2's "Data Read", not "Data Recvd". Retiring on the FIN alone granted
-// the slot back while the stream still sat unaccepted, its bytes unread, so
+// §3.2's "Data Read", not "Data Recvd". Retiring on the FIN alone would grant
+// the slot back while the stream still sits unaccepted, its bytes unread, so
 // a peer opening unidirectional streams with a FIN faster than the
-// application accepted them was bounded by nothing MAX_STREAMS counts. In
+// application accepts them would be bounded by nothing MAX_STREAMS counts. In
 // batch mode the callback is the consumer and has already returned when this
 // runs, so the FIN is the end taken.
 // Callers hold c.mu.
@@ -1184,8 +1184,8 @@ func (c *Conn) maybeRemoveLocked(s *Stream) {
 	}
 	if _, held := c.resetIDs[s.id]; peerInitiated && s.writeReset && held {
 		// The RESET_STREAM this end answered with may still be in flight,
-		// and it left ungated (onStopSendingLocked): granting the slot
-		// back now let a peer that never acknowledges open, finish and stop
+		// and it left ungated (onStopSendingLocked): granting the slot back
+		// now would let a peer that never acknowledges open, finish and stop
 		// stream after stream, each leaving one more tracked packet and
 		// reset identifier, past the limit it was given. The slot waits
 		// for the record to go (pruneResetIDsLocked retires the stream), so
@@ -1232,8 +1232,8 @@ func (c *Conn) retireTaken(s *Stream) {
 // returnStreamSlotLocked grants a retired peer stream's slot back with
 // MAX_STREAMS, an eighth of the initial limit at a time rather than one
 // slot per stream. The grant leaves at once in a packet of its own
-// (flushControlLocked), so one per stream was one datagram per request on
-// a connection serving small requests — measured at 1.0 per request over
+// (flushControlLocked), so one per stream would be one datagram per request
+// on a connection serving small requests — measured at 1.0 per request over
 // HTTP/3, as many as the responses. RFC 9000 §4.6 leaves when and how many
 // to the implementation; returning an eighth at a time keeps the peer's
 // credit within an eighth of what one-per-stream would give it, and the
@@ -1244,17 +1244,17 @@ func (c *Conn) retireTaken(s *Stream) {
 // opened to within a batch of it, every slot comes back at once: a peer
 // keeping most of its streams open and cycling a few short ones would
 // otherwise stay up to an eighth under the concurrency the limit announces
-// — 90 kept open of 100, 10 short ones finished, and the 101st waited on
+// — 90 kept open of 100, 10 short ones finished, and the 101st would wait on
 // two more retirements. A server answering one small request at a time
 // stays far from the limit, so its grants still go by the batch.
 //
 // The rule is read on both events that move the peer toward it: a
 // retirement here, and the peer opening streams (grantHeldStreamSlotsLocked
-// from streamFor). Read on retirements alone, slots retired while the peer
-// was far from the limit stayed in the batch when it then opened up to the
-// limit with none of its streams finishing — the case above, reached by
-// the other road, and STREAMS_BLOCKED, which §4.6 does not let a grant wait
-// on, never came to release them.
+// from streamFor). Read on retirements alone, slots retired while the peer is
+// far from the limit would stay in the batch when it then opens up to the
+// limit with none of its streams finishing — the case above, reached by the
+// other road, with nothing left to release them, since §4.6 does not let a
+// grant wait on STREAMS_BLOCKED.
 //
 // The limit is raised as the grant is queued, not when it leaves — the
 // same choice as recvQuota.nextMax, with the same reason. Callers hold c.mu.

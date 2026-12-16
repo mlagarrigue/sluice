@@ -14,11 +14,12 @@ import (
 // refilling a lost window in seconds and in minutes; on a short one the
 // Reno-friendly region (§4.3) keeps it from doing worse than Reno.
 //
-// So cubic embeds newReno and overrides the three methods that read loss
-// and growth. The flight, the §7.8 utilisation test, the B.8 recovery gate
-// and the pacing rate are Reno's, unchanged. The slow start is Reno's too
-// (§4.10), HyStart++ included (RFC 9406, hystart.go): it ends the initial
-// one on the round trip rising where the path's buffer lets it rise —
+// So cubic embeds newReno and overrides the methods that read loss and growth
+// (onAcked, onLost, onMarked, onPersistentCongestion), and setMaxDatagram, on
+// which the curve depends. The flight, the §7.8 utilisation test, the B.8
+// recovery gate and the pacing rate are Reno's, unchanged. The slow start is
+// Reno's too (§4.10), HyStart++ included (RFC 9406, hystart.go): it ends the
+// initial one on the round trip rising where the path's buffer lets it rise —
 // §4.10 recommends it, and a slow start that ends on loss overshoots the
 // path by up to a window. Windows are bytes, as RFC 9438 §4.1
 // allows, with the datagram size as the segment wherever the RFC counts
@@ -104,13 +105,13 @@ func (c *cubic) startEpoch(now time.Time) {
 // setMaxDatagram takes a new datagram size — a PMTU probe acknowledged, a
 // black hole detected (pmtu.go) — and, inside an avoidance stage, moves K so
 // that the curve keeps the value it has at this instant. The curve is
-// C·S·(t − K)³ + wMax, S the datagram size, and K was computed for the old
-// S (startEpoch): read with the new one it no longer passed through the
-// stage's first window at t = 0, and a larger S put it under the window,
-// stopping the concave growth until it caught up. Keeping its value now,
-// (t − K')³·S' = (t − K)³·S, gives K' = t − ∛(S/S')·(t − K) — at t = 0, the
-// K startEpoch would compute with the new size. RFC 9438 assumes a constant
-// SMSS and says nothing of a change.
+// C·S·(t − K)³ + wMax, S the datagram size, and K is computed for the old S
+// (startEpoch): read with the new one it would no longer pass through the
+// stage's first window at t = 0, and a larger S would put it under the
+// window, stopping the concave growth until it caught up. Keeping its value
+// now, (t − K')³·S' = (t − K)³·S, gives K' = t − ∛(S/S')·(t − K) — at t = 0,
+// the K startEpoch would compute with the new size. RFC 9438 assumes a
+// constant SMSS and says nothing of a change.
 func (c *cubic) setMaxDatagram(bytes int) {
 	if c.inEpoch && bytes != c.maxDatagram {
 		t := c.t.Seconds()

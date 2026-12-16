@@ -13,10 +13,14 @@ import (
 	"github.com/mlagarrigue/sluice/internal/varint"
 )
 
-// The send path. Every packet leaves through sendPacketLocked, which is what
+// The send path. Every packet leaves through writePacketLocked, which is what
 // makes the bookkeeping single-sourced: packet numbers, in-flight accounting,
-// retransmission state, acknowledgement piggybacking and Initial padding all
-// happen in one place, under the connection's lock.
+// retransmission state and Initial padding all happen in one place, under the
+// connection's lock. Most come to it by sendPacketLocked, which waits for the
+// keys, and for the window and the pacer when the caller asks
+// (sendOpts.waitCwnd), then adds the acknowledgement, the grants and the
+// control frames owed; a CONNECTION_CLOSE, an acknowledgement sent alone and
+// a path MTU probe go to it directly.
 
 // sendOpts is what a caller declares about the payload it is sending.
 type sendOpts struct {
@@ -72,12 +76,11 @@ type sendOpts struct {
 	// is read on the receive goroutine, which abandons this end's sending
 	// direction and answers RESET_STREAM with a final size of exactly that
 	// s.writeOff (§3.5, onStopSendingLocked) — then broadcasts, and the
-	// writer woke up and sent its frame at the offset just declared final.
-	// RFC 9000 §3.3 forbids a STREAM frame after RESET_STREAM, and §4.5
-	// has the receiver answer bytes past the final size with
-	// FINAL_SIZE_ERROR: two sluice ends closed the connection on it, and
-	// so do the peers that apply §4.5 — quic-go, ngtcp2. The whole
-	// connection dies, with every other request in flight on it, because
+	// writer would wake up and send its frame at the offset just declared
+	// final. RFC 9000 §3.3 forbids a STREAM frame after RESET_STREAM, and
+	// §4.5 has the receiver answer bytes past the final size with
+	// FINAL_SIZE_ERROR, as this package, quic-go and ngtcp2 do: the whole
+	// connection would die, with every other request in flight on it, because
 	// one request was cancelled.
 	recheck func() error
 	// ackOnly marks a packet that elicits no acknowledgement and is not
@@ -154,10 +157,10 @@ func (c *Conn) maxStreamChunk() int {
 // sendPacketLocked runs in this order: send nothing once the connection is
 // closing or draining; wait for the space's keys, rechecking what the caller
 // built if it waited; wait for the congestion window and the pacer when the
-// caller asks; read the clock once; put the acknowledgement this space owes in
-// front, unless the packet leaves off the path in use; append the grants and
-// control frames owed in the application space; then seal and write the
-// datagram (writePacketLocked).
+// caller asks; read the clock, now that the waits are over; put the
+// acknowledgement this space owes in front, unless the packet leaves off the
+// path in use; append the grants and control frames owed in the application
+// space; then seal and write the datagram (writePacketLocked).
 func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error {
 	if c.draining || c.closeSent {
 		return errClosed
@@ -170,7 +173,7 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 	if waited && opts.recheck != nil {
 		// The wait for keys releases mu as the wait for the window below
 		// does, and the caller's frame was built before it: a Reset in
-		// between declared the final size at the bytes written so far, and
+		// between declares the final size at the bytes written so far, and
 		// this frame would go past it (RFC 9000 §19.4, FINAL_SIZE_ERROR at
 		// the peer).
 		if err := opts.recheck(); err != nil {
@@ -261,11 +264,11 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 	//
 	// An ACK not yet owed rides too: §13.2.1 says an endpoint SHOULD send an
 	// ACK frame with other frames when there are new ack-eliciting packets
-	// to acknowledge. Carrying only an owed one left the delayed ACK of a
-	// request to its own datagram 25 ms after the response had gone without
-	// it — one ACK-only packet per request on a server answering small
-	// requests, measured at 0.6 per request with 20,000 requests over
-	// HTTP/3.
+	// to acknowledge. Carrying only an owed one would leave the delayed ACK
+	// of a request to its own datagram 25 ms after the response has gone
+	// without it — up to one ACK-only packet per request on a server
+	// answering small requests, measured at 0.6 per request with 20,000
+	// requests over HTTP/3.
 	now := time.Now()
 	var ack []byte
 	// Not off the path in use: a datagram toward another address or from
@@ -422,11 +425,12 @@ func (c *Conn) packetOverhead(space int) int {
 }
 
 // takeQueuedLocked lifts what fits in room bytes off the grant queue, then
-// the control queue, whole frames only, and returns it as a fresh slice —
-// nil when nothing fits or the congestion window refuses the control bytes
-// (carried is what the packet already holds, counted against the window
-// with them). Both queues are this end's own encoding, so cutting them is
-// a walk with the one frame parser. Callers hold mu.
+// the control queue, whole frames only, and returns it as a fresh slice, nil
+// when neither queue gives anything. Only the control bytes ask the
+// congestion window (carried is what the packet already holds, counted
+// against the window with them): refused, they stay queued and the grants
+// still go. Both queues are this end's own encoding, so cutting them is a
+// walk with the one frame parser. Callers hold mu.
 func (c *Conn) takeQueuedLocked(room, carried int) []byte {
 	var out []byte
 	if n, _, _ := cutFrames(c.grants, room); n > 0 {
@@ -1010,8 +1014,8 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 // recovery whose datagram the socket then refused. As far as recovery goes
 // the packet left and was lost (sealLocked): its frames go again when the
 // loss is declared. A caller that charged credit for the packet keeps it
-// charged — given back, it was spent twice, once by the frame recovery
-// resends and once by whatever took it next.
+// charged — given back, it would be spent twice, once by the frame recovery
+// resends and once by whatever takes it next.
 var errSentUnwritten = errors.New("quic: a recorded packet's datagram was not written")
 
 // withholdLocked puts back a packet the amplification limit stops (RFC
@@ -1459,7 +1463,8 @@ func (c *Conn) armPaceLocked(until time.Time) {
 // therefore sends at most one bucket — the initial window, the burst RFC
 // 9002 §7.7 permits — rather than whatever the window leaves after an ACK
 // that releases most of a large flight and declares the rest lost.
-// Nothing parks here: the read and timer loops are the callers.
+// Nothing parks here: the read and timer loops call it, and so does a writer
+// that waits for the window.
 func (c *Conn) retransmitLocked() {
 	// The read loop calls this after every packet it receives, and almost
 	// always every queue is empty: then there is nothing to pace, and the
@@ -2046,11 +2051,11 @@ func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 // where it is when no room is left. Everything fitting in one datagram,
 // that datagram goes twice, as a lone payload does in sendProbeLocked.
 //
-// Two datagrams a space, as before, was four for a server whose Initial and
+// Two datagrams a space would be four for a server whose Initial and
 // Handshake flights are both unacknowledged: two Initial datagrams padded
 // to 1200 bytes and two Handshake ones, 3 932 bytes a probe under the
-// three-to-one limit of an unvalidated client (§8.1), whose budget ran out
-// after two probes where it holds three or four: on a path that corrupts
+// three-to-one limit of an unvalidated client (§8.1), whose budget would run
+// out after two probes where it holds three or four: on a path that corrupts
 // the client's next datagrams, the server then waits, silent, for a client
 // whose own probes back off, until its handshake deadline closes the
 // connection. The packets are laid out
@@ -2456,15 +2461,15 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // wait in the control queue, which a shut congestion window holds back:
 // a keepalive is one frame per limit, not one per tick. Without the second
 // condition, a peer announcing a one-millisecond max_idle_timeout (a tick
-// every 10 ms) while the window stayed shut grew the queue by six bytes per
-// limit per tick, without bound.
+// every 10 ms) while the window stays shut would grow the queue by six bytes
+// per limit per tick, without bound.
 func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 	blocked := false
 	inFlight := c.elicitingInFlightLocked()
-	// The frames already waiting are read once per tick: asking the queue
-	// for each blocked stream walked the whole of it every time, B²/2
-	// parses for B streams parked at their limit, which
-	// BenchmarkResendBlocked measures at 16, 256 and 4096 streams.
+	// The frames already waiting are read once per tick: asking the queue for
+	// each blocked stream would walk the whole of it every time, B²/2 parses
+	// for B streams parked at their limit, which BenchmarkResendBlocked
+	// measures at 16, 256 and 4096 streams.
 	var held map[blockedKey]bool
 	queue := func(typ byte, id StreamID, limit uint64) {
 		blocked = true
@@ -2528,7 +2533,7 @@ type blockedKey struct {
 // heldBlockedLocked is the set of *_BLOCKED frames waiting in the control
 // queue, read in one walk. Callers hold mu.
 func (c *Conn) heldBlockedLocked() map[blockedKey]bool {
-	// A frame takes three bytes at least: the size hint spares the growth.
+	// A size hint, not a bound: few *_BLOCKED frames are under three bytes.
 	held := make(map[blockedKey]bool, len(c.control)/3)
 	for q := c.control; len(q) > 0; {
 		f, rest, err := parseFrame(q)
@@ -2785,7 +2790,7 @@ func (c *Conn) batchBufLocked() []byte {
 // fills the list, and kept whole it would stay on an idle connection, up to
 // maxSendFree batches. The one kept serves the next lone write, whose batch
 // would otherwise be allocated anew each time. Trimmed at the end of every
-// write instead, it was emptied between two writes of a burst and the
+// write instead, it would be emptied between two writes of a burst and the
 // buffers allocated again. Callers hold mu.
 func (c *Conn) trimSendFreeLocked() {
 	if c.writers != 0 || c.sending || len(c.sendQ) > 0 || len(c.sendFree) <= 1 {

@@ -67,10 +67,10 @@ func b2i(b bool) int {
 // connection is read from; the zero time, no deadline, stays zero. A time
 // that was parsed, computed from a date or rounded has no monotonic reading,
 // and one such operand is enough for a comparison to use the wall clock:
-// stepped past t, it made every deadline the connection armed afterwards
-// look later than t, and the timer loop slept through them until t (kickTimer).
-// [net.Conn] deadlines are fixed the same way. A t centuries away saturates,
-// still past or still to come.
+// stepped past t, it would make every deadline the connection arms afterwards
+// look later than t, and the timer loop sleep through them until t
+// (kickTimer). [net.Conn] deadlines are fixed the same way. A t centuries
+// away saturates, still past or still to come.
 func onOwnClock(t time.Time) time.Time {
 	if t.IsZero() {
 		return t

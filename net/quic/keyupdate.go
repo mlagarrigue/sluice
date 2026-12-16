@@ -24,8 +24,10 @@ func (c *Conn) rotateSendKeysLocked() error {
 	return nil
 }
 
-// canInitiateKeyUpdateLocked is RFC 9001 §6.1's two MUSTs: the handshake
-// is confirmed and a packet under the current phase was acknowledged.
+// canInitiateKeyUpdateLocked is RFC 9001 §6.1's two MUSTs — the handshake is
+// confirmed and a packet under the current phase was acknowledged — and a
+// third condition: no answer to an update of the peer's is still owed
+// (ku.responseDue).
 func (c *Conn) canInitiateKeyUpdateLocked() bool {
 	return c.handshakeConfirmed && c.ku.acked && !c.ku.responseDue
 }

@@ -59,8 +59,8 @@ func (c *Conn) start() error {
 // endTLS stops crypto/tls's handshake goroutine. Start runs the handshake on
 // a goroutine of its own, which returns when the handshake completes and
 // otherwise waits for data until [tls.QUICConn.Close]: a connection
-// abandoned mid-handshake — a client that sent one Initial and left, a
-// Dial that timed out — kept that goroutine and the TLS state it holds for
+// abandoned mid-handshake — a client that sent one Initial and left, a Dial
+// that timed out — would keep that goroutine and the TLS state it holds for
 // the life of the process. Called by the goroutine that feeds TLS (QUICConn
 // is not safe for concurrent use), once nothing more will be fed; a no-op
 // on a completed handshake, one never started, or a second call.
@@ -547,11 +547,11 @@ func (c *Conn) discardSpaceLocked(space int) {
 // completed somewhere in the drain; the drain runs to the end of the queue
 // regardless, because crypto/tls queues the 1-RTT read secret right behind
 // QUICHandshakeDone (RFC 9001 §5.7: no 1-RTT packet is decrypted before the
-// handshake completes), and a pump that stopped at the first left the key
-// in the queue: every client, and every server without tickets, ended its
-// handshake with no 1-RTT opener, and the 1-RTT packets already deferred —
+// handshake completes), and a pump that stopped at the first would leave the
+// key in the queue: every client, and every server without tickets, would end
+// its handshake with no 1-RTT opener, and the 1-RTT packets already deferred —
 // the request a client coalesces with its Finished, a server's 0.5-RTT data
-// — waited for the peer's next datagram, a round trip plus its
+// — would wait for the peer's next datagram, a round trip plus its
 // max_ack_delay later.
 func (c *Conn) pump() (done bool, err error) {
 	for {
@@ -690,9 +690,9 @@ func (c *Conn) handleTLSEvent(e tls.QUICEvent) (done bool, err error) {
 // milliseconds, far past what a Duration holds, and a wrapped product turns
 // a peer's "practically never" into a deadline already passed. The
 // saturation point is a whole number of milliseconds: appendParameters
-// re-encodes the Duration in milliseconds, and a value that was not one
-// (math.MaxInt64 is not) would parse back different — the drift
-// FuzzParseParameters caught.
+// re-encodes the Duration in milliseconds, and a value that is not one
+// (math.MaxInt64 is not) would parse back different, which
+// FuzzParseParameters checks.
 func idleDuration(ms uint64) time.Duration {
 	const most = uint64(math.MaxInt64 / int64(time.Millisecond))
 	if ms > most {
@@ -853,10 +853,9 @@ func (c *Conn) handlePeerParameters(raw []byte) error {
 	// write keys come only after the rest of the server's flight and this
 	// client's own Finished, and writePacketLocked picks a 0-RTT packet for
 	// as long as the application space has no sealer. Raised at once, the
-	// limit let 300 bytes of stream data leave in a real 0-RTT packet
-	// against a remembered limit of 100 (measured). The
-	// window is open whenever the server's flight takes more than one
-	// packet, which a certificate chain and §8.1's amplification limit
+	// limit would let stream data past the remembered one leave in a 0-RTT
+	// packet. The window is open whenever the server's flight takes more than
+	// one packet, which a certificate chain and §8.1's amplification limit
 	// make ordinary. The raise is therefore held for the first 1-RTT
 	// packet, which install does; §7.4.1 has the server's values no
 	// smaller than the remembered ones, so nothing is lost by waiting.

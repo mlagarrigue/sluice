@@ -36,12 +36,12 @@ import (
 // previous round's, so it sees a queue one round after the queue begins,
 // and a slow start that doubles every round fills a buffer no deeper than
 // the path's bandwidth-delay product within that round — on the 20 ms and
-// 5 ms buffers of the 40 and 80 ms profiles the loss comes first and the
-// exit is the loss, as before. On a buffer ten times the product it fires
-// at under three times the product and the five CSS rounds at a quarter
-// growth triple the window from there: no loss at all where the
-// loss-based exit lost a buffer's worth, but a fuller queue than β left
-// behind. Transfer times move by nothing on either.
+// 5 ms buffers of the 40 and 80 ms profiles the loss comes first and the exit
+// is the loss, as without it. On a buffer ten times the product it fires at
+// under three times the product and the five CSS rounds at a quarter growth
+// triple the window from there: no loss at all where the loss-based exit
+// loses a buffer's worth, but a fuller queue than β leaves behind. Transfer
+// times move by nothing on either.
 type hystart struct {
 	// armed is true during the initial slow start, false once a loss or
 	// HyStart++ itself has set the threshold.

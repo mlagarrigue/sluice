@@ -2,12 +2,12 @@ package quic
 
 import "time"
 
-// The timer loop: one goroutine per connection that owns every deadline —
-// the delayed acknowledgement, the loss timer, the probe timeout and the
-// idle timeout. It sleeps until the earliest of them, acts, and recomputes.
-// The send and receive paths kick it when a deadline moves before the one it
-// sleeps until (kickTimer). One that moves later is left alone: the loop
-// wakes at the old instant, finds nothing due and sleeps until the new one.
+// The timer loop: one goroutine per connection that owns every deadline, from
+// the delayed acknowledgement to the idle timeout (see actOnDeadlines). It
+// sleeps until the earliest of them, acts, and recomputes. The send and
+// receive paths kick it when a deadline moves before the one it sleeps until
+// (kickTimer). One that moves later is left alone: the loop wakes at the old
+// instant, finds nothing due and sleeps until the new one.
 
 // timerLoop runs from newConn until the connection closes.
 func (c *Conn) timerLoop() {
@@ -36,10 +36,10 @@ func (c *Conn) timerLoop() {
 // activity plus the effective timeout, floored at three probe timeouts
 // (RFC 9000 §10.1: "endpoints MUST increase the idle timeout period to be at
 // least three times the current Probe Timeout (PTO)"). Zero when no idle
-// timeout runs. Every loop that waits for the idle timeout reads it from here, never
-// c.idleDeadline: the raw deadline is past while the floor still holds the
-// connection, and a loop that waited on it would wake at once and spin,
-// holding c.mu at each turn, until the floored one.
+// timeout runs. Every loop that waits for the idle timeout reads it from
+// here, never c.idleDeadline: the raw deadline is past while the floor still
+// holds the connection, and a loop that waited on it would wake at once and
+// spin, holding c.mu at each turn, until the floored one.
 //
 // On a lossy or high-RTT path the recovery probes still legitimately
 // outstanding are the opposite of idleness, and tearing down under them
@@ -72,13 +72,15 @@ func (c *Conn) effectiveIdleLocked() time.Duration {
 	return max(c.idleTimeout, 3*c.rtt.pto(c.peerMaxAckDelayLocked()))
 }
 
-// actOnDeadlines fires whatever matured, in this order: close a connection whose idle timeout
-// passed; send the keepalive PING that is due; retransmit an unanswered
-// PATH_CHALLENGE; wake a writer parked on the pacer; fire the streams' read
-// and write deadlines; re-announce a *_BLOCKED; then, per packet number space,
-// see whether its probe timeout matured and send the probes, counting a black
-// hole after repeated ones; and return the earliest deadline still ahead,
-// recorded as the one the loop sleeps until (timerAt).
+// actOnDeadlines fires whatever matured, in this order: close a connection
+// whose idle timeout passed; send the keepalive PING that is due; retransmit
+// an unanswered PATH_CHALLENGE; retransmit what the pacer held back and wake
+// the writers parked on it; fire the streams' read and write deadlines;
+// re-announce a *_BLOCKED; then, per packet number space, send the delayed
+// acknowledgement that is due, declare the losses its loss timer waited for,
+// and see whether its probe timeout matured; send the probes of those that
+// did, looking for a black hole after repeated ones; and return the earliest
+// deadline still ahead, recorded as the one the loop sleeps until (timerAt).
 func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

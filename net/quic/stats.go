@@ -37,9 +37,7 @@ type Stats struct {
 	// and closing the connection would spare that only for packets still
 	// sent to a dead identifier, while the frames whose effect costs more
 	// than their bytes have bounds of their own. A rate that climbs while
-	// nothing else moves is the thing to look at. A limit, if a measurement
-	// ever shows such a flood costing more than the Initial flood a
-	// Listener already absorbs, would be a named Parameters field.
+	// nothing else moves is the thing to look at.
 	NonProductivePackets uint64
 
 	// ECT0Received, ECT1Received and CEReceived count the packets processed

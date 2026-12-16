@@ -221,17 +221,17 @@ type pathProbe struct {
 	// it is left unproven: the first challenge goes before c.peer moves, so
 	// the path in use pays for it, but the resends go afterwards, toward an
 	// address that is then neither c.peer nor c.offPath.addr — the only
-	// off-path address writePacketLocked keeps books for. Without these two
-	// both of its checks were skipped and nothing counted those bytes: four
-	// 1200-byte datagrams toward an address credited with a few dozen, and
-	// §9.3.3's "any subsequent migration to another path restarts this
-	// entire process" armed a fresh series each time. Two authenticated
-	// packets copied from two successive addresses were enough, and the
-	// address in the middle is a victim whose source may have been forged.
-	// oldSentOnce says a challenge already went, so the next carries fresh
-	// data (§8.2.1, as sendPathChallengeLocked does for the path in use).
-	// oldSentAt and oldRetransmits drive its resends (oldPathDeadlineLocked),
-	// whatever becomes of the probe of the path in use.
+	// off-path address writePacketLocked keeps books for. With no books of
+	// their own nothing would count those bytes: four 1200-byte datagrams
+	// toward an address credited with a few dozen, and §9.3.3's "any
+	// subsequent migration to another path restarts this entire process" arms
+	// a fresh series each time. Two authenticated packets copied from two
+	// successive addresses are enough for that, and the address in the middle
+	// is a victim whose source may have been forged. oldSentOnce says a
+	// challenge already went, so the next carries fresh data (§8.2.1, as
+	// sendPathChallengeLocked does for the path in use). oldSentAt and
+	// oldRetransmits drive its resends (oldPathDeadlineLocked), whatever
+	// becomes of the probe of the path in use.
 	oldPending     bool
 	oldData        [8]byte
 	oldPeer        net.Addr
@@ -299,11 +299,11 @@ func (c *Conn) localCIDSeqFor(dcid []byte) (uint64, bool) {
 // At most limit NEW_CONNECTION_ID frames wait on the queue at once. Each
 // RETIRE_CONNECTION_ID the peer sends costs it two bytes and would make
 // this end queue a 29-byte replacement, and the sequences are predictable,
-// so one 1200-byte packet could retire four hundred identifiers — the
-// control queue grew ten times faster than the peer's line. Once the queue
-// holds its limit, a retirement drops the identifier without a replacement
-// (§5.1.1 only asks that one SHOULD follow, and lets an endpoint limit
-// what it issues); nextLocalSeq stops growing, so the next invented
+// so one 1200-byte packet could retire four hundred identifiers, and the
+// control queue would grow at ten times the rate of the peer's line. Once the
+// queue holds its limit, a retirement drops the identifier without a
+// replacement (§5.1.1 only asks that one SHOULD follow, and lets an endpoint
+// limit what it issues); nextLocalSeq stops growing, so the next invented
 // sequence is the §19.16 violation handleRetireConnectionID refuses, and a
 // conformant peer, which can only retire what it was sent, never meets the
 // bound. The deficit is made up when the queue drains: flushControlLocked
@@ -564,7 +564,7 @@ func (c *Conn) handleNewConnectionID(f Frame) error {
 		// retired at once, never pooled. The same for one this end retired
 		// itself: the frame is a retransmission (§13.3 makes the peer
 		// resend it with no exemption for an identifier retired since), and
-		// pooling it as new pushed the pool past the limit this end
+		// pooling it as new would push the pool past the limit this end
 		// advertised, which closes the connection on a conformant peer.
 		// Answering with RETIRE_CONNECTION_ID again is what §19.16 asks of
 		// an identifier this end will not use, and queueRetireLocked drops
@@ -1296,11 +1296,11 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 	cid := e.cid
 	// The challenge goes to the target only. §8.2.2: a PATH_RESPONSE
 	// "validates the path on which the PATH_CHALLENGE was sent", and the
-	// answer does not say which path that was. The same data sent on the
-	// path in use too was answered there whenever the server could not yet
-	// probe from its preferred socket (no identifier of ours had reached
-	// it), and that answer moved this client to an address the server never
-	// answered at: the client sent from there, the server stayed behind.
+	// answer does not say which path that was. The same data sent on the path
+	// in use too would be answered there whenever the server cannot yet probe
+	// from its preferred socket (no identifier of ours has reached it), and
+	// that answer would move this client to an address the server never
+	// answered at.
 	c.startPathChallengeDataLocked(data, now)
 	c.pathProbe.target = c.preferred
 	c.pathProbe.targetCID = cid
@@ -1343,8 +1343,8 @@ type preferredCandidate struct {
 // probesPreferredLocked reports whether from is the server's preferred
 // address while this client probes it: as the path probe's target, or,
 // after a Rebind restarted that probe toward the original address, as the
-// candidate (§9.6.3). Its answer must be heard from there — refused before
-// it is read, the PATH_RESPONSE that completes the move never reached
+// candidate (§9.6.3). Its answer must be heard from there — refused before it
+// is read, the PATH_RESPONSE that completes the move would never reach
 // handlePathResponse. Callers hold mu.
 func (c *Conn) probesPreferredLocked(from net.Addr) bool {
 	if c.pathProbe.pending && c.pathProbe.target != nil && sameAddr(from, c.pathProbe.target) {
@@ -1664,27 +1664,26 @@ func (c *Conn) fullProbeFitsLocked() bool {
 // section itself says happens only when the challenge did not arrive
 // expanded. On the path in use the §8.1 books cover the send; toward any
 // other address the books are Conn.offPath, seeded by the challenge's own
-// datagram. The first packet asks for 1200 bytes either way, and
+// datagram. Every packet asks for 1200 bytes either way, and
 // writePacketLocked expands it only as far as the books allow: a challenge
 // of 400 bytes or more earns a 1200-byte answer, a smaller one an answer
 // of at most three times its size — never a 1200-byte reflection of a few
 // spoofed-source bytes. Nine bytes per response, so one packet answers a
-// packet
-// full of challenges; a larger packet's responses take as many packets as
-// needed, the first one expanded. Callers hold mu.
+// packet full of challenges; a larger packet's responses take as many
+// packets as needed, each one expanded. Callers hold mu.
 //
 // The answer waits for nothing. On the path in use it fits in the
 // congestion window or does not leave: §8.2.2 has an endpoint not delay it
 // "unless constrained by congestion control", and the peer's challenges
 // come at the peer's pace — no application action or timer counts them, as
 // sendOpts.waitCwnd requires of an ungated send. Every answer is
-// ack-eliciting and tracked until acknowledged, so a peer that challenged
-// without ever acknowledging grew the flight and the sent record by 1200
-// bytes and one packet per challenge. An answer the window cannot take
+// ack-eliciting and tracked until acknowledged, so a peer that challenges
+// without ever acknowledging would add 1200 bytes to the flight, and one
+// packet to the sent record, per challenge. An answer the window cannot take
 // now is held, the last one only, and leaves when it can
 // (holdResponseLocked): §8.2.2 lets congestion control delay it, not drop
 // it. Toward any other path the window of the path in use is not the
-// constraint, and a full one dropped the one answer a client probing the
+// constraint, and a full one would drop the one answer a client probing the
 // server's preferred address waits for: those answers leave ungated, while
 // fewer than maxOffPathAnswers off-path packets wait for their
 // acknowledgement (countOffPathAnswerLocked).
@@ -1755,11 +1754,11 @@ func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 	const responseLen = 1 + 8 // type, data
 	per := c.maxStreamChunk() / responseLen * responseLen
 	// Every datagram that carries a PATH_RESPONSE is expanded to 1200
-	// bytes, as far as the amplification limit allows (§8.2.2 — the MUST
-	// is per datagram, not per answer): the first was, and those behind
-	// it, when one packet brought more challenges than a datagram answers,
-	// left at a few dozen bytes. The first was let through by the gate
-	// above; the others pass it here, at the size they will have.
+	// bytes, as far as the amplification limit allows (§8.2.2 — the MUST is
+	// per datagram, not per answer): the first one, and those behind it when
+	// one packet brings more challenges than a datagram answers. The first is
+	// let through by the gate above; the others pass it here, at the size
+	// they will have.
 	for first := true; len(responses) > 0; first = false {
 		n := min(len(responses), per)
 		payload := responses[:n:n]
@@ -2381,9 +2380,9 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 // promotePreferredCandidateLocked goes on with the preferred candidate's
 // validation once the original address's, whose timer it shared, has
 // succeeded: §9.6.3 has the client migrate whenever it succeeds. It becomes
-// the path probe, as before a Rebind, under the same identifier and the
-// same data, so that the answer to the challenge in flight still counts.
-// Callers hold mu.
+// the path probe, as it is when no Rebind intervenes, under the same
+// identifier and the same data, so that the answer to the challenge in flight
+// still counts. Callers hold mu.
 func (c *Conn) promotePreferredCandidateLocked(now time.Time) {
 	p := c.preferredCandidate
 	c.preferredCandidate = preferredCandidate{}
@@ -2408,12 +2407,12 @@ func (c *Conn) dropProbeLocked() {
 // Unless the path in use is a migration still unproven: the probe replaced
 // the migration's own (preferredPathChallengeLocked starts one for a
 // challenge from the peer's new address), so its abandonment is that
-// migration's, and §9.3.2 falls back to the last validated path. Left
-// there, the server stayed on the new address under the amplification
-// limit with no probe left to lift it. When that address has answered, and
-// only the size of the path is unproven, the silence of another socket's
-// path says nothing of this one: its own validation, replaced, starts again
-// (§8.2.1). Callers hold mu.
+// migration's, and §9.3.2 falls back to the last validated path. Otherwise
+// the server would stay on the new address under the amplification limit with
+// no probe left to lift it. When that address has answered, and only the size
+// of the path is unproven, the silence of another socket's path says nothing
+// of this one: its own validation, replaced, starts again (§8.2.1). Callers
+// hold mu.
 func (c *Conn) abandonViaProbeLocked(now time.Time) {
 	c.dropProbeLocked()
 	switch {

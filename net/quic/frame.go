@@ -70,9 +70,9 @@ type Frame struct {
 	// Fin reports a STREAM frame that ends its stream.
 	Fin bool
 
-	// value carries the single number a MAX_DATA, MAX_STREAMS,
-	// DATA_BLOCKED, STREAMS_BLOCKED or RETIRE_CONNECTION_ID frame is, and
-	// NEW_CONNECTION_ID's sequence number.
+	// value carries the one number a frame is about: the limit of a MAX_* or
+	// *_BLOCKED frame, the error code of a RESET_STREAM or STOP_SENDING, the
+	// sequence number of a NEW_CONNECTION_ID or RETIRE_CONNECTION_ID.
 	value uint64
 
 	// largest and delay are an ACK's first two fields. The ranges are not
@@ -91,8 +91,8 @@ type Frame struct {
 // Stream is the stream of a STREAM, RESET_STREAM or STOP_SENDING frame
 // handed to an [Conn.OnStreamFrames] callback — the one [Conn.OpenStreamsTo]
 // returns for StreamID — and nil for any other frame. Holding it saves the
-// lookup, which takes the connection's lock: an HTTP/3 server answering
-// each request on its stream queued behind the connection's writers for it.
+// lookup, which takes the connection's lock: an HTTP/3 server answering each
+// request on its stream would queue behind the connection's writers for it.
 func (f Frame) Stream() *Stream { return f.stream }
 
 // IsStream reports whether the frame carries stream data: whether Type is
@@ -265,9 +265,9 @@ func parseStream(f Frame, b []byte) (Frame, []byte, error) {
 	}
 	if f.offset > varint.Max-uint64(len(f.Data)) {
 		// §19.8: FRAME_ENCODING_ERROR, whatever the stream's state. Left to
-		// the stream, the frame was flow control's on an open stream,
-		// FINAL_SIZE_ERROR on one whose final size was known, and ignored
-		// on a closed one.
+		// the stream, the frame would be flow control's on an open stream,
+		// FINAL_SIZE_ERROR on one whose final size is known, and ignored on a
+		// closed one.
 		return f, nil, fmt.Errorf("%w: a STREAM frame reaching past offset 2^62-1", ErrQUIC)
 	}
 	return f, b, nil

@@ -234,8 +234,8 @@ func DialEarly(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tl
 // to ctx's deadline when that is later than DefaultHandshakeTimeout from now.
 // A shorter one is DialEarly's own wait's to keep (its select), and once
 // DialEarly has returned the default applies, as its doc says; without the
-// longer one a slow path got the default where Dial, under the same ctx,
-// waits for ctx.
+// longer one a slow path would get the default where Dial, under the same
+// ctx, waits for ctx.
 func earlyHandshakeContext(ctx context.Context, now time.Time) (context.Context, context.CancelFunc) {
 	hs := context.WithoutCancel(ctx)
 	if d, ok := ctx.Deadline(); ok && d.After(now.Add(DefaultHandshakeTimeout)) {

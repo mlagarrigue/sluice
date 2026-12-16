@@ -204,7 +204,7 @@ func chachaAEAD(key []byte) (cipher.AEAD, error) {
 // implementations interchangeable at the call sites.
 //
 // The mask is written into dst rather than returned: an AES block encrypts
-// through an interface, so a local array escaped and cost the sealer one
+// through an interface, so a local array would escape and cost the sealer one
 // allocation per packet. The sealer and the opener pass an array they own.
 type headerProtector interface {
 	mask(dst *[16]byte, sample []byte)
@@ -568,8 +568,8 @@ func (s *packetSealer) Seal(dst, header, payload []byte, pn uint64, pnOffset, pn
 	return out, nil
 }
 
-// Open unprotects a packet in place and returns its payload and packet
-// number.
+// Open unprotects a copy of a packet and returns its payload and packet
+// number; the packet itself is left as it came.
 //
 // packet is one whole packet, header protection still applied. dcidLen is
 // needed only for short headers, where the connection identifier has no

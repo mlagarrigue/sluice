@@ -133,21 +133,20 @@ type Conn struct {
 	// credit alone (their stream has room), first come first served, each
 	// waiting on its own stream's cond (waitForConnCreditLocked): a
 	// MAX_DATA wakes the first, and a writer that leaves credit behind
-	// wakes the next (passCreditLocked). On cond, every parked writer woke
-	// for every MAX_DATA that raised a spent window and all but one parked
-	// again: a peer granting a byte at a time bought a wake-up per writer
-	// with each three-byte frame (BenchmarkCreditTrickle). On one shared
-	// cond of their own, a deadline, a reset or a STOP_SENDING on any
-	// stream woke them all for the one writer it ended, a cost that grew
-	// with their number (BenchmarkStreamDeadlineBesideParkedWriters). Each
-	// on its stream's cond, the stream's own events reach its writer alone;
-	// an ACK, a pacing tick or a MAX_STREAMS, which give no credit, reach
-	// none.
+	// wakes the next (passCreditLocked). On cond, every parked writer would
+	// wake for every MAX_DATA that raises a spent window and all but one park
+	// again: a peer granting a byte at a time would buy a wake-up per writer
+	// with each three-byte frame (BenchmarkCreditTrickle). On one shared cond
+	// of their own, a deadline, a reset or a STOP_SENDING on any stream would
+	// wake them all for the one writer it ends, a cost that grows with their
+	// number (BenchmarkStreamDeadlineBesideParkedWriters). Each on its
+	// stream's cond, the stream's own events reach its writer alone; an ACK,
+	// a pacing tick or a MAX_STREAMS, which give no credit, reach none.
 	creditHead, creditTail *Stream
 	// openers is where an OpenStream parks while the peer's stream limit is
 	// reached: a MAX_STREAMS that raises it wakes them, and only them — on
-	// cond it woke every writer parked on the window as well, a wake-up per
-	// writer for each two-byte frame. The end reaches it too
+	// cond it would wake every writer parked on the window as well, a
+	// wake-up per writer for each two-byte frame. The end reaches it too
 	// (wakeAllLocked), and the opener's context (waitStreamCreditLocked).
 	openers sync.Cond
 
@@ -442,8 +441,8 @@ type Conn struct {
 	// resetOrder is the map's entries in the order of their marks, which
 	// is the order they were noted in (a mark is the next packet number):
 	// the prune pops what is due from its front instead of walking the
-	// whole map, which cost n(n+1)/2 visits to a peer acknowledging n
-	// resets one at a time; resetVisits counts the entries it looks at.
+	// whole map, which would cost n(n+1)/2 visits when a peer acknowledges
+	// n resets one at a time; resetVisits counts the entries it looks at.
 	resetIDs     map[StreamID]uint64
 	resetMinMark uint64
 	resetWalks   int
@@ -507,9 +506,9 @@ type Conn struct {
 	// instead of this connection reading the socket itself (which would
 	// race every other connection sharing it). nil means this Conn owns its
 	// net.PacketConn exclusively — [Dial] and standalone accept — and
-	// readOne/readLoop read it directly, exactly as before this existed.
-	// fedDone is closed when the loop fed by incoming returns: gone does not
-	// wait for it, since the loop holds no socket.
+	// readOne/readLoop read it directly. fedDone is closed when the loop fed
+	// by incoming returns: gone does not wait for it, since the loop holds no
+	// socket.
 	incoming chan rawDatagram
 	fedDone  chan struct{}
 
@@ -709,8 +708,8 @@ type Conn struct {
 	// rxReplay says the packet being processed was held for keys that were
 	// not in yet and is coming back through the receive path now that they
 	// are: its datagram was already counted against §8.1's allowance when
-	// it first arrived (admitSource), and counting it a second time raised
-	// that allowance for free. The receive goroutine's alone.
+	// it first arrived (admitSource), and counting it a second time would
+	// raise that allowance for free. The receive goroutine's alone.
 	rxReplay bool
 	// rxVia is the socket the datagram being processed arrived on, nil
 	// meaning pc. Only a Listener-fed server connection ever sees another

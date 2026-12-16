@@ -75,8 +75,8 @@ func configure(fd uintptr, v6 bool) error {
 // unauthenticated ICMP writes, which RFC 9000 §14.2.1 forbids acting on
 // below 1200 bytes. The two options exclude each other: once either is set,
 // Winsock answers the other with WSAEINVAL (measured on the CI's Windows
-// runners), and the probe mode alone reads back DONTFRAG as 1. A stack
-// that refuses the probe mode gets DONTFRAG, as before the mode existed.
+// runners), and the probe mode alone reads back DONTFRAG as 1. A stack that
+// refuses the probe mode gets DONTFRAG.
 func setDontFragment(h syscall.Handle, level, discover, dontFrag int) error {
 	if err := syscall.SetsockoptInt(h, level, discover, pmtudiscProbe); err == nil {
 		return nil

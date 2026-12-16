@@ -70,7 +70,7 @@ func (c *rchunk) appendRight(p []byte) {
 // data. With too little room the chunk moves to an allocation with as much
 // room in front as it will then hold, so frames walking backwards from a run
 // cost amortised O(len(p)) each, as appendRight's growth does on the right;
-// rebuilding the run around each one was a copy of everything parked.
+// rebuilding the run around each one would copy everything parked.
 func (c *rchunk) prepend(p []byte) {
 	if c.head < len(p) {
 		room := len(p) + len(c.data)
@@ -183,8 +183,8 @@ func (r *reassembly) add(off uint64, data []byte) error {
 		// One chunk, extended (if at all) only to the right: the shape of
 		// in-order bytes queuing behind a hole, kept off merge's general
 		// path. Growing it in place is amortised O(len(data)); rebuilding it
-		// per frame was a full copy of everything parked, quadratic in the
-		// bytes behind the gap.
+		// per frame would be a full copy of everything parked, quadratic in
+		// the bytes behind the gap.
 		if ce := c.end(); end > ce {
 			c.appendRight(data[ce-off:])
 			r.held += int(end - ce) //nolint:gosec // G115: bounded by len(data)
@@ -218,11 +218,11 @@ func (r *reassembly) add(off uint64, data []byte) error {
 // merge files data at off into the chunks [i, j) it touches or overlaps, which
 // become one. The result grows out of the largest of them, in place —
 // prepend on the left, appendRight on the right — so the work is the size of
-// everything but that chunk: rebuilding the run around each frame was a copy
-// of all of it, which a peer could ask for with one byte in front of a
-// parked run, or with a one-byte hole opened before it and filled, two
-// frames at a time. Held bytes win over the new ones where they disagree;
-// see the package comment on peers that contradict themselves.
+// everything but that chunk: rebuilding the run around each frame would copy
+// all of it, which a peer could ask for with one byte in front of a parked
+// run, or with a one-byte hole opened before it and filled, two frames at a
+// time. Held bytes win over the new ones where they disagree; see the package
+// comment on peers that contradict themselves.
 func (r *reassembly) merge(i, j int, off uint64, data []byte) {
 	end := off + uint64(len(data))
 	big := i
@@ -272,9 +272,8 @@ func (r *reassembly) merge(i, j int, off uint64, data []byte) {
 	if j > i+1 {
 		n := len(r.chunks)
 		r.chunks = append(r.chunks[:i+1], r.chunks[j:]...)
-		// The tail beyond the new length still holds the merged chunks'
-		// data pointers in the backing array — retention, same reasoning as
-		// ring.pop.
+		// The tail beyond the new length still holds the merged chunks' data
+		// pointers, which the backing array would keep reachable.
 		clear(r.chunks[len(r.chunks):n])
 	}
 	r.held += int(hi - lo) //nolint:gosec // G115: bounded by the bytes held and the frame
@@ -290,7 +289,7 @@ func (r *reassembly) takeReady(dst []byte) []byte {
 		}
 		r.held -= len(c.data)
 		// Zero the popped slot: the backing array would otherwise keep the
-		// chunk's data reachable — ring.pop and compact clear theirs.
+		// chunk's data reachable.
 		r.chunks[0] = rchunk{}
 		r.chunks = r.chunks[1:]
 	}

@@ -208,8 +208,8 @@ type sentTracker struct {
 	// store is the whole array packets lies in, from its first slot: an ACK
 	// advances packets from the front (closeGap), and record moves it back
 	// to the start once it reaches the array's end with most of the array
-	// free before it — where append alone allocated a new array each time,
-	// the record of a steady flow regrowing every window or so.
+	// free before it — where append alone would allocate a new array each
+	// time, the record of a steady flow regrowing every window or so.
 	store []sentPacket
 	// handBack, when set, receives the acknowledged spare frames in place
 	// of streamFrames: a test's tracker sees what comes back without
@@ -353,12 +353,12 @@ func (s *sentTracker) skipNumber(pn, window uint64) bool {
 // skippedAbove is how many numbers between pn and the largest acknowledged
 // were never sent. The packet threshold counts packets sent after pn
 // (§6.1.1, "similar to TCP", whose threshold counts segments), and a
-// skipped number is not one: counted, a datagram that two successors
-// overtook across a gap was declared lost at a threshold of two, below the
-// SHOULD NOT of §6.1.1 — a spurious congestion event about once per window
-// of reordering under the threshold. A gap older than the four kept lies
-// more than a flight below the largest, past any packet the count could
-// still spare.
+// skipped number is not one: counted, a datagram that two successors overtook
+// across a gap would be declared lost at a threshold of two, below the SHOULD
+// NOT of §6.1.1 — a spurious congestion event about once per window of
+// reordering under the threshold. A gap older than the four kept lies more
+// than a flight below the largest, past any packet the count could still
+// spare.
 func (s *sentTracker) skippedAbove(pn uint64) uint64 {
 	var n uint64
 	for _, k := range s.skips[:s.nSkips] {
@@ -521,10 +521,10 @@ func (s *sentTracker) markAcked(largest uint64, rangeData []byte) (ackOutcome, e
 // last step, so it costs the logarithm of how far it moves: a step or two
 // when the peer is current, and no walk through the window above an old
 // largest. An ACK arrives a round trip after the largest packet it names
-// was sent, with a window's worth sent since, and stepping down through
-// those one at a time made every frame O(window) — O(window²) per round
-// trip on a long fat path, or on purpose from a peer acknowledging one old
-// packet per frame.
+// was sent, with a window's worth sent since, and stepping down through those
+// one at a time would make every frame O(window) — O(window²) per round trip
+// on a long fat path, or on purpose from a peer acknowledging one old packet
+// per frame.
 func (s *sentTracker) below(i int, hi uint64) int {
 	top := i + 1 // every index from top up holds a number above hi
 	for step := 1; i >= 0 && s.packets[i].pn > hi; step <<= 1 {
@@ -715,7 +715,7 @@ func (s *sentTracker) release(now time.Time, rtt *rttEstimator, cc congestionCon
 // closeGap closes the gap freed packets leave in the record: kept is what
 // stays of s.packets[:i], compacted at its front, and s.packets[i:] is
 // untouched. It moves whichever side is shorter. Moving the tail down —
-// everything sent after the last packet freed — cost a window's worth of
+// everything sent after the last packet freed — would cost a window's worth of
 // copying per ACK frame, since an ACK names packets a round trip old, and
 // per loss-timer expiry; the packets kept below the freed run are the few
 // still waiting on reordering, so they move up instead and the slice
@@ -774,9 +774,9 @@ func (s *sentTracker) collectTimeLosses(now time.Time, rtt *rttEstimator, est *d
 	// and the first packet past the largest acknowledged ends them. Past it,
 	// nothing is a candidate or a reason to re-arm the timer — the next ACK
 	// that covers something newer scans it (detectLost) — and nothing is
-	// visited: the whole record, up to maxTrackedPackets, was walked and
-	// rewritten at every expiry, which a peer leaving a young hole under a
-	// recent ACK re-arms.
+	// visited: the whole record, up to maxTrackedPackets, would otherwise be
+	// walked and rewritten at every expiry, which a peer leaving a young hole
+	// under a recent ACK re-arms.
 	kept := s.packets[:0]
 	i := 0
 	for ; i < len(s.packets) && s.packets[i].pn <= s.largestAcked; i++ {
@@ -1254,11 +1254,11 @@ func (c *Conn) writeEndLocked() {
 // is one datagram at the pacing rate, floored at the timer granularity:
 // the pacer releases shorter deficits at once (pacer.delay), so a gap
 // shorter than that is one it would have closed with a burst. Without the
-// floor, a bulk transfer was marked two and three times; with it, the flush
-// of the previous write's batch, which follows its last pacing decision,
-// stays inside the gap the floor forgives. The first write follows no
-// other. With the window not full (RFC 9002 §7.8's underused window) and no
-// lost payload waiting to be resent, the samples of the next round trip
+// floor, a bulk transfer would be marked two and three times; with it, the
+// flush of the previous write's batch, which follows its last pacing
+// decision, stays inside the gap the floor forgives. The first write follows
+// no other. With the window not full (RFC 9002 §7.8's underused window) and
+// no lost payload waiting to be resent, the samples of the next round trip
 // measure the application, not the path.
 //
 // BBR §4.1.2.1.1 tracks pending_transmissions, lost_out and retrans_out
@@ -1403,9 +1403,8 @@ type newReno struct {
 var _ congestionController = (*newReno)(nil)
 
 // initialWindow is §7.2's initial congestion window for a datagram size,
-// floored the way the RFC floors it. pmtu.go reads it too: a window that
-// has grown past twice it is a connection that had a window's worth of
-// data acknowledged.
+// floored the way the RFC floors it. pmtu.go reads it too: a path is probed
+// once it has had twice that many bytes acknowledged (pmtuEarnedAfter).
 func initialWindow(maxDatagram int) int {
 	return max(min(10*maxDatagram, 14720), 2*maxDatagram)
 }
@@ -1429,12 +1428,12 @@ func (c *newReno) windowLimited() bool {
 }
 
 // canSend is the congestion gate alone — bursts are not bounded here. The
-// §7.7 burst bound was tried as a per-ACK allowance of one initial window
-// and measured before it could land: on a clean 20ms-RTT path it collapsed
-// goodput fifty-fold (BenchmarkTransferClean, 35.5 to 0.70 MB/s — one burst
-// per round trip, because a burst's ACKs arrive as one cluster and the
-// allowance starves between clusters). §7.7 is pacing's job — a
-// timer-released send rate — or nothing.
+// §7.7 burst bound as a per-ACK allowance of one initial window, measured on
+// a clean 20ms-RTT path, collapses goodput fifty-fold
+// (BenchmarkTransferClean, 35.5 to 0.70 MB/s — one burst per round trip,
+// because a burst's ACKs arrive as one cluster and the allowance starves
+// between clusters). §7.7 is pacing's job — a timer-released send rate — or
+// nothing.
 //
 // A refusal is also the utilisation signal §7.8 asks for: the window was
 // what stopped the sender, and onAcked may grow it on what this flight
@@ -1635,10 +1634,9 @@ func (c *newReno) onPersistentCongestion() {
 // NewReno prices its window over the round trip, a model-based controller
 // prices the path's bandwidth — and the pacer only converts it to a wait.
 //
-// The naive alternative — a per-ACK burst allowance — was measured before
-// this existed and collapsed a clean 20ms path fifty-fold (see
-// newReno.canSend); time, not the ack clock, has to be what refills the
-// bucket.
+// The naive alternative — a per-ACK burst allowance — collapses the goodput
+// of a clean 20ms path fifty-fold (measured, see newReno.canSend); time, not
+// the ack clock, has to be what refills the bucket.
 //
 // Two senders obey the pacer. The application writer's blocking path waits
 // on it (sendPacketLocked's waitCwnd loop, woken by the timer loop at the

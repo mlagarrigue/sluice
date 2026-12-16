@@ -63,14 +63,15 @@ type TransportParameters struct {
 	// MaxUDPPayloadSize is the largest datagram this endpoint will read.
 	// Announced, it also caps the size the peer probes the path for
 	// (RFC 9000 §14.3); what this endpoint sends is decided by its own
-	// probe of the path, never by the peer's announcement alone — see the
-	// package documentation. In bytes; zero means 1452, like MaxDatagramSize; below
+	// probe of the path, up to MaxDatagramSize, and the peer's announcement
+	// only caps it. In bytes; zero means 1452, like MaxDatagramSize; below
 	// 1200 or above 65527 (§18.2's bounds), [Dial], accept and
 	// [NewListener] refuse it.
 	MaxUDPPayloadSize uint64
 
 	// InitialMaxData bounds everything the peer may send on all streams
-	// together, and the three below bound it per stream and per stream count.
+	// together, and the five below bound it per stream, then in number of
+	// streams.
 	//
 	// The stream counts are also a memory budget the peer spends at will: a
 	// STREAM frame of a few bytes on identifier n opens every stream of its
@@ -105,13 +106,13 @@ type TransportParameters struct {
 	sawAckDelayExponent bool
 	sawMaxAckDelay      bool
 
-	// OriginalDCID is the connection identifier the client first used, echoed
+	// originalDCID is the connection identifier the client first used, echoed
 	// by the server. It is what ties the handshake to the packets that
 	// carried it, so an attacker cannot splice one connection's handshake
 	// onto another's packets.
 	originalDCID []byte
 
-	// InitialSourceCID is the identifier this endpoint used on its own first
+	// initialSourceCID is the identifier this endpoint used on its own first
 	// packet, for the same reason.
 	initialSourceCID []byte
 	// hasInitialSourceCID says the parameter was present, which a
@@ -119,7 +120,7 @@ type TransportParameters struct {
 	// an error).
 	hasInitialSourceCID bool
 
-	// RetrySourceCID is the identifier a server put on the Retry packet it
+	// retrySourceCID is the identifier a server put on the Retry packet it
 	// sent, echoed so the client can bind the connection it ends up with to
 	// the Retry that redirected it — present only when a Retry happened.
 	// hasRetrySourceCID says it was present: a Retry may carry a
@@ -160,7 +161,7 @@ type TransportParameters struct {
 	sawStatelessResetToken bool
 	sawPreferredAddress    bool
 
-	// StatelessResetToken is the server's reset token for the connection
+	// statelessResetToken is the server's reset token for the connection
 	// identifier the handshake runs on (§10.3): a later datagram ending in
 	// these 16 bytes is the server saying, without any connection state
 	// left, that this connection is dead. A client stores it against the
@@ -168,11 +169,11 @@ type TransportParameters struct {
 	// listener can honour it statelessly.
 	statelessResetToken []byte
 
-	// PreferredAddress is the server's invitation to move the connection
-	// to another address once the handshake confirms (§9.6). A
-	// [Listener] fills it in from [AdvancedListenerConfig.PreferredSocket]; a
-	// client reads it and migrates on its own, once the handshake confirms.
-	// Server-only: a client announcing one is refused.
+	// preferredAddress is the server's invitation to move the connection to
+	// another address once the handshake confirms (§9.6). A [Listener] fills
+	// it in from [AdvancedListenerConfig.PreferredSocket]; a client reads it
+	// and migrates on its own, once the handshake confirms. Server-only: a
+	// client announcing one is refused.
 	preferredAddress *preferredAddress
 }
 
@@ -423,8 +424,8 @@ func (p TransportParameters) check() error {
 		return fmt.Errorf("quic: InitialMaxStreamsUni %d is past %d, the most this package announces", n, maxStreamsAnnounced)
 	}
 	// A negative idle timeout has no wire form: appendParameters would
-	// announce zero — no timeout — while this end kept the negative value
-	// and ended the connection at the floor its idle deadline is raised
+	// announce zero — no timeout — while this end would keep the negative
+	// value and end the connection at the floor its idle deadline is raised
 	// to, three PTOs of silence.
 	if p.MaxIdleTimeout <= 0 {
 		return fmt.Errorf("quic: MaxIdleTimeout %v is not positive: zero would announce no idle timeout, and a connection whose peer vanished would be held until the application closes it — set a long duration instead", p.MaxIdleTimeout)
@@ -648,10 +649,10 @@ func parseParameters(b []byte) (TransportParameters, error) {
 	// identifiers all sit below 64 and take a bit each; anything above
 	// (extensions, §18.1's reserved values) goes in a slice no longer than
 	// the block has parameters, sorted and checked for a repeat once the
-	// block is read. A scan of every earlier identifier at each one cost the
-	// square of their count, which the peer chooses at three bytes an
-	// identifier: 19,000 of them fit a 64 KiB ClientHello (§7.4.2 has them
-	// ignored, not refused). Refusing at the end rather than at the repeat
+	// block is read. A scan of every earlier identifier at each one would
+	// cost the square of their count, which the peer chooses at three bytes
+	// an identifier: 19,000 of them fit a 64 KiB ClientHello (§7.4.2 has
+	// them ignored, not refused). Refusing at the end rather than at the repeat
 	// changes nothing: the block is refused whole either way.
 	var seen uint64
 	var seenHigh []uint64

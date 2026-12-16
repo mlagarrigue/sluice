@@ -4,22 +4,22 @@ import "time"
 
 // Datagram Packetization Layer PMTU Discovery (RFC 8899, applied to QUIC by
 // RFC 9000 §14.3): the proof that a path carries datagrams larger than the
-// 1200 bytes §14.1 guarantees. Without it every datagram stays at 1200 —
-// about 7 % of payload forgone on an Ethernet path.
+// 1200 bytes §14.1 guarantees. Without it every datagram stays at 1200, 252
+// bytes under what an Ethernet path carries over IPv6.
 //
 // The search (RFC 8899 §5.3) runs between the last size confirmed and the
 // smallest size lost, from 1200 up to a ceiling: the caller's
 // [Config.MaxDatagramSize] (1452 when zero), no more than the
 // peer's max_udp_payload_size (§5.3.1: MAX_PLPMTU is the local MTU bounded
 // by EMTU_R, and "MAY be reduced by an application"). The first probe is
-// 1452 — 1500-byte Ethernet less the IPv6 and UDP headers, the path that
-// is common enough to settle in one probe, §5.3.2's table of common sizes
-// reduced to its one entry that matters — and, while nothing has been
-// lost, the next one is the ceiling itself, so a jumbo path a caller
-// opened up is reached in two probes. After the first size lost, each
-// probe halves the range (§5.3.2: maximize the gain from each step), and
-// the search completes once the range is pmtuPrecision bytes or less: a
-// 1420-byte tunnel settles within 20 bytes of its payload, the IPv6
+// 1452, or the ceiling when that is lower — 1500-byte Ethernet less the IPv6
+// and UDP headers, the path that is common enough to settle in one probe,
+// §5.3.2's table of common sizes reduced to its one entry that matters — and,
+// while nothing has been lost, the next one is the ceiling itself, so a jumbo
+// path a caller opened up is reached in two probes. After the first size
+// lost, each probe halves the range (§5.3.2: maximize the gain from each
+// step), and the search completes once the range is pmtuPrecision bytes or
+// less: a 1420-byte tunnel settles within 20 bytes of its payload, the IPv6
 // minimum of 1280 at 1212 or more instead of falling back to 1200. A size
 // is lost after pmtuMaxProbes unanswered probes in a row (§5.1.2's
 // MAX_PROBES), so that one probe a congested queue dropped does not cap
@@ -208,7 +208,7 @@ func (c *Conn) maybeProbePMTULocked() {
 	// The room is read here rather than through canSendLocked, as
 	// ackOverflowsWindowLocked reads it: a refusal there is RFC 9002 §7.8's
 	// signal that the window limits the flight, and a probe that does not
-	// fit says nothing of the kind. Taken as one, it marked the round
+	// fit says nothing of the kind. Taken as one, it would mark the round
 	// window-limited and let the window grow for a sender that never
 	// filled it — by a probe's size at most, more with a large
 	// Config.MaxDatagramSize.

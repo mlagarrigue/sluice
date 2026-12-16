@@ -243,9 +243,9 @@ func verifyRetryToken(token []byte, key [32]byte, ttl time.Duration, peer net.Ad
 }
 
 // tokenField reads one length-prefixed field off a token, the same shape
-// [connectionID] reads but without its 20-byte connection-identifier cap —
-// a token's address field, in particular, can run longer than that (an
-// IPv6 address and port easily do).
+// [connectionID] reads but without its 20-byte connection-identifier cap: the
+// token's MAC is checked before any field is read, so each length is one this
+// end wrote.
 func tokenField(b []byte) (val, rest []byte, err error) {
 	if len(b) == 0 {
 		return nil, nil, ErrTruncated

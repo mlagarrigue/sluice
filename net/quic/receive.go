@@ -192,8 +192,8 @@ func (c *Conn) rebound(pc net.PacketConn) bool {
 func (c *Conn) readLoopFed() {
 	defer close(c.fedDone)
 	// One timer for the loop's life, re-armed per round: a fresh one per
-	// datagram was three allocations on the receive path. Go ≥1.23 timers
-	// need no drain before Reset.
+	// datagram would be three allocations on the receive path. Go ≥1.23
+	// timers need no drain before Reset.
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -244,10 +244,10 @@ func (c *Conn) receive(datagram []byte, from net.Addr) error {
 // must not include time it spent parked waiting for keys (RFC 9000 §13.2.5,
 // RFC 9002 §5.3).
 //
-// A datagram is read in four steps, each its own method: whether its sender
-// may be heard at all (admitSource), then for each packet coalesced in it the
-// header and the keys it names (readHeader), the open (openPacket), what the
-// open says about keys and identifiers (afterOpen), and the frames
+// A datagram is read in steps, each its own method: whether its sender may be
+// heard at all (admitSource), then for each packet coalesced in it the header
+// and the keys it names (readHeader), the open (openPacket), what the open
+// says about keys and identifiers (afterOpen), and the frames
 // (processPacket). Each step says what becomes of the packet: read on, skip
 // to the next one, or stop the datagram there.
 func (c *Conn) receiveAt(datagram []byte, from net.Addr, now time.Time) error {
@@ -349,19 +349,20 @@ func (c *Conn) admitSource(datagram []byte, from net.Addr) (read, limited bool) 
 		// once there, the address of the handshake, which the server "MUST"
 		// go on sending from "until it receives a non-probing packet from
 		// the client at its preferred address and until the server has
-		// validated the new path". The client sees neither, a datagram sent
-		// before may come late, and a server may have to return there
-		// (§9.3.2): the address is read for as long as the connection lasts.
+		// validated the new path". The client is told of neither event, a
+		// datagram sent before them may come late, and a server may have to
+		// return there (§9.3.2): the address is read for as long as the
+		// connection lasts.
 		fromPeer = true
 	}
 	if !fromPeer {
 		// A new source address is only ever meaningful as the opening of a
 		// server-side migration (RFC 9000 §9), and migration is 1-RTT
 		// business on a confirmed handshake: a client never follows anyone
-		// (servers do not migrate, and preferred_address is refused), a
-		// pre-confirmation change is a spoof signal, and a long-header
-		// packet from elsewhere is a stray. All of those are counted and
-		// dropped, as any unauthenticated bytes are.
+		// (servers do not migrate, and the preferred address it probes is
+		// admitted above), a pre-confirmation change is a spoof signal, and a
+		// long-header packet from elsewhere is a stray. All of those are
+		// counted and dropped, as any unauthenticated bytes are.
 		if c.isClient || !c.handshakeConfirmed || len(datagram) == 0 || datagram[0]&0x80 != 0 {
 			c.discarded++
 			c.mu.Unlock()
@@ -1098,9 +1099,9 @@ const maxDenseDoublings = 10
 // next packet: always when it is ordinary, and when it is larger, until
 // keepDenseFor packets have passed without needing it (denseAgo).
 //
-// Dropped at once, the scratch a dense packet grew was grown again by the
-// next one: a peer sending packets of one-byte frames (PING, or two-byte
-// MAX_DATA) made every packet of 1 400 bytes allocate some 300 KB in
+// Dropped at once, the scratch a dense packet grew would be grown again by
+// the next one: a peer sending packets of one-byte frames (PING, or two-byte
+// MAX_DATA) would make every packet of 1 400 bytes allocate some 300 KB in
 // doubling, two hundred times its size, with no bound per byte received
 // (RFC 9000 §21.9). Kept for as long as such packets keep coming, the
 // growth happens once; the most a connection holds is one frame per byte
@@ -1108,11 +1109,11 @@ const maxDenseDoublings = 10
 // sends them — keepDenseFor ordinary packets later it is gone, rather than
 // held for the connection's whole life on the strength of one packet.
 //
-// A peer that sends a dense packet, then keepDenseFor ordinary ones, and
-// again, found the scratch dropped just before each dense packet and paid
-// the growth every round — 90 bytes allocated per byte received. So the
-// time it is kept doubles with each dense packet that comes back
-// (denseWindow): one dense packet still leaves it held keepDenseFor
+// With that time fixed, a peer that sends a dense packet, then keepDenseFor
+// ordinary ones, and again, would find the scratch dropped just before each
+// dense packet and cost the growth every round — 90 bytes allocated per byte
+// received. So the time it is kept doubles with each dense packet that comes
+// back (denseWindow): one dense packet still leaves it held keepDenseFor
 // packets, and a peer that keeps sending them keeps it as long as they
 // keep coming, at no more than one dense packet already costs.
 func (c *Conn) keepScratch(n int) bool {
@@ -1203,10 +1204,9 @@ func (c *Conn) framesIn(space int, early bool, payload []byte, now time.Time) er
 	// The acknowledgement is owed from the parse, before any frame is acted
 	// on: delivery wakes readers, and one that answers at once — a response
 	// to a request — sends while this goroutine is still in the loop below.
-	// Owed after the loop, the ACK was not yet pending when that answer
-	// left, so the answer went without it (sendPacketLocked carries only a
-	// pending one) and the delayed ACK followed in a datagram of its own
-	// ackTimerDelay later.
+	// Owed after the loop, the ACK would not yet be pending when that answer
+	// leaves, so the answer would go without it and the delayed ACK follow in
+	// a datagram of its own ackTimerDelay later.
 	//
 	// That is a chosen deviation from RFC 9000 §13.1, which has a packet
 	// acknowledged only once "all frames contained in the packet have been
@@ -1535,9 +1535,9 @@ func (c *Conn) oweAckFor(frames []Frame, space int, now time.Time) bool {
 // connection window's again; a nil stream is one the frame may name and
 // that needs nothing (streamFor's tolerated). framesIn credits the
 // released bytes once the packet's growth is checked: credited here, each
-// reset raised the limit the next one in the same packet was checked
-// against, and RESET_STREAM(0, 1000) with RESET_STREAM(4, 1000) passed under
-// a connection limit of 1000 (RFC 9000 §4.1).
+// reset would raise the limit the next one in the same packet is checked
+// against, and RESET_STREAM(0, 1000) with RESET_STREAM(4, 1000) would pass
+// under a connection limit of 1000 (RFC 9000 §4.1).
 func (c *Conn) handleResetStream(f Frame, space int) (s *Stream, growth, released uint64, err error) {
 	s, tolerated, err := c.streamFor(f.StreamID, space, false)
 	if err != nil || tolerated {
@@ -1572,7 +1572,7 @@ func (c *Conn) handleStopSending(f Frame, space int) (*Stream, error) {
 	// packet is recorded before it is written, so a send the socket refuses
 	// is a loss that recovery repairs, and counted in WriteFailures. Returned,
 	// a refusal the same socket survives anywhere else — ENETUNREACH, a
-	// firewall's EPERM — ended the connection and every stream on it.
+	// firewall's EPERM — would end the connection and every stream on it.
 	stopped := s.onStopSendingLocked(f.value)
 	c.mu.Unlock()
 	if !stopped {
@@ -1740,9 +1740,8 @@ func (c *Conn) streamIfOpen(id StreamID) *Stream {
 
 // pendingFrameCost is what each held frame is charged beyond its bytes, so
 // frames carrying none (FIN-only, RESET_STREAM) still count: the Frame the
-// held copy keeps, 88 bytes on a 64-bit platform (a test holds it to that;
-// 80 before it carried its stream, Frame.Stream), its bytes sharing one
-// allocation per batch (cloneFrames).
+// held copy keeps, 88 bytes on a 64-bit platform (a test holds it to that),
+// its bytes sharing one allocation per batch (cloneFrames).
 const pendingFrameCost = 88
 
 // holdPending keeps a copy of batch for a callback that has not registered
@@ -1811,10 +1810,12 @@ func (c *Conn) handleCrypto(space int, f Frame) error {
 // mark what the frame acknowledges, refusing an optimistic ACK; drop what
 // packets declared lost then acknowledged still hold queued; take the round-
 // trip sample when the largest is new and ack-eliciting; validate the ECN
-// counts and react to new CE marks; declare the losses (detectLost); confirm a
-// key update, the handshake, the PTO reset; react to the losses (persistent
-// congestion, BBR's loss events); release the acknowledged packets to the
-// congestion controller; and settle the path probe.
+// counts and react to new CE marks; declare the losses (detectLost); note
+// what the acknowledgement proves — the current keys reached the peer, or a
+// Handshake packet, after which the peer has validated this end's address —
+// and reset the PTO backoff; react to the losses (persistent congestion,
+// BBR's loss events); release the acknowledged packets to the congestion
+// controller; and settle the path MTU probe.
 func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2041,9 +2042,9 @@ func (c *Conn) peerMaxAckDelayLocked() time.Duration {
 // carry or end the peer's (STREAM, RESET_STREAM). On a unidirectional stream
 // only one half exists, and §3.2/§3.5 make naming the missing one a
 // STREAM_STATE_ERROR — honoured here before anything else, because acting on
-// such a frame compounds it: a STOP_SENDING on the peer's own uni stream used
-// to make this end answer with a RESET_STREAM on a stream it never sends on,
-// which a conformant peer must kill the connection over.
+// such a frame compounds it: a STOP_SENDING on the peer's own uni stream
+// would make this end answer with a RESET_STREAM on a stream it never sends
+// on, which a conformant peer must kill the connection over.
 func (c *Conn) streamFor(id StreamID, space int, sendSide bool) (*Stream, bool, error) {
 	if space != spaceApplication {
 		return nil, false, &transportError{
@@ -2192,9 +2193,9 @@ func (c *Conn) settleBatchConsumption(batch []Frame) {
 
 	// Three passes so the connection lock is taken twice per batch instead
 	// of twice per stream frame: resolve every stream under one take, walk
-	// the per-stream quotas with no connection lock held (the repo-wide
-	// ordering is never to hold s.mu and c.mu together), then queue what
-	// the walk earned under one more. The resolved pointers live in
+	// the per-stream quotas with no connection lock held (the lock order is
+	// c.mu then s.mu, so c.mu is never taken under s.mu), then queue what the
+	// walk earned under one more. The resolved pointers live in
 	// per-connection scratch — this runs under deliverMu, one batch at a
 	// time.
 	var connBytes uint64
@@ -2246,14 +2247,14 @@ func (c *Conn) settleBatchConsumption(batch []Frame) {
 }
 
 // SetKeepAlive makes the connection send a PING frame after every period of
-// complete silence — nothing sent, nothing received — so that the peer's
-// idle timeout, and this end's, keep restarting (RFC 9000 §10.1.2). Without
-// it, a connection nobody uses for longer than the negotiated idle timeout
-// ends quietly: that is the right outcome for a connection that is done, and
-// the wrong one for a connection kept between two requests or parked in a
-// pool. A period of zero turns the keepalive off, the default; a negative
-// one is refused with an error and changes nothing, since it is a mistake
-// rather than a setting.
+// silence — nothing received, and nothing sent that asks for an
+// acknowledgement — so that the peer's idle timeout, and this end's, keep
+// restarting (RFC 9000 §10.1.2). Without it, a connection nobody uses for
+// longer than the negotiated idle timeout ends quietly: that is the right
+// outcome for a connection that is done, and the wrong one for a connection
+// kept between two requests or parked in a pool. A period of zero turns the
+// keepalive off, the default; a negative one is refused with an error and
+// changes nothing, since it is a mistake rather than a setting.
 //
 // What it costs: one small packet and its acknowledgement per period of
 // silence, nothing while the connection is busy. A period longer than half
@@ -2561,8 +2562,8 @@ func (c *Conn) storeScratch(s []byte) {
 // varint.Max: a stream's growth is at most that, so neither the sum nor the
 // connection's highest offset plus it can wrap, and a sum past every limit
 // the connection can grant is refused as such. Summed bare, five streams
-// taken to 2^62-1 in one packet wrapped it to almost nothing, and the
-// connection's limit counted none of their bytes.
+// taken to 2^62-1 in one packet would wrap it to almost nothing, and the
+// connection's limit count none of their bytes.
 func addGrowth(sum, growth uint64) uint64 {
 	return min(sum+growth, varint.Max+1)
 }

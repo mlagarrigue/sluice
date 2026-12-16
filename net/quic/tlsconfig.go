@@ -10,11 +10,11 @@ import (
 )
 
 // checkTLSConfig refuses, before anything is written, a tls.Config that
-// crypto/tls or a conformant peer would refuse mid-handshake. Dial, Accept
-// and NewListener all pass here, so a hand-built Config fails once, with an
-// error naming the field, instead of failing every handshake: a Listener
-// whose Config is refused by crypto/tls answers each client with a
-// CONNECTION_CLOSE that says nothing about why.
+// crypto/tls or a conformant peer would refuse mid-handshake. Dial,
+// DialEarly, accept and NewListener all pass here, so a hand-built Config
+// fails once, with an error naming the field, instead of failing every
+// handshake: a Listener whose Config is refused by crypto/tls answers each
+// client with a CONNECTION_CLOSE that says nothing about why.
 func checkTLSConfig(cfg *tls.Config) error {
 	if err := requireALPN(cfg); err != nil {
 		return err
@@ -103,10 +103,10 @@ type singleUseSessionCache struct{ inner tls.ClientSessionCache }
 // it — one step for every Dial on one cache, and DialEarly's look at the
 // ticket it will resume (earlyTLSConfig, a Get and a Put back) another. Two
 // Dials sharing a cache each wrap it in a singleUseSessionCache of their own,
-// so the lock cannot live in the wrapper. Without it two ClientHellos built at
-// once read the same ticket before either removed it, and the second
-// connection presented it again. One lock per cache, not one for the package:
-// a cache whose Get blocks holds its own Dials, as crypto/tls's would, and no
+// so the lock cannot live in the wrapper. Without it two ClientHellos built
+// at once would read the same ticket before either removed it, and the second
+// connection present it again. One lock per cache, not one for the package: a
+// cache whose Get blocks holds its own Dials, as crypto/tls's would, and no
 // other cache's. The table keeps a lock while someone holds or waits for it,
 // so it holds as many entries as there are caches in use at once.
 var cacheLocks = lockTable{locks: map[any]*cacheLock{}}

@@ -92,7 +92,7 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 	// packet it newly acknowledges: this end tracks ack-eliciting packets
 	// only, and a frame whose largest is one of its ACK-only packets still
 	// raises the field and carries counts that may have grown. Read on the
-	// tracked packets alone, its CE increase was not read on it.
+	// tracked packets alone, its CE increase would wait for a later frame.
 	raised := !sp.ecnSawAck || f.largest > sp.ecnLargest
 	if raised {
 		sp.ecnLargest, sp.ecnSawAck = f.largest, true
