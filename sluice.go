@@ -9,12 +9,16 @@
 //
 // # The core
 //
-// Two types, and nothing else:
+// Two types carry the data:
 //
 //	Stream[T] — a sequence of batches, pulled by the consumer
 //	Batch[T]  — a batch of values, the unit of transport
 //
-// Everything else in the library (diagnostics, joins, connectors, HTTP) is
+// The rest of this package serves them: functions that build, transform and
+// consume a stream, and the few types those take or return, such as [Source],
+// a stream with the error that ended it.
+//
+// Everything outside it (diagnostics, joins, connectors, HTTP) is
 // built on top without the core knowing about it. That is deliberate: a core
 // that knows its extensions can no longer evolve.
 //
@@ -34,8 +38,9 @@
 // ChaCha20-Poly1305 cipher that crypto/tls negotiates but does not export
 // (the net/quic package needs it to protect packets), and golang.org/x/text,
 // for the Unicode normalisation SASLprep requires (the database/postgres
-// package needs it to send a password). CI fails on any module outside the
-// recorded list.
+// package needs it to send a password). A third comes with x/crypto,
+// golang.org/x/sys, which tells it what the processor can do. CI fails on
+// any module outside the recorded list.
 //
 // The guides: docs/guide/getting-started.md, then docs/guide/operators.md.
 package sluice

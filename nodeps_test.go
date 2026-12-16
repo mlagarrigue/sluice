@@ -61,7 +61,7 @@ func TestPackageDocNamesEveryDirectDependency(t *testing.T) {
 		t.Fatal("sluice.go has no package clause")
 	}
 	for _, r := range goModRequires(t) {
-		if !r.indirect && !strings.Contains(doc, r.mod) {
+		if !strings.Contains(doc, r.mod) {
 			t.Errorf("go.mod:%d requires %s, which the package doc in sluice.go does not name", r.line, r.mod)
 		}
 	}
@@ -70,9 +70,9 @@ func TestPackageDocNamesEveryDirectDependency(t *testing.T) {
 // The graph is written down beyond the package doc, in every place a reader
 // weighs it — the README, the contributing and security policies, the
 // limits, the integration template, ADR 0002, the architecture. Each names
-// every module go.mod requires directly, and none names a golang.org/x
-// module go.mod does not require: a dependency added by decision, or one
-// dropped, leaves no page behind.
+// every module go.mod requires, the one another brings included, and none
+// names a golang.org/x module go.mod does not require: a dependency added by
+// decision, or one dropped, leaves no page behind.
 func TestDocumentsStateTheDependencyGraph(t *testing.T) {
 	reqs := goModRequires(t)
 	required := map[string]bool{}
@@ -90,7 +90,7 @@ func TestDocumentsStateTheDependencyGraph(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, r := range reqs {
-			if !r.indirect && !strings.Contains(string(b), r.mod) {
+			if !strings.Contains(string(b), r.mod) {
 				t.Errorf("go.mod:%d requires %s, which %s does not name", r.line, r.mod, f)
 			}
 		}
@@ -106,9 +106,8 @@ func TestDocumentsStateTheDependencyGraph(t *testing.T) {
 
 // requirement is a module go.mod requires.
 type requirement struct {
-	line     int
-	mod      string
-	indirect bool
+	line int
+	mod  string
 }
 
 // goModRequires reads the require directives of go.mod, single-line and
@@ -139,7 +138,7 @@ func goModRequires(t *testing.T) []requirement {
 		case !inBlock:
 			continue
 		}
-		out = append(out, requirement{line: lineNo, mod: f[0], indirect: strings.Contains(line, "// indirect")})
+		out = append(out, requirement{line: lineNo, mod: f[0]})
 	}
 	return out
 }

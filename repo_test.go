@@ -506,6 +506,47 @@ func TestPgtypeNamesAreDocumentedOrUsed(t *testing.T) {
 	}
 }
 
+// The reference's table of codecs gives a rule — AppendX writes a type,
+// DecodeX reads it, XCodec is its codec — and, in the row, the name of
+// whatever departs from it: BorrowJSON, BitCodec. A name the rule makes or
+// the row gives that the package does not have sends the reader to an
+// "undefined".
+func TestTheCodecTableNamesWhatPgtypeHas(t *testing.T) {
+	b, err := os.ReadFile("docs/reference/postgres.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := declared(t, "database/postgres/pgtype")
+	name := regexp.MustCompile("`([A-Z][A-Za-z0-9]*)`")
+	rows := regexp.MustCompile("(?m)^\\| `[^|]*\\|[^|]*\\| (`[^|]*) \\| (?:yes|—|as text) \\|$").FindAllStringSubmatch(string(b), -1)
+	if len(rows) < 30 {
+		t.Fatalf("%d rows of the table of codecs read, want the thirty or so it has", len(rows))
+	}
+	for _, r := range rows {
+		rule, departs, _ := strings.Cut(r[1], "(")
+		var reader, codec bool
+		for _, m := range name.FindAllStringSubmatch(departs, -1) {
+			if !slices.Contains(names, m[1]) {
+				t.Errorf("docs/reference/postgres.md: %s: pgtype has no %s", r[1], m[1])
+			}
+			reader = reader || strings.HasPrefix(m[1], "Decode") || strings.HasPrefix(m[1], "Borrow")
+			codec = codec || strings.HasSuffix(m[1], "Codec")
+		}
+		for _, m := range name.FindAllStringSubmatch(rule, -1) {
+			x := m[1]
+			if !slices.Contains(names, "Append"+x) {
+				t.Errorf("docs/reference/postgres.md: %s: pgtype has no Append%s", r[1], x)
+			}
+			if !reader && !slices.Contains(names, "Decode"+x) {
+				t.Errorf("docs/reference/postgres.md: %s: pgtype has no Decode%s, and the row does not name what reads the type", r[1], x)
+			}
+			if !codec && !slices.Contains(names, x+"Codec") {
+				t.Errorf("docs/reference/postgres.md: %s: pgtype has no %sCodec, and the row does not name the codec", r[1], x)
+			}
+		}
+	}
+}
+
 // adrRuleSince is the last day before a commit that changes a decision
 // record had to name it; the history before it is read as it was written.
 const adrRuleSince = "2026-10-28"

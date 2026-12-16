@@ -2,8 +2,9 @@ package join
 
 import "github.com/mlagarrigue/sluice"
 
-// EitherOrBoth carries one row of a [MergeJoin] result: a left row, a right
-// row, or a matched pair.
+// EitherOrBoth carries one row of a [MergeJoin] or [ZipLongest] result: a left
+// row, a right row, or a pair — matched by key in the first, by position in
+// the second.
 //
 // Values are held directly rather than behind pointers. A pointer into an
 // operator's reused buffer dangles as soon as the next batch arrives, which is

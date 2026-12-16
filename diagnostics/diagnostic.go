@@ -161,7 +161,7 @@ func (o Origin) String() string {
 // interface and cannot be returned where a failure is expected. A Warning that
 // could fire an `if err != nil` would make the distinction decorative.
 //
-//	d := NewDiagnostic(Error, "Sales.Order.InvalidQty",
+//	d := NewDiagnostic(SeverityError, "Sales.Order.InvalidQty",
 //	    Field("lines").Index(7).Field("saleQty"))
 //
 // # What travels is the key, not the text
@@ -219,7 +219,7 @@ type Diagnostic struct {
 // without, so they are positional. Everything else is optional and set through
 // the With methods, which return a copy:
 //
-//	NewDiagnostic(Error, "Sales.Order.InvalidQty", path).
+//	NewDiagnostic(SeverityError, "Sales.Order.InvalidQty", path).
 //	    WithMessage("QtyMustBeOverZero", map[string]any{"min": 1}).
 //	    WithOrigin(OriginBusinessRule)
 func NewDiagnostic(sev Severity, code string, path Path) Diagnostic {

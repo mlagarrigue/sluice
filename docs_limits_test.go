@@ -505,42 +505,50 @@ func mentioned(t *testing.T, dir string, words ...string) []string {
 	return found
 }
 
-// The limits page says what is absent, and a limit of that kind is true only
-// as long as nobody adds the thing: each absence below is tied to the
-// sentence that states it and to the code that would make it false. A
-// sentence that leaves the page takes its check with it; a symbol that
-// arrives turns the check red, and the page changes with it.
+// The limits page, the PostgreSQL guide and the README say what is absent,
+// and a limit of that kind is true only as long as nobody adds the thing:
+// each absence below is tied to the sentence that states it and to the code
+// that would make it false. A sentence that leaves the page takes its check
+// with it; a symbol that arrives turns the check red, and the page changes
+// with it.
 func TestLimitsAbsencesHold(t *testing.T) {
-	b, err := os.ReadFile("docs/guide/limits.md")
-	if err != nil {
-		t.Fatal(err)
+	const limits, postgres, readme = "docs/guide/limits.md", "docs/guide/postgres.md", "README.md"
+	pages := map[string]string{limits: "", postgres: "", readme: ""}
+	for f := range pages {
+		b, err := os.ReadFile(f) //nolint:gosec // G304: a repository path, not input
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages[f] = strings.Join(strings.Fields(string(b)), " ")
 	}
-	page := strings.Join(strings.Fields(string(b)), " ")
 	named := func(dir string, keep func(string) bool) []string {
 		return slices.DeleteFunc(declared(t, dir), func(n string) bool { return !keep(n) })
 	}
+	poolSettings := func() []string {
+		return named("database/postgres", func(n string) bool {
+			return strings.Contains(n, "Lifetime") || strings.Contains(n, "Health") || strings.HasPrefix(n, "MaxIdle")
+		})
+	}
+	copyOut := func() []string {
+		return named("database/postgres", func(n string) bool {
+			return strings.HasPrefix(n, "CopyTo") || strings.HasPrefix(n, "CopyOut")
+		})
+	}
 	for _, a := range []struct {
+		page    string
 		says    string
 		present func() []string
 	}{
-		{"No `Sort`, `GroupBy` or `Materialize`", func() []string {
+		{limits, "No `Sort`, `GroupBy` or `Materialize`", func() []string {
 			return named(".", func(n string) bool { return n == "Sort" || n == "GroupBy" || n == "Materialize" })
 		}},
-		{"No `Buffer`", func() []string {
+		{limits, "No `Buffer`", func() []string {
 			isBuffer := func(n string) bool { return n == "Buffer" }
 			return append(named(".", isBuffer), named("parallel", isBuffer)...)
 		}},
-		{"A fixed pool, without settings", func() []string {
-			return named("database/postgres", func(n string) bool {
-				return strings.Contains(n, "Lifetime") || strings.Contains(n, "Health") || strings.HasPrefix(n, "MaxIdle")
-			})
-		}},
-		{"No COPY TO STDOUT", func() []string {
-			return named("database/postgres", func(n string) bool {
-				return strings.HasPrefix(n, "CopyTo") || strings.HasPrefix(n, "CopyOut")
-			})
-		}},
-		{"No HTTP compression", func() []string {
+		{limits, "A fixed pool, without settings", poolSettings},
+		{limits, "No COPY TO STDOUT", copyOut},
+		{limits, "No HTTP compression", func() []string {
 			var found []string
 			for _, dir := range []string{"web", "web/stream", "net/httpstream"} {
 				out, err := exec.Command("go", "list", "-f", `{{join .Imports " "}}`, "./"+dir).Output() //nolint:gosec // G204: a repository path, not input
@@ -555,17 +563,53 @@ func TestLimitsAbsencesHold(t *testing.T) {
 			}
 			return found
 		}},
-		{"Neither the transport nor `web/stream` reads the `If-*` fields", func() []string {
+		{limits, "Neither the transport nor `web/stream` reads the `If-*` fields", func() []string {
 			ifs := []string{"if-match", "if-none-match", "if-modified-since", "if-unmodified-since", "if-range"}
 			return append(mentioned(t, "net/httpstream", ifs...), mentioned(t, "web/stream", ifs...)...)
 		}},
+		{postgres, "No pool settings", poolSettings},
+		{postgres, "No `COPY ... TO STDOUT`", copyOut},
+		{readme, "Three servers and two file formats", func() []string {
+			var others []string
+			for _, pattern := range []string{"database/*", "messaging/*", "encoding/*"} {
+				dirs, err := filepath.Glob(pattern)
+				if err != nil {
+					t.Fatal(err)
+				}
+				others = append(others, dirs...)
+			}
+			return slices.DeleteFunc(others, func(d string) bool {
+				return slices.Contains([]string{
+					"database/postgres", "database/redis", "messaging/nats",
+					"encoding/csvstream", "encoding/jsonl",
+				}, filepath.ToSlash(d))
+			})
+		}},
 	} {
-		if !strings.Contains(page, a.says) {
-			t.Errorf("docs/guide/limits.md no longer says %q: drop its check here, or put the sentence back", a.says)
+		if !strings.Contains(pages[a.page], a.says) {
+			t.Errorf("%s no longer says %q: drop its check here, or put the sentence back", a.page, a.says)
 			continue
 		}
 		if found := a.present(); len(found) > 0 {
-			t.Errorf("docs/guide/limits.md says %q, and the tree has %v: the page or the code is wrong", a.says, found)
+			t.Errorf("%s says %q, and the tree has %v: the page or the code is wrong", a.page, a.says, found)
+		}
+	}
+	// The other way round: what a page once denied and the tree now has.
+	for _, d := range []struct {
+		denial *regexp.Regexp
+		dir    string
+		symbol string
+	}{
+		{regexp.MustCompile(`(?i)no connection pool`), "database/postgres", "NewPool"},
+		{regexp.MustCompile(`(?i)\bno (ranges|composites)`), "database/postgres/pgtype", "RangeCodec"},
+	} {
+		if !slices.Contains(declared(t, d.dir), d.symbol) {
+			continue
+		}
+		for f, page := range pages {
+			if said := d.denial.FindString(page); said != "" {
+				t.Errorf("%s says %q, and %s has %s", f, said, d.dir, d.symbol)
+			}
 		}
 	}
 }

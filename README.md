@@ -270,10 +270,10 @@ The other rules follow:
 - **Immediate release** — a `break` frees the source at once; it is a tested
   invariant, not a convention.
 - **Dependencies by decision** — today the standard library plus
-  `golang.org/x/crypto`, for an encryption algorithm `crypto/tls` uses
-  without exposing it, and `golang.org/x/text`, for the Unicode
-  normalisation of a PostgreSQL password. Continuous integration refuses
-  any module that no recorded decision admitted.
+  `golang.org/x/crypto`, for an encryption algorithm `crypto/tls` uses without
+  exposing it, the `golang.org/x/sys` it brings, and `golang.org/x/text`, for
+  the Unicode normalisation of a PostgreSQL password. Continuous integration
+  refuses any module that no recorded decision admitted.
 - **Measured, not asserted** — every performance figure has a benchmark and a
   denominator. And never a global "X% faster": a comparison says what it
   compares, in which situation, and where it loses.
@@ -314,11 +314,11 @@ apparatus that would produce one is in `comparison/`.
   under the compatibility promise — and fuzzed in CI without
   a public corpus; it has neither run in production nor had an outside
   security review.**
-- **Three servers and two file formats**: PostgreSQL — SCRAM-SHA-256
-  (password authentication that never sends the password), cleartext and
-  trust authentication; codecs for the common types (no ranges,
-  composites) — Redis or Valkey over RESP2, NATS JetStream; CSV and JSON
-  Lines. Other systems have no connector yet.
+- **Three servers and two file formats**: PostgreSQL — SCRAM-SHA-256 (password
+  authentication that never sends the password), cleartext and trust
+  authentication; codecs for the common types, their arrays, ranges and
+  composites — Redis or Valkey over RESP2, NATS JetStream; CSV and JSON Lines.
+  Other systems have no connector yet.
 - **QUIC is experimental**: crossed every Sunday with the other
   implementations of the QUIC Interop Runner, each case judged against a
   written record ([the detail](docs/reference/protocol-positions.md#the-interop-runner-in-detail)),

@@ -45,10 +45,10 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   able to run twice; resuming inside a phase, from the last element done,
   is not provided.
 - **Dependencies are decided case by case.** Today, the standard library
-  plus `golang.org/x/crypto` and `golang.org/x/text`, and nothing enters
-  without a written decision
-  that says why and what it brings along. The criterion is the least
-  useless code, not a count: a maintained compressor (zstd, brotli) beats a
+  plus `golang.org/x/crypto`, with the `golang.org/x/sys` it brings, and
+  `golang.org/x/text`, and nothing enters without a written decision that
+  says why and what it brings along. The criterion is the least useless
+  code, not a count: a maintained compressor (zstd, brotli) beats a
   home-made one, and it will enter when the measurement says it pays. What
   is excluded is the dependency that arrives without a decision.
 - **Platforms: Linux first.** The whole suite runs on Linux amd64; the
@@ -113,7 +113,7 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   ([`LookupType`](postgres.md#types-an-extension-creates)). **Missing**:
   PostGIS's types, left as EWKB bytes (a geometry library decodes them),
   pgvector's `halfvec` and `sparsevec`, and other extensions' types. Such
-  a column arrives as raw binary bytes through `Rows.Value`, or cast to
+  a column arrives as raw binary bytes through `Row.Value`, or cast to
   `text` in the query; `aclitem` and `gtsvector`, which have no binary form,
   must be cast.
 - **Certificates are yours.** The connector opens the connection with
@@ -202,11 +202,12 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   and `MaxPayloadBytes` (NATS, 8 MiB by default); past it the connection is
   broken, the stream being in the middle of a reply. The Redis bound counts
   the bytes **on the wire**, not memory: once read, an array element takes a
-  64-byte `Reply` where it may have cost three bytes on the wire. An array
-  of the shortest elements — the `$-1` of an `MGET` of absent keys, an
-  `LRANGE` of one-byte values — so holds about twenty-one times its size on
-  the wire, a little more while the array grows. To bound a reply's memory,
-  count twenty-five times the bound.
+  64-byte `Reply`, however short it was. The `$-1` of an `MGET` of absent
+  keys (five bytes) so holds about thirteen times its size on the wire, the
+  one-byte value of an `LRANGE` (seven) about nine times, and the shortest
+  element there is, an empty simple string (three), about twenty-one times;
+  a little more while the array grows. To bound a reply's memory, count
+  twenty-five times the bound.
 - **A batch is bounded** by `BatchEntries` (Redis, a consumer group) and
   `BatchMessages` (NATS); `Block` and `Expires` (one second by default) say
   how long a read waits, and so how long the stream takes to see its
@@ -383,7 +384,8 @@ where each package stands:
 [Exit conditions](../reference/exit-conditions.md).
 Symbols of stable packages carry the label too — HTTP/3's entry points
 and `gateway.Partitions` — outside the compatibility promise until
-their condition is met; [Experimental](experimental.md) names them.
+their condition, on the same page, is met; [Experimental](experimental.md)
+names them.
 
 ## Measurements: what is missing
 

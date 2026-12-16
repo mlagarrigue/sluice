@@ -41,15 +41,15 @@ against the design, not work around it.
 
 1. **Every dependency is a recorded decision.** Today the graph holds the
    standard library plus `golang.org/x/crypto`, for the ChaCha20-Poly1305
-   cipher that `crypto/tls` negotiates in TLS 1.3 without exporting it, and
-   `golang.org/x/text`, for SASLprep's NFKC in `database/postgres` alone. CI
-   fails on any module outside the current list; a new one enters through
-   an ADR that states its reason and its transitive graph, never through a
-   `go get` on the side. The criterion is the least useless code, not a
-   count: a maintained compressor beats a home-made one. Tests that compare
-   against other libraries (`pgx`, `gin`…) live in a separate module,
-   `benchmarks/`, nested beside the root one, so that nothing reaches a
-   user's `go.mod`.
+   cipher that `crypto/tls` negotiates in TLS 1.3 without exporting it, the
+   `golang.org/x/sys` it brings, and `golang.org/x/text`, for SASLprep's NFKC
+   in `database/postgres` alone. CI fails on any module outside the current
+   list; a new one enters through an ADR that states its reason and its
+   transitive graph, never through a `go get` on the side. The criterion is
+   the least useless code, not a count: a maintained compressor beats a
+   home-made one. Tests that compare against other libraries (`pgx`, `gin`…)
+   live in a separate module, `benchmarks/`, nested beside the root one, so
+   that nothing reaches a user's `go.mod`.
 2. **The batch is the unit of transport.** Not the element. A function that
    handles N elements handles 1 without effort; the converse is false.
 3. **No unbounded allocation.** Every operator that retains state takes its

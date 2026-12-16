@@ -91,9 +91,9 @@ table of its latest complete pass is on the
 a failed case, or a direction that wrote no results, is run once more.
 
 A Sunday pass is what the [exit condition](exit-conditions.md) counts, and
-none has finished green yet (seven, from 2026-10-25 to 2026-12-06), while
-passes started by hand have; every pass, scheduled or by hand, is listed on
-the workflow's page.
+none has finished green yet, while passes started by hand have; every pass,
+scheduled or by hand, is listed on [the workflow's
+page](https://github.com/mlagarrigue/sluice/actions/workflows/interop-runner.yml).
 
 `interop/expected-results.json` records
 every case of every implementation the workflow crosses, with the cause
