@@ -146,6 +146,11 @@ func TestServeDrainedConnectionAnsweredBeforeTheDrainEndsAtLingerTimeoutWhatever
 	c.send([]byte(Preface), h2Frame{Type: frameSettings},
 		h2Frame{Type: frameHeaders, Flags: flagEndHeaders | flagEndStream, StreamID: 1, Payload: headBlock("GET", "/")})
 	c.until(func(f h2Frame) bool { return f.StreamID == 1 && f.Flags&flagEndStream != 0 })
+	// The writer counts the answer once its write has returned, which the
+	// client can overtake: a frame it writes after that one says it is
+	// counted, so the drain begins with the answer behind it.
+	c.send(nil, h2Frame{Type: framePing, Payload: []byte("counted?")})
+	c.until(func(f h2Frame) bool { return f.Type == framePing && f.Flags&flagAck != 0 })
 	cancel()
 	var ping []byte
 	c.until(func(f h2Frame) bool {
