@@ -41,17 +41,16 @@ answering one batch, a function over that batch called once per batch:
 `parallel.Ordered` takes one, `httpstream.Handler` is one, and `web/stream`
 writes its stages as functions over the batch's `[]Exchange`.
 
-The package is part of a name, as in the standard library (`strings.Split`
-and `bytes.Split`), but one word keeps one sense across packages.
-`sluice.Merge` interleaves streams, Rx's sense; the merge join over sorted
-inputs, the databases' sense, is `join.MergeJoin`. It was `join.Merge`
-through v0.4: a reader who meets `Merge(` in a diff, after a dot import or in
-a test failure cannot tell which package wrote it, so the name says the
-operation, not only the package. `gateway.Partitions` groups a
-batch by key like a `Split` would, but it stays in `gateway`: it keeps a key
-index and its buffers from one batch to the next, which the root does not,
-and its reason — the security principal in the batching key — is the
-gateway's.
+The package is part of a name, as in the standard library (`strings.Split` and
+`bytes.Split`), but one word keeps one sense across packages. `sluice.Merge`
+interleaves streams, Rx's sense; the merge join over sorted inputs, the
+databases' sense, is `join.MergeJoin` and not `join.Merge`: a reader who meets
+`Merge(` in a diff, after a dot import or in a test failure cannot tell which
+package wrote it, so the name says the operation, not only the package.
+`gateway.Partitions` groups a batch by key like a `Split` would, but it stays
+in `gateway`: it keeps a key index and its buffers from one batch to the next,
+which the root does not, and its reason — the security principal in the
+batching key — is the gateway's.
 
 The periphery is grouped like the standard library, by external system:
 `database/postgres`, `net/quic` (with `net/quic/udp`), `net/httpstream`,

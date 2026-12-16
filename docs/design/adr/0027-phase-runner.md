@@ -1,7 +1,7 @@
 # ADR 0027 — The phase runner: resuming a long job where it died
 
 - **Created:** 2026-11-16
-- **Revised:** 2026-12-16 (the lock's key is the table the server resolves); 4 earlier, from 2026-11-16, in its `git log`
+- **Revised:** 2026-12-16 (the lock's key is the table the server resolves; why two stores, in the present); 4 earlier, from 2026-11-16, in its `git log`
 - **Theme:** core
 
 ## Problem
@@ -154,10 +154,10 @@ lease and the lock are code each application would get wrong once.
 Outside the core and without importing it: the core knows nothing of its
 extensions, and a job is not always a pipeline.
 
-A `Store` with two implementations: the reason the machinery was left out
-is kept without giving up the mechanism. The file serves a job with no
-database; PostgreSQL serves one whose working tables already live there,
-the lock and the state beside the data they protect.
+A `Store` with two implementations: the state of a resumption lives where the
+application chooses, and the library owns none of it. The file serves a job
+with no database; PostgreSQL serves one whose working tables already live
+there, the lock and the state beside the data they protect.
 
 No skip without a `Verify`: an `UNLOGGED` table is emptied by a crash
 while the checkpoint row survives saying `done`, and a default that trusts

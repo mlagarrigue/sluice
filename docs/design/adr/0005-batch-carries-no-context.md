@@ -1,7 +1,7 @@
 # ADR 0005 — `Batch` carries no context; context travels in the element type
 
 - **Created:** 2026-08-17
-- **Revised:** 2026-10-07 (renumbered), 2026-10-23 (the HTTP handler's context and peer)
+- **Revised:** 2026-12-16 (the measured cost, as Benchmarks gives it); 2 earlier, from 2026-10-07, in its `git log`
 - **Theme:** core
 
 ## Problem
@@ -32,8 +32,9 @@ batch with a hoisted `done` channel, never per element.
 
 Cost was measured and is not the reason: a `context.Context` is an
 interface, so the batch would grow from 24 to 40 bytes, and a traversal of
-a million elements is unchanged (343 against 346 ns), with or without
-per-batch cancellation checks.
+a million elements through four stages is unchanged, within 1%: 4.50 ns per
+element against 4.55 without it, 4.52 with cancellation checked per batch
+([measured](../../benchmarks.md#the-designs-turned-down)).
 
 The deciding argument is structural. No operator in the core reads a
 batch's context, and half of them **rebuild** the batch because they

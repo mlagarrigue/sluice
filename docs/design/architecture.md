@@ -1823,9 +1823,10 @@ the job allows. Today:
   `golang.org/x/crypto` supplies ChaCha20-Poly1305, which `crypto/tls`
   negotiates in TLS 1.3 and cannot be deselected, but does not export; the
   QUIC transport needs the raw AEAD and keystream to protect packets (RFC
-  9001 §5). `golang.org/x/text/unicode/norm` supplies the NFKC
+  9001 §5). It brings a third, `golang.org/x/sys`, for what the processor can
+  do. `golang.org/x/text/unicode/norm` supplies the NFKC
   normalisation SASLprep (RFC 4013) applies to a PostgreSQL password, and
-  only `database/postgres` imports it. Both are maintained by the Go team,
+  only `database/postgres` imports it. All are maintained by the Go team,
   pinned in `go.sum`, watched by Dependabot and `govulncheck`. No other
   module enters the graph: CI checks the allowlist on every push.
 - **Tests/tooling: allowed** if they cannot end up in the final binary; tests
@@ -1868,11 +1869,11 @@ sluice models both columns: the stages are its core, and `phase` runs phases
 on top of them. For a request/response cycle the left column is enough —
 there is nothing to resume. For an eight-hour ingest the right one is the
 difference between a job you can run overnight and one you cannot. The
-distinction is named here so that the two are not conflated. A phase runner needs somewhere to persist its state, and that
-somewhere is the application's schema, not the library's — which is why the
-machinery was left out at first, and why [ADR 0027](adr/0027-phase-runner.md)
-gives it a store the application chooses instead: the library brings the
-mechanism and owns none of the state.
+distinction is named here so that the two are not conflated. A phase runner
+needs somewhere to persist its state, and that somewhere is the
+application's, not the library's: [ADR 0027](adr/0027-phase-runner.md) gives
+it a store the application chooses, so the library brings the mechanism and
+owns none of the state.
 
 Three properties are what make a phase runner work rather than merely exist,
 and they are recorded because each was learned expensively in production

@@ -1,7 +1,7 @@
 # ADR 0022 — The PostgreSQL connector's shape: one connection and a fixed pool, binary, the codec apart
 
 - **Created:** 2026-10-23
-- **Revised:** 2026-11-19 (the pool looks at an idle connection before lending it, and closes one left in a transaction block); 4 earlier, from 2026-10-28, in its `git log`
+- **Revised:** 2026-12-16 (the Rationale says what the pool is for, in the present); 5 earlier, from 2026-10-28, in its `git log`
 - **Theme:** postgres
 
 ## Problem
@@ -101,12 +101,11 @@ the cache, the message bound, the logger — so a transport someone else
 authenticated differs from one `Connect` opens by its defaults, never by
 what it can be set to.
 
-The reversal condition this decision first carried — a need for a pool
-that `gateway` does not cover — was met: N range scans grouped into one
-query run one after the other on one server process, where N connections
-run them side by side; and the channel every program wrote in the pool's
-place kept a broken connection. The pool stays minimal because its
-settings — idle timeout, lifetime — are a deployment's, and a pool that
+The pool is there for what `gateway` does not cover: N range scans grouped
+into one query run one after the other on one server process, where N
+connections run them side by side; and the channel of connections a program
+writes in a pool's place keeps a broken one. The pool stays minimal because
+its settings — idle timeout, lifetime — are a deployment's, and a pool that
 needs them is a module of its own.
 
 The look before a lend is not a setting. Without it, after a restart of
