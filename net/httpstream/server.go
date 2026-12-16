@@ -17,8 +17,21 @@ import (
 // and the connections still carrying them were closed under their handlers.
 // A request is in flight from the moment it begins to arrive until its
 // response is written: on HTTP/1.1 from its first byte, on HTTP/2 from its
-// whole HEADERS frame, on HTTP/3 from the admission of its stream. A drain that ends within the grace returns nil, and so
-// does a grace that passes over connections with no request in flight.
+// whole HEADERS frame, on HTTP/3 from the admission of its stream. A drain
+// that ends within the grace returns nil, and so does a grace that passes
+// over connections with no request in flight.
+//
+// A nil return does not promise that the last response reached an HTTP/3
+// client. The request is finished once its response is written, and the
+// connection's close then waits for the client to acknowledge it; a grace
+// that passes during that wait closes the connection, and the close can
+// overtake what the client has not yet acknowledged. On HTTP/1.1 and HTTP/2
+// the kernel goes on sending what was written after the close, in two
+// stages (the write side shut, then what the client still sends read and
+// dropped), but a client that goes on sending past
+// [AdvancedConfig.LingerTimeout] or the grace can still draw a reset that
+// erases the end of the answer. So a nil return promises the arrival of the
+// last response on no protocol.
 var ErrShutdownForced = errors.New("httpstream: the shutdown grace passed with requests in flight")
 
 // Server serves HTTP/1.1 and HTTP/2 on the listeners ([net.Listener]) handed to

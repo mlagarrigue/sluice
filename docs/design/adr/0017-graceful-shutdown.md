@@ -1,7 +1,7 @@
 # ADR 0017 — Shutdown drains, it does not cut
 
 - **Created:** 2026-10-15
-- **Revised:** 2026-12-15 (§3: a grace that passes over no request in flight is not a forced stop); 8 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-16 (§3: `nil` promises on no protocol that the last response arrived; closing stages: an HTTP/2 connection closes in two, whose wait starts again while a client still reads an answer written since the drain began); 9 earlier, from 2026-10-15, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -82,6 +82,21 @@ sequenceDiagram
    obeys its context and returns at once does not turn a cut into a clean
    drain.
 
+   A request is finished when its response is written, on the three
+   protocols alike. On HTTP/3 the close that follows waits for the client
+   to acknowledge that response (6), and a grace that passes during the
+   wait closes the connection and returns `nil`: the close can overtake
+   what the client has not acknowledged, so `nil` does not promise the last
+   response arrived. Counting the request until it is acknowledged would
+   make `ErrShutdownForced` the answer whenever a client vanishes without
+   closing, which HTTP/1.1 and HTTP/2 never say of a client that went away
+   after its response was written. Nor does `nil` promise the arrival on
+   HTTP/1.1 and HTTP/2: the kernel goes on sending what was written after
+   the close, but a client that sends anything once the socket is closed,
+   at the end of `LingerTimeout` or of the grace, can draw a reset that
+   erases the end of the answer. Any HTTP/2 client that is still reading an
+   answer is one, its WINDOW_UPDATEs being what it sends.
+
 ### What closes, what finishes
 
 4. **What closes at once.** The listener, and every HTTP/1.1 connection
@@ -89,10 +104,12 @@ sequenceDiagram
    and silent. Nothing is owed to it; waiting for it means returning one
    `IdleTimeout` late. An HTTP/2 connection is never cut by this pass,
    idle or not: it is told first (6), and closes itself one round trip
-   later.
+   later, in the two stages of the closing below, so that a client that
+   keeps its socket holds it for `LingerTimeout` more.
 
 5. **What finishes.** A connection on which a request has begun to arrive,
-   is being handled or is being answered. The response goes out whole; no
+   is being handled or is being answered. The response is written whole and
+   the client is given the time to read it (the closing stages below); no
    new request is read after it.
 
    "Has begun to arrive" is where each protocol first knows of the
@@ -122,7 +139,8 @@ sequenceDiagram
      acknowledges the PING is closed by the grace.
 
      A connection with no stream open is told the same way and closes at the
-     PING's acknowledgement, one round trip later, under `Serve` as under a
+     PING's acknowledgement, one round trip later, then waits for the client
+     to close for at most `LingerTimeout`, under `Serve` as under a
      `ServeH2Conn` called directly: closing it at once, as an idle HTTP/1.1
      one is, raced the GOAWAY its own goroutine was queuing and left a POST
      crossing the close unanswered and unannounced — the case RFC 9113 §6.8
@@ -239,11 +257,38 @@ applied, and HTTP/1.1 has no GOAWAY to tell it so. A POST caught in the
 race can therefore be lost: the client sees a closed connection, not a
 response.
 
-Every connection the shutdown ends is closed in the two stages RFC 9112
-§9.6 asks for against the TCP reset: the write side first, which is the
-client's EOF, then what it still sends read and dropped until it closes or
-`Config.Advanced.LingerTimeout` passes (`tearDown`, `linger`). So a client that
-pipelined a request behind the one the shutdown closed on gets the last
-response before the reset can erase it. Revision expected if a conformant
-client loses responses at shutdown, or when the HTTP/2 and HTTP/3 slices
-show the grace has to be per protocol.
+Every HTTP/1.1 and HTTP/2 connection the shutdown ends is closed in the two
+stages RFC 9112 §9.6 asks for against the TCP reset: the write side first,
+which is the client's EOF, then what it still sends read and dropped until it
+closes or `Config.Advanced.LingerTimeout` passes (`tearDown`, `linger`). On
+HTTP/2 the responder that wrote the last answer of a drained connection does
+not close the socket: it wakes the reader, and `serveH2Conn` does the two
+stages once the reader has returned, so that one goroutine reads the socket at
+a time. A connection that cannot half-close (a wrapper without `CloseWrite`)
+is closed in one stage. So a client that pipelined a request behind the one
+the shutdown closed on, or that reopens its flow-control window while it
+reads a large answer, gets the last response before the reset can erase it.
+
+The wait is `LingerTimeout` from the close of the write side, fixed, except
+when an answer was written after the drain began (the flag is cleared where the
+drain's PING is queued): it then starts again from each read that brings
+bytes, whichever goroutine ends the connection. An answer counted before the
+PING is in the socket ahead of it, so the PING's acknowledgement proves the
+client read it; one written after may still be on its way when the
+acknowledgement comes, the writer sending control frames ahead of the data it
+holds back.
+
+The client's WINDOW_UPDATEs are what arrives meanwhile, but they are not
+guaranteed: a client that reopens its window only every megabyte or so, on a
+slow link, can be silent for longer than `LingerTimeout` and then lose the end
+of the answer. The remedy is a larger `LingerTimeout`, not another mechanism.
+
+The bound of the renewed wait is the grace, under `Serve` and `ServeH2Conn`,
+and `Server.Close`, under a `Server`: the context of `Server.Shutdown` ends
+the wait for the caller and closes nothing. A client that keeps its socket
+after its answer costs `LingerTimeout`; a peer that sent its preface and
+nothing else costs two, one waiting for its SETTINGS and one in the closing
+stages.
+
+Revision expected if a conformant client loses responses at shutdown, or when
+the HTTP/2 and HTTP/3 slices show the grace has to be per protocol.
