@@ -467,7 +467,7 @@ func (cp *Copier) abortTx(reason string) error {
 	// server's log line short; it is spelled out instead.
 	c.w.Message(pgwire.FrontendCopyFail, append([]byte(strings.ReplaceAll(reason, "\x00", `\x00`)), 0))
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(err)
+		return cp.writeFailed("failing the copy", err)
 	}
 	// The server answers CopyFail with an ErrorResponse: that is the
 	// acknowledgement, not a failure, so it is discarded here where everywhere
@@ -495,7 +495,7 @@ func (cp *Copier) beginTx() error {
 	c.inTx = true
 	c.w.Query(cp.sql)
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(err)
+		return c.writeFailed("starting the copy", err)
 	}
 	// The server enters copy mode with CopyInResponse; anything else — almost
 	// always an ErrorResponse about a missing table — ends this here.
@@ -519,7 +519,7 @@ func (cp *Copier) beginTx() error {
 			if m.Body[0] != 1 {
 				c.w.Message(pgwire.FrontendCopyFail, append([]byte(copyTextReason), 0))
 				if err := c.w.Flush(); err != nil {
-					return c.breakConn(fmt.Errorf("refusing a text-format copy: %w", err))
+					return c.writeFailed("refusing a text-format copy", err)
 				}
 				if err := c.drainToReady(); err != nil && c.broken != nil {
 					return err
@@ -549,7 +549,7 @@ func (cp *Copier) beginTx() error {
 			// A drain error that did not break the connection is a later
 			// server message this package could not read — secondary to the
 			// refusal, and no reason to leave the transaction open.
-			if err := c.drainToReady(); err != nil && c.broken != nil {
+			if _, err := c.drainToReadyRolledBack(serverErr); err != nil && c.broken != nil {
 				return err
 			}
 			cp.rollback()
@@ -584,7 +584,7 @@ func (cp *Copier) commitTx() error {
 	}
 	c.w.Message(pgwire.FrontendCopyDone, nil)
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(err)
+		return cp.writeFailed("ending the copy", err)
 	}
 	if err := cp.endCopy(); err != nil {
 		if c.broken != nil {
@@ -820,9 +820,38 @@ func (cp *Copier) writeData(body []byte) error {
 	}
 	c.w.Message(pgwire.FrontendCopyData, body)
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(err)
+		return cp.writeFailed("sending rows", err)
 	}
 	return nil
+}
+
+// writeFailed is [Conn.writeFailed] for a write made while the copy's reader
+// runs: the reader is waited for, up to the close a failed write arms (see
+// sender), and what it saw is folded in as endCopy does. The server's reason,
+// when it gave one, is the cause; the write's failure stands only when the
+// reader found nothing of its own.
+//
+// A reader that had already stopped, at the ReadyForQuery of a COPY the
+// server ended on a refused row, never read what followed: that is read here,
+// for a FATAL. The refusal endCopy returned comes first in the error reported,
+// as it does from the WriteTuples that meets it, and the close after it;
+// [Conn.Err] keeps the close.
+func (cp *Copier) writeFailed(what string, werr error) error {
+	c := cp.conn
+	if errors.Is(werr, pgwire.ErrOutgoingTooLarge) {
+		return c.breakConn(fmt.Errorf("%s: %w", what, werr))
+	}
+	s := &sender{c: c, what: what, done: make(chan error, 1), fired: make(chan struct{})}
+	s.settle(werr)
+	refusal := cp.endCopy()
+	if c.broken == nil {
+		c.readServersReason()
+	}
+	_ = c.joinSender(s)
+	if refusal != nil && !errors.Is(refusal, ErrConnBroken) {
+		return fmt.Errorf("%w; the connection was then closed: %w", refusal, c.broken)
+	}
+	return c.broken
 }
 
 // fail records why the copy stopped, so a caller that ignores one error cannot
@@ -848,9 +877,9 @@ func (c *Conn) exec(sql string) error {
 func (c *Conn) execRolledBack(sql string) (rolledBack bool, err error) {
 	c.w.Query(sql)
 	if err := c.w.Flush(); err != nil {
-		return false, c.breakConn(fmt.Errorf("running %q: %w", sql, err))
+		return false, c.writeFailed(fmt.Sprintf("running %q", sql), err)
 	}
-	return c.drainToReadyRolledBack()
+	return c.drainToReadyRolledBack(nil)
 }
 
 // errCopyFromStdin and errCopyToStdout report a COPY statement issued through
@@ -910,7 +939,7 @@ func (c *Conn) refuseCopyIn(synced bool) error {
 		c.w.Query("")
 	}
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(fmt.Errorf("refusing an unexpected copy-in: %w", err))
+		return c.writeFailed("refusing an unexpected copy-in", err)
 	}
 	if synced {
 		return c.drainToEmptyQuery()
@@ -985,7 +1014,7 @@ func (c *Conn) drainToEmptyQuery() error {
 // which is the difference between a statement that failed and a connection
 // that cannot be used.
 func (c *Conn) drainToReady() error {
-	_, err := c.drainToReadyRolledBack()
+	_, err := c.drainToReadyRolledBack(nil)
 	return err
 }
 
@@ -998,10 +1027,13 @@ func (c *Conn) drainToReady() error {
 // only place the server says so. The tag is tested in place rather than
 // copied out: the Message borrows the reader's buffer, and a copy on every
 // Exec would pay for the one caller that reads it.
-func (c *Conn) drainToReadyRolledBack() (rolledBack bool, err error) {
+//
+// told is an ErrorResponse the caller has already read, or nil: a FATAL among
+// them ends the stream, and is the reason the read that meets its end reports.
+func (c *Conn) drainToReadyRolledBack(told error) (rolledBack bool, err error) {
 	var (
 		serverErr error
-		lastErr   error // the latest ErrorResponse, for closedAfter: the FATAL that ends the stream comes last
+		lastErr   = told // the latest ErrorResponse, for closedAfter: the FATAL that ends the stream comes last
 		completed bool
 	)
 	for {

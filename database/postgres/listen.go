@@ -139,13 +139,16 @@ func (l *Listener) subscribe(sql string) error {
 	c := l.c
 	c.w.Query(sql)
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(err)
+		return c.writeFailed("subscribing", err)
 	}
 	var failed error
 	kept := 0 // what pending costs, against maxPendingNotificationBytes
 	for {
 		m, err := c.r.Next()
 		if err != nil {
+			if closed := c.closedAfter(failed, err); closed != nil {
+				return closed
+			}
 			return c.breakConn(err)
 		}
 		switch m.Type {

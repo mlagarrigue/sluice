@@ -249,7 +249,7 @@ func quoteLiteral(s string) string {
 func (c *Conn) startReplication(sql string) error {
 	c.w.Query(sql)
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(err)
+		return c.writeFailed("starting replication", err)
 	}
 	for {
 		m, err := c.r.Next()
@@ -389,7 +389,7 @@ func (r *Replication) readBatch() (sluice.Batch[Change], error) {
 			r.done = true
 			r.c.w.Message(pgwire.FrontendCopyDone, nil)
 			if err := r.c.w.Flush(); err != nil {
-				return sluice.Batch[Change]{}, r.c.breakConn(err)
+				return sluice.Batch[Change]{}, r.c.writeFailed("ending the stream", err)
 			}
 			if err := r.drain(); err != nil {
 				return sluice.Batch[Change]{}, err
@@ -544,7 +544,7 @@ func (r *Replication) report(force bool) error {
 	r.scratch = b
 	r.c.w.Message(pgwire.FrontendCopyData, b)
 	if err := r.c.w.Flush(); err != nil {
-		return r.c.breakConn(err)
+		return r.c.writeFailed("sending a standby status update", err)
 	}
 	r.sent, r.sentAt = acked, now
 	return nil
@@ -559,7 +559,7 @@ func (r *Replication) finish() error {
 	}
 	r.c.w.Message(pgwire.FrontendCopyDone, nil)
 	if err := r.c.w.Flush(); err != nil {
-		return r.c.breakConn(err)
+		return r.c.writeFailed("ending the stream", err)
 	}
 	return r.drain()
 }

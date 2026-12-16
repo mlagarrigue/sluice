@@ -1097,10 +1097,11 @@ type query struct {
 	batchRows  int
 	batchBytes int
 	fetch      Fetch
-	allRows    bool // decided in run: every row asked for at once
-	synced     bool // the Sync went out with the query, so resync must not send another
-	mayOwe     bool // read to its end, the query may leave its ReadyForQuery owed: see [query.oweReady]
-	stopped    bool // the consumer stopped before the end of the result
+	allRows    bool  // decided in run: every row asked for at once
+	synced     bool  // the Sync went out with the query, so resync must not send another
+	lastErr    error // the latest ErrorResponse readChunk met, for closedAfter: a FATAL ends the stream
+	mayOwe     bool  // read to its end, the query may leave its ReadyForQuery owed: see [query.oweReady]
+	stopped    bool  // the consumer stopped before the end of the result
 	rows       *RowBlock
 	items      []Row // reused: one Row view per row of the current batch
 
@@ -1282,7 +1283,7 @@ func (q *query) run(sql string, params []Param, yield func(sluice.Batch[Row]) bo
 		c.w.FlushMessage()
 	}
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(fmt.Errorf("sending the query: %w", err))
+		return c.writeFailed("sending the query", err)
 	}
 	// The previous read's ReadyForQuery, if it left one owed, is read behind
 	// this query rather than in front of it: it was on its way while this
@@ -1456,7 +1457,7 @@ func (q *query) askNext(n int) error {
 	q.askAhead(n)
 	c.w.FlushMessage()
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(fmt.Errorf("asking for the next batch: %w", err))
+		return c.writeFailed("asking for the next batch", err)
 	}
 	return nil
 }
@@ -1608,6 +1609,7 @@ func (q *query) readChunk(yield func(sluice.Batch[Row]) bool) (done bool, err er
 			// The connection is not broken by a query error — the server
 			// skips to the next Sync and carries on — so the deferred resync
 			// puts it back in shape and this connection stays usable.
+			q.lastErr = serverErr
 			return true, serverErr
 
 		case pgwire.BackendNoticeResponse:
@@ -1835,7 +1837,7 @@ func (q *query) resync() error {
 	if !q.synced {
 		c.w.Sync()
 		if err := c.w.Flush(); err != nil {
-			return c.breakConn(fmt.Errorf("resynchronising: %w", err))
+			return c.writeFailedAfter(q.lastErr, "resynchronising", err)
 		}
 	}
 	// A server error met on the way is kept rather than skipped. Discarding
@@ -1844,7 +1846,7 @@ func (q *query) resync() error {
 	// success, and every later statement would fail 25P02 with nothing
 	// client-side to explain why.
 	var serverErr error
-	var lastErr error // the latest ErrorResponse, for closedAfter: a FATAL ends the stream and comes last
+	lastErr := q.lastErr // the latest ErrorResponse, for closedAfter: a FATAL ends the stream and comes last
 	var cancel *cancelWatch
 	// Ended on every way out, not only the two that read its outcome: left
 	// running past a broken connection's return, the watch closed the
@@ -1964,7 +1966,7 @@ func (q *query) oweReady() error {
 	c := q.conn
 	c.w.Sync()
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(fmt.Errorf("resynchronising: %w", err))
+		return c.writeFailed("resynchronising", err)
 	}
 	c.readyOwed = true
 	return nil
@@ -2050,7 +2052,8 @@ type sender struct {
 // is what ends the read. The cost is that such a failure is reported this
 // much later than the write's own error would have been; a second is long
 // for a local buffer, short against the timeouts a silent peer is otherwise
-// given.
+// given. A write made on the caller's own goroutine leaves its read the same
+// time (writeFailed).
 const drainGrace = time.Second
 
 // startSender flushes the Writer on its own goroutine. After any failure it
@@ -2058,18 +2061,70 @@ const drainGrace = time.Second
 // disarms it, or closes at once when the read has ended the connection.
 func (c *Conn) startSender(what string) *sender {
 	s := &sender{c: c, what: what, done: make(chan error, 1), fired: make(chan struct{})}
-	go func() {
-		err := c.w.Flush()
-		if err != nil {
-			s.own = !s.cut.Load()
-			s.timer = time.AfterFunc(drainGrace, func() {
-				_ = c.rw.Close()
-				close(s.fired)
-			})
-		}
-		s.done <- err
-	}()
+	go func() { s.settle(c.w.Flush()) }()
 	return s
+}
+
+// settle records what a flush said: after a failure it arms the deferred
+// close, then hands the result to joinSender.
+func (s *sender) settle(err error) {
+	if err != nil {
+		s.own = !s.cut.Load()
+		s.timer = time.AfterFunc(drainGrace, func() {
+			_ = s.c.rw.Close()
+			close(s.fired)
+		})
+	}
+	s.done <- err
+}
+
+// writeFailed settles a Flush that failed on the caller's own goroutine, the
+// one that reads next: the same two ends as a pipelined write, with the read
+// run here, up to the reason the server gave. A write that fails after the
+// server closed the connection says nothing about why, and the reason (the
+// FATAL in the kernel's buffer) is still there to be read, for drainGrace at
+// most. A message the Writer itself refused never reached the wire, so there
+// is nothing to wait for. Callers hold the busy guard, and no other
+// goroutine reads: a Copier, whose reader runs on its own, uses
+// [Copier.writeFailed].
+func (c *Conn) writeFailed(what string, werr error) error {
+	return c.writeFailedAfter(nil, what, werr)
+}
+
+// writeFailedAfter is writeFailed for a caller that has already read told, an
+// ErrorResponse: a FATAL or PANIC among them is the reason the connection is
+// ending, and is kept as one without a read.
+func (c *Conn) writeFailedAfter(told error, what string, werr error) error {
+	s := &sender{c: c, what: what, done: make(chan error, 1), fired: make(chan struct{})}
+	s.settle(werr)
+	if told != nil {
+		_ = c.closedAfter(told, nil)
+	}
+	if c.broken == nil && !errors.Is(werr, pgwire.ErrOutgoingTooLarge) {
+		c.readServersReason()
+	}
+	_ = c.joinSender(s)
+	return c.broken
+}
+
+// readServersReason reads, and drops, what the server sent up to the end of
+// the stream, and breaks the connection on a FATAL or PANIC among it: that is
+// the reason the server closed. Any other end of the read leaves the
+// connection unbroken, for the caller to break with its own failure. It is
+// ended by the stream, or by the close a failed write armed (see sender).
+func (c *Conn) readServersReason() {
+	for {
+		m, err := c.r.Next()
+		if err != nil {
+			return
+		}
+		if m.Type != pgwire.BackendErrorResponse {
+			continue
+		}
+		if e, perr := parseError(m.Body); perr == nil && c.closedAfter(e, nil) != nil {
+			return
+		}
+	}
 }
 
 // stopTimer disarms the deferred close, and when it has already started

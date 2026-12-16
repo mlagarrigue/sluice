@@ -498,8 +498,9 @@ func startup(rw io.ReadWriteCloser, cfg Config) (*Conn, error) {
 	c.r.SetMaxMessage(maxStartupMessage)
 	c.w.Startup(body)
 	if err := c.w.Flush(); err != nil {
-		_ = rw.Close()
-		return nil, c.breakConn(fmt.Errorf("sending the startup packet: %w", err))
+		err = c.startupWriteFailed("sending the startup packet", err)
+		_ = rw.Close() // after the read that looks for the server's reason
+		return nil, err
 	}
 	if err := c.authenticate(cfg, ts); err != nil {
 		_ = rw.Close()
@@ -948,9 +949,21 @@ func (c *Conn) authStep(st *startupState, code uint32, data []byte, cfg Config, 
 // flushAuth sends what authStep queued, naming the step in any failure.
 func (c *Conn) flushAuth(what string) error {
 	if err := c.w.Flush(); err != nil {
-		return c.breakConn(fmt.Errorf("%s: %w", what, err))
+		return c.startupWriteFailed(what, err)
 	}
 	return nil
+}
+
+// startupWriteFailed is [Conn.writeFailed] during startup: a server that
+// refused the connection and closed it is reported as its refusal, as
+// authenticate reports one it reads, not as a connection out of sync.
+func (c *Conn) startupWriteFailed(what string, werr error) error {
+	err := c.writeFailed(what, werr)
+	if told, ok := errors.AsType[*serverClosed](c.broken); ok {
+		c.broken = &startupRefusal{server: told.server}
+		return c.broken
+	}
+	return err
 }
 
 // parseAuthentication splits an Authentication message into its code and the
