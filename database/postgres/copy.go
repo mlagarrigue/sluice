@@ -877,7 +877,7 @@ func (c *Conn) exec(sql string) error {
 func (c *Conn) execRolledBack(sql string) (rolledBack bool, err error) {
 	c.w.Query(sql)
 	if err := c.w.Flush(); err != nil {
-		return false, c.writeFailed(fmt.Sprintf("running %q", sql), err)
+		return false, c.writeFailed(fmt.Sprintf("sending a statement of %d bytes", len(sql)), err)
 	}
 	return c.drainToReadyRolledBack(nil)
 }
