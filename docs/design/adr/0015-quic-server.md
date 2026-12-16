@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-15 (the two listener keys are a `SecretKey` that reflection cannot open); 24 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-16 (a connection that fails its handshake holds its pending place while it closes); 25 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -45,10 +45,11 @@ contiguous bytes per stream, so the layer above never sees an offset.
 goroutine runs the only `ReadFrom` loop and routes each datagram by
 destination connection identifier; a managed `Conn` reads from a channel.
 Each handshake runs on its own goroutine, bounded by `MaxPendingConns` and
-by `HandshakeTimeout` (how long one may hold its slot; the client's default
-when unset; once the client's first Handshake packet authenticates, which
-validates its address under RFC 9000 §8.1, the deadline moves once to the
-handshake's start plus the connection's idle timeout, when that is later);
+by `HandshakeTimeout` (how long one may hold its slot, its closing period
+coming on top when it fails; the client's default when unset; once the
+client's first Handshake packet authenticates, which validates its address
+under RFC 9000 §8.1, the deadline moves once to the handshake's start plus
+the connection's idle timeout, when that is later);
 what the listener carries in total, accepted connections included, is
 bounded by `MaxConns` and per source address by `MaxConnsPerIP`, both unset
 by default. Past any of the three, a new Initial is refused with a
@@ -57,7 +58,11 @@ stateless `CONNECTION_REFUSED`, the close code of a server taking no more.
 `MaxPendingConns` counts the handshakes in progress and the completed ones
 waiting for room in a full accept queue: with the queue's own
 `MaxPendingConns` places, what waits for `Accept` stays within twice that
-figure.
+figure. A connection that ends before the accept queue keeps its place until
+its closing period is over, ten seconds at most, since the listener still
+carries it; so does one handed out in 0-RTT whose handshake then fails.
+Handshakes that fail at once, which cost their sender one forged datagram
+each, then meet the Retry and the refusal like those that stall.
 
 A handshake admitted without a Retry has not proved its address until it
 completes, and counts against `MaxConnsPerIP` only once it has: an address

@@ -605,7 +605,8 @@ func (c *Conn) closingPeriodLocked() time.Duration {
 // peer chooses most of it: its max_ack_delay, legal up to 2^14 ms (§18.2),
 // and a smoothed RTT its delayed acknowledgements inflate — and a Listener's
 // connection keeps its routing entry and its MaxConns and MaxConnsPerIP
-// slots for the whole period, so an uncapped one let a peer hold a slot
+// slots, and its MaxPendingConns one when its handshake failed, for the
+// whole period, so an uncapped one let a peer hold a slot
 // for a minute or more after every close. Ten seconds is three PTOs of a
 // path with a 2.5 s round trip, past any satellite hop: a PTO is the round
 // trip, four times its variation and max_ack_delay (RFC 9002 §6.2.1), 2.5 s

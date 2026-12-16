@@ -89,18 +89,26 @@ type ListenerConfig struct {
 	// keeps its pending slot until it gets in: the queue is the accept
 	// queue, and an application that stops accepting must push back on
 	// new handshakes rather than let peers park unbounded connections on
-	// it. Beyond the bound, a new Initial is refused (CONNECTION_REFUSED)
-	// — the client retries, the same as it must under any transient
-	// overload. Zero means 1024; a negative value, or one past 1,048,576,
-	// is refused by [NewListener]. Accepted connections are not counted
-	// here: MaxConns bounds the total.
+	// it. A connection that ends before that — its handshake failed or
+	// timed out, or the peer closed — keeps its slot, as does one
+	// [Listener.Accept] returned in 0-RTT whose handshake then fails,
+	// until its closing or draining state ends, three probe timeouts after
+	// the close and ten seconds at most (RFC 9000 §10.2): the listener
+	// still carries it, and handshakes that fail at once are bounded like
+	// those that stall. No such connection stands in a client's way longer
+	// than that. Beyond the bound, a new Initial is refused
+	// (CONNECTION_REFUSED) — the client retries, the same as it must under
+	// any transient overload. Zero means 1024; a negative value, or one
+	// past 1,048,576, is refused by [NewListener]. A connection handed out
+	// with its handshake complete is not counted here: MaxConns bounds the
+	// total.
 	MaxPendingConns int
 
 	// HandshakeTimeout bounds how long one handshake may hold a pending
 	// slot: a connection that has not completed its handshake by then is
-	// closed and its slot given back. The slots are what MaxPendingConns
-	// counts, so this is the other half of that bound — the first says how
-	// many peers may be mid-handshake at once, this one says for how long,
+	// closed, and its slot given back once its closing state ends. The
+	// slots are what MaxPendingConns counts, so this is the other half of
+	// that bound — the first says how many peers may be mid-handshake at once, this one says for how long,
 	// and together they cap what a slow or stalled peer can occupy. Lower
 	// it under load; a few seconds is plenty on any path a handshake can
 	// succeed on. Zero means [DefaultHandshakeTimeout], the client's
@@ -114,8 +122,8 @@ type ListenerConfig struct {
 
 	// MaxConns bounds every connection the listener carries — mid-handshake,
 	// parked for [Listener.Accept], or accepted and in use — where
-	// MaxPendingConns bounds only the first two. Beyond it a new Initial is
-	// refused with a stateless CONNECTION_REFUSED (RFC 9000 §5.2.2), the
+	// MaxPendingConns leaves out those handed out with their handshake
+	// complete. Beyond it a new Initial is refused with a stateless CONNECTION_REFUSED (RFC 9000 §5.2.2), the
 	// same answer as a full pending table; a connection counts until its
 	// closing or draining state ends, three probe timeouts after the close
 	// and ten seconds at most (RFC 9000 §10.2). Zero means no bound:
@@ -477,12 +485,13 @@ type Listener struct {
 	// so forgetting a connection deletes its handful of entries instead of
 	// scanning the whole table under mu, which every dispatch also takes.
 	keysOf map[*Conn][]string
-	// pendingConns is only the connections that have not yet reached the
-	// accept queue — handshakes in progress, and completed ones waiting
-	// for room in a full queue (see MaxPendingConns for why those still
-	// count) — the subset the pending table's limit bounds. An entry here
-	// is always also in byDCID; the reverse is not true once a connection
-	// is accepted.
+	// pendingConns is the connections that have not both completed their
+	// handshake and reached the accept queue — handshakes in progress,
+	// completed ones waiting for room in a full queue (see MaxPendingConns
+	// for why those still count), and those that ended before either,
+	// until forget — the subset the pending table's limit bounds. An entry
+	// here is always also in byDCID; the reverse is not true once a
+	// connection is accepted.
 	pendingConns map[*Conn]struct{}
 	// connsByIP counts the connections in keysOf by the source address
 	// their first Initial came from (connKey), what MaxConnsPerIP bounds;
@@ -1213,7 +1222,8 @@ func (l *Listener) handleNewInitial(datagram []byte, from net.Addr, h longHeader
 	// each slot holds TLS state and three goroutines (runHandshake, the
 	// crypto/tls handshake it waits on, and the connection's timer loop;
 	// four once 0-RTT is accepted, with the one that waits for gone) for up
-	// to the 10-second handshake deadline.
+	// to the handshake deadline, HandshakeTimeout, and the last two through
+	// the closing state of one that fails.
 	keys, ok := initialPacketDecrypts(h)
 	if !ok {
 		l.noteDiscard()
@@ -1593,11 +1603,16 @@ func preferredAnnouncements(local net.Addr, ip4, ip6 netip.Addr) (v4, v6 *net.UD
 // stalled handshake must not head-of-line block every other connection's
 // datagrams behind it.
 func (l *Listener) runHandshake(c *Conn, first []byte, from net.Addr, ecn uint8) {
-	accepted, watched := false, false
+	accepted, completed, watched := false, false, false
 	defer func() {
-		l.mu.Lock()
-		delete(l.pendingConns, c)
-		l.mu.Unlock()
+		if accepted && completed {
+			l.mu.Lock()
+			delete(l.pendingConns, c)
+			l.mu.Unlock()
+		}
+		// Any other keeps its pending slot until forget: closing, it is
+		// still routed, and a slot given back now would let Initials whose
+		// handshake fails at once pile up past MaxPendingConns.
 		if !accepted {
 			_ = c.Close()
 			c.endTLS()
@@ -1654,11 +1669,11 @@ func (l *Listener) runHandshake(c *Conn, first []byte, from net.Addr, ecn uint8)
 		if err != nil {
 			return // the handshake path closes on every failure, same as Accept's
 		}
-		hsDone = nil
+		completed = true
 	case <-c.earlyAccepted:
 	}
-	if hsDone != nil {
-		defer func() { <-hsDone }() // runs before the slot is given back
+	if !completed {
+		defer func() { completed = <-hsDone == nil }() // runs before the slot is given back
 	}
 
 	// Forgotten once its closing state ends (gone), not when it closes:
@@ -1690,9 +1705,8 @@ func (l *Listener) runHandshake(c *Conn, first []byte, from net.Addr, ecn uint8)
 		_ = c.Close()
 	case <-c.closed:
 		// It ended while waiting for room — the peer closed, or its idle
-		// timer fired. Queuing it now would hand Accept a dead connection
-		// and keep a pending slot for nothing; the deferred cleanup frees
-		// the slot.
+		// timer fired. Queuing it now would hand Accept a dead connection;
+		// its pending slot is freed with its routes.
 	}
 }
 
@@ -1719,6 +1733,7 @@ func (l *Listener) forget(c *Conn) {
 		}
 	}
 	delete(l.keysOf, c)
+	delete(l.pendingConns, c)
 	l.unfileTokensLocked(c)
 	// The per-address count follows ipOf, not keysOf: a connection the
 	// closing listener turned away before registering (above) has keys but

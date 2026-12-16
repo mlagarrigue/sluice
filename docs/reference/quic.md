@@ -67,8 +67,8 @@ the wire:
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|
 | `AlwaysRetry` | off | | a Retry round trip for every new attempt, on top of the amplification limit |
-| `MaxPendingConns` | 1024 | ≥ 0 | handshakes in progress, and completed ones waiting for `Accept` |
-| `HandshakeTimeout` | `DefaultHandshakeTimeout`, 10 s | ≥ 0 | how long one handshake may hold a pending slot |
+| `MaxPendingConns` | 1024 | ≥ 0 | handshakes in progress, completed ones waiting for `Accept`, and those that ended before reaching its queue or failed their handshake after `Accept` returned them (0-RTT), until their closing period is over |
+| `HandshakeTimeout` | `DefaultHandshakeTimeout`, 10 s | ≥ 0 | how long one handshake may hold a pending slot, its closing period (10 s at most) coming on top when it fails |
 | `MaxConns` | no bound | ≥ 0 | every connection the listener carries, closing ones included |
 | `MaxConnsPerIP` | no bound | ≥ 0 | the same bound per source address |
 | `SessionTickets` | off | | one session ticket per completed handshake, for resumption |

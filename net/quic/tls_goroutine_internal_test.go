@@ -57,8 +57,8 @@ func TestAbandonedDialEndsTheTLSHandshake(t *testing.T) {
 }
 
 // The server side of the same: a client that sends one Initial and never
-// another holds a pending connection until HandshakeTimeout, and nothing
-// after it — before, every such client left a goroutine behind, an
+// another holds a pending connection until HandshakeTimeout and through the
+// closing period that follows, and nothing after it — before, every such client left a goroutine behind, an
 // unbounded cost for the price of one datagram each.
 func TestAbandonedListenerHandshakeEndsTLS(t *testing.T) {
 	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
@@ -83,7 +83,7 @@ func TestAbandonedListenerHandshakeEndsTLS(t *testing.T) {
 	if pending != attempts {
 		t.Fatalf("%d pending connections, want %d: the Initials did not start handshakes", pending, attempts)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * maxClosingPeriod) // a slot is held through the closing period
 	for pending > 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 		l.mu.Lock()

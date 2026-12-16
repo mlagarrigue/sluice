@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mlagarrigue/sluice/internal/varint"
@@ -1238,49 +1239,58 @@ func TestListenerQueuesABurstForABusyConnection(t *testing.T) {
 	}
 }
 
-// A handshake that never completes holds a pending slot only for
-// HandshakeTimeout: the slot is given back when it fires. The control, with
-// the timeout unset, keeps the slot well past the configured figure — the
-// client's default is what bounds it then.
+// A handshake that never completes is closed at HandshakeTimeout and holds
+// its pending slot until its closing period ends, no longer. The control,
+// with the timeout unset, is still mid-handshake then: the client's default
+// is what bounds it.
 func TestHandshakeTimeoutFreesThePendingSlot(t *testing.T) {
-	pendingAfter := func(t *testing.T, lcfg ListenerConfig, wait time.Duration) int {
-		t.Helper()
-		pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
-		if err != nil {
-			t.Fatal(err)
-		}
-		l, err := NewListener(pc, &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"h3"}}, DefaultConfig(), lcfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		closed  bool
+	}{
+		{"a timeout of 200 ms", 200 * time.Millisecond, true},
+		{"control: the default", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pc := &capturePC{fuzzSink: fuzzSink{addr: "listener:self"}, stopped: make(chan struct{})}
+				l, err := NewListener(pc, &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"h3"}}, DefaultConfig(), ListenerConfig{HandshakeTimeout: tc.timeout})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer time.Sleep(maxClosingPeriod) // Close's own closing period
+				defer l.Close()
 
-		from := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5556}
-		l.dispatch(sealedClientInitial(t, []byte("odcid-ht"), []byte("cscid-ht")), from, l.pc, 0)
-		l.mu.Lock()
-		pending := len(l.pendingConns)
-		l.mu.Unlock()
-		if pending != 1 {
-			t.Fatalf("%d pending connections right after the Initial, want 1", pending)
-		}
-
-		deadline := time.Now().Add(wait)
-		for {
-			l.mu.Lock()
-			pending = len(l.pendingConns)
-			l.mu.Unlock()
-			if pending == 0 || !time.Now().Before(deadline) {
-				return pending
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-
-	if pending := pendingAfter(t, ListenerConfig{HandshakeTimeout: 200 * time.Millisecond}, time.Second); pending != 0 {
-		t.Errorf("%d pending connections a second after a 200 ms HandshakeTimeout, want 0", pending)
-	}
-	if pending := pendingAfter(t, ListenerConfig{}, 600*time.Millisecond); pending != 1 {
-		t.Errorf("%d pending connections 600 ms into the default handshake timeout, want 1 still", pending)
+				from := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5556}
+				l.dispatch(sealedClientInitial(t, []byte("odcid-ht"), []byte("cscid-ht")), from, l.pc, 0)
+				var c *Conn
+				l.mu.Lock()
+				for c = range l.pendingConns {
+				}
+				l.mu.Unlock()
+				if c == nil {
+					t.Fatal("no pending connection right after the Initial")
+				}
+				time.Sleep(201 * time.Millisecond)
+				synctest.Wait()
+				if got := isClosed(c); got != tc.closed || pendingCount(l) != 1 {
+					t.Errorf("200 ms in: closed %v with %d pending slots held, want %v and 1", got, pendingCount(l), tc.closed)
+				}
+				c.mu.Lock()
+				period := c.closingPeriodLocked()
+				c.mu.Unlock()
+				time.Sleep(period)
+				synctest.Wait()
+				want := 1
+				if tc.closed {
+					want = 0
+				}
+				if got := pendingCount(l); got != want {
+					t.Errorf("%v later: %d pending slots held, want %d", period, got, want)
+				}
+			})
+		})
 	}
 	if _, err := NewListener(nil, &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"h3"}}, DefaultConfig(), ListenerConfig{HandshakeTimeout: -time.Second}); err == nil {
 		t.Error("NewListener accepted a negative HandshakeTimeout")

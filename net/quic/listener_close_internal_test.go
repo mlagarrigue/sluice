@@ -380,11 +380,11 @@ func TestListenerAnswersFromTheAddressDialled(t *testing.T) {
 }
 
 // A completed connection parked on a full accept queue that ends there —
-// its peer closed, or its idle timer fired — leaves at once: its pending
-// slot is freed, and it never reaches Accept. It used to stay parked until
-// Listener.Close. Its demux entries are freed when its closing or draining
-// state ends (gone), as an accepted connection's are: §10.2 asks a server
-// that keeps its socket open not to end that state early.
+// its peer closed, or its idle timer fired — never reaches Accept. It used
+// to stay parked until Listener.Close. Its pending slot and its demux
+// entries are freed when its closing or draining state ends (gone), as an
+// accepted connection's entries are: §10.2 asks a server that keeps its
+// socket open not to end that state early.
 func TestParkedConnectionThatEndsLeavesThePendingTable(t *testing.T) {
 	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{MaxPendingConns: 1})
 	dialInternal(t, loopbackSocket(t), pc.LocalAddr())
@@ -464,22 +464,18 @@ func TestAFailedHandshakeRepeatsItsCloseToARetransmittedInitial(t *testing.T) {
 	if first == nil {
 		t.Fatal("the client's first Initial was not captured")
 	}
-	// The refusal is over on the server's side: its handshake goroutine
-	// gave its pending slot back, and the close it sent is the last
-	// datagram it wrote.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		l.mu.Lock()
-		pending := len(l.pendingConns)
-		l.mu.Unlock()
-		if pending == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the refused handshake never gave its pending slot back")
-		}
-		time.Sleep(time.Millisecond)
+	// The refusal is over on the server's side: the connection is in its
+	// closing state, and the close it sent is the last datagram it wrote.
+	var refused *Conn
+	l.mu.Lock()
+	for c := range l.keysOf {
+		refused = c
 	}
+	l.mu.Unlock()
+	if refused == nil {
+		t.Fatal("the listener carries no connection for the refused handshake")
+	}
+	waitFor(t, "the refused connection to be closing", refused.closing.active.Load)
 	sent := tap.recorded()
 	if len(sent) == 0 {
 		t.Fatal("the server sent nothing for a refused handshake")
@@ -496,10 +492,11 @@ func TestAFailedHandshakeRepeatsItsCloseToARetransmittedInitial(t *testing.T) {
 	for range 8 {
 		l.dispatch(first, cpc.LocalAddr(), l.pc, 0)
 		l.mu.Lock()
-		pending := len(l.pendingConns)
+		carried := len(l.keysOf)
+		_, routed := l.keysOf[refused]
 		l.mu.Unlock()
-		if pending != 0 {
-			t.Fatalf("the retransmitted Initial opened a new handshake (%d pending): the refused connection's closing state was cut short", pending)
+		if carried != 1 || !routed {
+			t.Fatalf("the retransmitted Initial opened a new handshake (%d connections carried, the refused one among them: %v): its closing state was cut short", carried, routed)
 		}
 		if after = tap.recorded(); len(after) > len(sent) {
 			break
