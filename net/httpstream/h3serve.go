@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -464,10 +463,6 @@ type h3Serving struct {
 	// context: a RESET_STREAM or STOP_SENDING from the client takes the
 	// request out of it, the connection's end takes them all.
 	cancels streamCalls[quic.StreamID]
-	// cancelled is the request streams the delivery being handled cancels
-	// (onFrames), kept to take them out of the batch it registers as well.
-	// Under amu, reused from one delivery to the next.
-	cancelled []quic.StreamID
 
 	// The assembler belongs to the delivery callback and to the expiry
 	// timer, which take amu in turn; without the timer the read timeout
@@ -712,7 +707,6 @@ func (s *h3Serving) onFrames(frames []quic.Frame) error {
 	// assembler's: the transport abandoned the response, whose writer fails
 	// on its next write, and Frames charges the cancellation against the
 	// rapid-reset allowance.
-	s.cancelled = s.cancelled[:0]
 	for _, f := range frames {
 		if f.Type == quic.FrameStopSending && f.StreamID == s.control.ID() {
 			_ = c.CloseWithError(h3ClosedCriticalStream)
@@ -721,11 +715,10 @@ func (s *h3Serving) onFrames(frames []quic.Frame) error {
 		// A client that resets a request stream, or asks this end to stop
 		// sending on it, has given the request up (RFC 9114 §4.1.1): it
 		// leaves its batch, whose context is cancelled once none is left. A
-		// stream not yet handed over is not in cancels: one this delivery
-		// completes leaves the batch registered below, once it is.
+		// stream not yet handed over is not in cancels: it leaves the batch
+		// registered below, once it is.
 		if f.Type == quic.FrameResetStream || f.Type == quic.FrameStopSending {
 			s.cancels.leave(f.StreamID)
-			s.cancelled = append(s.cancelled, f.StreamID)
 		}
 	}
 	// RESET_STREAM is the assembler's to fold in, inside Frames' own loop: a
@@ -782,11 +775,13 @@ func (s *h3Serving) onFrames(frames []quic.Frame) error {
 	// than one per request.
 	held := append([]quic.StreamID(nil), ids...)
 	ctx := s.cancels.register(s.forced, held)
-	// A request this delivery both completed and cancelled: the FIN put it in
-	// the batch and retired its stream before the cancellation's Forget
-	// could take it out, and the leave above found no batch to take it from.
-	for _, id := range s.cancelled {
-		if slices.Contains(held, id) {
+	// A request cancelled before its batch was registered, where the leave
+	// above found no batch to take it from: the FIN put it in this batch
+	// ahead of the cancellation, or a STOP_SENDING overtook the stream's
+	// first bytes, in this delivery or an earlier one. Frames charged the
+	// cancellation either way.
+	for _, id := range held {
+		if _, gone := a.charged[id]; gone {
 			s.cancels.leave(id)
 		}
 	}

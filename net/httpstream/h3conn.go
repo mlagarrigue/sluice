@@ -83,8 +83,10 @@ type h3Assembler struct {
 	// charged remembers the request streams already counted in cancelled,
 	// so a stream is charged once however many of its frames say it ended:
 	// the RESET_STREAM and STOP_SENDING of one cancellation (§4.1.1), in
-	// either order, and a refusal of this end's that crosses them. Bounded
-	// like the tombstones.
+	// either order, and a refusal of this end's that crosses them. It also
+	// tells ServeH3Conn which requests of a batch were given up before the
+	// batch left, so nothing is forgotten within a delivery: Frames trims it
+	// to its bound (maxRefusedRemembered) as the next one begins.
 	charged      map[quic.StreamID]struct{}
 	chargedOrder []quic.StreamID
 	// Finish, when set, is called by retire when the last in-flight stream
@@ -204,11 +206,15 @@ type h3Assembler struct {
 	frames []h3Frame
 }
 
-// maxRefusedRemembered bounds the tombstones, and the streams remembered as
-// charged. A peer still sending on a stream refused this long ago is not
-// confused but hostile, and re-refusing it costs one map hit; one that
-// sends the second frame of a cancellation this late is charged twice for
-// it, which only shortens a hostile peer's allowance.
+// maxRefusedRemembered bounds the tombstones, and, between two deliveries,
+// the streams remembered as charged, which are kept up to
+// MaxConcurrentStreams where that is larger. A peer still sending on a
+// stream refused this long ago is not confused but hostile, and re-refusing
+// it costs one map hit; one that sends the second frame of a cancellation
+// this late is charged twice for it, which only shortens a hostile peer's
+// allowance. A request whose first bytes arrive this many cancellations
+// after its own STOP_SENDING runs with a context that cancellation does not
+// end.
 const maxRefusedRemembered = 256
 
 type h3Stream struct {
@@ -490,13 +496,14 @@ func (e h3ConnectionError) Unwrap() error { return e.Err }
 // quic/reassembly_test.go, not duplicated at this layer.
 //
 // Frames runs in this order: clear the delivery's scratch (batch, ids,
-// failures, the 100s owed); expire the streams past their deadline and forget
-// the closed streamed bodies; fold each frame in packet order — a STOP_SENDING
-// cancels the request it names, a request stream's bytes go through framing
-// and assembly (head, body, trailers, FIN, RESET_STREAM), a unidirectional
-// stream goes to the control or QPACK reader; refuse the whole delivery when a
-// charge in it went over a connection bound (excess); hand over the requests
-// whose head is complete (handOver); and keep the interim 100s still owed.
+// failures, the 100s owed) and forget the oldest charged streams; expire the
+// streams past their deadline and forget the closed streamed bodies; fold each
+// frame in packet order — a STOP_SENDING cancels the request it names, a
+// request stream's bytes go through framing and assembly (head, body,
+// trailers, FIN, RESET_STREAM), a unidirectional stream goes to the control or
+// QPACK reader; refuse the whole delivery when a charge in it went over a
+// connection bound (excess); hand over the requests whose head is complete
+// (handOver); and keep the interim 100s still owed.
 func (a *h3Assembler) Frames(frames []quic.Frame) (sluice.Batch[Request], []quic.StreamID, []h3StreamError, error) {
 	// The previous delivery's batch is the caller's copy by now: what the
 	// scratch still holds of it — each request with its whole body under
@@ -507,6 +514,7 @@ func (a *h3Assembler) Frames(frames []quic.Frame) (sluice.Batch[Request], []quic
 	clear(a.failed)
 	a.batch, a.ids, a.failed = a.batch[:0], a.ids[:0], a.failed[:0]
 	a.after, a.continues = a.after[:0], a.continues[:0]
+	forgetOldest(a.charged, &a.chargedOrder, max(maxRefusedRemembered, a.cfg.MaxConcurrentStreams))
 	now := time.Now() // one clock read per delivery, not per new stream
 	a.expire(now)
 	if a.streaming() {
@@ -1087,21 +1095,26 @@ func (a *h3Assembler) drop(id quic.StreamID) *h3Stream {
 // rather than re-opening assembly, FIFO-bounded like every memory here.
 func (a *h3Assembler) tombstone(id quic.StreamID) {
 	remember(a.refused, &a.refusedOrder, id)
+	forgetOldest(a.refused, &a.refusedOrder, maxRefusedRemembered)
 }
 
-// remember adds id to set, whose insertion order is order, forgetting the
-// oldest past maxRefusedRemembered, and reports whether id was new.
+// remember adds id to set, whose insertion order is order, and reports
+// whether id was new. forgetOldest is what bounds the set.
 func remember(set map[quic.StreamID]struct{}, order *[]quic.StreamID, id quic.StreamID) bool {
 	if _, ok := set[id]; ok {
 		return false
 	}
 	set[id] = struct{}{}
 	*order = append(*order, id)
-	for len(*order) > maxRefusedRemembered {
+	return true
+}
+
+// forgetOldest drops the oldest entries of set past bound.
+func forgetOldest(set map[quic.StreamID]struct{}, order *[]quic.StreamID, bound int) {
+	for len(*order) > bound {
 		delete(set, (*order)[0])
 		*order = (*order)[1:]
 	}
-	return true
 }
 
 // Forget drops a stream's assembly state, which is what a RESET_STREAM from

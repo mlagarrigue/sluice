@@ -162,6 +162,35 @@ func TestH3The257thRefusalEvictsTheOldestTombstone(t *testing.T) {
 	}
 }
 
+// The streams remembered as charged are bounded between deliveries, at
+// maxRefusedRemembered or MaxConcurrentStreams if that is larger: a
+// connection that goes on cancelling keeps that many and no more.
+func TestH3ChargedStreamsAreBoundedBetweenDeliveries(t *testing.T) {
+	for streams, bound := range map[int]int{100: maxRefusedRemembered, 400: 400} {
+		a := testAssembler(Config{MaxConcurrentStreams: streams})
+		a.served.Store(1000) // an allowance the cancellations below stay under
+		for i := range 3 {
+			stops := make([]quic.Frame, 300)
+			for j := range stops {
+				stops[j] = quic.Frame{Type: quic.FrameStopSending, StreamID: quic.StreamID(4 * (300*i + j))}
+			}
+			if _, _, _, err := a.Frames(stops); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, _, err := a.Frames(nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(a.charged) != bound || len(a.chargedOrder) != bound {
+			t.Errorf("MaxConcurrentStreams %d: %d streams remembered in an order of %d, want %d",
+				streams, len(a.charged), len(a.chargedOrder), bound)
+		}
+		if a.cancelled != 900 {
+			t.Errorf("MaxConcurrentStreams %d: %d cancellations charged, want 900", streams, a.cancelled)
+		}
+	}
+}
+
 // A datagram that carries a stream's deltas and then its RESET_STREAM — the
 // ordinary packet order for a peer cancelling mid-upload — must leave no
 // assembly state behind. ServeH3Conn used to run every Forget in a separate pass

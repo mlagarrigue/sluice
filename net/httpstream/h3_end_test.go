@@ -2,6 +2,7 @@ package httpstream
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -105,21 +106,32 @@ func TestH3BatchHandedOverAfterTheEndIsCancelled(t *testing.T) {
 // used to be applied before its requests were assembled and their batch
 // registered: leave found nothing, the FIN had already put the request in
 // the batch and retired its stream, and the request ran with a context only
-// the forced stop would cancel. Each variant is one delivery the transport
-// can hand up: frames in packet order, STOP_SENDING alone, RESET_STREAM
-// alone, or the cancellation ahead of the STREAM frame.
+// the forced stop would cancel. Each variant is what the transport can hand
+// up: frames in packet order, STOP_SENDING alone, RESET_STREAM alone, or the
+// cancellation ahead of the STREAM frame — in its delivery, or in the one
+// before when the packet carrying the request was lost and sent again. Three
+// hundred other cancellations beside it, more than maxRefusedRemembered, do
+// not have it forgotten.
 func TestH3CancelInTheDeliveryThatCompletesTheRequest(t *testing.T) {
 	stop := quic.Frame{Type: quic.FrameStopSending, StreamID: 0}
 	reset := quic.Frame{Type: quic.FrameResetStream, StreamID: 0}
 	req := streamFrame(0, h3Request("GET", "/"), true)
+	others := make([]quic.Frame, 300)
+	for i := range others {
+		others[i] = quic.Frame{Type: quic.FrameStopSending, StreamID: quic.StreamID(4 * (i + 1))}
+	}
 	for _, tc := range []struct {
 		name    string
+		streams int // MaxConcurrentStreams
 		packets [][]quic.Frame
 	}{
-		{"witness next delivery", [][]quic.Frame{{req}, {stop}}},
-		{"stop_sending alone after fin", [][]quic.Frame{{req, stop}}},
-		{"reset_stream alone after fin", [][]quic.Frame{{req, reset}}},
-		{"stop_sending ahead of the stream frame", [][]quic.Frame{{stop, req}}},
+		{"witness next delivery", 100, [][]quic.Frame{{req}, {stop}}},
+		{"stop_sending alone after fin", 100, [][]quic.Frame{{req, stop}}},
+		{"reset_stream alone after fin", 100, [][]quic.Frame{{req, reset}}},
+		{"stop_sending ahead of the stream frame", 100, [][]quic.Frame{{stop, req}}},
+		{"stop_sending one delivery ahead", 100, [][]quic.Frame{{stop}, {req}}},
+		{"300 cancellations behind it", 100, [][]quic.Frame{slices.Concat([]quic.Frame{req, stop}, others)}},
+		{"one delivery ahead, 300 cancellations behind it", 400, [][]quic.Frame{slices.Concat([]quic.Frame{stop}, others), {req}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, _ := connPair(t, quic.DefaultConfig())
@@ -127,7 +139,7 @@ func TestH3CancelInTheDeliveryThatCompletesTheRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg := Config{BodyDelivery: BodyWhole}.mustResolve()
+			cfg := Config{BodyDelivery: BodyWhole, MaxConcurrentStreams: tc.streams}.mustResolve()
 			forced, cancelForced := context.WithCancel(context.Background())
 			defer cancelForced()
 			started, cancelled := make(chan struct{}), make(chan bool, 1)
@@ -145,8 +157,8 @@ func TestH3CancelInTheDeliveryThatCompletesTheRequest(t *testing.T) {
 				},
 			}
 			for i, p := range tc.packets {
-				if i > 0 {
-					<-started
+				if i > 0 && slices.ContainsFunc(tc.packets[i-1], quic.Frame.IsStream) {
+					<-started // the request is in the handler's hands
 				}
 				s.amu.Lock()
 				err := s.onFrames(p)
@@ -161,7 +173,7 @@ func TestH3CancelInTheDeliveryThatCompletesTheRequest(t *testing.T) {
 				t.Fatal("the request never reached the handler")
 			}
 			if !<-cancelled {
-				t.Error("cancelled in the delivery that completed it, the request ran with a live context")
+				t.Error("the client had cancelled the request, which ran with a live context")
 			}
 			cancelForced()
 			s.calls.Wait()
