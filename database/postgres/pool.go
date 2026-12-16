@@ -33,6 +33,13 @@ var ErrPoolClosed = errors.New("postgres: the pool is closed")
 // which rolls the block back on the server, rather than lent to a caller
 // whose writes would land in it. A transaction is [Conn.Begin]'s, on a
 // connection of its own.
+// Session state is not cleared between two calls: what a statement sets on
+// its session — SET, SET ROLE, set_config(…, false), a session's advisory
+// lock, a temporary table — stays on the connection and applies to whichever
+// call borrows it next, a row-level security policy that reads it included.
+// Send none through a Pool: a setting for one unit of work is [Tx.SetLocal]'s,
+// which ends with its transaction, and one for every call belongs in the
+// [Config] connect uses.
 // When all are lent, a call waits for one, as long as its context allows.
 //
 // There is no idle timeout, lifetime or setting of any kind: they are a

@@ -666,9 +666,15 @@ func (tx *Tx) Query(ctx context.Context, sql string, params []Param, cfg QueryCo
 // function call, where both arguments are ordinary bound parameters travelling
 // in binary. No value reaches the wire as SQL text (architecture, "Security by
 // construction"). The *name* is still a value here rather than an identifier,
-// which is why it can be a parameter at all — and it is validated anyway,
-// because a name assembled from user input is a caller reaching a setting they
-// were not meant to reach.
+// which is why it can be a parameter at all.
+//
+// # The name is a constant of your program
+//
+// SetLocal checks the name's form — lower-case letters, digits and
+// underscores, with at most one dot — and not which setting it is: "role" and
+// "session_authorization" have that form, and set whom the rest of the
+// transaction runs as. A name that comes from a request lets the request
+// choose the setting.
 func (tx *Tx) SetLocal(ctx context.Context, name, value string) error {
 	if err := tx.check(ctx); err != nil {
 		return err

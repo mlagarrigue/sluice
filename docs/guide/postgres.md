@@ -77,7 +77,10 @@ be bound to its certificate — is set further down, in
 > A pool carries no transaction: a call that leaves one open (a `BEGIN`
 > sent as a statement) has its connection closed when it comes back, which
 > rolls the block back, rather than lent to the next caller; a transaction
-> is `Conn.Begin`'s, on a connection of its own.
+> is `Conn.Begin`'s, on a connection of its own. Nor does it clear session
+> state between two calls: after a `SET` or a `SET ROLE` sent as a
+> statement, the setting stays on the connection and applies to the next
+> caller. A setting for one unit of work goes through `tx.SetLocal`.
 
 A wrong password arrives as a server error whose SQLSTATE — the
 standardised five-character code every server error carries — is `28P01`; an
