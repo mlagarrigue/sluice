@@ -474,6 +474,18 @@ batch; on the client side, each DATA frame received wakes up the body reader.
 HTTP/3 does not know this step for three batches of eight bytes because its
 first packet waits for its turn in the send loop.
 
+**What a request costs over HTTP/2 rather than HTTP/1.1 (measured
+2026-12-16).** With 64 connections kept busy, the comparison study's `static`
+scenario, client included, completes a request every 13.7 µs over HTTP/2 and
+every 10.7 µs over HTTP/1.1 (medians of five passes): about a quarter more.
+Over HTTP/2 a request crosses four goroutines — the one that reads the
+connection, the handler's, the one that prepares the responses and the one
+that writes them — where over HTTP/1.1 a single one does it all. On a server
+with little to do, each hand-over also wakes an idle processor, and the gap
+widens. No figure is given for it: at 2,000 requests a second, six passes of
+the same binary put the CPU of one HTTP/1.1 request anywhere between 22 and
+139 µs on this machine, a spread wider than the gap looked for.
+
 **Why `bulk` is slower over HTTP/3 (measured 2026-10-11).** Not the QUIC
 windows. Server side, `Config.QUICConfig` scaled by 1, 4 and 16
 leaves `bulk` at 47–56, 51–59 and 40–50 MB/s: the spread of one setting is
