@@ -64,7 +64,8 @@ func (r Reply) Err() error {
 
 // Error is an error reply of the server. Prefix is its first word — ERR,
 // WRONGTYPE, NOAUTH… — which the server uses as the error's kind, by
-// convention rather than by protocol; Message is the whole text.
+// convention rather than by protocol; Message is the whole text, of which
+// Error prints the first 512 bytes.
 type Error struct {
 	Prefix  string
 	Message string
@@ -75,7 +76,13 @@ func newError(msg string) *Error {
 	return &Error{Prefix: prefix, Message: msg}
 }
 
-func (e *Error) Error() string { return "redis: " + e.Message }
+func (e *Error) Error() string {
+	const most = 512 // the server chose the length, up to MaxReplyBytes
+	if len(e.Message) > most {
+		return fmt.Sprintf("redis: %s... (%d bytes)", e.Message[:most], len(e.Message))
+	}
+	return "redis: " + e.Message
+}
 
 var (
 	// ErrConnBroken reports a connection whose place in the protocol is no

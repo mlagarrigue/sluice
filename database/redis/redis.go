@@ -45,8 +45,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/mlagarrigue/sluice/internal/ctxmutex"
 )
 
 // DialFunc opens the transport a [Conn] runs over.
@@ -168,9 +169,11 @@ func (c Config) resolve() (Config, error) {
 }
 
 // Conn is one connection to a server. Its methods may be called from several
-// goroutines; they run one at a time, in the order they take the connection.
+// goroutines; they run one at a time, in the order they take the connection. A
+// call whose context ends while it waits for its turn returns the context's
+// error, having sent nothing: the connection stays usable.
 type Conn struct {
-	mu     sync.Mutex
+	mu     ctxmutex.Mutex
 	nc     net.Conn
 	bw     []byte
 	r      reader
@@ -247,8 +250,10 @@ func (c *Conn) Do(ctx context.Context, args ...string) (Reply, error) {
 // returns [ErrConnBroken].
 //
 // ctx bounds the whole round trip: its deadline is the connection's, and
-// its end interrupts a write or a read in progress. The replies' bytes are
-// the caller's to keep.
+// its end interrupts a write or a read in progress. It bounds the wait for
+// the connection too, while another call holds it; ended there, Pipeline
+// returns ctx's error alone and the connection is not broken. The replies'
+// bytes are the caller's to keep.
 func (c *Conn) Pipeline(ctx context.Context, cmds [][]string) ([]Reply, error) {
 	if len(cmds) == 0 {
 		return nil, nil
@@ -261,14 +266,32 @@ func (c *Conn) Pipeline(ctx context.Context, cmds [][]string) ([]Reply, error) {
 			return nil, fmt.Errorf("redis: command %d of the batch, %s, %s: a connection of this package pairs each command with one reply", i, cmd[0], why)
 		}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.broken != nil {
-		return nil, fmt.Errorf("%w (%w)", ErrConnBroken, c.broken)
-	}
-	if err := ctx.Err(); err != nil {
+	if err := c.begin(ctx); err != nil {
 		return nil, err
 	}
+	defer c.mu.Unlock()
+	return c.roundTrip(ctx, cmds)
+}
+
+// begin takes the connection for one call, which releases it with
+// c.mu.Unlock. Its error is [ErrConnBroken], or ctx's.
+func (c *Conn) begin(ctx context.Context) error {
+	if err := c.mu.Lock(ctx); err != nil {
+		return err
+	}
+	if c.broken != nil {
+		c.mu.Unlock()
+		return fmt.Errorf("%w (%w)", ErrConnBroken, c.broken)
+	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// roundTrip is Pipeline's I/O, for a caller that holds the connection.
+func (c *Conn) roundTrip(ctx context.Context, cmds [][]string) ([]Reply, error) {
 	dl, _ := ctx.Deadline()
 	_ = c.nc.SetDeadline(dl)
 	done := make(chan struct{})
@@ -354,7 +377,7 @@ func (c *Conn) Close() error {
 	// and the lock comes free. nc is set once Connect returns; a net.Conn's
 	// Close is safe beside its Read and Write.
 	err := c.nc.Close()
-	c.mu.Lock()
+	_ = c.mu.Lock(context.Background()) // which never ends
 	defer c.mu.Unlock()
 	if c.broken == nil {
 		c.broken = net.ErrClosed

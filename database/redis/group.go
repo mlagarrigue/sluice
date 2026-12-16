@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -118,14 +119,17 @@ func (g *Group) Ack(ids ...string) {
 // [GroupConfig.BatchEntries] each.
 //
 // The consumer's own pending entries come first — those delivered to it
-// before and never acknowledged, after a crash or a stop —, then the
-// entries no consumer of the group has seen (">"). The stream runs until
-// ctx ends, which it notices between two reads, at most
-// [GroupConfig.Block] later; it then sends the acknowledgements still owed
-// and ends, the connection left usable, and [sluice.Source.Err] reports
-// nil. Any other end is an error Err reports: a server error (NOGROUP for a
-// group that does not exist), or the connection's, which leaves it broken.
-// A consumer that stops early ends the stream the same way: what it
+// before and never acknowledged, after a crash or a stop —, then the entries
+// no consumer of the group has seen (">"). The stream runs until ctx ends,
+// which it notices between two reads, at most [GroupConfig.Block] later, and
+// at once while it waits for its turn on the connection; it then sends the
+// acknowledgements still owed and ends, the connection left usable, and
+// [sluice.Source.Err] reports nil. When another call holds the connection for
+// Block past ctx's end, the acknowledgements owed are not sent: Err says so,
+// the connection stays usable, and they stay owed to the next call of Entries
+// on this Group. Any other end is an error Err reports: a server error (NOGROUP
+// for a group that does not exist), or the connection's, which leaves it
+// broken. A consumer that stops early ends the stream the same way: what it
 // acknowledged is sent, the rest stays pending.
 func (g *Group) Entries(ctx context.Context) sluice.Source[Entry] {
 	var srcErr error
@@ -138,7 +142,15 @@ func (g *Group) Entries(ctx context.Context) sluice.Source[Entry] {
 		cursor := "0" // the consumer's pending entries, then ">"
 		count := strconv.Itoa(g.cfg.BatchEntries)
 		block := strconv.FormatInt(max(g.cfg.Block.Milliseconds(), 1), 10)
-		for ctx.Err() == nil {
+		for {
+			// The turn is waited for under ctx, and the read is not: see
+			// roundTrip.
+			if err := g.c.begin(ctx); err != nil {
+				if errors.Is(err, ErrConnBroken) {
+					srcErr = err
+				}
+				return // ctx ended: the stream's ordinary end
+			}
 			read := []string{"XREADGROUP", "GROUP", g.cfg.Group, g.cfg.Consumer, "COUNT", count}
 			if cursor == ">" {
 				read = append(read, "BLOCK", block)
@@ -170,11 +182,13 @@ func (g *Group) Entries(ctx context.Context) sluice.Source[Entry] {
 }
 
 // roundTrip sends the acknowledgements owed and then cmd, in one pipeline,
-// and returns the replies. Its context does not end with ctx: ending the
+// and returns the replies. The caller has taken the connection (begin), which
+// roundTrip releases. Its context does not end with ctx: ending the
 // stream is noticed between reads, and interrupting a read would leave the
 // connection broken. It ends Block after the read could have answered, so a
 // server that stops answering still breaks the stream.
 func (g *Group) roundTrip(ctx context.Context, cmd []string) ([]Reply, error) {
+	defer g.c.mu.Unlock()
 	g.mu.Lock()
 	acks := g.acks
 	g.acks = nil
@@ -189,9 +203,11 @@ func (g *Group) roundTrip(ctx context.Context, cmd []string) ([]Reply, error) {
 	if len(cmds) == 0 {
 		return nil, nil
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.Block+30*time.Second)
+	// Saturated: a Block near the largest Duration would wrap into the past.
+	const margin = 30 * time.Second
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), min(g.cfg.Block, math.MaxInt64-margin)+margin)
 	defer cancel()
-	replies, err := g.c.Pipeline(rctx, cmds)
+	replies, err := g.c.roundTrip(rctx, cmds)
 	if err != nil {
 		return nil, err
 	}
@@ -203,9 +219,25 @@ func (g *Group) roundTrip(ctx context.Context, cmd []string) ([]Reply, error) {
 	return replies, nil
 }
 
-// flush sends the acknowledgements still owed.
+// flush sends the acknowledgements still owed. It waits for its turn until
+// ctx ends, and Block more from there: ctx has ended in the ordinary case.
 func (g *Group) flush(ctx context.Context) error {
-	_, err := g.roundTrip(ctx, nil)
+	g.mu.Lock()
+	owed := len(g.acks)
+	g.mu.Unlock()
+	if owed == 0 {
+		return nil
+	}
+	err := g.c.begin(ctx)
+	if err != nil && ctx.Err() != nil {
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.Block)
+		defer cancel()
+		err = g.c.begin(last)
+	}
+	if err != nil {
+		return fmt.Errorf("redis: %d acknowledgements not sent as the stream ended: %w", owed, err)
+	}
+	_, err = g.roundTrip(ctx, nil)
 	return err
 }
 

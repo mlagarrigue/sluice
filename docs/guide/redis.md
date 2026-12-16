@@ -115,7 +115,10 @@ if err := src.Err(); err != nil {
 The acknowledgements leave with the next read, in the same round trip, and
 when the stream stops. The stream runs until `ctx` ends, which it notices
 between two reads — at most `GroupConfig.Block` later — and then ends
-cleanly: the connection stays usable and `Err` is nil. The group is created
+cleanly: the connection stays usable and `Err` is nil. If another call
+holds the connection for `Block` past the end of `ctx`, the acknowledgements
+still owed are not sent: `Err` says so, and the next stream of the same
+`Group` sends them. The group is created
 by you, once, as PostgreSQL's replication slot is; reading a group that
 does not exist ends the stream with the server's `NOGROUP` error.
 

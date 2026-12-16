@@ -220,7 +220,10 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   read without a bound in bytes, as the server allows, and its batch then
   holds up to `BatchMessages` times `MaxPayloadBytes`.
 - **The rest of the wait** is bounded by the caller's context, as with
-  PostgreSQL.
+  PostgreSQL. That includes the wait for a connection another call holds:
+  a call that gives up there has sent nothing, and the connection stays
+  usable. A stream whose server stops answering in the middle of a read ends
+  30 seconds after `Block` or `Expires`, the connection broken.
 
 ## Web and gateway
 
