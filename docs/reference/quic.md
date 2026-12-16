@@ -393,6 +393,15 @@ used as it comes: the package cannot set DF on it, takes it as the caller
 configured it, and searches the path as on a configured socket — a socket
 that fragments makes that search's probes prove nothing.
 
+`WriteTo` must not wait: it is called with no deadline. A UDP socket's waits
+only for room in the kernel's send buffer, which empties whatever the peer
+does; a `net.PacketConn` of your own should drop a datagram it cannot send
+at once, which QUIC recovers from as from any loss. A `WriteTo` that waits
+holds its connection, whose `Close` waits too, as does a `Dial` past its
+context; under a `Listener`, which answers some datagrams from the goroutine
+that reads the socket, it stops the reading of every connection, and
+`Listener.Close` waits for it to return.
+
 ## The TLS callbacks are the caller's
 
 The callbacks of the `tls.Config` given to `Dial` and `NewListener` —

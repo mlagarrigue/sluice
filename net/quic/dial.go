@@ -12,7 +12,9 @@ import (
 //
 // pc is any [net.PacketConn]; a [net.UDPConn] is given the socket options
 // RFC 9000 asks for, as the package documentation says under "The socket
-// is the caller's".
+// is the caller's". Its WriteTo must not wait: it is called with no
+// deadline, and one that waits holds the connection, its Close, and Dial
+// itself past ctx, until it returns.
 //
 // tlsCfg's callbacks run on the connection's receive goroutine and a slow one
 // stalls that connection's reading: "The TLS callbacks are the caller's",

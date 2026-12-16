@@ -674,7 +674,10 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 // NewListener starts demultiplexing pc. tlsCfg and quicCfg are what every
 // accepted connection's handshake uses. pc is any [net.PacketConn]; a [net.UDPConn] is
 // given the socket options RFC 9000 asks for ("The socket is the caller's"
-// in the package documentation). tlsCfg's callbacks run on each connection's
+// in the package documentation). Its WriteTo must not wait: it is called with
+// no deadline, some of the time on the goroutine that reads the socket, and
+// one that waits stops the reading of every connection and holds
+// [Listener.Close] until it returns. tlsCfg's callbacks run on each connection's
 // receive goroutine, and a slow one stalls that connection alone ("The TLS
 // callbacks are the caller's", same place). tlsCfg.Certificates is refused
 // when a leaf carries a Key Usage without digitalSignature or a chain
