@@ -34,7 +34,6 @@ package quic
 import (
 	"crypto/rand"
 	"crypto/tls"
-	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -881,7 +880,20 @@ func randomID(n int) ([]byte, error) {
 	return b, err
 }
 
-var errClosed = errors.New("quic: the connection is closed")
+// errClosed is what a call on a connection that is closed, or closing,
+// returns: a misuse, as every [ErrQUIC] is, and a closed socket's
+// [net.ErrClosed] for a caller that treats every transport alike.
+var errClosed = &markedError{"quic: the connection is closed", []error{ErrQUIC, net.ErrClosed}}
+
+// markedError is a text of its own that errors.Is matches to each of marks,
+// where fmt.Errorf with %w would spell them out in it.
+type markedError struct {
+	text  string
+	marks []error
+}
+
+func (e *markedError) Error() string   { return e.text }
+func (e *markedError) Unwrap() []error { return e.marks }
 
 // Err reports why the connection ended: nil while it is open and after
 // this end closed it ([Conn.Close], [Conn.CloseWithError], [Conn.Shutdown]);
@@ -914,7 +926,9 @@ func (c *Conn) fail(err error) {
 	c.mu.Unlock()
 }
 
-// LocalParameters reports the transport parameters this endpoint announced.
+// LocalParameters reports the transport parameters this endpoint announced,
+// with the values the peer read: a field left at its default holds that
+// default, and MaxIdleTimeout is in whole milliseconds.
 // A layer above sizing its own queues wants the same bounds the transport
 // enforces — most of all the stream limit, which is what caps how many
 // requests can be admitted and unanswered at once. The stateless reset

@@ -1,8 +1,10 @@
 package quic
 
 import (
+	"reflect"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/mlagarrigue/sluice/internal/varint"
 )
@@ -79,5 +81,30 @@ func TestAbsentMaxUDPPayloadSizeDefaultsTo65527(t *testing.T) {
 	c.mu.Unlock()
 	if ceiling != pmtuCommonSize {
 		t.Errorf("path search ceiling = %d facing a peer that omits max_udp_payload_size, want this end's own %d", ceiling, pmtuCommonSize)
+	}
+}
+
+// LocalParameters is what the peer read: a field left at its default, or
+// finer than the wire carries it, comes back as it was announced.
+func TestLocalParametersAreTheOnesThePeerReads(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxUDPPayloadSize = 0                    // announced as 1452
+	cfg.ActiveConnIDLimit = 0                    // announced as 4
+	cfg.MaxIdleTimeout = 1500 * time.Microsecond // announced in milliseconds
+	cfg.DisableActiveMigration = true
+	c := assembleConn(&recordingPC{addr: "params:self"}, fakeFuzzAddr("params:peer"),
+		[]byte("dcid0000"), []byte("scid0000"), true, cfg)
+	read, err := parseParameters(appendParameters(nil, c.params.TransportParameters))
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, peer := reflect.ValueOf(c.LocalParameters()), reflect.ValueOf(read)
+	for _, f := range reflect.VisibleFields(local.Type()) {
+		if !f.IsExported() {
+			continue
+		}
+		if l, p := local.FieldByIndex(f.Index), peer.FieldByIndex(f.Index); !l.Equal(p) {
+			t.Errorf("LocalParameters().%s = %v, the peer read %v", f.Name, l, p)
+		}
 	}
 }

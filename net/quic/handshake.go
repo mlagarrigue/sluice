@@ -252,8 +252,7 @@ func (c *Conn) driveHandshake(ctx context.Context) error {
 			return c.endedDuringHandshakeErr()
 		default:
 		}
-		if !got && !errors.Is(err, os.ErrDeadlineExceeded) &&
-			!errors.Is(err, net.ErrClosed) && !errors.Is(err, errClosed) {
+		if !got && !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) {
 			// A socket read error under the handshake is, on UDP, an ICMP
 			// surfacing: ECONNREFUSED on a connected Linux socket,
 			// WSAECONNRESET on a Windows socket that reports it — not one

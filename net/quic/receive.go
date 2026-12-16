@@ -101,7 +101,7 @@ func (c *Conn) readLoop() {
 				// either way it is not this connection's error any more.
 				continue
 			}
-			if errors.Is(err, errClosed) || errors.Is(err, net.ErrClosed) {
+			if errors.Is(err, net.ErrClosed) {
 				_ = c.Close()
 				return
 			}

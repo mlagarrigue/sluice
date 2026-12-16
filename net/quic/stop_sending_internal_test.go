@@ -3,6 +3,7 @@ package quic
 import (
 	"bytes"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -109,5 +110,56 @@ func TestStopSendingBehindTheAnswerKeepsTheAnswer(t *testing.T) {
 	got, err := io.ReadAll(cs)
 	if err != nil || !bytes.Equal(got, answer) {
 		t.Fatalf("read %d bytes, %v; want the %d-byte answer and its end", len(got), err, len(answer))
+	}
+}
+
+// A peer may abandon both directions of a stream, each with a code of its
+// own (RFC 9000 §3): WasReset gives the receiving side's, and the one of the
+// STOP_SENDING stays readable where its godoc says, in the frame the
+// callback is handed and in the text of the error a write returns.
+func TestAStreamResetBothWaysKeepsBothCodesReadable(t *testing.T) {
+	for _, order := range []struct {
+		name  string
+		first byte
+		then  byte
+	}{{"STOP_SENDING first", FrameStopSending, FrameResetStream}, {"RESET_STREAM first", FrameResetStream, FrameStopSending}} {
+		t.Run(order.name, func(t *testing.T) {
+			c := newConn(&recordingPC{addr: "both:self"}, fakeFuzzAddr("both:peer"),
+				[]byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+			defer c.Close()
+			installAppSealer(t, c)
+			c.mu.Lock()
+			c.peerMaxStreamsBidi = 1
+			c.mu.Unlock()
+			s, err := c.OpenStreamsTo(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			codes := map[byte]uint64{}
+			c.OnStreamFrames(CreditOnDelivery, func(frames []Frame) error {
+				for _, f := range frames {
+					codes[f.Type] = f.Code()
+				}
+				return nil
+			})
+			frame := map[byte][]byte{
+				FrameResetStream: appendFrame(nil, FrameResetStream, 0, 0x11, 0),
+				FrameStopSending: appendFrame(nil, FrameStopSending, 0, 0x22),
+			}
+			for _, typ := range []byte{order.first, order.then} {
+				if err := c.frames(spaceApplication, frame[typ], time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, reset := s.WasReset(); !reset || code != 0x11 {
+				t.Errorf("WasReset = (%#x, %v), want the receiving side's (0x11, true)", code, reset)
+			}
+			if codes[FrameStopSending] != 0x22 || codes[FrameResetStream] != 0x11 {
+				t.Errorf("the callback read codes %#x, want 0x22 in the STOP_SENDING and 0x11 in the RESET_STREAM", codes)
+			}
+			if _, err := s.Write([]byte("x")); err == nil || !strings.Contains(err.Error(), "0x22") {
+				t.Errorf("Write = %v, want an error naming the STOP_SENDING's code 0x22", err)
+			}
+		})
 	}
 }

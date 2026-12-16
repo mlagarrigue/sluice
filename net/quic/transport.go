@@ -54,7 +54,9 @@ type TransportParameters struct {
 	// §10.1 reads as no timeout, is refused by [Dial], accept and
 	// [NewListener], as a negative value is: with a peer that announces none
 	// either, a connection whose peer vanished would hold its place — in a
-	// Listener's tables too — until the application closed it. A connection
+	// Listener's tables too — until the application closed it. So is a value
+	// under a millisecond, the parameter's unit, which would be announced as
+	// zero; past that, a fraction of a millisecond is dropped. A connection
 	// meant to live long sets a long duration. [DefaultConfig] says 30 s.
 	MaxIdleTimeout time.Duration
 

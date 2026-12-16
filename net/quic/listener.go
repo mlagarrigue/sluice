@@ -67,11 +67,11 @@ type ListenerConfig struct {
 	// AlwaysRetry makes every new attempt pay one extra round trip for a
 	// server-generated Retry (RFC 9000 §8.1.2) before its handshake
 	// proceeds — the address is then known good before the connection is
-	// even created. Off by default: the anti-amplification limit
-	// (quic/send.go, quic/receive.go) is the default defense, validates
-	// implicitly on the first Handshake-level packet, and costs nothing
-	// extra for the common case. Real deployments typically turn this on
-	// only under suspected load or attack, not unconditionally.
+	// even created. Off by default: the anti-amplification limit (three
+	// times the bytes received, RFC 9000 §8.1) is the default defense,
+	// validates implicitly on the first Handshake-level packet, and costs
+	// nothing extra for the common case. Real deployments typically turn
+	// this on only under suspected load or attack, not unconditionally.
 	//
 	// Off is not defenseless: a new Initial must arrive in a 1200-byte
 	// datagram (§14.1) and decrypt under the keys its own destination
@@ -371,16 +371,16 @@ type AdvancedListenerConfig struct {
 }
 
 // String prints the configuration with its field names. The methods that do
-// are what keep a printer from following PreferredSocket, an interface the
-// caller fills with a socket of its own, into the fields of what it holds:
-// the two keys are hidden by their own type ([SecretKey]).
+// are what keep a printer from following Advanced.PreferredSocket, an
+// interface the caller fills with a socket of its own, into the fields of
+// what it holds: the two keys are hidden by their own type ([SecretKey]).
 //
 // The methods run only where fmt or slog reach them. A configuration kept by
 // value in an unexported field of the caller's struct, or marshalled by
-// encoding/json, is printed field by field instead, and PreferredSocket is
-// then followed into the socket it holds: under %s, %q, %t and %e, and by
-// json.Marshal, which writes that socket's exported fields. Keep the
-// configuration out of the struct that is printed.
+// encoding/json, is printed field by field instead, and
+// Advanced.PreferredSocket is then followed into the socket it holds: under
+// %s, %q, %t and %e, and by json.Marshal, which writes that socket's
+// exported fields. Keep the configuration out of the struct that is printed.
 func (c ListenerConfig) String() string {
 	type plain ListenerConfig // no methods: printing it does not come back here
 	return fmt.Sprintf("quic.ListenerConfig%+v", plain(c))
@@ -672,28 +672,29 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 }
 
 // NewListener starts demultiplexing pc. tlsCfg and quicCfg are what every
-// accepted connection's handshake uses. pc is any [net.PacketConn]; a [net.UDPConn] is
-// given the socket options RFC 9000 asks for ("The socket is the caller's"
-// in the package documentation). Its WriteTo must not wait: it is called with
-// no deadline, some of the time on the goroutine that reads the socket, and
-// one that waits stops the reading of every connection and holds
-// [Listener.Close] until it returns. tlsCfg's callbacks run on each connection's
-// receive goroutine, and a slow one stalls that connection alone ("The TLS
-// callbacks are the caller's", same place). tlsCfg.Certificates is refused
-// when a leaf carries a Key Usage without digitalSignature or a chain
-// member is signed with SHA-1 (RFC 9846 §4.5.1.2, §4.3.3): a conformant
-// client would refuse the chain mid-handshake, where the cause is lost.
-// What GetCertificate or GetConfigForClient return is the caller's to hold
-// to the same rules, as is matching the chain to the client's
-// signature_algorithms_cert, which crypto/tls does not do — save TLS 1.3: a
-// Config GetConfigForClient returns with a lower MinVersion is used on a
-// copy raised to it, so a client offering nothing newer is answered
-// protocol_version (RFC 9846 Appendix E.2). With a GetConfigForClient set,
-// the handshakes run on a copy of tlsCfg taken here: session ticket keys
-// rotated on tlsCfg afterwards ([tls.Config.SetSessionTicketKeys]) do not reach
-// them — rotate them on the Configs GetConfigForClient returns instead.
-// Without one, tlsCfg itself is used, and a rotation takes effect.
-func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, lcfg ListenerConfig) (*Listener, error) {
+// accepted connection's handshake uses. pc is any [net.PacketConn]. A
+// [*net.UDPConn] is given the socket options RFC 9000 asks for, as [Dial]
+// gives them, with the same effect on the path search where they cannot be
+// set. Its WriteTo must not wait: it is called with no deadline, some of the
+// time on the goroutine that reads the socket, and one that waits stops the
+// reading of every connection and holds [Listener.Close] until it returns.
+// tlsCfg's callbacks run on each connection's receive goroutine, and a slow
+// one stalls that connection alone ("The TLS callbacks are the caller's",
+// docs/reference/quic.md). tlsCfg.Certificates is refused when a leaf carries a Key Usage
+// without digitalSignature or a chain member is signed with SHA-1 (RFC 9846
+// §4.5.1.2, §4.3.3): a conformant client would refuse the chain
+// mid-handshake, where the cause is lost. What GetCertificate or
+// GetConfigForClient return is the caller's to hold to the same rules, as is
+// matching the chain to the client's signature_algorithms_cert, which
+// crypto/tls does not do — save TLS 1.3: a Config GetConfigForClient returns
+// with a lower MinVersion is used on a copy raised to it, so a client
+// offering nothing newer is answered protocol_version (RFC 9846 Appendix
+// E.2). With a GetConfigForClient set, the handshakes run on a copy of tlsCfg
+// taken here: session ticket keys rotated on tlsCfg afterwards
+// ([tls.Config.SetSessionTicketKeys]) do not reach them — rotate them on the
+// Configs GetConfigForClient returns instead. Without one, tlsCfg itself is
+// used, and a rotation takes effect.
+func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listenerCfg ListenerConfig) (*Listener, error) {
 	if err := checkFIPSOnly(); err != nil {
 		return nil, err
 	}
@@ -706,23 +707,23 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, lcfg Lis
 	if err := checkOwnCertificates(tlsCfg); err != nil {
 		return nil, err
 	}
-	lcfg, err := lcfg.resolve()
+	listenerCfg, err := listenerCfg.resolve()
 	if err != nil {
 		return nil, err
 	}
-	if (lcfg.SessionTickets || lcfg.EarlyData) && tlsCfg.SessionTicketsDisabled {
+	if (listenerCfg.SessionTickets || listenerCfg.EarlyData) && tlsCfg.SessionTicketsDisabled {
 		return nil, fmt.Errorf("%w: ListenerConfig.SessionTickets or EarlyData is set and tls.Config.SessionTicketsDisabled too — "+
 			"crypto/tls would send no ticket", ErrQUIC)
 	}
-	if lcfg.EarlyData {
+	if listenerCfg.EarlyData {
 		if err := quicCfg.earlyCredit(); err != nil {
 			return nil, err
 		}
 	}
 	var preferredV4, preferredV6 *net.UDPAddr
-	if lcfg.Advanced.PreferredSocket != nil {
+	if listenerCfg.Advanced.PreferredSocket != nil {
 		var err error
-		preferredV4, preferredV6, err = preferredAnnouncements(lcfg.Advanced.PreferredSocket.LocalAddr(), lcfg.Advanced.PreferredIPv4, lcfg.Advanced.PreferredIPv6)
+		preferredV4, preferredV6, err = preferredAnnouncements(listenerCfg.Advanced.PreferredSocket.LocalAddr(), listenerCfg.Advanced.PreferredIPv4, listenerCfg.Advanced.PreferredIPv6)
 		if err != nil {
 			return nil, err
 		}
@@ -732,9 +733,9 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, lcfg Lis
 		return nil, err
 	}
 	l := &Listener{
-		pc: pc, sourced: packetInfoSocket(pc), preferred: lcfg.Advanced.PreferredSocket, preferredV4: preferredV4, preferredV6: preferredV6,
-		cfg: serverTLSConfig(tlsCfg), params: quicCfg, lcfg: &lcfg,
-		spent:           spentTokens{ttl: lcfg.Advanced.RetryTokenTTL, max: lcfg.Advanced.MaxSpentRetryTokens},
+		pc: pc, sourced: packetInfoSocket(pc), preferred: listenerCfg.Advanced.PreferredSocket, preferredV4: preferredV4, preferredV6: preferredV6,
+		cfg: serverTLSConfig(tlsCfg), params: quicCfg, lcfg: &listenerCfg,
+		spent:           spentTokens{ttl: listenerCfg.Advanced.RetryTokenTTL, max: listenerCfg.Advanced.MaxSpentRetryTokens},
 		byDCID:          make(map[string]*Conn),
 		keysOf:          make(map[*Conn][]string),
 		pendingConns:    make(map[*Conn]struct{}),
@@ -745,12 +746,12 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, lcfg Lis
 		byToken:         make(map[[16]byte]*Conn),
 		tokensOf:        make(map[*Conn][][16]byte),
 		tokenPRF:        tokenPRF,
-		accepted:        make(chan *Conn, lcfg.MaxPendingConns),
+		accepted:        make(chan *Conn, listenerCfg.MaxPendingConns),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),
 	}
-	if lcfg.EarlyData {
-		l.early = newEarlyGate(lcfg.Advanced.EarlyDataWindow, lcfg.Advanced.MaxEarlyDataTickets)
+	if listenerCfg.EarlyData {
+		l.early = newEarlyGate(listenerCfg.Advanced.EarlyDataWindow, listenerCfg.Advanced.MaxEarlyDataTickets)
 	}
 	if l.preferred != nil {
 		l.preferredSourced = packetInfoSocket(l.preferred)

@@ -54,8 +54,7 @@ const (
 type Frame struct {
 	Type byte
 
-	// StreamID is the stream a STREAM, RESET_STREAM, STOP_SENDING or
-	// MAX_STREAM_DATA frame is about.
+	// StreamID is the stream the frame is about.
 	StreamID StreamID
 
 	// offset is where Data belongs in the stream, for STREAM and CRYPTO —
@@ -64,9 +63,8 @@ type Frame struct {
 	// transport's business, not the caller's.
 	offset uint64
 
-	// Data is the payload of a STREAM, CRYPTO, NEW_TOKEN, PATH_CHALLENGE,
-	// PATH_RESPONSE or CONNECTION_CLOSE frame. For NEW_CONNECTION_ID it is
-	// the identifier with its sixteen-byte stateless reset token appended.
+	// Data is the bytes a STREAM frame adds to its stream, after those of
+	// the delivery before.
 	Data []byte
 
 	// Fin reports a STREAM frame that ends its stream.
@@ -138,6 +136,13 @@ func parseFrames(dst []Frame, payload []byte) ([]Frame, error) {
 	return dst, nil
 }
 
+// parseFrame decodes the first frame of b and returns what follows it. A
+// frame that never leaves the transport reuses the exported fields: StreamID
+// is also MAX_STREAM_DATA's, and Data the payload of CRYPTO, NEW_TOKEN,
+// PATH_CHALLENGE, PATH_RESPONSE and CONNECTION_CLOSE, an ACK's encoded
+// ranges, or NEW_CONNECTION_ID's identifier with its sixteen-byte stateless
+// reset token appended.
+//
 // A frame type is read by value: RFC 9000 §12.4 lets a receiver refuse a
 // type encoded longer than necessary (0x4001 for PING) as
 // PROTOCOL_VIOLATION; not done, since no implementation emits one and the

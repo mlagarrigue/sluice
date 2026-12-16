@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -57,5 +58,32 @@ func TestErrStaysNilWhenTheSocketClosesAfterClose(t *testing.T) {
 			t.Fatalf("Err after a local Close = %v, want nil", err)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// What a call on a closed connection returns is told apart without reading
+// its text: [ErrQUIC] as every misuse is, and [net.ErrClosed] as a closed
+// socket's own error is.
+func TestAClosedConnectionsErrorIsErrQUICAndErrClosed(t *testing.T) {
+	client, _ := memPair(t)
+	s, err := client.OpenStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = client.Close()
+	for name, call := range map[string]func() error{
+		"Stream.Write":      func() error { _, err := s.Write([]byte("x")); return err },
+		"Stream.Read":       func() error { _, err := s.Read(make([]byte, 1)); return err },
+		"Conn.AcceptStream": func() error { _, err := client.AcceptStream(context.Background()); return err },
+		"Conn.Ping":         func() error { return client.Ping(context.Background()) },
+		"Conn.Rebind":       func() error { return client.Rebind(&recordingPC{}) },
+	} {
+		err := call()
+		if !errors.Is(err, ErrQUIC) || !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s = %v: ErrQUIC %v, net.ErrClosed %v, want both", name, err, errors.Is(err, ErrQUIC), errors.Is(err, net.ErrClosed))
+		}
+		if err != nil && err.Error() != "quic: the connection is closed" {
+			t.Errorf("%s = %q, want the text unchanged", name, err)
+		}
 	}
 }

@@ -27,7 +27,8 @@
 //
 // The socket is the caller's: every entry point takes a [net.PacketConn]
 // and never opens one; [github.com/mlagarrigue/sluice/net/quic/udp] opens
-// or configures one with the options QUIC asks of it. The callbacks of the
+// or configures one with the options QUIC asks of it, and a [*net.UDPConn]
+// is given them by the entry point itself. The callbacks of the
 // [tls.Config] run on the connection's receive goroutine, so a slow one
 // stalls that connection. Under GODEBUG=fips140=only, [Dial], [DialEarly]
 // and [NewListener] refuse with an error that wraps [errors.ErrUnsupported]:
@@ -57,7 +58,8 @@ import (
 // will not parse, and a connection or stream used in a state that does not
 // allow it. errors.Is(err, ErrQUIC) tells them from a context's and the
 // socket's own errors; the message says which, and [Conn.Err] whether the
-// connection ended. Nothing is gained by retrying the same call.
+// connection ended. Nothing is gained by retrying the same call. The error
+// of a call on a closed connection matches [net.ErrClosed] too.
 // [ErrEarlyDataRejected] stands apart: a refused 0-RTT is no misuse, and
 // sending again on a new stream is its remedy.
 var ErrQUIC = errors.New("quic: invalid use or encoding")
@@ -65,7 +67,10 @@ var ErrQUIC = errors.New("quic: invalid use or encoding")
 // ErrTruncated reports a buffer that ends inside what it was describing. It
 // is separated from [ErrQUIC] because a datagram is atomic: a packet that
 // runs off the end of one is malformed, where the same bytes arriving as a
-// prefix of a stream would merely be incomplete.
+// prefix of a stream would merely be incomplete. A caller meets it as the
+// cause of a connection this end closed over a frame cut short, from [Dial]
+// during the handshake and from [Conn.Err] after it: there is nothing more
+// to wait for.
 var ErrTruncated = fmt.Errorf("%w: the buffer ends mid-field", ErrQUIC)
 
 // errPacketNumberPastCeiling refuses a packet whose decoded number is past

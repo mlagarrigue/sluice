@@ -6,10 +6,15 @@
 // IPv4 Don't Fragment bit be set "if possible"; §9.7 asks that IPv6 flow
 // labels follow RFC 6437, one label per path. Both are socket options with
 // a different name on every operating system and no portable spelling in
-// the standard library, so the [quic] package — which takes a
-// [net.PacketConn] and never opens one — leaves them to whoever does. This
-// package is that helper: [Listen] opens a socket with the options applied,
-// [Configure] applies them to a socket the caller already has.
+// the standard library, so they live here: [Listen] opens a socket with the
+// options applied, [Configure] applies them to a socket the caller already
+// has.
+//
+// The [quic] package takes a [net.PacketConn] and never opens one, but it
+// does set these options on a [*net.UDPConn] it is given: Dial, NewListener
+// and Conn.Rebind call [Configure] on it. Where that fails, the connection
+// does not search the path for a larger datagram and stays at 1200 bytes. A
+// socket of another type is left as the caller configured it.
 //
 // # What each platform does
 //

@@ -821,7 +821,11 @@ func (s *Stream) onStopSendingLocked(code uint64) (stopped bool) {
 }
 
 // WasReset reports whether the stream was abandoned — by either end, in
-// either direction — and with what code.
+// either direction — and with what code. When both directions were, each
+// with a code, the receiving one's is returned: that of the peer's
+// RESET_STREAM. The sending one's, that of the peer's STOP_SENDING or of
+// this end's [Stream.Reset], is then in the text of the error [Stream.Write]
+// returns, and a STOP_SENDING's in [Frame.Code] under [Conn.OnStreamFrames].
 func (s *Stream) WasReset() (uint64, bool) {
 	s.mu.Lock()
 	readReset, readCode := s.readReset, s.readCode
@@ -1315,8 +1319,10 @@ const (
 // forgotten. A frame with Type FrameStopSending reports a peer that stopped
 // reading a stream this end sends on: the transport has already abandoned
 // the sending side and answered RESET_STREAM (RFC 9000 §3.5), so further
-// writes fail, and [Stream.WasReset] has the peer's code. It comes once per
-// stream, in the packet's order, even in a packet that carries nothing else.
+// writes fail, and [Frame.Code] is the peer's code: read it there, since
+// [Stream.WasReset] gives the RESET_STREAM's when the peer sent both. It
+// comes once per stream, in the packet's order, even in a packet that
+// carries nothing else.
 // Everything borrows the connection's buffers and is valid only
 // for the call — the batch contract.
 //
@@ -1352,6 +1358,10 @@ const (
 // this connection — blocking is what stops the read loop, which is the
 // back-pressure a caller wants and never a way to wait for something the
 // read loop must deliver.
+//
+// An error the callback returns ends the connection, and [Conn.Err] reports
+// it: it is for a peer that broke the protocol above, never a way to refuse
+// one batch or one stream.
 //
 // It panics on a credit that is neither of the two, and on a nil f, before
 // it changes anything: both are the caller's code, not data, and the switch

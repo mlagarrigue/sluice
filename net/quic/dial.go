@@ -10,15 +10,17 @@ import (
 
 // Dial opens a connection to addr and completes the handshake.
 //
-// pc is any [net.PacketConn]; a [net.UDPConn] is given the socket options
-// RFC 9000 asks for, as the package documentation says under "The socket
-// is the caller's". Its WriteTo must not wait: it is called with no
-// deadline, and one that waits holds the connection, its Close, and Dial
-// itself past ctx, until it returns.
+// pc is any [net.PacketConn]. A [*net.UDPConn] is given the socket options
+// RFC 9000 asks for, Don't Fragment among them, as by
+// [github.com/mlagarrigue/sluice/net/quic/udp.Configure]; where that fails,
+// the connection does not search the path for a larger datagram and stays at
+// 1200 bytes. A socket of another type is used as it comes. Its WriteTo must
+// not wait: it is called with no deadline, and one that waits holds the
+// connection, its Close, and Dial itself past ctx, until it returns.
 //
 // tlsCfg's callbacks run on the connection's receive goroutine and a slow one
 // stalls that connection's reading: "The TLS callbacks are the caller's",
-// in the package documentation, says what that means and where the slow
+// in docs/reference/quic.md, says what that means and where the slow
 // work goes instead.
 //
 // tlsCfg must name at least one application protocol in NextProtos — ALPN is
@@ -336,6 +338,10 @@ func assembleConn(pc net.PacketConn, peer net.Addr, dcid, scid []byte, isClient 
 	if params.ActiveConnIDLimit < 2 {
 		params.ActiveConnIDLimit = 4
 	}
+	// What this end keeps is what the peer reads, defaults and unit
+	// included: LocalParameters reports it as announced.
+	params.MaxUDPPayloadSize = params.udpPayloadSize()
+	params.MaxIdleTimeout = params.MaxIdleTimeout.Truncate(time.Millisecond)
 	// An algorithm this build does not know runs the default, and Stats
 	// says so: the choice is local, so there is no peer to refuse it.
 	if params.Congestion.Algorithm > CongestionBBR {
