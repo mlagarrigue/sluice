@@ -40,8 +40,10 @@ type BuildLimit struct {
 	// worse than refusing it.
 	OnOverflow sluice.Overflow
 
-	// Report, when set, is called once when the table reaches MaxEntries,
-	// with the limit and the number of entries it was asked to hold.
+	// Report, when set, is called once under [sluice.DropNewest], when an entry
+	// is first refused because MaxEntries are already held, with the limit and
+	// the number of entries held. A table exactly full reports nothing, and
+	// [sluice.Fail] panics without calling it.
 	//
 	// An overflow must be loud: a dropping policy without a report is a table
 	// silently truncated, and a short result that looks like a legitimate
@@ -89,7 +91,7 @@ const maxBuildEntries = 1<<31 - 1
 //
 // Values under one key come back in insertion order, which the chain reverses,
 // so Get walks it and then reverses into a reused buffer. That buffer is why
-// Get's result must not be retained past the next Put.
+// Get's result must not be retained past the next Get.
 type mapTable[K comparable, B any] struct {
 	// head maps a key to the index in vals of its most recently added value,
 	// or -1 for none.
@@ -116,9 +118,9 @@ type mapTable[K comparable, B any] struct {
 }
 
 func newMapTable[K comparable, B any](hint int) *mapTable[K, B] {
-	// Sized from the limit but capped, for the reason every bound here is
-	// claimed lazily: a limit set high against an unlikely worst case must not
-	// become a large allocation before a single row arrives.
+	// Sized from the limit but capped: a limit set high against an unlikely
+	// worst case must not become a large allocation before a single row
+	// arrives.
 	//
 	// The cap is a floor on the map's size, not a ceiling on it: [mapTable.Put]
 	// rebuilds the map at a larger size as the build side turns out to be
@@ -183,8 +185,8 @@ func (t *mapTable[K, B]) reserve() {
 	t.head, t.reserved = grown, next
 }
 
-// Get returns the values under a key, or nil. The returned slice is reused by the next call,
-// which is why the interface forbids retaining it past the next Put.
+// Get returns the values under a key, or nil. The returned slice is reused by
+// the next call, and must not be retained past it.
 func (t *mapTable[K, B]) Get(k K) []B {
 	i, seen := t.head[k]
 	if !seen {

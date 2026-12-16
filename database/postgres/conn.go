@@ -145,11 +145,11 @@ var ErrConnBroken = errors.New("postgres: connection is out of sync and cannot b
 // ErrConnBusy reports a query started while another is still being consumed on
 // the same connection — typically from inside a consumer's own callback.
 //
-// The protocol allows one conversation at a time, so this was always a
-// mistake; what makes it an error rather than a documented caveat is that the
-// read path reuses per-query buffers. A nested query would rewrite the storage
-// the outer query's delivered rows still point into, which is a wrong answer
-// where this is merely a refused one.
+// The protocol allows one conversation at a time, so this is always a mistake;
+// what makes it an error rather than a documented caveat is that the read path
+// reuses per-query buffers. A nested query would rewrite the storage the outer
+// query's delivered rows still point into, which is a wrong answer where this
+// is merely a refused one.
 var ErrConnBusy = errors.New("postgres: a query is already in progress on this connection")
 
 // Conn is one connection: one conversation, one query at a time.
@@ -285,10 +285,10 @@ type Conn struct {
 	// for every query. The batch contract already forbids retaining any of
 	// it beyond the call that received it, and [Row]'s generation check turns
 	// a retention that crosses into the next batch or the next query from
-	// silent wrong data into a panic. Measured on the replayed-read benchmarks when this was
-	// introduced: BenchmarkPGReadRows 51.0 → 20.5 ns/element and 36 → 6
-	// allocations per query, BenchmarkPGPrepareHit −32%, paired A/B against
-	// the parent commit on a quiet machine.
+	// silent wrong data into a panic. Measured on the replayed-read
+	// benchmarks, paired A/B against scratch allocated per query:
+	// BenchmarkPGReadRows 20.5 ns/element against 51.0 and 6 allocations per
+	// query against 36, BenchmarkPGPrepareHit −32%.
 	//
 	// The reuse protocol lives in [Conn.beginResult] and [Conn.emitRows],
 	// which both query.run and readPipeline go through — it is
@@ -307,11 +307,10 @@ type Conn struct {
 }
 
 // beginBusy claims the connection for one result's lifetime, refusing a
-// nested claim. Before the scratch was shared, a query started from inside a
-// consumer's callback failed loudly somewhere in the protocol layer; with the
-// shared scratch it would instead rewrite the buffers the outer query's
-// delivered rows point into — silent wrong data. One boolean turns that back
-// into an immediate error. The caller releases with endBusy on every path out.
+// nested claim. A query started from inside a consumer's callback would
+// rewrite the shared scratch, the buffers the outer query's delivered rows
+// point into — silent wrong data. One boolean turns that into an immediate
+// error. The caller releases with endBusy on every path out.
 func (c *Conn) beginBusy() error { return c.claim(nil) }
 
 // errCopyOpen refuses a statement while a COPY is open on the connection. It
@@ -837,16 +836,16 @@ type QueryConfig struct {
 	//
 	// The next batches are asked for before the current one reaches the
 	// consumer, so the server keeps producing while the consumer works:
-	// without that, every batch waited one round trip, measured at 3.0 ms of
-	// a wide read's 3.5 ms gap with pgx. How many is set once per query, at
-	// the end of its first batch: enough to cover one round trip of the
-	// connection — the shortest it measured — in batches the size of the
-	// first, plus one, and never fewer than two or more than 64. On loopback
-	// that is two; at a 10 ms round trip, a wide read of 1,024-row batches
-	// keeps about twenty. A statement whose portal suspended before sends
-	// that many with the query itself, so its second batch is not a round
-	// trip behind its first. A consumer that stops early leaves that many
-	// batches to drain, about one round trip of the server's work.
+	// without that, every batch waits one round trip, measured at 3.0 ms of a
+	// wide read's 3.5 ms gap with pgx. How many is set once per query, at the
+	// end of its first batch: enough to cover one round trip of the connection
+	// — the shortest it measured — in batches the size of the first, plus one,
+	// and never fewer than two or more than 64. On loopback that is two; at a
+	// 10 ms round trip, a wide read of 1,024-row batches keeps about twenty. A
+	// statement whose portal suspended before sends that many with the query
+	// itself, so its second batch is not a round trip behind its first. A
+	// consumer that stops early leaves that many batches to drain, about one
+	// round trip of the server's work.
 	//
 	// The drained batches are executed like any other: a server error in
 	// them — a division by zero further down the scan — is reported by the
@@ -896,7 +895,7 @@ type QueryConfig struct {
 
 	// Demand, when set, lets the consumer tell this query what it no longer
 	// needs. It is consulted once per batch — one atomic load, the mechanism
-	// [pushdown] exists for — and two of its three fields are pushed down:
+	// [pushdown] exists for — and both of its fields are pushed down:
 	//
 	//   - The **limit** becomes the row count of the next Execute, so the
 	//     server produces exactly what is still wanted and the stream ends
@@ -1024,8 +1023,9 @@ type QueryConfig struct {
 // loop and buy no earlier stop.
 //
 // A cancelled query **does not break the connection**. The stream ends, the
-// connection is resynchronised to the next ReadyForQuery — bounded by two
-// batches, the rows already asked for — and the next query on it works.
+// connection is resynchronised to the next ReadyForQuery — past the batches
+// already asked for, 64 at most ([QueryConfig.BatchRows]), or as [FetchAll]
+// says for a result asked for whole — and the next query on it works.
 // [sluice.Source.Err] reports ctx.Err() wrapped, so errors.Is against
 // [context.Canceled] and [context.DeadlineExceeded] answers.
 //
@@ -1485,14 +1485,14 @@ const (
 // so it never idles waiting to hear of the next batch. That is one round
 // trip's worth of batches, rounded up, plus the one being produced.
 //
-// Two was a constant, and it is still the floor: measured on a wide read
-// through a delay proxy, it matched FetchAll on loopback but was 1.6 times
-// slower at a 1 ms round trip and 6.3 times at 10 ms, where the server spent
+// Two is the floor, and does not do as a constant: measured on a wide read
+// through a delay proxy, it matches FetchAll on loopback but is 1.6 times
+// slower at a 1 ms round trip and 6.3 times at 10 ms, where the server spends
 // most of each round trip waiting. A constant large enough for 10 ms would
 // make every early stop on loopback drain that many batches for nothing;
-// scaled by the round trip, the batches in flight stay about one round trip
-// of the server's work, which is also what a stop drains. The ceiling bounds
-// what a slow network and a cheap batch would otherwise ask for.
+// scaled by the round trip, the batches in flight stay about one round trip of
+// the server's work, which is also what a stop drains. The ceiling bounds what
+// a slow network and a cheap batch would otherwise ask for.
 //
 // The batch is the shortest first batch the statement has timed, as the round
 // trip is the shortest the connection has: one sample is the server's work
@@ -1560,10 +1560,9 @@ func (q *query) replan() (rebind bool) {
 	if snap.Limit != pushdown.Unlimited && (q.allowed < 0 || snap.Limit < q.allowed) {
 		// At least one row, never zero: Execute reads a row count of 0 as
 		// every row. The callers check Exhausted first, but a Demand is
-		// tightened concurrently, and a LimitTo(0) landing between that
-		// check and this read reached here. The row asked for is cut by
-		// emit, which honours allowed, and the check before the next
-		// batch ends the query.
+		// tightened concurrently, and a LimitTo(0) can land between that check
+		// and this read. The row asked for is cut by emit, which honours
+		// allowed, and the check before the next batch ends the query.
 		q.allowed = snap.Limit
 		q.rowsWanted = int(max(1, min(int64(q.batchRows), q.allowed)))
 	}
@@ -1739,10 +1738,11 @@ func (q *query) readChunk(yield func(sluice.Batch[Row]) bool) (done bool, err er
 
 		case pgwire.BackendNotificationResponse:
 			// LISTEN is reachable through Exec, and the docs warn a
-			// notification can land just before ReadyForQuery. There is no
-			// LISTEN/NOTIFY API to hand it to, so it is discarded — but
-			// tolerated, where breaking the connection punished the caller
-			// for a message the protocol allows.
+			// notification can land just before ReadyForQuery. [Listen] opens
+			// a connection of its own, and nothing consumes a notification on
+			// this one, so it is discarded — but tolerated, where breaking the
+			// connection would punish the caller for a message the protocol
+			// allows.
 
 		case pgwire.BackendCopyInResponse:
 			// A COPY ... FROM STDIN issued through Query. CopyFail must go
@@ -1931,8 +1931,8 @@ func (q *query) resync() error {
 	lastErr := q.lastErr // the latest ErrorResponse, for closedAfter: a FATAL ends the stream and comes last
 	var cancel *cancelWatch
 	// Ended on every way out, not only the two that read its outcome: left
-	// running past a broken connection's return, the watch closed the
-	// socket CancelTimeout after the caller had its error. A no-op once end
+	// running past a broken connection's return, the watch would close the
+	// socket CancelTimeout after the caller has its error. A no-op once end
 	// has run.
 	defer func() { cancel.disarm() }()
 	aheadRows, aheadBytes := q.ahead*q.batchRows, q.ahead*q.batchBytes
@@ -2032,19 +2032,19 @@ func (q *query) resync() error {
 
 // oweReady ends a read that reached its CommandComplete: the Sync goes out,
 // and the ReadyForQuery that answers it is left for whatever the connection
-// does next — see [Conn.settleReady]. Reading it here cost a round trip at the
-// end of every batched read, the one [FetchAll] saves by sending its Sync
-// with the query: measured on a wide read through a delay proxy, batched
-// reads were that round trip behind FetchAll at 1 and 10 ms.
+// does next — see [Conn.settleReady]. Reading it here would cost a round trip
+// at the end of every batched read, the one [FetchAll] saves by sending its
+// Sync with the query: measured on a wide read through a delay proxy, at 1 and
+// 10 ms.
 //
 // Only a read whose verb only reads, in a transaction of its own, ends this
 // way. What can still fail after its CommandComplete is that transaction's
 // commit, and it holds nothing a later statement depends on. In a
 // transaction block, an error there would abort the block under the next
 // statement with nothing on it to say why; a statement that may write would
-// report success for writes its commit rolled back. Both read to the
-// ReadyForQuery, as before. A SELECT that calls a function which writes is
-// the case this lets through, and its commit failing is logged.
+// report success for writes its commit rolled back. Both read on to the
+// ReadyForQuery. A SELECT that calls a function which writes is the case this
+// lets through, and its commit failing is logged.
 //
 // The Sync is flushed now rather than with the next query: until it arrives,
 // the server holds the read's transaction open, and with it its snapshot and
@@ -2097,11 +2097,11 @@ func withoutOwnCancel(err error) error {
 // A block the byte says has ended — 'T' or 'E' before, 'I' now — ends the Tx
 // that was running it, whatever statement ended it: the generation moves
 // on, which Tx.check compares. Without that, a block closed through the Conn
-// (Conn.Exec("COMMIT"), which Begin's godoc provides for) or by a text
-// passed to Tx.Query left a Tx that went on sending — Tx.SetLocal's
-// set_config ran outside any transaction and returned nil. Commit and
-// Rollback have moved it already, and clear inTx before their statement:
-// they are not counted twice.
+// (Conn.Exec("COMMIT"), which its godoc provides for) or by a text passed
+// to Tx.Query would leave a Tx that goes on sending — Tx.SetLocal's
+// set_config would run outside any transaction and return nil. Commit and
+// Rollback have moved it already, and clear inTx before their statement: they
+// are not counted twice.
 func (c *Conn) noteTxStatus(body []byte) {
 	if len(body) == 1 {
 		open := body[0] == 'T' || body[0] == 'E'
@@ -2309,7 +2309,7 @@ func refusedMessage(err error) bool {
 // way or another (EOF, a reset, our own close), and that is no cause of its
 // own; only a message the client refused (over the bound, malformed, out of
 // place) is one, and is kept beside it. It returns nil when serverErr
-// announced no close, and the caller reports the read's failure as before.
+// announced no close, and the caller reports the read's failure itself.
 func (c *Conn) closedAfter(serverErr, readErr error) error {
 	var e *Error
 	if !errors.As(serverErr, &e) || (e.Severity != "FATAL" && e.Severity != "PANIC") {

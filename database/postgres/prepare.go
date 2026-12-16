@@ -94,8 +94,8 @@ const defaultStatementCacheBound = 512
 func newStmtCache(bound int) *stmtCache {
 	return &stmtCache{
 		max: bound,
-		// Not sized to the bound: every connection starts with a cache now,
-		// and most never prepare anywhere near 512 statements.
+		// Not sized to the bound: every connection has a cache unless it is
+		// turned off, and most never prepare anywhere near 512 statements.
 		byKey: make(map[stmtKey]int),
 		head:  -1,
 		tail:  -1,
@@ -231,9 +231,9 @@ func (c *Conn) StatementCacheStats() StatementCacheStats {
 // cache is on and this query is not in it.
 //
 // An empty name means the unnamed statement: either the cache is off, or this
-// query is being parsed inline as before. The caller sends the Parse in that
-// case; when a name comes back with needsParse set, the caller sends a Parse
-// under that name instead, and it stays prepared afterwards.
+// query is being parsed inline. The caller sends the Parse in that case; when
+// a name comes back with needsParse set, the caller sends a Parse under that
+// name instead, and it stays prepared afterwards.
 //
 // An entry recorded here is **provisional**: the server has not seen the
 // Parse yet. The caller's read loop confirms it with [Conn.parseCompleted]
@@ -255,10 +255,10 @@ func (c *Conn) prepareFor(sql string, oids []uint32) (name string, needsParse bo
 	}
 	// Make room before adding. The Close is queued in front of the Parse and
 	// leaves in the same write, so a miss on a full cache costs no extra round
-	// trip: closing synchronously first cost a whole round trip per miss, as
-	// much again as the query itself on a point read. The server answers
-	// CloseComplete before anything the query draws; until it does, the name
-	// stays in stmtCache.closing, so an eviction is not lost if it never does.
+	// trip: a synchronous Close would cost a whole one per miss, as much again
+	// as the query itself on a point read. The server answers CloseComplete
+	// before anything the query draws; until it does, the name stays in
+	// stmtCache.closing, so an eviction is not lost if it never does.
 	if evictKey, evictName, ok := c.stmts.evictee(); ok {
 		c.stmts.remove(evictKey)
 		c.stmts.closing = append(c.stmts.closing, evictName)
@@ -347,11 +347,11 @@ func (c *Conn) forgetStatement(sql string, oids []uint32, held bool) {
 // matches the schema. PostgreSQL raises it as feature_not_supported.
 //
 // The code alone is not enough: 0A000 is every "not supported" the server can
-// raise, and treating them all as stale plans dropped healthy cache entries
-// and mislabelled ordinary errors as schema changes. The source routine,
-// RevalidateCachedQuery, is what identifies this one and is not localised;
-// the English message is the fallback for an intermediary that strips the
-// routine field.
+// raise, and treating them all as stale plans would drop healthy cache entries
+// and mislabel ordinary errors as schema changes. The source routine,
+// RevalidateCachedQuery, is what identifies this one and is not localised; the
+// English message is the fallback for an intermediary that strips the routine
+// field.
 func isStalePlan(err error) bool {
 	pgErr, ok := errors.AsType[*Error](err)
 	if !ok || pgErr.Code != "0A000" {

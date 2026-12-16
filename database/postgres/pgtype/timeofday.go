@@ -144,8 +144,8 @@ func AppendMacaddr(dst []byte, mac [6]byte) []byte { return append(dst, mac[:]..
 // DecodeMacaddr decodes a `macaddr`.
 //
 // The six bytes are the address as written, most significant first — there is
-// no endianness to get wrong here, which is worth saying because every other
-// fixed-width type in this package has one.
+// no endianness to get wrong here, unlike in the integers, floats and
+// timestamps of this package.
 func DecodeMacaddr(b []byte) ([6]byte, error) {
 	var mac [6]byte
 	if len(b) != 6 {

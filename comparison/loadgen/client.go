@@ -24,9 +24,10 @@ import (
 	"github.com/quic-go/quic-go/http3"
 )
 
-// The protocols the generator speaks. One virtual client is one connection
-// whatever the protocol (§3.5): HTTP/1.1 carries one request at a time on
-// it, HTTP/2 and HTTP/3 at most streamsPerConn.
+// The protocols the generator speaks. Under the API shape, one virtual client
+// is one connection whatever the protocol (§3.5): HTTP/1.1 carries one request
+// at a time on it, HTTP/2 and HTTP/3 at most streamsPerConn. The browser shape
+// has its own figures (stage.layout).
 const (
 	protoH1 = "h1"
 	protoH2 = "h2"
@@ -34,9 +35,9 @@ const (
 )
 
 // streamsPerConn is the published ceiling on what one HTTP/2 or HTTP/3
-// connection carries at once (§3.5): a real client keeps few streams in
-// flight, and a hundred of them would measure the server's parallelism per
-// connection, not its cost.
+// connection of the API shape carries at once (§3.5): a real client keeps few
+// streams in flight, and a hundred of them would measure the server's
+// parallelism per connection, not its cost.
 const streamsPerConn = 8
 
 // client is the generator's HTTP side: keep-alive connections to one

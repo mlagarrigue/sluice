@@ -126,7 +126,8 @@ func (r Renderer) RenderOpen(exchanges []Exchange, serve func(o Open) (status in
 		// A 204, 205 or 304 has no content (RFC 9110 §15.3.5, §15.3.6,
 		// §15.4.5), so there is nothing for a Content-Type to describe and
 		// no body to marshal. The transport drops the bytes of a 204 or 304
-		// and refuses those of a 205, which made a 205 rendered here a 500.
+		// and refuses those of a 205, so a 205 rendered with a body would go
+		// out as a 500.
 		if status == 204 || status == 205 || status == 304 {
 			out[i] = httpstream.Response{Status: status, Headers: slices.Clone(e.Headers)}
 			continue
@@ -171,7 +172,7 @@ func (e *Exchange) Report() web.Report {
 	}
 }
 
-// The one field every answer carries, shared rather than rebuilt per
+// The fields [Render] adds to an answer, shared rather than rebuilt per
 // response.
 var (
 	contentTypeName  = []byte("content-type")

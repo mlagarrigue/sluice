@@ -31,8 +31,8 @@ import (
 //
 // # Equal connections, and then honest about it
 //
-// The comparison runs at equal connection counts, because this connector has
-// no pool and a comparison that ignores that measures pooling. So the first
+// The comparison runs at equal connection counts, because at unequal ones it
+// would measure pooling. So the first
 // reading gives everyone **one** connection.
 //
 // That reading favours batching by construction: with one connection, sixty-four

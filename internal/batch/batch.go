@@ -3,8 +3,8 @@
 // an operator raises a named error from inside an iterator.
 //
 // It is internal so that sharing it never widens the public API. The core
-// package imports it, the operator packages (join, window, parallel, distinct)
-// import it, and nothing outside the module can.
+// package imports it, and so do parallel and internal/handoff; nothing outside
+// the module can.
 package batch
 
 import "slices"

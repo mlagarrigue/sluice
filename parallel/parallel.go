@@ -189,12 +189,12 @@ type job[A, B any] struct {
 // tested — once.
 func runParallel[A, B any](s sluice.Stream[A], fs []func(sluice.Batch[A]) sluice.Batch[B], yield func(sluice.Batch[B]) bool) {
 	workers := len(fs)
-	// Buffered to workers, which is also the cap on inFlight: the producer
-	// below never queues a job without first making room, so this send cannot
-	// block for longer than a worker takes to pick the previous one up. There
-	// is deliberately no separate cancellation channel — closing jobs in the
-	// deferred shutdown is the only signal the workers need, and a second one
-	// would suggest a wakeup path that does not exist.
+	// Buffered to workers, which is also the cap on count, the jobs in flight:
+	// the producer below never queues a job without first making room, so this
+	// send cannot block for longer than a worker takes to pick the previous
+	// one up. There is deliberately no separate cancellation channel — closing
+	// jobs in the deferred shutdown is the only signal the workers need, and a
+	// second one would suggest a wakeup path that does not exist.
 	jobs := make(chan *job[A, B], workers)
 
 	var wg sync.WaitGroup

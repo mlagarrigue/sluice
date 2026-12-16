@@ -35,8 +35,9 @@ func AppendJSONB(dst, text []byte) []byte {
 // BorrowJSONB returns the JSON text of a jsonb value, checking its version
 // byte.
 //
-// The slice borrows the batch's storage, like every other value here: it is
-// valid until the next read. Copy it to keep it.
+// The slice is a view of b, not a copy, as [BorrowBytea]'s and [BorrowJSON]'s
+// are: on a batch's value, it is valid until the next read. Copy it to keep
+// it.
 func BorrowJSONB(b []byte) ([]byte, error) {
 	if len(b) == 0 {
 		return nil, fmt.Errorf("%w: jsonb value is empty, with not even a version byte", ErrCodec)

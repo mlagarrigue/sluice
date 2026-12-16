@@ -364,7 +364,7 @@ type Config struct {
 	//   - **Distinct SQL.** A workload that never repeats a statement pays
 	//     the naming, the cache lookup and the server-side memory, and
 	//     reuses nothing. Measured in the benchmarks module: see
-	//     BenchmarkPGPrepareMiss.
+	//     BenchmarkPGPrepareMissUnbounded.
 	//   - **The generic plan.** After five executions PostgreSQL may replan
 	//     a prepared statement without looking at the parameters, and keep
 	//     that plan for the connection's life. On a column with skewed
@@ -643,7 +643,7 @@ func checkNoNUL(what, s string) error {
 // with "invalid message format" or a syntax error at a position the caller
 // never wrote. Refused here, where the error can say what is wrong. A text
 // over the bound is refused here too, before anything is buffered: left to
-// Flush, the refusal broke a connection whose stream was intact.
+// Flush, the refusal would break a connection whose stream is intact.
 func checkSQLText(sql string) error {
 	if strings.IndexByte(sql, 0) >= 0 {
 		return errors.New("postgres: the SQL text contains a NUL byte, which the protocol cannot carry: it would end the statement early")

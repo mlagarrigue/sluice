@@ -248,9 +248,9 @@ func parseRowDescription(dst []Field, body []byte) ([]Field, error) {
 		body = rest[fixed:]
 	}
 	if len(body) != 0 {
-		// The same refusal as Rows.appendRow: a message with bytes past its
-		// declared content is being read at the wrong offset, and every field
-		// above would be plausible nonsense.
+		// The same refusal as RowBlock.appendRow: a message with bytes past
+		// its declared content is being read at the wrong offset, and every
+		// field above would be plausible nonsense.
 		return nil, fmt.Errorf("%w: RowDescription has %d bytes after its last column", ErrProtocol, len(body))
 	}
 	return dst, nil
@@ -277,7 +277,7 @@ type RowBlock struct {
 	// ends[i] is where field i stops in buf, and a **negative** value means
 	// the field is NULL — stored as ^end, so the offset survives.
 	//
-	// A separate []bool was clearer and cost an append per field on the
+	// A separate []bool would be clearer and cost an append per field on the
 	// hottest loop in the connector: three bounds checks and three capacity
 	// tests for every value of every row, 220 000 of them in a wide scan.
 	// Folding it in leaves two. The protocol keeps NULL distinct from a
@@ -306,9 +306,9 @@ type RowBlock struct {
 
 // What a [RowBlock] keeps for the life of its connection, and how many batches
 // in a row must fit it before larger storage is given back: the rule
-// pgwire's Reader keeps for its message buffer. A connection that once
-// carried a 60 MB batch kept 60 MB for good — a pool of a hundred that each
-// met one held gigabytes.
+// pgwire's Reader keeps for its message buffer. Without it, a connection that
+// once carried a 60 MB batch would keep 60 MB for good — a pool of a hundred
+// that each met one, gigabytes.
 const (
 	rowsRetainBytes = 1 << 20
 	rowsRetainEnds  = 1 << 18 // int32 offsets: 1 MiB
@@ -377,9 +377,9 @@ func rowBytes(n int) int {
 // runs one query at a time, so reusing one accumulator across queries turns
 // the row buffer's growth into a one-time cost instead of a per-query one.
 //
-// It clears through Rows.reset rather than by hand, so a field reset learns
-// to clear cannot be missed here — the two staying in step is what keeps a
-// reused accumulator from carrying one query's state into the next.
+// It clears through RowBlock.reset rather than by hand, so a field reset
+// learns to clear cannot be missed here — the two staying in step is what
+// keeps a reused accumulator from carrying one query's state into the next.
 func (r *RowBlock) start(desc []Field, maxRows, maxBytes int) {
 	r.reset()
 	r.desc = desc
@@ -414,15 +414,15 @@ func (r *RowBlock) Len() int { return r.rows }
 func (r *RowBlock) NumFields() int { return r.fields }
 
 // full reports whether the accumulator has reached its row limit or its byte
-// bound, which is what a caller polls after each Rows.appendRow to decide when
-// to hand the batch downstream.
+// bound, which is what a caller polls after each RowBlock.appendRow to decide
+// when to hand the batch downstream.
 //
 // The byte bound is a threshold, not a refusal: the row that takes the batch
 // past it is accepted, and the batch is full with it in. So a batch holds at
 // most maxBytes plus one row, and a single row wider than the bound still
 // travels, in a batch of its own. What it counts is what the batch holds
 // (held): the values, and the offset every field takes in ends, a NULL's
-// included — on the values alone, rows of NULLs never reached the bound.
+// included — on the values alone, rows of NULLs would never reach the bound.
 func (r *RowBlock) full() bool { return r.rows >= r.maxRows || r.held() >= r.maxBytes }
 
 // fullOnBytes reports whether the byte bound, not the row limit, is what
@@ -468,12 +468,12 @@ func (r *RowBlock) appendRow(body []byte) error {
 		return fmt.Errorf("%w: %d rows (QueryConfig.BatchRows)", ErrTooManyRows, r.maxRows)
 	}
 	// The byte bound (QueryConfig.BatchBytes) is not checked here: it is a
-	// threshold Rows.full reports once crossed, and the reader closes the
+	// threshold RowBlock.full reports once crossed, and the reader closes the
 	// batch on it. What is checked is the ceiling the int32 offsets in ends
 	// allow, and the nolint annotations below lean on it: past 2 GiB
-	// int32(len(r.buf)) wraps negative, which [Rows.Value] reads as NULL —
-	// silent corruption, not an error. A reader that polls RowBlock.full never reaches
-	// it; a caller that appends without polling does, and fails.
+	// int32(len(r.buf)) wraps negative, which [RowBlock.Value] reads as NULL —
+	// silent corruption, not an error. A reader that polls RowBlock.full never
+	// reaches it; a caller that appends without polling does, and fails.
 	//
 	// What a well-formed row adds to buf is its values: the body less the
 	// field count and one length per field (a NULL has a length and no

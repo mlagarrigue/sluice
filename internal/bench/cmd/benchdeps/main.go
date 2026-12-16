@@ -66,8 +66,8 @@ type decl struct {
 }
 
 // pkg is the package-level declarations of one directory, tests included,
-// by name; a method is filed under its receiver's type name as well, so
-// reaching a type reaches its methods.
+// by name; a method is filed under its receiver's type name, so reaching a
+// type reaches its methods.
 type pkg struct {
 	decls map[string][]decl
 }

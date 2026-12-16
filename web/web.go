@@ -53,11 +53,13 @@
 //
 // # Routing
 //
-// There is no router either. `http.ServeMux` has matched method, path and
-// wildcards since Go 1.22, it is maintained by the people who maintain the
-// parser underneath it, and writing another one would put a second
-// hostile-input parser in a project whose whole position is that it does not
-// write the first. [PathInt] and [PathInt64] read the wildcards it captures.
+// There is no router in this package either. `http.ServeMux` has matched
+// method, path and wildcards since Go 1.22, it is maintained by the people who
+// maintain the parser underneath it, and a second one over net/http would be
+// one more hostile-input parser for nothing. [PathInt] and [PathInt64] read
+// the wildcards it captures. The router of this repository is in web/stream
+// ([github.com/mlagarrigue/sluice/web/stream.NewRouter]), for the batches of
+// requests net/httpstream delivers, which a ServeMux does not read.
 //
 // The guide: docs/guide/web.md.
 package web

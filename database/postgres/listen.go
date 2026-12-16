@@ -248,10 +248,10 @@ func (l *Listener) Close() error { return l.c.Close() }
 func (l *Listener) readBatch() (sluice.Batch[Notification], error) {
 	if len(l.pending) > 0 {
 		// At most one batch of it: ListenConfig.BatchNotifications says it
-		// is "the most notifications one batch holds", and handing the
-		// whole list over broke that for everything that arrived while the
-		// subscription was still being answered. The capacity is cut with
-		// the length so the batch's own slice cannot be appended into.
+		// is "the most notifications one batch holds", and the list holds
+		// everything that arrived while the subscription was still being
+		// answered. The capacity is cut with the length so the batch's own
+		// slice cannot be appended into.
 		n := min(len(l.pending), l.batch)
 		b := sluice.Batch[Notification]{Items: l.pending[:n:n]}
 		l.pending = l.pending[n:]

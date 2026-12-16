@@ -23,8 +23,8 @@ import (
 // TypeOIDs are the two OIDs a type the database created is known by: its
 // own, and its array's (zero when it has none). postgres.Conn.LookupType
 // returns them, and the codecs of such types take them as one value, so
-// the two cannot be swapped: as two adjacent uint32, an inversion compiled
-// and sent the array's OID for the type's.
+// the two cannot be swapped: as two adjacent uint32, an inversion would
+// compile and send the array's OID for the type's.
 type TypeOIDs struct {
 	OID      uint32
 	ArrayOID uint32
@@ -82,7 +82,7 @@ func DecodeHstore(b []byte) (Hstore, error) {
 		return nil, fmt.Errorf("%w: hstore declares %d pairs in %d bytes", ErrCodec, n, len(body))
 	}
 	// Sized for the first pairs only: the count is the sender's word, and a
-	// value refused at its second pair cost the table it announced.
+	// value refused at its second pair must not cost the table it announced.
 	h := make(Hstore, min(n, 16))
 	for i := range n {
 		key, rest, isNull, err := nextElement(body, i)

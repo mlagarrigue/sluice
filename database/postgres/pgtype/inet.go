@@ -44,9 +44,9 @@ const inetHeaderSize = 4
 //
 // An invalid prefix — the zero netip.Prefix, or one whose length does not fit
 // its address — has no encoding. It is written with address family 0, which
-// the server and [DecodeInet] both refuse as "invalid address family": an
-// error that names the problem, rather than the IPv6 family with 255 netmask
-// bits that a plain encoding of it would claim.
+// the server and [DecodeInet] both refuse with an error that names the address
+// family, rather than as the IPv6 family with 255 netmask bits that a plain
+// encoding of it would claim.
 func AppendInet(dst []byte, p netip.Prefix) []byte { return appendNetworkAddr(dst, p, 0) }
 
 // AppendCIDR appends a cidr value.

@@ -247,8 +247,7 @@ func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context
 }
 
 // pullMinMaxBytes is the least a pull's max_bytes is: 64 MiB, so that a
-// batch of small messages is bound by its count, as it was before the bytes
-// were.
+// batch of small messages is bound by its count and not by its bytes.
 const pullMinMaxBytes = 64 << 20
 
 // largestMessage is the most the server counts for one message this
@@ -279,8 +278,8 @@ type pullState struct {
 }
 
 // refusedMaxBytes handles "Exceeded MaxRequestMaxBytes of N": a consumer
-// that caps a request's bytes under what was asked, which worked before pulls
-// carried a bound and has to go on working. Once per stream the pulls ask for
+// that caps a request's bytes under what was asked, a legitimate setting the
+// stream has to work with. Once per stream the pulls ask for
 // N, when N holds a message this connection accepts, and for no bound
 // otherwise or when N is not a number; a second refusal is not handled.
 func (k *Consumer) refusedMaxBytes(st *pullState, desc string) bool {

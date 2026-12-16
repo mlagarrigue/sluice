@@ -4,13 +4,14 @@
 // checks the key in every answer (§2.1, §4) and publishes TTFB and TTLB
 // apart, one JSON line per stage.
 //
-// It speaks HTTP/1.1, HTTP/2 or HTTP/3 over TLS, one connection per virtual
-// client and at most 8 streams on it (§3.5), and runs one stage or a ramp of them: stages
-// on the study's geometric grid, a drain between two, the connection budget
-// recomputed per stage and opened before the clock starts, a share of fresh
-// connections, and the stop at the first stage that breaks, with its cause.
-// Nothing it prints is a result of the study:
-// it is the apparatus.
+// It speaks HTTP/1.1, HTTP/2 or HTTP/3 over TLS, under the API shape one
+// connection per virtual client and at most 8 streams on it (§3.5), under the
+// browser shape six connections, or one of 50 streams (§8.4), and runs one
+// stage or a ramp of them: stages on the study's geometric grid, a drain
+// between two, the connection budget recomputed per stage and opened before
+// the clock starts, a share of fresh connections, and the stop at the first
+// stage that breaks, with its cause. Nothing it prints is a result of the
+// study: it is the apparatus.
 package main
 
 import (

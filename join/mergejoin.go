@@ -54,9 +54,9 @@ func (e EitherOrBoth[L, R]) Both() bool { return e.HasLeft && e.HasRight }
 //
 // Once one side is exhausted, the other drains batch-wise rather than through
 // the per-element peek machinery — nothing re-peeks a tail element, so its
-// cache was pure overhead: 32% faster than the peeked form (paired rounds); the whole output of an anti-join over
-// mostly-disjoint inputs flows through this path. The sortedness check still
-// runs on every element.
+// cache would be pure overhead: 32% faster than the peeked form (paired
+// rounds); the whole output of an anti-join over mostly-disjoint inputs flows
+// through this path. The sortedness check still runs on every element.
 //
 // Output batches reuse an internal buffer, like [sluice.Filter] and [sluice.Convert]:
 // retaining Items beyond the call that receives it requires a copy.
@@ -145,9 +145,9 @@ func MergeJoin[L, R any, K any](
 					//
 					// Taking it separately is worth a branch because the general
 					// path is not cheap: it consumes and re-peeks to learn each
-					// side's multiplicity. Buffering both runs, the earlier
-					// general path, was measured at 70% of this operator's
-					// runtime with every key unique.
+					// side's multiplicity. Buffering both runs instead is
+					// measured at 70% of this operator's runtime with every
+					// key unique.
 					if lc.aloneInBatch(lk) && rc.aloneInBatch(rk) {
 						lc.next()
 						rc.next()
@@ -177,7 +177,7 @@ func MergeJoin[L, R any, K any](
 // other side's run streams against that single row, however long it is: a
 // one-to-many join over a run of a million rows holds one row, not a million.
 // Only many-to-many buffers, and then only the right run, so the left run can
-// stream against it in the left-major order the output has always had.
+// stream against it in the output's left-major order.
 func joinEqual[L, R, K any](
 	lc *cursor[L, K], rc *cursor[R, K], lv L, rv R, k K,
 	out *emitter[EitherOrBoth[L, R]],

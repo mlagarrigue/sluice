@@ -2,13 +2,12 @@ package main
 
 // validJSON reports what json.Valid reports — that b is one JSON value,
 // whitespace around it allowed — in one tight pass. json.Valid drives
-// encoding/json's scanner, a function call per byte; on a list page
-// (~50 KB) that was a fifth of the generator's CPU (CMP-02), the first
-// post ahead of QUIC. The grammar is RFC 8259's, with the scanner's two
-// leniencies kept so that the answer is the same on every input
-// (FuzzValidJSON holds it to json.Valid): a string's bytes are not checked
-// as UTF-8, only refused under 0x20, and nesting stops at the scanner's
-// 10 000 levels.
+// encoding/json's scanner, a function call per byte; on a list page (~50 KB)
+// that is a fifth of the generator's CPU, measured, more than QUIC takes. The
+// grammar is RFC 8259's, with the scanner's two leniencies kept so that the
+// answer is the same on every input (FuzzValidJSON holds it to json.Valid): a
+// string's bytes are not checked as UTF-8, only refused under 0x20, and
+// nesting stops at the scanner's 10 000 levels.
 func validJSON(b []byte) bool {
 	var buf [32]byte
 	stack := buf[:0] // the open containers, '{' or '['

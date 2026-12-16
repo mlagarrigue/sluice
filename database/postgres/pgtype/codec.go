@@ -11,9 +11,12 @@ import (
 // ErrCodec reports a value whose bytes do not match the type they were read
 // as: the wrong width, a truncated array header, a boolean that is neither.
 //
-// It always means the stream and the description disagree, never that the data
-// is merely surprising — a NULL is reported by its length, not by its content,
-// so a decoder that reaches here is decoding something it was told was there.
+// From a Decode or Borrow function it means the stream and the description
+// disagree, never that the data is merely unusual — a NULL is reported by its
+// length, not by its content, so a decoder that reaches here is decoding
+// something it was told was there. [ParseNumeric] returns it too, for text
+// that is not a decimal it can carry, and [Bits.At] for an index outside the
+// string.
 var ErrCodec = errors.New("pgtype: value does not match its declared type")
 
 // pgEpoch is midnight 2000-01-01 UTC, which PostgreSQL counts its timestamps

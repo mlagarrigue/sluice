@@ -3,12 +3,12 @@
 // producer that [parallel.Async] and [window.CoalesceWithin] share.
 //
 // One implementation, because the order of the producer's exits is the subtle
-// part and was written out twice: the panic is recorded before the data channel
-// closes, so a consumer that sees the close can look at it; the data channel
-// closes before done, which releases Stop. Every path out of the consumer goes
-// through Stop, so no goroutine outlives the operator (the architecture's S6),
-// and a panic the source died from is raised on the consumer's goroutine, with
-// the producer's stack ([Panic]).
+// part: the panic is recorded before the data channel closes, so a consumer
+// that sees the close can look at it; the data channel closes before done,
+// which releases Stop. Every path out of the consumer goes through Stop, so no
+// goroutine outlives the operator (the architecture's S6), and a panic the
+// source died from is raised on the consumer's goroutine, with the producer's
+// stack ([Panic]).
 //
 // [parallel.Async]: https://pkg.go.dev/github.com/mlagarrigue/sluice/parallel#Async
 // [window.CoalesceWithin]: https://pkg.go.dev/github.com/mlagarrigue/sluice/window#CoalesceWithin
@@ -58,8 +58,9 @@ func Start[T any](s sluice.Stream[T], depth, slots int, skipEmpty bool) *Produce
 		p.free <- &Slot[T]{}
 	}
 	// The channels as locals: the callback below runs once per batch, and
-	// read through p there they put BenchmarkAsyncPassThrough 0.8% over the
-	// copy each operator had (1 win of 11); as locals, noise (6 of 11).
+	// reading them through p there makes BenchmarkAsyncPassThrough 0.8% slower
+	// than the same loop written in the operator (1 win of 11 rounds); as
+	// locals, the gap is noise (6 of 11).
 	free, stop := p.free, p.stop
 	go func() {
 		// LIFO: the recover runs first, then data closes, then done.

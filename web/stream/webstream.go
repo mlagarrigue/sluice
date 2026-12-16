@@ -110,8 +110,10 @@ const RouteNone = -1
 // the position its answer must be written at.
 type Exchange struct {
 	// Request is what arrived, under the contract [httpstream.Handler]
-	// states: authority as "host", raw origin-form target, complete bounded
-	// body. Every field borrows the connection's read buffer.
+	// states: authority as "host", raw origin-form target, a body streamed or
+	// complete and bounded. Body is nil when it streams;
+	// [httpstream.Request.ReadAll] reads either. Every field borrows the
+	// connection's read buffer.
 	Request httpstream.Request
 
 	// RouteIndex is the index of the matched [Route] in the table given to

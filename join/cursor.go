@@ -10,8 +10,8 @@ import (
 // The current element and its key are cached: the merge loop peeks the same
 // element several times before consuming it — once to compare, once more to
 // gather a run — and extracting the key each time was measured at 44% of the
-// operator's runtime. The cache is invalidated by [cursor.next], the only thing
-// that moves the cursor.
+// operator's runtime. The cache is invalidated by [cursor.next] and
+// [cursor.takeChecked], the only two that consume an element.
 type cursor[T, K any] struct {
 	pull  func() (sluice.Batch[T], bool)
 	stop  func()

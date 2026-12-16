@@ -128,8 +128,9 @@ func (d *Demand) Snapshot() Snapshot {
 // becomes visible instead of quietly producing a short result.
 func (d *Demand) Violations() int64 { return d.violations.Load() }
 
-// LimitTo lowers the remaining limit to n. A value at or above the current
-// limit is a loosening and is ignored.
+// LimitTo lowers the remaining limit to n. A value above the current limit is
+// a loosening, ignored and counted ([Demand.Violations]); one equal to it
+// changes nothing and is not counted.
 //
 // [Unlimited] asks for no limit at all: it is the loosest value there is, so
 // it changes nothing — a no-op on a demand without a limit, a counted
@@ -157,8 +158,9 @@ func (d *Demand) LimitTo(n int64) {
 	d.gen.Add(1)
 }
 
-// AdvanceTo raises the lower bound to key. A key at or below the current bound
-// is a loosening and is ignored.
+// AdvanceTo raises the lower bound to key. A key below the current bound is a
+// loosening, ignored and counted ([Demand.Violations]); one equal to it, or
+// empty, changes nothing and is not counted.
 //
 // The comparison is bytewise, which means the caller encodes its keys so that
 // bytewise order is the order it means — big-endian for integers, as the

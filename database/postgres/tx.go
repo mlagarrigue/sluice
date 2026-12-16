@@ -189,7 +189,9 @@ func (c *Conn) Begin(ctx context.Context, cfg TxConfig) (*Tx, error) {
 	return tx, nil
 }
 
-// Exec runs a statement that returns no rows, outside any transaction.
+// Exec runs a statement that returns no rows, on the connection rather than
+// through a [Tx]: in the transaction block that is open, if one is, and on its
+// own otherwise.
 //
 // It is for DDL and for control statements — the things that have no rows and
 // no parameters. It takes no values because it cannot: this is the simple
@@ -792,11 +794,11 @@ func (tx *Tx) Savepoints(ctx context.Context, names ...string) error {
 	}
 	// Sent and read at once, for Tx.Pipeline's reason: the server answers
 	// each SAVEPOINT as it reads it, about twenty bytes, and a server whose
-	// send buffer is full stops reading. Written whole before any answer was
-	// read, the exchange leaned on both socket buffers for len(names) × 20
-	// bytes — a bound argued, never measured, and on an unbuffered transport
-	// (net.Pipe) two names were enough to hang it. Which of a failed write and
-	// a failed read is the cause is settled in joinSender.
+	// send buffer is full stops reading. Written whole before any answer is
+	// read, the exchange would lean on both socket buffers for len(names) × 20
+	// bytes, and on an unbuffered transport (net.Pipe) two names are enough to
+	// hang it. Which of a failed write and a failed read is the cause is
+	// settled in joinSender.
 	send := c.startSender(fmt.Sprintf("establishing %d savepoints", len(names)))
 	// Read while the write may still be going, as Tx.Pipeline does; a
 	// copy-in refused on the way waits for the sender (Conn.sending).

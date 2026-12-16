@@ -126,10 +126,12 @@ type Part struct {
 // cfg bounds the batches of every part; how many columns a part's answer must
 // have is the part's own, [Part.Columns], and cfg.Columns is refused.
 //
-// fn is called once per part that produced rows, with the batch valid only for
-// the duration of the call — the library's ordinary rule. Returning false
-// stops delivery; the connection is still drained to its ReadyForQuery, because
-// leaving it mid-pipeline would hand the next query these rows.
+// fn is called once per batch, with the index of the part it belongs to:
+// several times for a part whose rows pass cfg's bounds, never for a part
+// without rows. The batch is valid only for the duration of the call — the
+// library's ordinary rule. Returning false stops delivery; the connection is
+// still drained to its ReadyForQuery, because leaving it mid-pipeline would
+// hand the next query these rows.
 func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn func(int, sluice.Batch[Row]) bool) error {
 	if fn == nil {
 		return errors.New("postgres: Tx.Pipeline requires a callback")
@@ -172,10 +174,10 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 		if err := checkSQLText(p.SQL); err != nil {
 			return fmt.Errorf("pipeline part %d: %w", i, err)
 		}
-		// The Bind's and the Parse's lengths too, as Query judges them: left to
-		// Flush, the refusal came after the sender had closed the socket
-		// for a pipeline that sent nothing, and a connection whose stream
-		// was intact was broken. The set_config Bind carries the setting's
+		// The Bind's and the Parse's lengths too, as Query judges them: left
+		// to Flush, the refusal would come after the sender has closed the
+		// socket for a pipeline that sent nothing, and break a connection
+		// whose stream is intact. The set_config Bind carries the setting's
 		// name and value.
 		if err := checkBindLen(p.Params); err != nil {
 			return fmt.Errorf("pipeline part %d: %w", i, err)
@@ -435,7 +437,8 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 		case pgwire.BackendNotificationResponse:
 			// Also out of band: possible after a LISTEN earlier on this
 			// connection, and the docs warn it may land just before
-			// ReadyForQuery. Discarded, there being no API to hand it to.
+			// ReadyForQuery. Discarded, nothing consuming it on this
+			// connection ([Listen] opens its own).
 
 		case pgwire.BackendParameterStatus:
 			// This is where a SET's announcement lands, and dropping it is
@@ -476,16 +479,16 @@ func (c *Conn) pipelinedCopy(out bool) error {
 // checkPipelinePart refuses a result cycle beyond the parts that were sent.
 //
 // The reader counts CommandCompletes to know which part it is on, which makes
-// the count an input the *server* controls — and it was trusted unbounded. A
-// hostile or broken peer (a compromised pooler, a MITM on an unencrypted
-// link) appending one extra RowDescription/DataRow/CommandComplete cycle
-// drove fn(len(parts), …), which the documented usage `serve(parts[i], b)`
-// turns into an index-out-of-range panic; worse, an early split
-// CommandComplete shifted every later result one part forward, delivering
-// rows under the wrong principal's index on the RLS path this type exists
-// for. Once the count has run ahead of the parts, the attribution of
-// everything already delivered is suspect too, so this breaks the connection
-// rather than recovering it: there is no position worth going back to.
+// the count an input the *server* controls. If it were trusted unbounded, a
+// hostile or broken peer (a compromised pooler, a MITM on an unencrypted link)
+// appending one extra RowDescription/DataRow/CommandComplete cycle would drive
+// fn(len(parts), …), which the documented usage `serve(parts[i], b)` turns
+// into an index-out-of-range panic; worse, an early split CommandComplete
+// would shift every later result one part forward, delivering rows under the wrong
+// principal's index on the RLS path this type exists for. Once the count has
+// run ahead of the parts, the attribution of everything already delivered is
+// suspect too, so this breaks the connection rather than recovering it: there
+// is no position worth going back to.
 func (c *Conn) checkPipelinePart(part, parts int) error {
 	if part < parts {
 		return nil

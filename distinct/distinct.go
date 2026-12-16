@@ -127,10 +127,9 @@ func By[T any, K comparable](s sluice.Stream[T], maxKeys int, key func(T) K, pol
 	}
 }
 
-// initialDistinct caps the map claimed on the first element, for the reason
-// every bound in this library is claimed lazily: n is often a configuration
-// value, and a large one must not become a large allocation the moment one
-// element arrives.
+// initialDistinct caps the map claimed on the first element: maxKeys is often
+// a configuration value, and a large one must not become a large allocation
+// the moment one element arrives.
 const initialDistinct = 64
 
 // ring is a fixed-capacity queue of keys in arrival order, used to find the

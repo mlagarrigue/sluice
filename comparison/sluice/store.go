@@ -65,7 +65,7 @@ func newStore(o options) (store, error) {
 // --- database/postgres: the reference configuration R ----------------------
 
 // sluiceStore is R: one connection for the gateway, a channel of dbConns
-// connections for lists and writes — the connector has no pool, and a
+// connections for lists and writes — rather than a postgres.Pool, since a
 // channel is all a program with a fixed number of connections needs.
 type sluiceStore struct {
 	gwConn *postgres.Conn

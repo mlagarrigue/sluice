@@ -151,11 +151,12 @@ type Service struct {
 // batchTimeout bounds one batch here, on the client: past it the batch's
 // context ends, the connection cancels the statement it is in, and a server
 // that answers nothing more has its connection closed under the batch
-// (postgres.Config.CancelTimeout later). The transaction's own Timeout, 5 s,
-// bounds the server's work and nothing else: it cannot release a pipeline
-// whose server has stopped answering, and every batch behind that one would
-// wait with it. A second more than the server's bound, so that on a server
-// that answers, its statement_timeout is what ends a slow batch.
+// (postgres.Config.CancelTimeout later). The transaction's own
+// StatementTimeout, 5 s, bounds the server's work and nothing else: it cannot
+// release a pipeline whose server has stopped answering, and every batch
+// behind that one would wait with it. A second more than the server's bound,
+// so that on a server that answers, its statement_timeout is what ends a slow
+// batch.
 const batchTimeout = 6 * time.Second
 
 const readLines = `
@@ -188,8 +189,8 @@ func NewService(conn *postgres.Conn, size int, within time.Duration) *Service {
 func (s *Service) serve(parts *gateway.Partitions[*gateway.Call[request, Result], string], batch sluice.Batch[*gateway.Call[request, Result]]) {
 	// Detached from any caller's ctx on purpose: one caller's cancellation
 	// must not cancel the batch of 64 others riding with it. Bounded
-	// instead by the service's own timeout (batchTimeout), and on the
-	// server by the transaction's Timeout, below.
+	// instead by the service's own timeout (batchTimeout), and on the server
+	// by the transaction's StatementTimeout, below.
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 
@@ -202,10 +203,11 @@ func (s *Service) serve(parts *gateway.Partitions[*gateway.Call[request, Result]
 		}
 		return
 	}
-	// Begin with a Timeout is two round trips: BEGIN, then the SET LOCAL
-	// statement_timeout it issues. The ROLLBACK below is the third, counted
-	// now rather than in the defer: by the time the defer runs, the callers
-	// have their answers, and a reader of Stats would see a count one short.
+	// Begin with a StatementTimeout is two round trips: BEGIN, then the SET
+	// LOCAL statement_timeout it issues. The ROLLBACK below is the third,
+	// counted now rather than in the defer: by the time the defer runs, the
+	// callers have their answers, and a reader of Stats would see a count one
+	// short.
 	s.roundTrips.Add(3)
 
 	// The vertical reads and decides; it never writes. The transaction exists

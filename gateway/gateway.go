@@ -78,7 +78,8 @@ import (
 	"github.com/mlagarrigue/sluice"
 )
 
-// ErrClosed reports a call submitted to a gateway that is closed or closing.
+// ErrClosed reports a call submitted to a gateway that is closed or closing,
+// or accepted before and left unanswered when the pipeline ended as asked.
 // Do returns it once Shutdown has begun — or the pipeline's own error, when
 // that came first. Answer it as a service shutting down answers, 503, and
 // submit nothing more to this gateway.
@@ -541,8 +542,8 @@ func (g *Gateway[In, Out]) Do(ctx context.Context, in In) (Out, error) {
 	}
 
 	// Submission races with Shutdown, which is why the gateway's channel is
-	// never closed by it: the drained signal says the pipeline is gone and
-	// the deferred sweep will answer anything already queued.
+	// never closed by it: the drained signal says the pipeline is gone, and
+	// each caller it releases sweeps what is still queued (sweepIn).
 	select {
 	case g.in <- c:
 	case <-ctx.Done():
@@ -586,15 +587,17 @@ func (g *Gateway[In, Out]) Do(ctx context.Context, in In) (Out, error) {
 // ctx to end, whichever comes first: the contract of
 // [net/http.Server.Shutdown].
 //
-// Calls already accepted are answered — with their result if the pipeline
-// gets to them, with [ErrNoReply] if it does not. Calls submitted once
-// Shutdown has begun fail with [ErrClosed]. When ctx ends first, Shutdown
-// returns ctx's error and stops waiting, nothing more: the pipeline runs on
-// until it returns, and each call still waiting is released then or when
-// its own ctx ends. That is what lets the caller go on to close the
-// connection a blocked pipeline waits on — the close that unblocks it —
-// which web.Shutdown does with the closers after the gateway. Shutdown is
-// idempotent and safe to call from any goroutine.
+// Calls already accepted are answered: with their result if the pipeline gets
+// to them, with [ErrClosed] if it ends as asked without answering them, with
+// [ErrNoReply] if it stops on its own first, with [ErrPipelinePanicked] if it
+// panics. Calls submitted once Shutdown
+// has begun fail with [ErrClosed]. When ctx ends first, Shutdown returns ctx's
+// error and stops waiting, nothing more: the pipeline runs on until it
+// returns, and each call still waiting is released then or when its own ctx
+// ends. That is what lets the caller go on to close the connection a blocked
+// pipeline waits on — the close that unblocks it — which web.Shutdown does
+// with the closers after the gateway. Shutdown is idempotent and safe to call
+// from any goroutine.
 //
 // A gateway has no Close. In this library Close is the forced stop — of
 // [net/http.Server], of httpstream's Server, of a QUIC connection — and a

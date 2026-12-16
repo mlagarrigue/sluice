@@ -98,8 +98,8 @@ type Reader struct {
 	err error
 
 	// small counts consecutive messages that would have fit in
-	// [readerRetainBytes] while the buffer is larger than that. See
-	// readBody for why the buffer gives memory back.
+	// [readerRetainBytes] while the buffer is larger than that. See bodyBuffer
+	// for why the buffer gives memory back.
 	small int
 
 	// hdr is read into before anything is allocated for the body, so that the

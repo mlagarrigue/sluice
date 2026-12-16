@@ -17,7 +17,8 @@ type PubAck struct {
 	// when no stream listens on its subject, an [*APIError] when the stream
 	// refused it (a limit reached with discard new, a wrong expected
 	// sequence), an [*Error] when the server did (a subject the user may not
-	// publish to). Stream and Sequence are then empty.
+	// publish to), an error wrapping [ErrProtocol] when the reply is not an
+	// acknowledgement. Stream and Sequence are then empty.
 	Err error
 }
 

@@ -17,7 +17,7 @@ import (
 //
 // Two holes are left on purpose, each marked in the output: the three
 // sentences of §5.4, which are the author's reading and not a
-// computation, and the two columns of §5.3 that CMP-32 counts (lines of
+// computation, and the two columns of §5.3 that are counted apart (lines of
 // code, dependencies). Everything else is rendered from the campaign.
 
 // files is what a report run writes: the document and its charts.

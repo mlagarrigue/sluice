@@ -50,11 +50,9 @@ func Coalesce[T any](s Stream[T], size int) Stream[T] {
 		// the clearer of the two: it says "nothing to regroup here" where
 		// `buf == nil && len(b.Items) > 0` says it by implication.
 		//
-		// An earlier note claimed the shape was worth 0.92 against 1.21
-		// ns/element. That figure does not reproduce — re-measured, the two
-		// shapes are within a few percent of each other, well inside the noise
-		// this benchmark carries. The early return is kept for readability, not
-		// for speed, and no test guards it because there is nothing to guard.
+		// The early return is there for readability, not for speed: measured,
+		// the two shapes are within a few percent of each other, well inside
+		// the noise this benchmark carries, so no test guards it.
 		var buf []T
 		stopped := false
 		s(func(b Batch[T]) bool {

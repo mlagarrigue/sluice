@@ -304,8 +304,8 @@ is exactly what has not been measured yet.
 
 ### Connector, against a live server
 
-One connection each — this connector has no pool, so a comparison against a
-pooled driver would measure pooling. Same SQL, same values into the same Go
+One connection each: against a pooled driver the comparison would measure
+pooling. Same SQL, same values into the same Go
 types, and `TestPGContendersAgree` asserts sluice and pgx read identical rows
 before any figure is believed. A loopback round trip measures **130 µs** on this
 machine, which is the unit every figure below is really counting.

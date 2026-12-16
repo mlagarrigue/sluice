@@ -281,10 +281,9 @@ func ParseNumeric(s string) (Numeric, error) {
 	// expresses a value below 1 — the server sends `0.0001` as one digit at
 	// weight −1 and `0.00001` as one digit at weight −2 — so a guard keeping
 	// the weight non-negative would leave a run of zero groups in front of
-	// every small value. It did: `0.000000000000000000001` went out as six
-	// digit groups where the server sends one, ten wasted bytes on a type this
-	// package exists to move by the thousand. The value was right and the
-	// shape was not, which is why nothing failed.
+	// every small value: `0.000000000000000000001` in six digit groups where
+	// the server sends one, the right value with ten wasted bytes, on a type
+	// this package exists to move by the thousand.
 	weight := intGroups - 1
 	lead := 0
 	for lead < len(digits) && digits[lead] == 0 {

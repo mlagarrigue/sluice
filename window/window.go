@@ -134,9 +134,8 @@ func (l Late) String() string {
 // right for all. Requiring a non-decreasing input instead, the way
 // [github.com/mlagarrigue/sluice/join.IntervalJoin] does for its cursor, would
 // mean one element from one misconfigured clock can stop an ingest for good:
-// measured on the first consumer built on this library, where the panic
-// travelled up through a [github.com/mlagarrigue/sluice/gateway] and left
-// every later call failing.
+// the panic travels up through a [github.com/mlagarrigue/sluice/gateway], say,
+// and leaves every later call failing.
 //
 // What keeps the state at one window: nothing before the open
 // window's start is ever buffered, so window indices never decrease and a new

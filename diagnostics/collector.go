@@ -17,8 +17,8 @@ package diagnostics
 //	}
 //
 // The ceiling is a required parameter rather than a default, because a limit
-// nobody chose is a limit nobody owns: guarantee S1 says every bound is stated
-// by the caller.
+// nobody chose is a limit nobody owns. Under guarantee S1 a zero is a safe
+// default or a refusal, never the absence of a bound; here it keeps nothing.
 //
 // # What is kept
 //

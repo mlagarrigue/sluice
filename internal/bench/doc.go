@@ -3,7 +3,7 @@
 // repository is expressed against (see docs/benchmarks.md).
 //
 // The package holds only benchmarks and the tests that guard them; this file
-// exists so the package has documentation outside its test files. The step-0
+// exists so the package has documentation outside its test files. The
 // questions it answers:
 //  1. What is the ceiling? (native loop = denominator of every measurement)
 //  2. How much does an operator stage cost, and is the cost linear?

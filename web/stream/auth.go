@@ -103,7 +103,7 @@ func bearer(raw []byte) (token, messageID string) {
 // refuseUnauthenticated is the one place a 401 leaves this stage: the
 // diagnostic and the challenge it calls for go on the exchange together, so
 // no refusal can forget the header (RFC 9110 §11.6.1). The field name is
-// lowercase, as every response header this package writes.
+// lowercase, as the ones [Render] writes.
 func refuseUnauthenticated(e *Exchange, realm, messageID string) {
 	d := diagnostics.NewDiagnostic(diagnostics.SeverityError, web.CodeUnauthenticated, diagnostics.Path{}).
 		WithMessage(messageID, nil).

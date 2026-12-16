@@ -56,7 +56,8 @@ import (
 // package does, is decoded first ([sluice.Convert]). Downstream, the
 // batches Async emits reuse those buffers: valid only for the duration of the
 // call, retaining one requires a copy. Order is preserved — single producer,
-// FIFO hand-off. sluice.Empty batches cross too, keeping the upstream cadence.
+// FIFO hand-off. Batches of no element cross too, keeping the upstream
+// cadence.
 //
 // # Stopping and failure
 //

@@ -416,11 +416,11 @@ func (r *Replication) readBatch() (sluice.Batch[Change], error) {
 	// message that crossed the bound kept, as QueryConfig.BatchBytes keeps
 	// the row that crosses its own. pgoutput sends a table's Relation
 	// before its first change, and a Relation wider than a small bound is
-	// conformant: refusing the changeless batch broke such a stream. The
-	// empty batch is not yielded (Changes), the position is reported, and
-	// the next batch starts with a fresh arena, so a server that only ever
-	// sends changeless messages costs one batch's bound at a time, as
-	// keepalives would.
+	// conformant: refusing the changeless batch would break such a stream. The
+	// empty batch is not yielded (Changes), the position is reported, and the
+	// next batch starts with a fresh arena, so a server that only ever sends
+	// changeless messages costs one batch's bound at a time, as keepalives
+	// would.
 	return r.materialize(), nil
 }
 
@@ -459,7 +459,7 @@ func (r *Replication) copyData(p []byte) error {
 		r.changes, r.spans, r.vals, err = r.dec.decode(r.keep(p[25:]), at, r.changes, r.spans, r.vals)
 		// The batch also holds a Value per column decoded, NULL or
 		// unchanged ones included, which carry no payload: counted on the
-		// payloads alone, wide rows of NULLs never reached BatchBytes.
+		// payloads alone, wide rows of NULLs would never reach BatchBytes.
 		r.kept += (len(r.vals) - decoded) * valueBytes
 		return err
 	case 'k':
@@ -508,10 +508,10 @@ func (r *Replication) keep(p []byte) []byte {
 // longer grows.
 func (r *Replication) materialize() sluice.Batch[Change] {
 	// The count is compared between messages, and one pgoutput Truncate
-	// adds a Change per relation it names: a batch one short of
-	// BatchChanges took a Truncate of two hundred tables whole, two
-	// hundred past the bound its documentation gives as the maximum. What
-	// passes the bound waits for the next batch, which opens with it.
+	// adds a Change per relation it names: a batch one short of BatchChanges
+	// reads a Truncate of two hundred tables whole, past the bound its
+	// documentation gives as the maximum. What passes the bound waits for the
+	// next batch, which opens with it.
 	if len(r.changes) > r.batch {
 		r.carry = append(r.carry[:0], r.changes[r.batch:]...)
 		r.changes, r.spans = r.changes[:r.batch], r.spans[:r.batch]

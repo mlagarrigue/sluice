@@ -1,14 +1,13 @@
 // Package dgram is a pair of packet connections wired to each other in
-// memory. It exists for tests, and for one specific failure they had. Only
-// test files import it, so it never reaches a user's binary.
+// memory. It exists for tests. Only test files import it, so it never reaches
+// a user's binary.
 //
 // A test that runs the QUIC connection over loopback UDP inherits the
 // kernel's right to drop a datagram: on an idle machine that never happens
 // and the test passes, and under a loaded `-race` suite it happens often
-// enough to fail now and then — recovered by retransmission since RFC 9002
-// loss recovery landed, but on the recovery's own clock, which turns a
-// timing-sensitive assertion into a flaky one with a message that says
-// nothing about the thing being asserted.
+// enough to fail now and then — recovered by retransmission (RFC 9002), but on
+// the recovery's own clock, which turns a timing-sensitive assertion into a
+// flaky one with a message that says nothing about the thing being asserted.
 //
 // A flaky test is worse than a missing one. It trains everybody to re-run
 // until green, and the day it fails for a real reason nobody looks.

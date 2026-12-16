@@ -90,9 +90,9 @@ func AppendTupleHeader(dst []byte, fields int) []byte {
 // A field longer than the four-byte length can say — past 2 GiB, beyond what
 // PostgreSQL holds in one value anyway — is written with the length -2,
 // which the server refuses ("invalid field size") and which ends the COPY.
-// Its true length, wrapped, would have had the server read the field's tail
-// as the rows after it: a batch is cut into as many CopyData messages as it
-// needs, so the bound of one message no longer stops such a field.
+// Its true length, wrapped, would have the server read the field's tail as the
+// rows after it, and the bound of one message does not stop such a field: a
+// batch is cut into as many CopyData messages as it needs.
 func AppendField(dst, v []byte) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, fieldLength(len(v)))
 	return append(dst, v...)
@@ -565,7 +565,8 @@ func (cp *Copier) beginTx() error {
 			}
 		case pgwire.BackendNotificationResponse:
 			// Possible after a LISTEN earlier on this connection; discarded
-			// like everywhere else, there being no API to hand it to.
+			// like everywhere else, nothing consuming it on this connection
+			// ([Listen] opens its own).
 		default:
 			return c.breakConn(fmt.Errorf("%w: %q where CopyInResponse was expected", ErrProtocol, m.Type))
 		}
@@ -689,8 +690,8 @@ func (rd *copyReader) run(r *pgwire.Reader) {
 			}
 		case pgwire.BackendCommandComplete, pgwire.BackendNoticeResponse, pgwire.BackendNotificationResponse:
 			// The COPY's tag, and two kinds of out-of-band messages discarded
-			// here as everywhere else in the package: there is no API to hand
-			// them to.
+			// here as everywhere else in the package: nothing consumes them on
+			// this connection.
 		default:
 			rd.broken = fmt.Errorf("%w: %q during copy-in", ErrProtocol, m.Type)
 			return
@@ -752,8 +753,8 @@ func (cp *Copier) serverEnded() error {
 
 // rollback ends the open transaction after a failure, clearing both the
 // copier's and the connection's view of it before telling the server. It is
-// the one spelling of the un-wedge sequence: four sites needed it, and the
-// copies had already started to disagree about which flags to clear.
+// the one spelling of the un-wedge sequence, so that the sites that need it
+// cannot disagree about which flags to clear.
 //
 // ROLLBACK's own error is discarded — every caller is already carrying a more
 // specific one, and whether the copier stays usable is the caller's decision
@@ -782,7 +783,7 @@ func (cp *Copier) flushData() error {
 // caller's, as CopyData: one message, or several when body is more than one
 // message may carry. The frontend may "divide the data stream arbitrarily"
 // (PostgreSQL 18 §54.7, CopyData), and a batch of WriteTuples over the
-// outgoing bound sent as one message was refused at Flush and the
+// outgoing bound, sent as one message, would be refused at Flush and the
 // connection broken.
 func (cp *Copier) writeData(body []byte) error {
 	c := cp.conn

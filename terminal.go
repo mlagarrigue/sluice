@@ -59,9 +59,9 @@ func ForEach[T any](s Stream[T], f func(T) bool) {
 //	out := make([]T, 0, known)
 //	s(func(b Batch[T]) bool { out = append(out, b.Items...); return true })
 //
-// A reservation heuristic was measured and rejected: guessing from the first
-// batch cut the time but left the allocation count and the peak memory
-// unchanged, so it bought a magic number rather than a property.
+// There is no reservation heuristic: measured, guessing from the first batch
+// cuts the time but leaves the allocation count and the peak memory unchanged,
+// so it would buy a magic number rather than a property.
 func Collect[T any](s Stream[T]) []T {
 	var out []T
 	s(func(b Batch[T]) bool {

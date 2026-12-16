@@ -417,9 +417,8 @@ func Run(sel Selection, answers Answers, t *Target) ([]Finding, error) {
 			if f.Doc == "" {
 				// The rule's link is the default, not the law: an advisory
 				// has a page of its own, and a finding that named it must
-				// keep it. Overwriting it sent every CVE to the same
-				// general page, which a reader cannot check anything
-				// against.
+				// keep it. Overwriting it would send every CVE to the same
+				// general page, which a reader cannot check anything against.
 				f.Doc = r.Doc
 			}
 			if f.Goal == "" {

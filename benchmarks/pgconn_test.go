@@ -24,9 +24,8 @@ import (
 //
 // # One connection each
 //
-// Every contender gets exactly one. This connector has no pool by standing
-// decision, so a comparison against a pooled driver would be measuring pooling
-// — the one thing this package deliberately does not do. `pgx.Connect`,
+// Every contender gets exactly one: the figures are those of a connection, and
+// against a pooled driver they would measure pooling. `pgx.Connect`,
 // `sql.DB` with `SetMaxOpenConns(1)`, and one `postgres.Conn`.
 //
 // # The same SQL, the same scans
