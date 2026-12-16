@@ -25,8 +25,10 @@ import (
 // streams, so the requests it completes are a batch before this code sees
 // them. Nothing waits, and the peer does nothing unusual.
 //
-// It is not safe for concurrent use — the shutdown's state under mu is the
-// one exception, and says so — and it is per connection: a stream identifier
+// It is not safe for concurrent use: its caller serialises it
+// (h3Serving.amu). What other goroutines touch meanwhile says so — the
+// shutdown's state under mu, closedBodies under closedMu, and the atomics
+// goAwayBy, inFlight and served. It is per connection: a stream identifier
 // means nothing outside one.
 type h3Assembler struct {
 	cfg     Config
@@ -52,7 +54,7 @@ type h3Assembler struct {
 	// request stream, those below rejectFrom included (§5.2 lets a server
 	// reject individual requests below the identifier it announced).
 	// Without it a stream below the identifier arriving after the decision
-	// was admitted into a connection already closing: served, then cut.
+	// would be admitted into a connection already closing: served, then cut.
 	finished bool
 	// admissions counts the request streams ever admitted, under mu: the
 	// idle clock's notion of activity (closeIdle). A packet is not
@@ -391,8 +393,8 @@ func h3StatusFail(status int, method []byte, format string, args ...any) error {
 	return h3StatusError{status: status, method: method, err: fmt.Errorf(format, args...)}
 }
 
-// HTTP/3 error codes (RFC 9114 §8.1). Only the ones this server sends are
-// named.
+// HTTP/3 error codes (RFC 9114 §8.1): the ones this server sends, and the
+// last two of the table, which it only recognises.
 const (
 	h3NoError              = 0x0100
 	h3GeneralProtocolError = 0x0101
@@ -441,9 +443,9 @@ var errH3FrameUnexpected = fmt.Errorf("%w: a frame out of sequence", ErrH3Protoc
 // decoder can meet — a dynamic-table reference against a capacity of zero, a
 // static index past the table, a Required Insert Count no conformant encoder
 // produces — connection errors; §7.4 keeps one case on the stream, a value
-// wider than the decoder's limit. Before, every one of them was
-// H3_MESSAGE_ERROR on the stream, as if the request were malformed rather
-// than the compression state broken.
+// wider than the decoder's limit. None of them is H3_MESSAGE_ERROR, which
+// says the request is malformed: here it is the field section that cannot be
+// decoded.
 const qpackDecompressionFailed = 0x0200
 
 // h3ConnectionError reports a violation of the connection's own critical
@@ -609,8 +611,8 @@ func (a *h3Assembler) Frames(frames []quic.Frame) (sluice.Batch[Request], []quic
 		// The unparsed bytes are framing, not body: a request whose body is
 		// exactly MaxBodyBytes arrives as its HEADERS frame plus a DATA
 		// frame of that payload plus two frame headers, and a bound of
-		// MaxBodyBytes on the raw buffer refused it whenever it came in one
-		// delivery. The body bound itself is drain's, on the payload.
+		// MaxBodyBytes on the raw buffer would refuse it whenever it came in
+		// one delivery. The body bound itself is drain's, on the payload.
 		// When bodies stream, a stream past its head keeps nothing in buf but
 		// a frame header or a trailer section: its DATA moves on to the queue
 		// in this very drain, and the stream window bounds the delta, which
@@ -620,9 +622,9 @@ func (a *h3Assembler) Frames(frames []quic.Frame) (sluice.Batch[Request], []quic
 		// the head and the body's start together, as large as the stream
 		// window, and the DATA behind the head leaves buf for the queue in
 		// this very drain. Bounded here, on what arrived, such a request
-		// was refused EXCESSIVE_LOAD whenever the transport delivered more
-		// than the raw bound before the reader ran — a client sending its
-		// upload at once over a fast path.
+		// would be refused EXCESSIVE_LOAD whenever the transport delivers
+		// more than the raw bound before the reader runs — a client sending
+		// its upload at once over a fast path.
 		streams := a.streaming() && st.gotHead
 		headFirst := a.streaming() && !st.gotHead
 		if bound := a.rawStreamBound(); !streams && !headFirst && len(st.buf)+len(f.Data) > bound {
@@ -655,8 +657,8 @@ func (a *h3Assembler) Frames(frames []quic.Frame) (sluice.Batch[Request], []quic
 			// Every error below drops the stream or ends the connection.
 			// drain returns it with the buffer as the delivery left it, and
 			// the body bytes it copied out of the buffer are in it twice:
-			// counted as retained in both, they were released twice, once by
-			// the drop and once more as the release below fell negative.
+			// counted as retained in both, they would be released twice, once
+			// by the drop and once more as the release below falls negative.
 			st.buf = st.buf[:0]
 		}
 		a.assembling += len(st.buf) + len(st.req.Body) - before
@@ -918,13 +920,13 @@ func (a *h3Assembler) failBodies(err error) {
 //
 // The sweep runs only once the earliest deadline (nextExpiry) has passed,
 // and finds the next one as it goes: a datagram costs one comparison, not
-// a walk of every stream parked. The walk measured 6.5 ns per parked stream
-// on every datagram — 6.7 µs at 1024 — paid by a peer that trickles one
-// byte per datagram across many open uploads.
-// Streams are created with one ReadTimeout each, so the earliest deadline
-// is the oldest stream's; a stream that leaves before its deadline leaves
-// nextExpiry early, and the sweep that finds it gone moves on — one walk
-// per stream that ever reached its deadline, at most, not one per datagram.
+// a walk of every stream parked. A walk on every datagram costs 6.5 ns per
+// parked stream — 6.7 µs at 1024 — which a peer that trickles one byte per
+// datagram across many open uploads would make this end pay. Streams are
+// created with one ReadTimeout each, so the earliest deadline is the oldest
+// stream's; a stream that leaves before its deadline leaves nextExpiry early,
+// and the sweep that finds it gone moves on — one walk per stream that ever
+// reached its deadline, at most, not one per datagram.
 func (a *h3Assembler) expire(now time.Time) {
 	if a.nextExpiry.IsZero() || now.Before(a.nextExpiry) {
 		return
@@ -1288,8 +1290,8 @@ func (a *h3Assembler) rawStreamBound() int {
 // drain's last section too — on a stream whose delivery ends it (RFC 9114 §7.1: "if the last frame on
 // the stream was truncated, this MUST be treated as a connection error of
 // type H3_FRAME_ERROR"), judged before the frame's declared size: refused on
-// that size, the stream alone was reset or answered 413, and the FIN that
-// cut the frame was never looked at. Frames makes the same judgment for a
+// that size, the stream alone would be reset or answered 413, and the FIN
+// that cut the frame never looked at. Frames makes the same judgment for a
 // frame under its bound.
 func (a *h3Assembler) truncated(st *h3Stream, length uint64, payload []byte) error {
 	return h3ConnectionError{Code: h3FrameError, Err: fmt.Errorf(
@@ -1369,9 +1371,9 @@ func (a *h3Assembler) drain(st *h3Stream) error {
 				// The frames parsed ahead of it are judged first, as they
 				// are under the bound and ahead of a DATA frame over it: a
 				// sequence RFC 9114 §4.1 makes a connection error (DATA
-				// before HEADERS, a control frame on a request stream) was
-				// otherwise answered on the stream alone, because a frame
-				// declared too large came behind it.
+				// before HEADERS, a control frame on a request stream) would
+				// otherwise be answered on the stream alone, because a frame
+				// declared too large comes behind it.
 				a.frames = keepFrames(frames, prev)
 				for _, f := range frames {
 					if ferr := a.requestFrame(st, f); ferr != nil {
@@ -1660,7 +1662,7 @@ const h3BufferSlack = 4096
 // prev is how many entries the previous parse left. Those past this parse's
 // length are cleared: each holds its Payload, a view into the buffer of the
 // stream it was parsed from, and that buffer, released by its stream once
-// consumed, stayed reachable through the scratch alone — up to one per
+// consumed, would stay reachable through the scratch alone — up to one per
 // entry, each the size of a delivery, outside every count (the QUIC side
 // clears its own scratch for the same reason, Conn.putScratch).
 func keepFrames(frames []h3Frame, prev int) []h3Frame {

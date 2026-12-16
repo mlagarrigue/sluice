@@ -19,15 +19,15 @@ type h2Applied struct {
 
 // call runs the handler over one batch and sends what it returned to the
 // responder. The reader starts it on a goroutine of its own, so that a batch
-// that arrives while the handler is busy with another is not held behind it. A handler
-// that waits on something per call — a gateway's window, a round trip —
-// otherwise paid that wait once per batch, in sequence: a stream that
-// arrived during a call waited for that call, then for its own, where
-// HTTP/1.1 carries the same request on a connection of its own and waits
-// once. Measured on the comparison study's unit scenario (a 2 ms gateway
-// window, 8,000 requests per second, 256 and 1,024 connections), the HTTP/2
-// p99 went from 1.35-1.63 times the HTTP/1.1 figure to 0.96-1.06, and the
-// p50 from 1.12-1.22 to 0.96-1.00.
+// that arrives while the handler is busy with another is not held behind it.
+// A handler that waits on something per call — a gateway's window, a round
+// trip — would otherwise pay that wait once per batch, in sequence: a stream
+// that arrives during a call would wait for that call, then for its own,
+// where HTTP/1.1 carries the same request on a connection of its own and
+// waits once. Measured on the comparison study's unit scenario (a 2 ms
+// gateway window, 8,000 requests per second, 256 and 1,024 connections), the
+// HTTP/2 p99 is 0.96-1.06 times the HTTP/1.1 figure, against 1.35-1.63 with
+// the calls in sequence, and the p50 0.96-1.00 against 1.12-1.22.
 //
 // The calls in flight on a connection are bounded by
 // [Config.MaxConcurrentStreams], since each holds a stream slot; the send on
@@ -75,10 +75,10 @@ func closeBodies(reqs []Request) {
 //
 // The heads of a batch are framed into one buffer and queued together, so the
 // writer can interleave their bodies rather than serve them in order — a
-// large response no longer holds a small one behind it. The buffer is the
-// batch's own, an h2Sent: deliver returns once it is queued, so the next
-// batch is answered while this one waits for credit, and the writer hands
-// the buffer back once it has finished with every byte of it.
+// large response holds no small one behind it. The buffer is the batch's own,
+// an h2Sent: deliver returns once it is queued, so the next batch is answered
+// while this one waits for credit, and the writer hands the buffer back once
+// it has finished with every byte of it.
 //
 // It runs in this order: a handler failure turned into a 500 per request;
 // each head framed into the batch's buffer, a refused one replaced by a 500
@@ -441,17 +441,16 @@ func appendHeaderFrames(dst []byte, id uint32, flags byte, block []byte, maxFram
 // h2Streamer pulls one streamed response on a goroutine of its own, so that
 // a producer that takes its time holds no other answer of the connection —
 // a later one, buffered or streamed, or one of the same batch. Pulled on the
-// responder, as it was, a stream that kept yielding held every response
-// behind it for as long as it lasted, and WriteTimeout, which bounds the
-// time without progress, never stepped in: the stream was progressing. A
-// browser has one HTTP/2 connection per origin, so it held the page.
+// responder, a stream that keeps yielding would hold every response behind it
+// for as long as it lasts, and WriteTimeout, which bounds the time without
+// progress, would never step in: the stream is progressing. A browser has one
+// HTTP/2 connection per origin, so it would hold the page.
 //
-// What it costs is the hand-off to its goroutine: the copy of each batch
-// into the job was already paid (h2Writer.extend). How many run at once is
+// What it costs is the hand-off to its goroutine: the copy of each batch into
+// the job is owed either way (h2Writer.extend). How many run at once is
 // bounded by [Config.MaxConcurrentStreams], since each holds its stream's
-// slot until answered. A producer that never returns keeps its goroutine, as
-// it kept the responder before — and the end of the connection waits for
-// it, as it waited for the responder.
+// slot until answered. A producer that never returns keeps its goroutine, and
+// the end of the connection waits for it.
 //
 // A streamer is recycled through the connection's free list with its
 // buffers and its goroutine, which parks on wake between two answers: a
@@ -617,15 +616,14 @@ func (st *h2Streamer) done() {
 // last DATA frame when the end catches that job in time. The producer still
 // cannot run away: [h2Writer.extend] makes it wait once a queued job holds a
 // round's budget of unframed bytes, so what is held is bounded by
-// [AdvancedConfig.MaxWriteBufferBytes] per stream, and a stalled window stops the
-// pull after [Config.WriteTimeout] as before.
+// [AdvancedConfig.MaxWriteBufferBytes] per stream, and a stalled window stops
+// the pull after [Config.WriteTimeout].
 //
-// Before that, the hand-off blocked until the bytes were written, and a
-// streamed response paid one write, two goroutine hand-offs and one TCP
-// segment per batch plus one for the end: measured from the standard
-// library's client over loopback, about 70 µs per batch of eight bytes
-// (docs/benchmarks.md, "HTTP/2 and HTTP/3, from a real client"), a cost the
-// HTTP/3 path never had because quic-go's Stream.Write does not wait.
+// A hand-off that waited for the bytes to be written would cost a streamed
+// response one write, two goroutine hand-offs and one TCP segment per batch
+// plus one for the end: measured from the standard library's client over
+// loopback, about 70 µs per batch of eight bytes (docs/benchmarks.md, "HTTP/2
+// and HTTP/3, from a real client").
 //
 // A batch the writer refuses because the stream is gone stops the pull: that
 // is a peer's RST_STREAM reaching a handler that is still working for it.

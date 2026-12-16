@@ -8,19 +8,19 @@ import (
 
 // warmGoroutines runs functions on goroutines kept from one call to the next.
 //
-// A new goroutine starts on a small stack, and an HTTP/3 request's two —
-// the batch's handler call and the response's writer, down through the QUIC
-// stack's packet building and sealing, a few kilobytes of frames — grew
-// theirs once or twice each: runtime.newstack was 3.5% of the static-h3
-// profile (2026-11-18), where an HTTP/1.1 connection serves request after
-// request on the one goroutine. A goroutine that has finished one call and
-// waits for the next keeps its grown stack, so the next call pays nothing;
-// the garbage collector shrinks a stack an idle goroutine no longer uses,
-// and an idle one exits after warmIdle.
+// A new goroutine starts on a small stack, and an HTTP/3 request's two — the
+// batch's handler call and the response's writer, down through the QUIC
+// stack's packet building and sealing, a few kilobytes of frames — would grow
+// theirs once or twice each: without the pool, runtime.newstack was 3.5% of
+// the static-h3 profile (2026-11-18), where an HTTP/1.1 connection serves
+// request after request on the one goroutine. A goroutine that has finished
+// one call and waits for the next keeps its grown stack, so the next call
+// pays nothing; the garbage collector shrinks a stack an idle goroutine no
+// longer uses, and an idle one exits after warmIdle.
 //
 // Go never waits: with no goroutine idle, it starts one. What the pool
 // holds is bounded by warmMaxIdle; how many run at once is the callers'
-// business, as it was with a go statement.
+// business, as with a go statement.
 //
 // A pool is a connection's, and stops with it: a goroutine belongs to the
 // synctest bubble it was started in, and one shared between connections

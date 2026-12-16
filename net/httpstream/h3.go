@@ -94,9 +94,9 @@ func parseH3Frames(dst []h3Frame, buf []byte, maxFrame int) (frames []h3Frame, r
 // (count zero: no stop), with more reporting that it stopped there: rest
 // then starts at the next frame, whole or not, and the caller parses again
 // from it once it has acted on these. A delivery of three-byte frames is a
-// frame per three bytes; collected all at once, its scratch grew to 32
-// bytes per frame and, past h3FramesKept, was let go and grown again at
-// every delivery — some 25 bytes allocated per byte received. In passes of
+// frame per three bytes; collected all at once, its scratch would grow to 32
+// bytes per frame and, past h3FramesKept, be let go and grown again at every
+// delivery — some 25 bytes allocated per byte received. In passes of
 // h3FramesKept, the scratch is the one the connection keeps.
 func parseH3FramesUpTo(dst []h3Frame, buf []byte, maxFrame, count int) (frames []h3Frame, rest []byte, skip uint64, more bool, err error) {
 	for len(buf) > 0 {
@@ -144,7 +144,7 @@ func parseH3FramesUpTo(dst []h3Frame, buf []byte, maxFrame, count int) (frames [
 			// An empty DATA frame behind a DATA frame adds no byte, and no
 			// step the stream's state has not already taken for the one
 			// before it: it takes no entry. Two bytes a frame, a burst of
-			// them was 32 bytes of scratch per frame, regrown at every
+			// them would be 32 bytes of scratch per frame, regrown at every
 			// delivery past h3FramesKept.
 			buf = after
 			continue
@@ -231,22 +231,21 @@ func appendH3Frame(dst []byte, typ uint64, payload []byte) []byte {
 // # The static table ships, and stays a seam
 //
 // QPACK's static table is ninety-nine entries published in RFC 9204
-// Appendix A, and this package carries them — see qpack_static.go. It once
-// did not, on the argument that a lookup table has no property a
-// transcription error would break, the way HPACK's Huffman code breaks the
-// Kraft equality. That argument put the transcription on every caller
-// instead, all of whom would type it with less checking than one shared copy
-// gets: the shipped table is pinned by the RFC's own encoded example, by
-// structural checks, and by a fixture of what a real client sends. What the
-// argument was right about is recorded in ADR 0013.
+// Appendix A, and this package carries them — see qpack_static.go. A lookup
+// table has no property a transcription error would break, the way HPACK's
+// Huffman code breaks the Kraft equality, but leaving it out would put the
+// transcription on every caller, all of whom would type it with less checking
+// than one shared copy gets: the shipped table is pinned by the RFC's own
+// encoded example, by structural checks, and by a fixture of what a real
+// client sends (ADR 0013).
 //
 // The parameter remains as an override: pass a table to replace the
 // shipped one, or an empty non-nil table to refuse indexed field lines
 // entirely.
 //
 // The dynamic table is a different matter and needs no seam. Advertising
-// SETTINGS_QPACK_MAX_TABLE_CAPACITY of zero — which [h3Settings] does — means
-// a peer must not use dynamic references at all, so refusing them is
+// SETTINGS_QPACK_MAX_TABLE_CAPACITY of zero — which [appendH3Control] does —
+// means a peer must not use dynamic references at all, so refusing them is
 // conformant rather than incomplete.
 type qpackDecoder struct {
 	static      []Header
@@ -301,9 +300,9 @@ func (d *qpackDecoder) Decode(dst []Header, block []byte) ([]Header, error) {
 	// The section prefix (RFC 9204 §4.5.1): the Required Insert Count is an
 	// 8-bit-prefix integer and the Delta Base a sign bit over a 7-bit-prefix
 	// one — RFC 7541's prefixed integers, not QUIC varints. The two encodings
-	// agree on a single byte up to 0x3F, which is how parsing them as varints
-	// survived every section that encoded zero: a conformant prefix with a
-	// Delta Base of 0x40 or more was eaten a byte short and the field lines
+	// agree on a single byte up to 0x3F, so a section that encodes zero does
+	// not tell them apart: read as varints, a conformant prefix with a Delta
+	// Base of 0x40 or more would be eaten a byte short and the field lines
 	// after it misread.
 	// Both wrap the decoder's own error: an integer past 62 bits here is
 	// the stream's fault, not the connection's (RFC 9204 §7.4), and
@@ -407,11 +406,11 @@ func (d *qpackDecoder) Decode(dst []Header, block []byte) ([]Header, error) {
 //
 // budget is what the section's list-size bound may still spend. The check it
 // feeds runs on the *declared* length, before any Huffman decoding: the
-// list-size check after the fact already refuses the section, but by then a
-// peer had bought a full decode of the oversized literal — CPU and scratch
-// growth both well past the advertised header budget. The floor used cannot
-// refuse a conformant string: a plain literal costs exactly its length, and a
-// Huffman one decodes to at least 8/30 of it, the longest code being 30 bits.
+// list-size check after the fact also refuses the section, but by then a peer
+// has bought a full decode of the oversized literal — CPU and scratch growth
+// both well past the advertised header budget. The floor used cannot refuse a
+// conformant string: a plain literal costs exactly its length, and a Huffman
+// one decodes to at least 8/30 of it, the longest code being 30 bits.
 func qpackString(d *qpackDecoder, block []byte, n uint8, budget int, arena *[]byte) (s, rest []byte, err error) {
 	if len(block) == 0 {
 		return nil, nil, fmt.Errorf("%w: a string with no length", ErrH3Protocol)

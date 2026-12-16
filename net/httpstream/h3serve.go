@@ -57,12 +57,13 @@ import (
 //
 // # Concurrency, stated rather than guarded
 //
-// The assembly of requests is not safe for concurrent use and runs on the read
-// goroutine only. Streams are taken from [quic.Conn.OpenStreamsTo], which is safe
-// for concurrent use, and each response stream is written by exactly one
-// writer goroutine — writes on different streams may interleave, which
-// [quic.Stream.Write]'s connection lock makes safe, while one goroutine per
-// stream keeps that stream's own bytes ordered.
+// The assembly of requests is not safe for concurrent use: the read goroutine
+// and the timer that expires stalled requests take one lock in turn. Streams
+// are taken from [quic.Conn.OpenStreamsTo], which is safe for concurrent use,
+// and each response stream is written by exactly one writer goroutine —
+// writes on different streams may interleave, which [quic.Stream.Write]'s
+// connection lock makes safe, while one goroutine per stream keeps that
+// stream's own bytes ordered.
 //
 // It returns when the connection ends. Everything it does not serve is the
 // connection's own limitation and is documented there — the transport
@@ -416,9 +417,9 @@ func armH3Drain(drain, forced context.Context, c *quic.Conn, control *quic.Strea
 // call still running; the assembler refuses the stream over its own count,
 // and closes a connection that cancels more than it lets complete
 // (h3Assembler.countCancel). Starting the goroutine costs 1.7% of a request
-// answered alone (BenchmarkH3FromQuicGo/plain, interop module), against a
-// p99 under load that went from 1.48-2.32 times HTTP/1.1's to 1.13-1.57
-// (ADR 0008).
+// answered alone (BenchmarkH3FromQuicGo/plain, interop module), against a p99
+// under load of 1.13-1.57 times HTTP/1.1's, where calls in sequence measure
+// 1.48-2.32 (ADR 0008).
 //
 // Within a call the *writes* fan out: each response leaves on its own
 // goroutine, so a response stalled on stream flow control — a client
@@ -458,13 +459,12 @@ type h3Serving struct {
 	cancels streamCalls[quic.StreamID]
 
 	// The assembler belongs to the delivery callback and to the expiry
-	// timer, which take amu in turn; without the timer the read timeout
-	// only ran when stream frames arrived (see expire). The timer is armed
-	// at the assembler's earliest deadline after every delivery and every
-	// sweep, and re-armed only when that deadline moved, which on the
-	// ordinary path is once per first partial stream: one timer per
-	// connection, not per stream, and no timer at all while nothing is
-	// assembling.
+	// timer, which take amu in turn; without the timer the read timeout would
+	// only run when stream frames arrive (see expire). The timer is armed at
+	// the assembler's earliest deadline after every delivery and every sweep,
+	// and re-armed only when that deadline moved, which on the ordinary path
+	// is once per first partial stream: one timer per connection, not per
+	// stream, and no timer at all while nothing is assembling.
 	amu       sync.Mutex
 	sweepT    *time.Timer
 	sweepAt   time.Time
@@ -531,9 +531,9 @@ func (s *h3Serving) idleTick() {
 	// peer, bounded as every write on the control stream is
 	// (Config.WriteTimeout); the close comes at its end either way. Under
 	// s.forced alone, which only a stopped server's grace ends, a peer that
-	// kept pinging and acknowledged nothing restarted QUIC's idle timer with
-	// each packet and held the connection, and its place under MaxConns,
-	// for as long as the server ran.
+	// keeps pinging and acknowledges nothing would restart QUIC's idle timer
+	// with each packet and hold the connection, and its place under MaxConns,
+	// for as long as the server runs.
 	ctx, cancel := context.WithTimeout(s.forced, s.cfg.WriteTimeout)
 	defer cancel()
 	_ = s.c.ShutdownWithError(ctx, h3GracefulCode())
@@ -738,9 +738,9 @@ func (s *h3Serving) onFrames(frames []quic.Frame) error {
 		// response, since a Write waits on the peer's credit. The gate is
 		// closed whatever became of the write — the final response waits on
 		// it, not on the write's success — and here when nothing runs, the
-		// connection having ended. Before this, the assembler wrote nothing
-		// before the FIN, and a conformant client waited out its own timer
-		// before sending the body.
+		// connection having ended. Without this 100 nothing would be written
+		// before the FIN, and a conformant client would wait out its own
+		// timer before sending the body.
 		id, done, fieldSection, wb := ct.StreamID, ct.Done, a.peerMaxFieldSection(), writeBoundOf(s.cfg)
 		if !s.launch(&s.writers, func() {
 			defer close(done)
@@ -785,9 +785,9 @@ func (s *h3Serving) onFrames(frames []quic.Frame) error {
 		ids:     held,
 		streams: streamsOf(frames, held),
 		after:   append([]<-chan struct{}(nil), a.after...),
-		// The peer's MAX_FIELD_SECTION_SIZE, snapshotted here because the
-		// assembler belongs to this goroutine and the call must not reach
-		// into it.
+		// The peer's MAX_FIELD_SECTION_SIZE, snapshotted here because amu
+		// guards the assembler, and the writers that read the limit run
+		// outside it.
 		fieldSection: a.peerMaxFieldSection(),
 		credit:       a.Credit,
 		retire:       a.retire,
@@ -1053,8 +1053,8 @@ type h3Batch struct {
 	fieldSection uint64
 	// credit is the assembler's manual-credit release, nil when the
 	// transport credits on delivery. Releasing a body in that mode as well
-	// credited every byte twice, so MAX_DATA ran ahead of what this server
-	// had consumed without bound.
+	// would credit every byte twice, and MAX_DATA would run without bound
+	// ahead of what this server has consumed.
 	credit func(streamID quic.StreamID, n uint64)
 	// retire, when set, is called once per request when its response has
 	// left — or its writer has given up — which is how a draining connection
@@ -1176,8 +1176,8 @@ func answerH3(ctx context.Context, c *quic.Conn, state *tls.ConnectionState, b h
 	// when the handler leaves its goroutine by runtime.Goexit (a t.FailNow,
 	// say) — apply's recover sees no panic then — from the deferred call
 	// below with an error, so the batch is still answered 500, its credit
-	// given back and its streams retired. Left unanswered, the batch stayed
-	// counted in flight and the connection never went idle. HTTP/2 has the
+	// given back and its streams retired. Left unanswered, the batch would
+	// stay counted in flight and the connection never go idle. HTTP/2 has the
 	// same guard (h2Conn.call).
 	finish := func(res []Response, err error) {
 		closeBodies(b.reqs)
@@ -1353,8 +1353,8 @@ func writeH3Response(c *quic.Conn, id quic.StreamID, s *quic.Stream, r Response,
 		reportPanic(wb.log, err)
 		r = transportError(500)
 		if head, err = appendH3Response(sc.head[:0], r, method, fieldSection, sc, date); err != nil {
-			// The peer's MAX_FIELD_SECTION_SIZE is under the line's own two
-			// fields: the status alone, as before the body.
+			// The peer's MAX_FIELD_SECTION_SIZE has no room for the
+			// Content-Type of the one-line body: the status alone.
 			r = Response{Status: 500}
 			head, err = appendH3Response(sc.head[:0], r, method, fieldSection, sc, date)
 		}

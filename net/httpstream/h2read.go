@@ -97,9 +97,9 @@ func (s *h2Conn) handOver(ready []Request, ids []uint32) (reqs []Request, stream
 // assemblyDue with an empty batch (framesWith's due), so it runs both when
 // the peer keeps the connection alive with something else — a PING, a
 // WINDOW_UPDATE, a byte of another stream — and when the peer goes silent
-// mid-request. Before the reader was told, silence never reached it: a
-// header block left open, or a body never sent, held its stream slot until
-// IdleTimeout, which the request's own HEADERS had just re-armed. The
+// mid-request. Without that empty batch, silence would never reach it: a
+// header block left open, or a body never sent, would hold its stream slot
+// until IdleTimeout, which the request's own HEADERS has just re-armed. The
 // connection stays: a block left open is handed to late on the reset
 // (retire), so that its remaining fragments still reach the HPACK decoder
 // when the peer resumes.
@@ -169,10 +169,11 @@ func (s *h2Conn) forgetClosedBodies() {
 // reset ends one stream: RST_STREAM to the peer, the state closed on this
 // side, and whatever the responder had queued for it dropped.
 //
-// It counts against the same allowance a peer's own RST_STREAM does. A peer
-// that only ever sends malformed requests would otherwise hold a connection
-// open indefinitely for the cost of one refusal each, which is the rapid-reset
-// shape with the roles swapped.
+// A reset it sends counts against the same allowance a peer's own RST_STREAM
+// does; a stream already closed or answered, where nothing is sent, counts
+// for nothing. A peer that only ever sends malformed requests would otherwise
+// hold a connection open indefinitely for the cost of one refusal each, which
+// is the rapid-reset shape with the roles swapped.
 func (s *h2Conn) reset(se streamError) error {
 	if s.streams[se.id] == nil && s.closedNow(se.id) {
 		// The stream is closed already — the peer reset it, or it finished —
@@ -495,11 +496,11 @@ func (s *h2Conn) frame(f h2Frame) (*h2Stream, error) {
 		// "Completed" means answered, not merely assembled. The
 		// CVE-2023-44487 pattern is HEADERS with END_STREAM followed at once
 		// by RST_STREAM: the HEADERS completes a request — served goes up —
-		// and the reset cancels it. Counted as served, each pair earned the
-		// allowance for two more resets and the bound never tripped; the
-		// handler ran for every cancelled request. A reset of a request that
-		// is still in the responder's hands takes its credit back, so the
-		// pattern spends the flat allowance and nothing else.
+		// and the reset cancels it. Counted as served, each pair would earn
+		// the allowance for two more resets and the bound would never trip,
+		// with the handler run for every cancelled request. A reset of a
+		// request that is still in the responder's hands takes its credit
+		// back, so the pattern spends the flat allowance and nothing else.
 		if s.idle(f.StreamID) {
 			return nil, fmt.Errorf("%w: RST_STREAM on stream %d, which is idle", ErrH2Protocol, f.StreamID)
 		}
@@ -567,11 +568,11 @@ func (s *h2Conn) frame(f h2Frame) (*h2Stream, error) {
 // HEADERS frame; append the fragment to the stream's block, and wait for the
 // rest unless the frame ends the headers; decode the whole block — always,
 // since HPACK's table is shared — into the storage the stream's state allows;
-// refuse a block over MaxHeaders fields; then one case per state — a block on
-// a half-closed stream is refused, a block after the head is the trailer
-// section (checked, kept or discarded, and the stream finished), and a first
-// block is the request's head (buildRequest), refused with a status or a
-// reset, or admitted.
+// drop the block of a closed stream, and refuse one on a half-closed stream
+// or after a streamed body's end; refuse a block over MaxHeaders fields; then
+// read a block after the head as the trailer section (checked, kept or
+// discarded, and the stream finished), and a first block as the request's
+// head (buildRequest), refused with a status or a reset, or admitted.
 func (s *h2Conn) headers(f h2Frame) (*h2Stream, error) {
 	st, err := s.stream(f.StreamID)
 	if err != nil {
@@ -948,10 +949,10 @@ func (s *h2Conn) consumeConnWindow(f h2Frame) error {
 
 // finish completes a request and hands its stream over to the responder.
 //
-// The stream moves to closed here rather than when its answer is written:
-// nothing more may arrive on it, and its slot in the concurrency bound moves
-// from open to inFlight in the same step, which is what keeps the sum — and
-// therefore the batch queue — bounded.
+// The stream moves to half-closed here, and closes when its answer is
+// written: nothing more may arrive on it, and its slot in the concurrency
+// bound moves from open to inFlight in the same step, which is what keeps the
+// sum — and therefore the batch queue — bounded.
 func (s *h2Conn) finish(st *h2Stream) (*h2Stream, error) {
 	if st.state != stateOpen {
 		return nil, streamFail(st.id, errStreamClosed,
@@ -1123,11 +1124,11 @@ func edgedWithWhitespace(v []byte) bool {
 // Validate-all, apply-last matters for the one setting whose application is
 // not O(1): SETTINGS_INITIAL_WINDOW_SIZE walks every live stream window under
 // the writer's lock, and nothing in the protocol stops a frame from carrying
-// the same identifier thousands of times — a frame full of repeats was a way
-// to buy millions of locked map operations for a few kilobytes of wire. The
-// result is the one the in-order rule produces anyway: settings are
-// overwrites, so the last value is the state either way, and the window delta
-// is computed against the previously *applied* value in both readings.
+// the same identifier thousands of times — applied one by one, a frame full
+// of repeats would buy millions of locked map operations for a few kilobytes
+// of wire. The result is the one the in-order rule produces anyway: settings
+// are overwrites, so the last value is the state either way, and the window
+// delta is computed against the previously *applied* value in both readings.
 //
 // SETTINGS_HEADER_TABLE_SIZE is returned rather than applied: it changes what
 // the next header block this end sends must begin with, and that is decided

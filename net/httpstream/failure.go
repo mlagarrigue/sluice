@@ -19,8 +19,9 @@ type aborter interface{ AbortsResponse() bool }
 
 // panicError is a panic in the caller's code — the handler, a streamed
 // response's producer, a Trailers function — turned into an error where it
-// was recovered. Its message is what it always was; the value and the stack
-// travel beside it for the log (reportFailure) and never into a response.
+// was recovered. Its message names where the panic happened and its value;
+// the value and the stack travel beside it for the log (reportFailure) and
+// never into a response.
 type panicError struct {
 	what  string // "handler", "response producer", "response trailers"
 	value any

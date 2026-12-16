@@ -269,11 +269,10 @@ func checkRequestTrailer(h Header, protocolErr error) error {
 
 // buildRequest turns the decoded field section of an HTTP/2 or HTTP/3 request
 // into a [Request], applying the rules RFC 9113 §8.3 and RFC 9114 §4.3 state
-// — one function for both, because the two sections are the same rules and
-// the two protocols once held their own copies, which had drifted: a request
-// one refused and the other delivered to the handler. The rules exist because
-// a request that reaches an HTTP/1.1 hop unchecked is how a smuggled request
-// is written.
+// — one function for both, because the two sections are the same rules, and
+// two copies of them can drift: a request one protocol refuses and the other
+// delivers to the handler. The rules exist because a request that reaches an
+// HTTP/1.1 hop unchecked is how a smuggled request is written.
 //
 // It reads in this order:
 //
@@ -441,8 +440,8 @@ func buildRequest(fields []Header, protocolErr error) (_ Request, declared int, 
 	}
 	// RFC 9110 §4.2.1, RFC 9114 §4.3.1: a scheme with a mandatory authority
 	// component needs :authority or host, as HTTP/1.1 needs Host (400).
-	// Without this a handler routing on host saw it missing on two of the
-	// three protocols only. Other schemes, which may have no authority at
+	// Without this a handler routing on host would see it missing on two of
+	// the three protocols only. Other schemes, which may have no authority at
 	// all, are delivered as they came.
 	if authority == nil && !hostSeen && (equalFold(scheme, "http") || equalFold(scheme, "https")) {
 		return Request{Method: method}, 0, fmt.Errorf("%w: no :authority or host for scheme %s", protocolErr, cite(scheme))
@@ -967,9 +966,9 @@ func expectsContinue(req Request) bool {
 
 // fieldHasToken reports whether token appears as a member of the
 // comma-separated list formed by every field line named name. Expect is read
-// this way (RFC 9110 §10.1.1): "Expect: 100-continue, x" compared as one
-// value matched nothing, so the client waited for a 100 that never came and
-// the request died at ReadTimeout instead of being served.
+// this way (RFC 9110 §10.1.1): compared as one value, "Expect: 100-continue,
+// x" would match nothing, the client would wait for a 100 that never comes,
+// and the request would die at ReadTimeout instead of being served.
 func fieldHasToken(headers []Header, name, token string) bool {
 	for _, h := range headers {
 		if !equalFold(h.Name, name) {
@@ -1219,10 +1218,10 @@ const maxChunkLineBytes = 1 << 10
 // chunkProgress is how far into its body a request's parse has got, kept
 // across the reads the body arrives over: for a chunked body, how far the
 // walk has validated; for a Content-Length body, how long the request is
-// (need). Without it every read re-walked the
-// body from its first chunk, and a client sending one-byte chunks one packet
-// at a time cost O(n²) CPU per request — some 12 s for 40 000 chunks, with
-// ReadTimeout bounding the wall time but not the work per byte.
+// (need). Without it every read would walk the body again from its first
+// chunk, and a client sending one-byte chunks one packet at a time would cost
+// O(n²) CPU per request — some 12 s for 40 000 chunks, with ReadTimeout
+// bounding the wall time but not the work per byte.
 //
 // The walk is resumable because validation only ever reads: nothing in the
 // body is moved until the whole framing has been accepted (see

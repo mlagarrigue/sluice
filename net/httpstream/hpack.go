@@ -307,7 +307,7 @@ func (d *hpackDecoder) Decode(dst []Header, block []byte) ([]Header, error) {
 //
 // It is a function of its own so that the nominal loop above carries no
 // state for it: measured, a flag checked per field cost that loop a few
-// percent on BenchmarkHPACKDecode; split out, the loop measures as before.
+// percent on BenchmarkHPACKDecode; split out, it costs the loop nothing.
 func (d *hpackDecoder) decodeOver(dst []Header, block []byte) ([]Header, error) {
 	for len(block) > 0 {
 		b := block[0]

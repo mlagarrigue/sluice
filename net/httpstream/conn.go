@@ -8,7 +8,8 @@
 //	request.go       Request: the head as the handler sees it, its checks
 //	interim.go       Request.Interim: a 1xx ahead of the final response
 //	print.go         how a Server prints: no connection
-//	body.go          a streamed request body; body_queue.go its HTTP/2 queue
+//	body.go          a streamed request body; body_queue.go its HTTP/2
+//	                 and HTTP/3 queue
 //	response.go      Response: fields, trailers, checks; date.go the Date field
 //	deadline.go      the read and write deadlines of a connection, its close
 //	failure.go       a handler's panic or error reported, a connection's end
@@ -105,8 +106,8 @@ func newRequestReader(c net.Conn, st *connState, cfg Config) sluice.Source[Reque
 //
 // The ceiling counts the four bytes the bounds leave out: the request line's
 // CRLF, which MaxRequestLineBytes does not count, and the empty line RFC
-// 9112 §2.2 lets come before it. Without them a request at every bound was
-// refused as filling the buffer. A chunked body's framing is not counted
+// 9112 §2.2 lets come before it. Without them a request at every bound would
+// be refused as filling the buffer. A chunked body's framing is not counted
 // either: under BodyWhole, a full buffer gives back the framing of the
 // chunks already validated (compactBody), so MaxBodyBytes bounds the
 // decoded body however small its chunks.
@@ -595,8 +596,8 @@ func (r *h1Conn) write100Continue() error {
 // The tail is not moved: the window starts past what was parsed, and fill
 // moves it down to the front of the array when a read finds no room after
 // it. Moved after every batch, a buffer full of small pipelined requests —
-// grown once to maxBuffer, a client fills all of it in one read — was copied
-// once per 64 requests, a cost per request that grew with the buffer
+// grown once to maxBuffer, a client fills all of it in one read — would be
+// copied once per 64 requests, a cost per request that grows with the buffer
 // (BenchmarkReadPipelinedBuffer: a third of the time at 1 MiB).
 func (r *h1Conn) consume(used int) {
 	if r.base == nil {

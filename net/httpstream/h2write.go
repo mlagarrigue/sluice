@@ -12,9 +12,12 @@ import (
 // The write side of an HTTP/2 connection.
 //
 // It is one goroutine and it is the only one that touches the socket for
-// writing. That is the whole of its contract: frames arrive from the read
-// goroutine (control) and from the handler goroutine (responses), and they
-// leave in whole frames, in the order this scheduler chose.
+// writing. That is the whole of its contract: control frames arrive from the
+// read goroutine, from the handlers (a body's window, an interim response),
+// from the responder and the streamers (the reset of a stream whose answer
+// failed) and from the drain (GOAWAY, PING); responses arrive from the
+// responder and the streamers (h2respond.go); and all of it leaves in whole
+// frames, in the order this scheduler chose.
 //
 // # Why it exists
 //
@@ -46,10 +49,10 @@ import (
 // The buffered bodies of every batch the writer holds interleave: a batch is
 // queued whole and the responder moves on to the next without waiting for the
 // wire, so a stream waiting for its window holds nobody else behind it. A
-// streamed body does not interleave with another streamed body: its producer is
-// pulled by the responder, one at a time, and a batch's buffers may not be
-// retained past the call that received them (the architecture's S14). The ADR
-// records that trade and what would reverse it.
+// streamed body takes its turn like a buffered one: its producer is pulled on
+// a goroutine of its own (h2Streamer), and each of its batches is copied into
+// the job, since a batch's buffers may not be retained past the call that
+// received them (the architecture's S14).
 
 // errStreamGone reports a stream that ended — reset by the peer, or given up
 // on — while a response for it was still queued. It is not a connection
@@ -177,11 +180,12 @@ type h2Writer struct {
 	work *sync.Cond
 	done chan struct{}
 
-	// ctrl holds framed control frames — SETTINGS, PING ACK, WINDOW_UPDATE,
-	// RST_STREAM, GOAWAY. They are written before any DATA of the same round,
-	// which is the point: a PING answered while a response waits for credit
-	// is the difference between a connection the peer keeps and one it kills
-	// for silence.
+	// ctrl holds framed control frames — SETTINGS, PING, WINDOW_UPDATE,
+	// RST_STREAM, GOAWAY — with the HEADERS and DATA of a refusal and the
+	// HEADERS of an interim response. They are written before any DATA of the
+	// same round, which is the point: a PING answered while a response waits
+	// for credit is the difference between a connection the peer keeps and
+	// one it kills for silence.
 	ctrl []byte
 	// goAwayLast is the last stream identifier a GOAWAY queued in ctrl has
 	// named, 2^31-1 until one is: RFC 9113 §6.8 forbids raising it. Kept
@@ -704,9 +708,9 @@ func (w *h2Writer) settle(j *h2Job, err error) {
 // shed lets go of what a burst grew, once the connection is idle: a burst
 // grows a batch to one job per request and its frame buffer to every head,
 // and the free list to one batch per call in flight, and kept at that
-// high-water mark an idle connection held some twenty kilobytes more than
-// an HTTP/1.1 one after a hundred requests at once. The queue lets go of a
-// list a burst grew, and the free list keeps two batches, each no more than
+// high-water mark an idle connection would hold some twenty kilobytes more
+// than an HTTP/1.1 one after a hundred requests at once. The queue lets go of
+// a list a burst grew, and the free list keeps two batches, each no more than
 // an ordinary batch needs; the next burst allocates again, once. Nothing is
 // touched while a job is queued.
 func (w *h2Writer) shed() {
@@ -736,8 +740,8 @@ func (w *h2Writer) shed() {
 // clearing what kept no longer covers. A pointer left there is a pointer
 // into a batch's job list: shed lets go of the list, but the stale pointer
 // keeps the whole of it reachable, and how many stay depends on how many
-// batches a burst was split into — an HTTP/2 connection on a slow runner
-// held 50 KB after a hundred requests at once where a fast machine held 42.
+// batches a burst was split into: 42 to 50 KB held per connection after a
+// hundred requests at once, by machine.
 func dropTail(all, kept []*h2Job) []*h2Job {
 	clear(all[len(kept):])
 	return kept
@@ -765,13 +769,9 @@ const (
 // The only wait is for room: a queued job holding one round's budget or more
 // of unframed bytes ([AdvancedConfig.MaxWriteBufferBytes]) is a peer that reads
 // slower than the producer yields, and the producer then runs at the window's
-// pace, bounded by the same deadline every stalled job has. This is the whole
-// difference between a batch on HTTP/2 and on HTTP/3 before it: the streamed
-// path returned once the bytes were on the wire, so three batches of eight
-// bytes cost three writes, six goroutine hand-offs and three TCP segments the
-// client woke on one at a time — about 70 µs each against a loopback —
-// where quic-go's Stream.Write copies, returns, and lets the send loop pack
-// what has accumulated into one packet.
+// pace, bounded by the same deadline every stalled job has. Nothing waits for
+// the bytes to reach the wire: h2Streamer.body says what that wait would cost
+// a batch.
 //
 // What such a job has already framed is let go as the job grows, so its
 // buffer stays within a few rounds' budget however long it stays queued.
@@ -879,12 +879,11 @@ func (w *h2Writer) finish(id uint32, cur, spare *h2Job, tail []byte, resetAfter 
 
 // control queues a control frame, blocking while the queue is at its bound.
 //
-// Blocking is the design: the read goroutine is the caller — the shutdown's
-// first GOAWAY, queued from the drain's own goroutine, is the one exception
-// and queues two frames once — and a peer that sends PING faster than this
-// end can answer must be made to wait on TCP rather than have its frames
-// buffered without limit. It is the S1 bound the project asks for, put where
-// the pressure is.
+// Blocking is the design: a peer that sends PING faster than this end can
+// answer holds the read goroutine here, and so waits on TCP rather than have
+// its frames buffered without limit. The other callers — the responder, the
+// streamers, the handlers, the drain — wait under the same bound. It is the
+// S1 bound the project asks for, put where the pressure is.
 func (w *h2Writer) control(f h2Frame) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -996,17 +995,16 @@ func (w *h2Writer) appendTableUpdate(block []byte) []byte {
 //
 // The DATA frame spends the connection's credit like any other, and the
 // stream's initial window: a peer that has granted less than the line — a
-// zero initial window, a connection window spent to the byte — gets the
-// head alone with END_STREAM on it, as every refusal was before the body.
-// Waiting for credit here would hold the reader, which is the one goroutine
-// that would read the WINDOW_UPDATE.
+// zero initial window, a connection window spent to the byte — gets the head
+// alone with END_STREAM on it. Waiting for credit here would hold the reader,
+// which is the one goroutine that would read the WINDOW_UPDATE.
 //
-// The request never reached the responder, so this is the one head that is
-// built outside appendHead; it stays correct for the same reasons that one
-// is. Nothing in it is indexed, so the encoder's table — always empty — is
-// untouched, and a size update the peer is owed goes out in front of this
-// block as it would in front of any other: nghttp2 answers its absence with
-// COMPRESSION_ERROR whatever block it is missing from.
+// The request never reached the responder, so its head is built outside
+// appendHead, as interim's is (bareHeadLocked); it stays correct for the same
+// reasons appendHead's is. Nothing in it is indexed, so the encoder's table —
+// always empty — is untouched, and a size update the peer is owed goes out in
+// front of this block as it would in front of any other: nghttp2 answers its
+// absence with COMPRESSION_ERROR whatever block it is missing from.
 func (w *h2Writer) refuse(id uint32, status int, head bool, code uint32) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1109,16 +1107,16 @@ func (w *h2Writer) waitCtrlLocked() error {
 // forbids the frame and nothing goes out. Its callers are an answer's late
 // failures — a head that cannot be framed, a producer that panicked, missed
 // its length or had its trailers refused — on a stream whose answer has not
-// ended, so the question is the send window's, as streamGrant asks it:
-// exact for every stream, where a ring of the last 64 forgotten let a reset
-// through to a stream forgotten longer ago, which a producer pulled on its
+// ended, so the question is the send window's, as streamGrant asks it: exact
+// for every stream, where a memory of the last streams forgotten would let a
+// reset through to one forgotten longer ago, which a producer pulled on its
 // own goroutine (h2Streamer) can outlive.
 //
 // It forgets the stream too, under the same hold of mu and before the frame
-// is queued: reset then forget, in two holds, let a write turn run between
-// them, which wrote the control queue — the RST_STREAM — then filled the
-// stream's DATA still in jobs, after its reset. Queued first, the frame may
-// wait for room (waitCtrlLocked releases mu), and the stream's jobs would
+// is queued: reset then forget, in two holds, would let a write turn run
+// between them, which writes the control queue — the RST_STREAM — then fills
+// the stream's DATA still in jobs, after its reset. Queued first, the frame
+// may wait for room (waitCtrlLocked releases mu), and the stream's jobs would
 // be there to fill meanwhile.
 func (w *h2Writer) reset(id, code uint32) error {
 	w.mu.Lock()
@@ -1143,8 +1141,7 @@ func (w *h2Writer) reset(id, code uint32) error {
 // that crossed the peer's reset on the wire, which §5.1 has the peer
 // ignore. The question is the send window's, which interim asks too: in
 // the books from open until the answer ends, is given up, or the stream is
-// forgotten, so exact for every stream, where the ring of the last 64
-// forgotten streams once let a grant through to one forgotten longer ago. A
+// forgotten, so exact for every stream, however long ago it was forgotten. A
 // grant is owed to a request body still arriving, and once the answer has
 // ended that body has ended too, or its stream is reset behind the answer
 // (resetAfter): nothing is lost by asking the window.
@@ -1233,9 +1230,9 @@ func (w *h2Writer) noteEndedLocked(id uint32) {
 // stream with neither — reset, or stalled — leaves nothing behind. So
 // ended holds only streams the reader still knows, open or remembered, and
 // responded is exact for every one of them: a set bounded by the reader's
-// own memory, where a ring of the last 256 answers made a stream answered
-// longer ago than that look half-closed and drew the RST_STREAM §5.1
-// forbids on a closed stream. Safe from the read goroutine.
+// own memory, where a ring of the last answers would make a stream answered
+// longer ago look half-closed and draw the RST_STREAM §5.1 forbids on a
+// closed stream. Safe from the read goroutine.
 func (w *h2Writer) evict(id uint32) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1342,8 +1339,8 @@ func (w *h2Writer) setInitialWindow(v int32) error {
 	delta := v - w.initial
 	if delta == 0 {
 		// A SETTINGS that repeats the value moves no window and wakes no
-		// one: walked anyway, each such frame cost a pass over every stream
-		// answering, under the writer's lock, and a wake-up per parked
+		// one: walked anyway, each such frame would cost a pass over every
+		// stream answering, under the writer's lock, and a wake-up per parked
 		// producer.
 		return nil
 	}
@@ -1363,10 +1360,10 @@ func (w *h2Writer) setInitialWindow(v int32) error {
 // end's own [AdvancedConfig.MaxFrameSize].
 //
 // The peer's value is a ceiling it will accept, not a size this end must
-// use (RFC 9113 §4.2). Taken as is, a peer advertising 16 MiB made one DATA
-// frame — and the round buffer sized by it, which is retained for the
-// connection's life — as large as its window allowed: 4 MiB in one frame was
-// reproduced. The cap keeps that buffer bounded by this end's configuration.
+// use (RFC 9113 §4.2). Taken as is, a peer advertising 16 MiB would make one
+// DATA frame — and the round buffer sized by it, which is retained for the
+// connection's life — as large as its window allows, 4 MiB in one frame when
+// measured. The cap keeps that buffer bounded by this end's configuration.
 func (w *h2Writer) setMaxFrame(n int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

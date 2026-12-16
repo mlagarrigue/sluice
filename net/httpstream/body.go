@@ -28,7 +28,7 @@ import (
 //
 // An HTTP/2 or HTTP/3 body has none of that: q holds it, and the bodyStream
 // is only what Request.Stream reads it through. One pointer type for all
-// three keeps Request one word over what it was before bodies streamed.
+// three costs Request a single word.
 type bodyStream struct {
 	r *h1Conn
 	q *bodyQueue

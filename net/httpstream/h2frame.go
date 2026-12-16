@@ -181,9 +181,9 @@ type frameReader struct {
 	// A frame of a stream counts only on a stream live says is open or not
 	// yet opened: an empty DATA or HEADERS on a stream closed long ago is
 	// tolerated without an answer (h2Conn.data, h2Conn.stream), and counted
-	// as use, nine bytes per IdleTimeout held a connection that carried no
-	// request — RFC 9113 §10.5's idle connection, kept by frames the clock
-	// did not tell apart.
+	// as use, nine bytes per IdleTimeout would hold a connection that carries
+	// no request — RFC 9113 §10.5's idle connection, kept by frames the clock
+	// must tell apart.
 	idleAt         time.Time
 	streamActivity bool
 	streamSeen     bool
@@ -405,12 +405,12 @@ func (r *frameReader) fill() error {
 	// were a PING to restart it, a connection with no stream ever opened
 	// could be held for nothing at the price of 17 bytes per IdleTimeout.
 	//
-	// A frame begun does not stop the idle clock either: a peer that sent
-	// each whole frame with the first byte of the next behind it kept the
-	// buffer from ever being empty, and the clock was never read — a
-	// connection held with no request for seventeen bytes per ReadTimeout.
-	// With nothing owed, the deadline is the nearer of the frame's and the
-	// idle clock's, and the idle clock's ending the read is the idle close.
+	// A frame begun does not stop the idle clock either: a peer that sends
+	// each whole frame with the first byte of the next behind it keeps the
+	// buffer from ever being empty, and would hold a connection with no
+	// request for seventeen bytes per ReadTimeout. With nothing owed, the
+	// deadline is the nearer of the frame's and the idle clock's, and the
+	// idle clock's ending the read is the idle close.
 	for {
 		var deadline time.Time
 		owed, idleCut := false, false

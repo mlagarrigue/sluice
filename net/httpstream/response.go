@@ -422,8 +422,8 @@ const keepAliveFieldMax = len("Connection: keep-alive\r\nKeep-Alive: timeout=\r\
 // in front of them the proxy's own upstream idle timeout is what must be set
 // below this one, as docs/guide/deployments.md shows. The option also
 // answers an HTTP/1.0 client's Connection: keep-alive, which RFC 9112 §9.3
-// honours only when the response says keep-alive back; such a client was
-// served one request per connection before.
+// honours only when the response says keep-alive back; without it such a
+// client gets one request per connection.
 //
 // Rounded down, never up: a timeout the server does not honour is the reset
 // again. Zero seconds is written as such — the socket closes within the

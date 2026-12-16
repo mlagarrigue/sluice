@@ -311,7 +311,8 @@ type h2Conn struct {
 	// invariant across the hand-off — which is what makes the batch queue
 	// provably big enough for the reader never to block on it, and what
 	// bounds the answers the writer holds once deliver no longer waits for
-	// them. Decremented by answered, on the responder or the writer.
+	// them. Decremented by answered, on the responder, the writer or a
+	// streamer's goroutine.
 	inFlight atomic.Int32
 	// phaseMu orders the two writers of the connection's phase: the reader,
 	// which marks it busy before a handler starts, and the responder, which
@@ -803,9 +804,9 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 		// A peer's GOAWAY does not stop the reader. While answers are still
 		// owed, the WINDOW_UPDATE and PING an in-flight response depends on
 		// arrive on this goroutine and nowhere else, so stopping at the
-		// GOAWAY stalled every response larger than its remaining send
-		// window until WriteTimeout reset it — a client that said "finish
-		// what you have and close" got its streams killed instead. Once
+		// GOAWAY would stall every response larger than its remaining send
+		// window until WriteTimeout reset it — a client that says "finish
+		// what you have and close" would get its streams killed instead. Once
 		// nothing is owed it keeps reading too, until the peer hangs up or
 		// IdleTimeout does, and the GOAWAY this end owes (§6.8) goes out at
 		// that close as on every other. Closing here instead fails h2spec
@@ -844,8 +845,8 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 	// has anyone left to answer to, and their handlers learn it before they
 	// are waited for.
 	s.calls.leaveAll()
-	// The calls still running are answered before the responder goes, so
-	// that every request is answered once, as ever.
+	// The calls still running are answered before the responder goes, so that
+	// every request is answered once.
 	calls.Wait()
 	close(in)
 	<-answered
@@ -966,10 +967,10 @@ func (s *h2Conn) hello() error {
 // debug data.
 //
 // GOAWAY's trailing field is free-form and goes to whoever dialled the socket.
-// What was sent there was the wrapped error text, and one of those carries a
-// handler's panic value (see apply) — an internal detail handed to a stranger
-// who caused the failure. The code is what a peer acts on; the text stays on
-// this side, where the caller reads it as ServeH2Conn's return value.
+// The error's text is not sent there: it can name this end's own limits and
+// state, which are not for the stranger who caused the failure. The code is
+// what a peer acts on; the text stays on this side, where the caller reads it
+// as ServeH2Conn's return value.
 func (s *h2Conn) goAway(code uint32) {
 	s.goAwayWith(s.lastID, code)
 }
@@ -1018,15 +1019,16 @@ const maxStreamID = 1<<31 - 1
 //
 // A peer that has sent the preface and not yet the SETTINGS §3.4 makes follow
 // it has opened nothing, and its PING acknowledgement would come, if ever,
-// behind that SETTINGS: waiting for it held the shutdown to its grace for 24
-// silent bytes, where ADR 0017 closes an accepted and silent connection at
-// once. Deciding at once would be wrong the other way: a client sends its
-// preface and SETTINGS together, and a drain that lands between the two reads
-// would cut a connection whose SETTINGS, and perhaps a request, are already
-// in the socket — unread bytes a close answers with a reset that can erase
-// the GOAWAY. So the peer is told as any other is and given LingerTimeout,
-// the time this package gives a closing connection to say its last bytes,
-// for its first frame; with none by then, refuseSilent takes the connection.
+// behind that SETTINGS: waiting for it would hold the shutdown to its grace
+// for 24 silent bytes, where ADR 0017 closes an accepted and silent
+// connection at once. Deciding at once would be wrong the other way: a client
+// sends its preface and SETTINGS together, and a drain that lands between the
+// two reads would cut a connection whose SETTINGS, and perhaps a request, are
+// already in the socket — unread bytes a close answers with a reset that can
+// erase the GOAWAY. So the peer is told as any other is and given
+// LingerTimeout, the time this package gives a closing connection to say its
+// last bytes, for its first frame; with none by then, refuseSilent takes the
+// connection.
 func (s *h2Conn) beginDrain() {
 	// Before the PING is queued: see answeredSinceDrain.
 	s.answeredSinceDrain.Store(false)

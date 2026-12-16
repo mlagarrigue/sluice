@@ -161,7 +161,7 @@ func (s *Server) Serve(ln net.Listener) error {
 					// on this side, and the retries are not logged. Not
 					// one per burst: under a shortage where each closed
 					// connection frees a descriptor for one accept, every
-					// failure opens a burst, and the lines came at the
+					// failure opens a burst, and the lines would come at the
 					// rate of the connections the peer makes.
 					warned = now
 					s.cfg.logger().Warn("httpstream: accepting failed; retrying with backoff until it succeeds",

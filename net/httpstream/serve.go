@@ -58,9 +58,11 @@ import (
 //   - **The target is raw and origin-form.** It begins with "/", the query is
 //     still attached, and nothing has been percent-decoded — decoding before
 //     the handler decides what a segment means is how two layers route one
-//     request differently. The one other form is the asterisk "*", on an
-//     OPTIONS request only (RFC 9112 §3.2.4: the server as a whole, not a
-//     resource on it); every other target form is refused at the parser.
+//     request differently. An HTTP/1.1 absolute-form target
+//     ("http://host/path") is brought to that form, its authority taking the
+//     Host's place (RFC 9112 §3.2.2). The one other form is the asterisk "*",
+//     on an OPTIONS request only (RFC 9112 §3.2.4: the server as a whole, not
+//     a resource on it); the parser refuses the rest.
 //   - **Header names keep the case the protocol sent.** HTTP/1.1 preserves
 //     what the client wrote; HTTP/2 and HTTP/3 enforce lowercase on the wire.
 //     A handler therefore matches names case-insensitively, which is what
@@ -178,10 +180,14 @@ type Handler func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Res
 // [Server.Shutdown] bounded by [Config.ShutdownGrace], followed by
 // [Server.Close] when the grace passes first.
 //
-// Every connection is one goroutine reading one stream of request batches.
-// There is no worker pool and no queue: the goroutine is the unit the runtime
-// already schedules well, and a pool in front of it would add a queue whose
-// bound nobody chose.
+// Every connection is read on one goroutine, as one stream of request
+// batches. An HTTP/1.1 connection calls its handler and writes its responses
+// on that goroutine too, and adds a second one only to watch for the client
+// leaving, while a response streams or once the handler asks for its
+// context's Done; an HTTP/2 one adds a writer, a responder, and a goroutine
+// per call and per streamed response. No worker pool stands in front of the
+// connections: the goroutine is the unit the runtime already schedules well,
+// and a pool would add a queue whose bound nobody chose.
 //
 // Serve returns when ctx is cancelled and the connections have drained, or
 // when the listener fails. It closes the listener on the way out. A
@@ -515,8 +521,8 @@ func (s *connSet) closeBusy() int {
 // connection is told instead, idle or not (see serveH2Conn): the
 // cancellation runs its GOAWAY pair, and it ends itself once the PING is
 // acknowledged and every stream answered — one round trip for an idle one,
-// where closing it here raced the GOAWAY its own goroutine was queuing —
-// then closes in two stages, up to LingerTimeout.
+// where closing it here would race the GOAWAY its own goroutine queues — then
+// closes in two stages, up to LingerTimeout.
 //
 // The connections are closed after mu is released, each on a goroutine of
 // its own: a Close that blocks — a tls.Conn's sends its close_notify, for
@@ -834,7 +840,7 @@ func serveConn(ctx context.Context, c *prefixConn, st *connState, cfg Config, ha
 // deadline passes; the caller's Close then finds the socket empty. The
 // deadline is [AdvancedConfig.LingerTimeout]. A connection that
 // cannot half-close (a pipe, a wrapper without CloseWrite) is closed in one
-// stage as before.
+// stage.
 func tearDown(c *prefixConn, cfg Config) {
 	linger(c.Conn, cfg, false)
 }
@@ -1064,9 +1070,8 @@ func writeBoundOf(cfg Config) writeBound {
 // client that is reading takes them in one write, one syscall, and only one
 // that is not costs a second. That relies on a timed-out write reporting
 // what it wrote and taking a later deadline, which net.Conn and quic.Stream
-// both do. crypto/tls does not — it makes the timeout fatal — so over TLS
-// the second write fails at once and the first timeout is the last, as it
-// was before progress counted.
+// both do. crypto/tls does not — it makes the timeout fatal — so over TLS the
+// second write fails at once and the first timeout is the last.
 func (b writeBound) write(setDeadline func(time.Time) error, write func([]byte) (int, error), p []byte) error {
 	for {
 		if err := setDeadline(time.Now().Add(b.timeout)); err != nil {
@@ -1126,13 +1131,13 @@ func serveAny(ctx context.Context, conn net.Conn, st *connState, cfg Config, han
 // send: an ordinary request differs from the preface by its second byte, so
 // the decision costs one read. Waiting for the whole preface instead would
 // hang every request shorter than it — and "GET /x HTTP/1.1" with a blank
-// line is nineteen bytes, which is how this was found.
+// line is nineteen bytes.
 //
 // One deadline covers the whole sniff, not one per read: re-armed per read, a
-// client dribbling the preface a byte at a time held the connection for up to
-// twenty-four idle timeouts. A read error ends the connection here rather
-// than handing an undecided prefix to the HTTP/1.1 reader, which would wait
-// a second IdleTimeout on a client already found silent.
+// client dribbling the preface a byte at a time would hold the connection for
+// up to twenty-four times ReadTimeout. A read error ends the connection here
+// rather than handing an undecided prefix to the HTTP/1.1 reader, which would
+// wait a second ReadTimeout on a client already found silent.
 func sniffPreface(c net.Conn, cfg Config) (peek []byte, isH2 bool, err error) {
 	// A connection that has not spoken yet has ReadTimeout to do so — the
 	// bound a request gets, not the IdleTimeout a connection may rest
@@ -1170,7 +1175,8 @@ type prefixConn struct {
 	deadlines
 	head []byte
 	// scratch is the watch's read buffer, kept for the connection: one watch
-	// runs at a time, and a buffer per watch went to the heap every batch.
+	// runs at a time, and a buffer per watch would go to the heap every
+	// batch.
 	scratch []byte
 }
 
@@ -1661,7 +1667,7 @@ func (w *peerWatch) stop() {
 
 // appendWithin is append whose growth stops at bound, which
 // len(dst)+len(src) never exceeds: the read-ahead is counted at its
-// limit (MaxConns's memory model), and append's own growth gave it a
+// limit (MaxConns's memory model), and append's own growth would give it a
 // capacity up to a quarter above that, uncounted.
 func appendWithin(dst, src []byte, bound int) []byte {
 	if need := len(dst) + len(src); need > cap(dst) {

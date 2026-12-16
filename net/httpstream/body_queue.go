@@ -189,9 +189,9 @@ func (b *bodyQueue) add(data []byte) {
 // the count serves end's framing check (RFC 9113 §8.1.1, RFC 9114 §4.1.2),
 // not retention, and a client that has not yet seen the RST_STREAM(NO_ERROR)
 // sent after the response finishes its body as §8.1 expects it to. Counted
-// short, a well-formed request was found malformed at its END_STREAM and
-// reset PROTOCOL_ERROR, its response lost if it was waiting for credit.
-// Bytes dropped by a failure are not counted: end compares nothing then.
+// short, a well-formed request would be found malformed at its END_STREAM and
+// reset PROTOCOL_ERROR, its response lost if it waits for credit. Bytes
+// dropped by a failure are not counted: end compares nothing then.
 func (b *bodyQueue) addLocked(data []byte) (dropped int) {
 	if b.overLocked() {
 		if b.err == nil {

@@ -636,13 +636,15 @@ type AdvancedConfig struct {
 	//
 	// What it costs: a client may send the whole window before this end has
 	// read any of it, so the window is memory the peer can make this side
-	// hold, per stream. It is bounded above by MaxBodyBytes — a body over
-	// that bound is refused whatever the window granted — and across the
-	// connection by the aggregate 4×MaxBodyBytes bound, so a window larger
-	// than MaxBodyBytes only lets the peer hit the 413 sooner. The
-	// connection-level window follows this one: it is raised to
-	// MaxConcurrentStreams times the stream window, capped at 2^31-1, so that
-	// the connection never queues what the streams alone would admit.
+	// hold, per stream. A body over its own bound is refused whatever the
+	// window granted: MaxBodyBytes for one held whole, the larger of
+	// MaxBodyBytes and MaxStreamedBodyBytes for one that streams. Bodies held
+	// whole are also under the connection's 4×MaxBodyBytes aggregate bound,
+	// so for them a window larger than MaxBodyBytes only lets the peer hit
+	// the 413 sooner. The connection-level window follows this one: it is
+	// raised to MaxConcurrentStreams times the stream window, capped at
+	// 2^31-1, so that the connection never queues what the streams alone
+	// would admit.
 	InitialWindowSize int
 
 	// MaxPendingControlBytes bounds the HTTP/2 control frames — SETTINGS and

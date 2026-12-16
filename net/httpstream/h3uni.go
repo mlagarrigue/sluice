@@ -181,12 +181,12 @@ func (a *h3Assembler) controlFrames(u *h3Uni, in []byte) (rest []byte, err error
 			}
 			switch fr.Type {
 			case h3GoAway, h3MaxPushID, h3CancelPush:
-				// Legal here, and inert: this server never pushes and announces
-				// its own shutdown by closing, so there is nothing to act on.
-				// Their payloads are still held to their layout (§7.1, §10.8:
-				// exactly one identifier) and to the identifier rules of §5.2,
-				// §7.2.3 and §7.2.7 — each a MUST for a connection error, and
-				// each a peer whose framer or push state is wrong.
+				// Legal here, and inert: this server never pushes, so there
+				// is nothing to act on. Their payloads are still held to
+				// their layout (§7.1, §10.8: exactly one identifier) and to
+				// the identifier rules of §5.2, §7.2.3 and §7.2.7 — each a
+				// MUST for a connection error, and each a peer whose framer
+				// or push state is wrong.
 				if err := a.controlIdentifier(fr); err != nil {
 					return nil, err
 				}
@@ -291,7 +291,7 @@ func (a *h3Assembler) encoderInstructions(buf []byte) (rest []byte, err error) {
 // legitimately arrive; a Section Acknowledgment (§4.4.1) names a section
 // with nothing to acknowledge and an Insert Count Increment (§4.4.3) counts
 // inserts never sent, and both are QPACK_DECODER_STREAM_ERROR. Discarding the
-// stream unread, as before, accepted either without a word.
+// stream unread would accept either without a word.
 func (a *h3Assembler) decoderInstructions(buf []byte) (rest []byte, err error) {
 	// One pass, one compaction, as in encoderInstructions.
 	for len(buf) > 0 {
