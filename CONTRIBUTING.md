@@ -139,7 +139,7 @@ What still skips in the devcontainer, and where it runs:
 
 CI additionally runs `go vet` for Windows and macOS (`net/quic/udp` has
 per-OS files a Linux build never compiles) and runs the integration tests
-against PostgreSQL 15 to 19 (19 from its release candidate) with the same
+against PostgreSQL 15 to 19 with the same
 `init.sql` as the devcontainer. Test order is shuffled: a failure that
 depends on order prints its seed, and `-shuffle=<seed>` reproduces it.
 

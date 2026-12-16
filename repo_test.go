@@ -1405,8 +1405,8 @@ func TestPostgresRangeMatchesTheCIMatrix(t *testing.T) {
 	lo, hi := majors[0], majors[len(majors)-1]
 	for file, phrase := range map[string]string{
 		"docs/guide/postgres.md":               "Any PostgreSQL from " + lo + " to " + hi + " serves",
-		"CONTRIBUTING.md":                      "PostgreSQL " + lo + " to " + hi + " (",
-		"docs/reference/protocol-positions.md": "PostgreSQL " + lo + " to " + hi + " (",
+		"CONTRIBUTING.md":                      "PostgreSQL " + lo + " to " + hi,
+		"docs/reference/protocol-positions.md": "PostgreSQL " + lo + " to " + hi,
 	} {
 		page, err := os.ReadFile(file) //nolint:gosec // G304: a path from the table above
 		if err != nil {
