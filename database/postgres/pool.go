@@ -80,9 +80,9 @@ func (p *Pool) Query(ctx context.Context, sql string, params []Param, cfg QueryC
 	var src sluice.Source[Row]
 	var lendErr error
 	stream := func(yield func(sluice.Batch[Row]) bool) {
-		c, err := p.lend(ctx)
-		if err != nil {
-			lendErr = err
+		// Each reading lends again: the error is this one's, not the last one's.
+		var c *Conn
+		if c, lendErr = p.lend(ctx); lendErr != nil {
 			return
 		}
 		defer p.give(c)

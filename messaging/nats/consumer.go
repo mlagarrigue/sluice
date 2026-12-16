@@ -156,6 +156,7 @@ func (k *Consumer) owed() int {
 func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 	var srcErr error
 	stream := func(yield func(sluice.Batch[Msg]) bool) {
+		srcErr = nil // a stream read again reports this reading's error
 		// What this stream learns of the consumer's limits is its own: a
 		// later call starts from the full bound again.
 		st := &pullState{maxBytes: k.pullMaxBytes()}

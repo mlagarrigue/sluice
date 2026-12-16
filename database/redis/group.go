@@ -134,6 +134,7 @@ func (g *Group) Ack(ids ...string) {
 func (g *Group) Entries(ctx context.Context) sluice.Source[Entry] {
 	var srcErr error
 	stream := func(yield func(sluice.Batch[Entry]) bool) {
+		srcErr = nil // a stream read again reports this reading's error
 		defer func() {
 			if err := g.flush(ctx); err != nil && srcErr == nil {
 				srcErr = err

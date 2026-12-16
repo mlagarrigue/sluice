@@ -220,3 +220,37 @@ func TestNewPoolRefusals(t *testing.T) {
 		}()
 	}
 }
+
+// A stream runs its query again each time it is read, and its error is that
+// of the last reading: a connection that failed to open once is not the
+// error of the reading that follows and succeeds.
+func TestPoolQueryReadAgainForgetsTheLastError(t *testing.T) {
+	var script []byte
+	for _, m := range [][]byte{
+		beSimple(pgwire.BackendParseComplete), beSimple(pgwire.BackendBindComplete),
+		beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8}),
+		beDataRow(int8Val(7)), beCommandComplete("SELECT 1"), beReadyForQuery(),
+	} {
+		script = append(script, m...)
+	}
+	refused := errors.New("connection refused")
+	opened := 0
+	p := NewPool(1, func(context.Context) (*Conn, error) {
+		opened++
+		if opened == 1 {
+			return nil, refused
+		}
+		return NewConn(replayed{bytes.NewReader(script)}, Config{}), nil
+	})
+	defer func() { _ = p.Close() }()
+
+	src := p.Query(t.Context(), "SELECT id FROM t", nil, QueryConfig{BatchRows: 1, Fetch: FetchBatches})
+	rows := 0
+	count := func(b sluice.Batch[Row]) bool { rows += b.Len(); return true }
+	if err := src.Consume(count); !errors.Is(err, refused) {
+		t.Fatalf("first reading: %v, want the connect error", err)
+	}
+	if err := src.Consume(count); err != nil || rows != 1 {
+		t.Errorf("second reading: %d rows and %v, want 1 row and no error", rows, err)
+	}
+}
