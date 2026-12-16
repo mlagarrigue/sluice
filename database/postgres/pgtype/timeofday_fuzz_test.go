@@ -59,7 +59,7 @@ func FuzzDecodeTimeTZ(f *testing.F) {
 		}
 		// Zone flips the sign; doing it twice must return the wire value, or
 		// the two conventions have drifted apart.
-		if got := -int32(v.Zone()); got != v.SecondsWest { //nolint:gosec // G115: an offset in seconds
+		if got := -int32(v.Zone()); got != v.SecondsWest {
 			t.Fatalf("Zone() round trip: %d became %d", v.SecondsWest, got)
 		}
 		if got := AppendTimeTZ(nil, v); !bytes.Equal(got, b) {

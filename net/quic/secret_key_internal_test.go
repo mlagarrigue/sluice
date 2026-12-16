@@ -33,8 +33,8 @@ type callersServer struct {
 func TestKeysKeptByValueInTheCallersStructShowNowhere(t *testing.T) {
 	var reset, retry [32]byte
 	for i := range reset {
-		reset[i] = byte(200 + i%50) //nolint:gosec // G115: under 250
-		retry[i] = byte(100 + i%50) //nolint:gosec // G115: under 150
+		reset[i] = byte(200 + i%50)
+		retry[i] = byte(100 + i%50)
 	}
 	cfg := ListenerConfig{MaxConns: 77, Advanced: AdvancedListenerConfig{StatelessResetKey: NewSecretKey(reset), RetryTokenKey: NewSecretKey(retry)}}
 	srv := callersServer{name: "edge", lcfg: cfg, adv: cfg.Advanced, key: cfg.Advanced.RetryTokenKey}
@@ -49,7 +49,7 @@ func TestKeysKeptByValueInTheCallersStructShowNowhere(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&js, nil)).Info("up", "v", v)
 		outs := map[string]string{"slog text": text.String(), "slog json": js.String()}
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%t", "%w", "%p", "%T", "%10.3v"} {
-			outs[verb] = fmt.Sprintf(verb, v) //nolint:govet // the verb is the subject
+			outs[verb] = fmt.Sprintf(verb, v)
 		}
 		if b, err := json.Marshal(v); err == nil {
 			outs["json.Marshal"] = string(b)

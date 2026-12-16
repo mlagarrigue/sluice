@@ -17,7 +17,7 @@ import (
 func words(ws ...int64) []byte {
 	var b []byte
 	for _, w := range ws {
-		b = binary.BigEndian.AppendUint32(b, uint32(w)) //nolint:gosec // G115: test vectors, -1 included on purpose
+		b = binary.BigEndian.AppendUint32(b, uint32(w))
 	}
 	return b
 }

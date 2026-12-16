@@ -27,8 +27,8 @@ func FuzzDecodePacketNumber(f *testing.F) {
 		// packet number at all. Computed here by a modulus rather than the
 		// decoder's branches, every term stays under 2^63.
 		window := int64(1) << (8 * pnLen)
-		top := int64(largest) + 1 + window/2                        //nolint:gosec // G115: largest ≤ 2^62-1
-		want := top - ((top-int64(truncated))%window+window)%window //nolint:gosec // G115: truncated < 2^32
+		top := int64(largest) + 1 + window/2
+		want := top - ((top-int64(truncated))%window+window)%window
 		if want >= 0 && want <= varint.Max && (!ok || got != uint64(want)) {
 			t.Fatalf("decode(largest=%d, truncated=%#x, len=%d) = %d, %v; want %d, the value in the window",
 				largest, truncated, pnLen, got, ok, want)

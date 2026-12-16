@@ -12,7 +12,7 @@ import (
 func TestReplicationMaxRelationsRaisesTheBound(t *testing.T) {
 	describe := func(d *replDecoder, n int) error {
 		for i := range n {
-			if _, _, _, err := d.decode(relMsg(uint32(i), "s", "t", "a"), 0, nil, nil, nil); err != nil { //nolint:gosec // G115: i < n, small
+			if _, _, _, err := d.decode(relMsg(uint32(i), "s", "t", "a"), 0, nil, nil, nil); err != nil {
 				return err
 			}
 		}

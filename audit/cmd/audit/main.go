@@ -202,7 +202,7 @@ func run(args []string, out *os.File) error {
 	}
 	var diff *audit.Diff
 	if *compare != "" {
-		b, err := os.ReadFile(*compare) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(*compare)
 		if err != nil {
 			return err
 		}

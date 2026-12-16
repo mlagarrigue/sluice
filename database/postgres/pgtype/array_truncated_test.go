@@ -12,7 +12,7 @@ func truncatedArray(oid uint32, n int, body ...byte) []byte {
 	b := binary.BigEndian.AppendUint32(nil, 1)
 	b = binary.BigEndian.AppendUint32(b, 0)
 	b = binary.BigEndian.AppendUint32(b, oid)
-	b = binary.BigEndian.AppendUint32(b, uint32(n)) //nolint:gosec // G115: a test's small count
+	b = binary.BigEndian.AppendUint32(b, uint32(n))
 	b = binary.BigEndian.AppendUint32(b, 1)
 	return append(b, body...)
 }

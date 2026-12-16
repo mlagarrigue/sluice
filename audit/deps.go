@@ -295,7 +295,7 @@ func init() {
 			if t.ModuleDir == "" {
 				return nil
 			}
-			mod, err := os.ReadFile(filepath.Join(t.ModuleDir, "go.mod")) //nolint:gosec // G304: the directory was opened by Open
+			mod, err := os.ReadFile(filepath.Join(t.ModuleDir, "go.mod"))
 			if err != nil {
 				t.noteUnreadable(err)
 				return nil

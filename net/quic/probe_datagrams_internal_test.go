@@ -12,7 +12,7 @@ import (
 func cryptoPayload(off uint64, n int, fill byte) []byte {
 	p := varint.Append(nil, frameCrypto)
 	p = varint.Append(p, off)
-	p = varint.Append(p, uint64(n)) //nolint:gosec // G115: a test's small positive count
+	p = varint.Append(p, uint64(n))
 	return append(p, bytes.Repeat([]byte{fill}, n)...)
 }
 
@@ -54,7 +54,7 @@ func TestAProbeOfTwoSpacesSendsTwoDatagrams(t *testing.T) {
 		sp := &c.spaces[space]
 		sp.lastElicit = sent
 		for pn, payload := range flight {
-			sp.sent.record(sentPacket{pn: uint64(pn), sentAt: sent, size: 1200, ackEliciting: true, payload: payload}) //nolint:gosec // G115: 0 or 1
+			sp.sent.record(sentPacket{pn: uint64(pn), sentAt: sent, size: 1200, ackEliciting: true, payload: payload})
 		}
 		sp.nextPN = uint64(len(flight))
 	}

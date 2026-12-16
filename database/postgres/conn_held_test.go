@@ -28,7 +28,7 @@ func TestAConnKeptInAnotherStructHidesItsCancelSecret(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&js, nil)).Info("up", "v", v)
 		outs := map[string]string{"slog text": text.String(), "slog json": js.String()}
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
-			outs[verb] = fmt.Sprintf(verb, v) //nolint:govet // the verb is the subject
+			outs[verb] = fmt.Sprintf(verb, v)
 		}
 		for way, out := range outs {
 			if strings.Contains(out, secret) {

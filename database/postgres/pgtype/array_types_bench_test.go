@@ -29,7 +29,7 @@ func benchNumeric(s string) Numeric {
 func benchBoolValues() []bool {
 	v := make([]bool, 1000)
 	for i := range v {
-		v[i] = i%2 == 0 //nolint:gosec // G115: small test values
+		v[i] = i%2 == 0
 	}
 	return v
 }
@@ -65,7 +65,7 @@ func BenchmarkArrayAppendBool1000(b *testing.B) {
 func benchInt2Values() []int16 {
 	v := make([]int16, 1000)
 	for i := range v {
-		v[i] = int16(i) //nolint:gosec // G115: small test values
+		v[i] = int16(i)
 	}
 	return v
 }
@@ -101,7 +101,7 @@ func BenchmarkArrayAppendInt21000(b *testing.B) {
 func benchInt4Values() []int32 {
 	v := make([]int32, 1000)
 	for i := range v {
-		v[i] = int32(i*7919 - 500_000) //nolint:gosec // G115: small test values
+		v[i] = int32(i*7919 - 500_000)
 	}
 	return v
 }
@@ -137,7 +137,7 @@ func BenchmarkArrayAppendInt41000(b *testing.B) {
 func benchInt8Values() []int64 {
 	v := make([]int64, 1000)
 	for i := range v {
-		v[i] = int64(i) * 1_000_003 //nolint:gosec // G115: small test values
+		v[i] = int64(i) * 1_000_003
 	}
 	return v
 }
@@ -173,7 +173,7 @@ func BenchmarkArrayAppendInt81000(b *testing.B) {
 func benchFloat4Values() []float32 {
 	v := make([]float32, 1000)
 	for i := range v {
-		v[i] = float32(i) / 3 //nolint:gosec // G115: small test values
+		v[i] = float32(i) / 3
 	}
 	return v
 }
@@ -209,7 +209,7 @@ func BenchmarkArrayAppendFloat41000(b *testing.B) {
 func benchFloat8Values() []float64 {
 	v := make([]float64, 1000)
 	for i := range v {
-		v[i] = float64(i) / 7 //nolint:gosec // G115: small test values
+		v[i] = float64(i) / 7
 	}
 	return v
 }
@@ -245,7 +245,7 @@ func BenchmarkArrayAppendFloat81000(b *testing.B) {
 func benchUUIDValues() [][16]byte {
 	v := make([][16]byte, 1000)
 	for i := range v {
-		v[i] = [16]byte{byte(i), byte(i >> 8), 3} //nolint:gosec // G115: small test values
+		v[i] = [16]byte{byte(i), byte(i >> 8), 3}
 	}
 	return v
 }
@@ -281,7 +281,7 @@ func BenchmarkArrayAppendUUID1000(b *testing.B) {
 func benchTimestampTZValues() []time.Time {
 	v := make([]time.Time, 1000)
 	for i := range v {
-		v[i] = benchBase.Add(time.Duration(i) * time.Second) //nolint:gosec // G115: small test values
+		v[i] = benchBase.Add(time.Duration(i) * time.Second)
 	}
 	return v
 }
@@ -317,7 +317,7 @@ func BenchmarkArrayAppendTimestampTZ1000(b *testing.B) {
 func benchTimestampValues() []time.Time {
 	v := make([]time.Time, 1000)
 	for i := range v {
-		v[i] = benchBase.Add(time.Duration(i) * time.Minute) //nolint:gosec // G115: small test values
+		v[i] = benchBase.Add(time.Duration(i) * time.Minute)
 	}
 	return v
 }
@@ -353,7 +353,7 @@ func BenchmarkArrayAppendTimestamp1000(b *testing.B) {
 func benchDateValues() []time.Time {
 	v := make([]time.Time, 1000)
 	for i := range v {
-		v[i] = benchBase.AddDate(0, 0, i) //nolint:gosec // G115: small test values
+		v[i] = benchBase.AddDate(0, 0, i)
 	}
 	return v
 }
@@ -389,7 +389,7 @@ func BenchmarkArrayAppendDate1000(b *testing.B) {
 func benchTextValues() []string {
 	v := make([]string, 1000)
 	for i := range v {
-		v[i] = "value-" + strconv.Itoa(i) //nolint:gosec // G115: small test values
+		v[i] = "value-" + strconv.Itoa(i)
 	}
 	return v
 }
@@ -425,7 +425,7 @@ func BenchmarkArrayAppendText1000(b *testing.B) {
 func benchByteaValues() [][]byte {
 	v := make([][]byte, 1000)
 	for i := range v {
-		v[i] = []byte(strconv.Itoa(i)) //nolint:gosec // G115: small test values
+		v[i] = []byte(strconv.Itoa(i))
 	}
 	return v
 }
@@ -461,7 +461,7 @@ func BenchmarkArrayAppendBytea1000(b *testing.B) {
 func benchNumericValues() []Numeric {
 	v := make([]Numeric, 1000)
 	for i := range v {
-		v[i] = benchNumeric(strconv.Itoa(i) + ".25") //nolint:gosec // G115: small test values
+		v[i] = benchNumeric(strconv.Itoa(i) + ".25")
 	}
 	return v
 }

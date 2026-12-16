@@ -450,7 +450,7 @@ func (s *h2Conn) frame(f h2Frame) (*h2Stream, error) {
 		return nil, s.w.control(h2Frame{Type: framePing, Flags: flagAck, Payload: f.Payload})
 
 	case frameWindowUpdate:
-		inc := int32(be32(f.Payload) & 0x7fffffff) //nolint:gosec // G115: masked to 31 bits
+		inc := int32(be32(f.Payload) & 0x7fffffff)
 		if f.StreamID != 0 && s.idle(f.StreamID) {
 			// §5.1: on an idle stream only HEADERS and PRIORITY may arrive,
 			// anything else is a connection error. A stream error is not an
@@ -1171,7 +1171,7 @@ func (s *h2Conn) applySettings(payload []byte) (table tableSizes, err error) {
 		}
 	}
 	if haveWindow {
-		if err := s.w.setInitialWindow(int32(window)); err != nil { //nolint:gosec // G115: bounded above
+		if err := s.w.setInitialWindow(int32(window)); err != nil {
 			return tableSizes{}, err
 		}
 	}

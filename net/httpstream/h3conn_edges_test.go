@@ -159,7 +159,7 @@ func TestH3AssemblerCancelAllowanceIsExact(t *testing.T) {
 func TestH3AssemblerDropReleasesWhatItHeld(t *testing.T) {
 	a := testAssembler(Config{BodyDelivery: BodyWhole})
 	released := 0
-	a.Credit = func(_ quic.StreamID, n uint64) { released += int(n) }            //nolint:gosec // G115: a few bytes
+	a.Credit = func(_ quic.StreamID, n uint64) { released += int(n) }
 	delivered := append(append(h3Request("POST", "/x"), data("abcde")...), 0x00) // and one byte of a frame
 	if _, _, _, err := a.Frames([]quic.Frame{streamFrame(0, delivered, false)}); err != nil {
 		t.Fatal(err)
@@ -188,12 +188,12 @@ func TestH3ARefusedStreamReleasesEachByteOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := testAssembler(tt.cfg)
 			released := 0
-			a.Credit = func(_ quic.StreamID, n uint64) { released += int(n) } //nolint:gosec // G115: a few bytes
+			a.Credit = func(_ quic.StreamID, n uint64) { released += int(n) }
 			delivered := h3Request("POST", "/x")
 			for range ahead {
 				delivered = append(delivered, data("x")...)
 			}
-			delivered = append(varint.Append(varint.Append(delivered, tt.typ), uint64(tt.bound(a.cfg))+1), 1, 2, 3) //nolint:gosec // G115: positive config
+			delivered = append(varint.Append(varint.Append(delivered, tt.typ), uint64(tt.bound(a.cfg))+1), 1, 2, 3)
 			_, _, failed, err := a.Frames([]quic.Frame{streamFrame(0, delivered, false)})
 			if err != nil || len(failed) != 1 {
 				t.Fatalf("failed %v, err %v; want the stream refused", failed, err)
@@ -346,7 +346,7 @@ func TestH3AssemblerForgetsAClosedBody(t *testing.T) {
 func TestH3AssemblerReleasesAControlFrameCarriedOver(t *testing.T) {
 	a := testAssembler(Config{})
 	released := 0
-	a.Credit = func(_ quic.StreamID, n uint64) { released += int(n) } //nolint:gosec // G115: a few bytes
+	a.Credit = func(_ quic.StreamID, n uint64) { released += int(n) }
 	payload := varint.Append(varint.Append(nil, h3SettingMaxFieldSection), 1<<10)
 	control := appendH3Frame(varint.Append(nil, h3StreamControl), h3Settings, payload)
 	cut := len(control) - 2

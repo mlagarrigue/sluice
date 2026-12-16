@@ -125,7 +125,7 @@ func (t *chainTable) put(k, v int64) {
 	if !seen {
 		previous = -1
 	}
-	t.head[k] = int32(len(t.vals)) //nolint:gosec // G115: joinRows entries
+	t.head[k] = int32(len(t.vals))
 	t.vals = append(t.vals, v)
 	t.prev = append(t.prev, previous)
 }

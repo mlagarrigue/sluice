@@ -138,7 +138,7 @@ func BenchmarkH2ConsumeBody(b *testing.B) {
 				body := benchBody()
 				frames := make([]h2Frame, 0, 2*depth)
 				for i := range depth {
-					frames = append(frames, h2BodyFrames(uint32(2*i+1), fmt.Sprintf("/orders/%d", i), body)...) //nolint:gosec // G115: 2i+1 for i < 8
+					frames = append(frames, h2BodyFrames(uint32(2*i+1), fmt.Sprintf("/orders/%d", i), body)...)
 				}
 
 				s := newBenchH2Server(Config{MaxStreamedBodyBytes: side.limit})
@@ -178,7 +178,7 @@ func BenchmarkH3AssembleBody(b *testing.B) {
 					stream := h3Request("POST", fmt.Sprintf("/orders/%d", i),
 						[2]string{"content-length", strconv.Itoa(len(body))})
 					stream = appendH3Frame(stream, h3Data, body)
-					frames[i] = streamFrame(quic.StreamID(4*i), stream, true) //nolint:gosec // G115: 4i for i < 8
+					frames[i] = streamFrame(quic.StreamID(4*i), stream, true)
 				}
 
 				a := testAssembler(Config{MaxStreamedBodyBytes: side.limit})

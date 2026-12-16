@@ -59,7 +59,7 @@ func (g *earlyGate) ticketExtra(now time.Time) []byte {
 	var id [16]byte
 	_, _ = rand.Read(id[:])
 	b = append(b, id[:]...)
-	return binary.BigEndian.AppendUint64(b, uint64(now.UnixNano())) //nolint:gosec // G115: a time after the epoch
+	return binary.BigEndian.AppendUint64(b, uint64(now.UnixNano()))
 }
 
 // eligible reports whether a resumption whose ticket carries extra may have

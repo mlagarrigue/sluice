@@ -147,7 +147,7 @@ var edgeRequests = []request{
 func (cf conformance) fetch(ctx context.Context, hc *http.Client, url string, rq request) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, rq.method, url+rq.path, bytes.NewReader(rq.body)) //nolint:gosec // G704: the URLs are the flags
+	req, err := http.NewRequestWithContext(ctx, rq.method, url+rq.path, bytes.NewReader(rq.body))
 	if err != nil {
 		return answer{}, err
 	}
@@ -157,7 +157,7 @@ func (cf conformance) fetch(ctx context.Context, hc *http.Client, url string, rq
 	if cf.encoding != "" {
 		req.Header.Set("Accept-Encoding", cf.encoding)
 	}
-	resp, err := hc.Do(req) //nolint:gosec // G704: same
+	resp, err := hc.Do(req)
 	if err != nil {
 		return answer{}, err
 	}
@@ -306,7 +306,7 @@ func fetchMetrics(ctx context.Context, st stage, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	resp, err := cn.hc.Do(req) //nolint:gosec // G704: the URL is the -url flag
+	resp, err := cn.hc.Do(req)
 	if err != nil {
 		return err
 	}

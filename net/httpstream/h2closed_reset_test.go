@@ -101,7 +101,7 @@ func TestH2NoResetOnAClosedStreamAnsweredLongAgo(t *testing.T) {
 	}
 	const between = 300
 	for i := range between {
-		id := uint32(3 + 2*i) //nolint:gosec // G115: a small loop index
+		id := uint32(3 + 2*i)
 		c.request(id, "GET", "/next")
 		c.flush()
 		c.bodies(2 + i)

@@ -159,7 +159,7 @@ func TestH2ConnectionWindowIsAnnounced(t *testing.T) {
 			}
 			if in[3] == frameWindowUpdate && binary.BigEndian.Uint32(in[5:9]) == 0 {
 				got := binary.BigEndian.Uint32(in[9:13])
-				if want := uint32(connWindow(cfg) - defaultInitialWindow); got != want { //nolint:gosec // G115: a window
+				if want := uint32(connWindow(cfg) - defaultInitialWindow); got != want {
 					t.Errorf("the connection WINDOW_UPDATE grants %d, want %d", got, want)
 				}
 				return
@@ -189,7 +189,7 @@ func TestH2HeaderListsAtThePeersLimit(t *testing.T) {
 		for _, f := range fields {
 			n += len(f.Name) + len(f.Value) + hpackEntrySize
 		}
-		return uint32(n) //nolint:gosec // G115: a few fields
+		return uint32(n)
 	}
 	r := Response{Status: 200, Headers: []Header{{Name: []byte("x-a"), Value: []byte("bb")}}, Body: []byte("abc")}
 	head := func() error { _, err := s.appendHead(nil, 1, []byte("GET"), r, defaultMaxFrameSize); return err }

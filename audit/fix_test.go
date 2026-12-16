@@ -21,7 +21,7 @@ func apply(t *testing.T, files []ProposedFile, root, settingsPath string) {
 		case "99-sluice-audit.conf":
 			for _, m := range sysctl.FindAllStringSubmatch(f.Text, -1) {
 				path := filepath.Join(root, "proc", "sys", strings.ReplaceAll(m[1], ".", "/"))
-				if err := os.WriteFile(path, []byte(m[2]+"\n"), 0o600); err != nil { //nolint:gosec // G703: under the test's own root
+				if err := os.WriteFile(path, []byte(m[2]+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -21,7 +21,7 @@ func printedWays(v any) map[string]string {
 	slog.New(slog.NewJSONHandler(&js, nil)).Info("up", "v", v)
 	outs := map[string]string{"slog text": text.String(), "slog json": js.String()}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d", "%t"} {
-		outs[verb] = fmt.Sprintf(verb, v) //nolint:govet // the verb is the subject
+		outs[verb] = fmt.Sprintf(verb, v)
 	}
 	return outs
 }

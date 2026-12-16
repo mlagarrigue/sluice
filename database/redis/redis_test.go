@@ -56,7 +56,7 @@ func kv(args []string) string {
 	return "-ERR unknown command\r\n"
 }
 
-func itoa(n int) string { return string(appendUint(nil, uint64(n))) } //nolint:gosec // G115: test lengths
+func itoa(n int) string { return string(appendUint(nil, uint64(n))) }
 
 func TestPipelineRepliesInOrderWithAnErrorInPlace(t *testing.T) {
 	c, err := Connect(t.Context(), fakeServer(t, kv), Config{})

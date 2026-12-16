@@ -242,7 +242,7 @@ func sleepExactly(d time.Duration) {
 	if d > time.Millisecond {
 		time.Sleep(d - time.Millisecond)
 	}
-	for time.Now().Before(until) { //nolint:revive // the spin is the point
+	for time.Now().Before(until) { // the spin is the point
 	}
 }
 

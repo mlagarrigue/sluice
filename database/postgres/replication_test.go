@@ -456,7 +456,7 @@ func (s *noChangeServer) Read(p []byte) (int, error) {
 		body = binary.BigEndian.AppendUint64(body, 0)                 // server clock
 		body = append(body, s.payload...)
 		s.buf = append(s.buf, pgwire.BackendCopyData, 0, 0, 0, 0)
-		binary.BigEndian.PutUint32(s.buf[1:5], uint32(len(body)+4)) //nolint:gosec // G115: a message this test builds
+		binary.BigEndian.PutUint32(s.buf[1:5], uint32(len(body)+4))
 		s.buf = append(s.buf, body...)
 		s.given += len(s.payload)
 	}
@@ -680,7 +680,7 @@ func TestReplicationSplitsATruncateAtBatchChanges(t *testing.T) {
 	truncate := binary.BigEndian.AppendUint32([]byte{'T'}, relations)
 	truncate = append(truncate, 0)
 	for i := range relations {
-		oid := uint32(1000 + i) //nolint:gosec // G115: a small loop index
+		oid := uint32(1000 + i)
 		script = append(script, xlog(LSN(0x100+i), relMsg(oid, "s", fmt.Sprintf("t%d", i), "a"))...)
 		truncate = binary.BigEndian.AppendUint32(truncate, oid)
 	}

@@ -166,8 +166,9 @@ func appendRetryTokenAt(dst []byte, key [32]byte, issued time.Time, peer net.Add
 	start := len(dst)
 	// Milliseconds, not seconds: a TTL below one second must still mean
 	// what it says, and a second-truncated issue time ages a token by up
-	// to a second at birth.
-	dst = varint.Append(dst, uint64(issued.UnixMilli())) //nolint:gosec // G115: milliseconds since epoch, nowhere near overflowing a varint
+	// to a second at birth. Milliseconds since 1970 are far from filling a
+	// varint's 62 bits.
+	dst = varint.Append(dst, uint64(issued.UnixMilli()))
 	// The address is bound by its digest, fixed in length: its text has
 	// none, an IPv6 zone name being as long as the system lets it be, and a
 	// length byte would wrap past 255.

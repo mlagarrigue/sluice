@@ -353,7 +353,7 @@ func moduleLanguage(t *Target) (int, bool) {
 	if t.ModuleDir == "" {
 		return 0, false
 	}
-	b, err := os.ReadFile(filepath.Join(t.ModuleDir, "go.mod")) //nolint:gosec // G304: the directory was opened by Open
+	b, err := os.ReadFile(filepath.Join(t.ModuleDir, "go.mod"))
 	if err != nil {
 		t.noteUnreadable(err)
 		return 0, false

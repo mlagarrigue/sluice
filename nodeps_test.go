@@ -430,7 +430,7 @@ func moduleVersion(t *testing.T, dir, mod string) (string, bool) {
 	if dir != "." {
 		path = dir + "/go.mod"
 	}
-	src, err := os.ReadFile(path) //nolint:gosec // G304: the paths are the literals of the table above
+	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading %s: %v", path, err)
 	}

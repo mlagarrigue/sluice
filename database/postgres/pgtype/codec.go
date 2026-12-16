@@ -336,7 +336,7 @@ func AppendDate(dst []byte, t time.Time) []byte {
 	case days <= math.MinInt32:
 		days = math.MinInt32 + 1
 	}
-	return AppendInt4(dst, int32(days)) //nolint:gosec // G115: clamped to the int32 range just above
+	return AppendInt4(dst, int32(days))
 }
 
 // DecodeDate decodes a date into a UTC midnight. 'infinity' and '-infinity'

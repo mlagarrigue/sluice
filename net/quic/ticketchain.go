@@ -28,7 +28,7 @@ var ticketChainMagic = []byte("sluice-chain\x01")
 // handshake.
 func ticketChainEntry(origin time.Time) []byte {
 	b := append(make([]byte, 0, len(ticketChainMagic)+8), ticketChainMagic...)
-	return binary.BigEndian.AppendUint64(b, uint64(origin.UnixNano())) //nolint:gosec // G115: a time after the epoch
+	return binary.BigEndian.AppendUint64(b, uint64(origin.UnixNano()))
 }
 
 // ticketChainOrigin reads the chain's origin from a resumed ticket's Extra,

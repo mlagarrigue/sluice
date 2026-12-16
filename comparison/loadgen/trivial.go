@@ -108,7 +108,7 @@ func staticDoc() []byte {
 var bufPool = sync.Pool{New: func() any { b := make([]byte, 0, 128<<10); return &b }}
 
 func (t *trivial) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	bp := bufPool.Get().(*[]byte) //nolint:errcheck // the pool holds nothing else
+	bp := bufPool.Get().(*[]byte)
 	defer bufPool.Put(bp)
 	b := (*bp)[:0]
 	status := http.StatusOK
@@ -153,7 +153,7 @@ func (t *trivial) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h["Content-Type"] = jsonType
 	*bp = b // the buffer as it grew, kept for the next answer
 	if coding := acceptedCoding(r.Header.Get("Accept-Encoding")); coding != "" && status == http.StatusOK {
-		zp := bufPool.Get().(*[]byte) //nolint:errcheck // the pool holds nothing else
+		zp := bufPool.Get().(*[]byte)
 		defer bufPool.Put(zp)
 		z := compress(coding, (*zp)[:0], b)
 		h["Content-Encoding"] = []string{coding}

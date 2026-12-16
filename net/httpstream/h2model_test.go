@@ -102,7 +102,7 @@ func TestH2OneMalformedRequestAmongManyCostsOne(t *testing.T) {
 	c := dialH2(t, addr)
 
 	for i := range n {
-		id := uint32(2*i + 1) //nolint:gosec // G115: the loop is bounded by n
+		id := uint32(2*i + 1)
 		if i == bad {
 			// An uppercase field name, which RFC 9113 §8.2.1 makes malformed
 			// — a name normalised rather than refused is a header that means
@@ -124,7 +124,7 @@ func TestH2OneMalformedRequestAmongManyCostsOne(t *testing.T) {
 	}
 	got := c.bodies(n)
 	for i := range n {
-		id := uint32(2*i + 1) //nolint:gosec // G115: the loop is bounded by n
+		id := uint32(2*i + 1)
 		if i == bad {
 			// Answered 400 (RFC 9113 §8.2.1) by the server, not by the handler.
 			if want := fmt.Sprintf("400 %s\n", reason(400)); got[id] != want {
@@ -307,7 +307,7 @@ func TestH2ConnectionsLeaveNoGoroutines(t *testing.T) {
 		c := dialH2(t, addr)
 		defer func() { _ = c.conn.Close() }()
 		for i := range 6 {
-			c.request(uint32(2*i+1), "GET", fmt.Sprintf("/r%d", i)) //nolint:gosec // G115: bounded loop
+			c.request(uint32(2*i+1), "GET", fmt.Sprintf("/r%d", i))
 		}
 		c.request(13, "GET", "/export")
 		c.flush()

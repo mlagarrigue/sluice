@@ -36,7 +36,7 @@ func peekIdle(rw io.ReadWriteCloser) (quiet, looked bool) {
 	var rerr error
 	// One look: the callback reports done, so the runtime never waits.
 	if err := raw.Read(func(fd uintptr) bool {
-		_, _, rerr = syscall.Recvfrom(int(fd), buf[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT) //nolint:gosec // G115: a socket descriptor fits an int
+		_, _, rerr = syscall.Recvfrom(int(fd), buf[:], syscall.MSG_PEEK|syscall.MSG_DONTWAIT)
 		return true
 	}); err != nil {
 		return false, true

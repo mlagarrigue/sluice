@@ -13,8 +13,8 @@ import (
 
 // truncMsg is a pgoutput Truncate naming oids, in that order.
 func truncMsg(oids ...uint32) []byte {
-	b := binary.BigEndian.AppendUint32([]byte{'T'}, uint32(len(oids))) //nolint:gosec // G115: a test's handful
-	b = append(b, 0)                                                   // no CASCADE, no RESTART IDENTITY
+	b := binary.BigEndian.AppendUint32([]byte{'T'}, uint32(len(oids)))
+	b = append(b, 0) // no CASCADE, no RESTART IDENTITY
 	for _, oid := range oids {
 		b = binary.BigEndian.AppendUint32(b, oid)
 	}

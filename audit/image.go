@@ -102,7 +102,7 @@ func newRegistry(host string) *registry {
 func (r *registry) get(method, path string, accept ...string) (status int, header http.Header, body []byte, err error) {
 	for attempt := 0; ; attempt++ {
 		var req *http.Request
-		if req, err = http.NewRequest(method, r.base+path, http.NoBody); err != nil { //nolint:noctx // bounded by the client's timeout
+		if req, err = http.NewRequest(method, r.base+path, http.NoBody); err != nil { // bounded by the client's timeout
 			return 0, nil, nil, err
 		}
 		for _, a := range accept {
@@ -149,7 +149,7 @@ func (r *registry) authenticate(challenge string) error {
 		}
 	}
 	realm.RawQuery = q.Encode()
-	resp, err := r.client.Get(realm.String()) //nolint:noctx // bounded by the client's timeout
+	resp, err := r.client.Get(realm.String()) // bounded by the client's timeout
 	if err != nil {
 		return err
 	}

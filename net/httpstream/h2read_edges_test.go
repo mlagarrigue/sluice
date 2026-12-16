@@ -35,7 +35,7 @@ func rstFrame(id uint32) h2Frame {
 func h2SettingsFrame(entries ...[2]uint32) h2Frame {
 	var p []byte
 	for _, e := range entries {
-		p = binary.BigEndian.AppendUint16(p, uint16(e[0])) //nolint:gosec // G115: setting identifiers are 16 bits
+		p = binary.BigEndian.AppendUint16(p, uint16(e[0]))
 		p = binary.BigEndian.AppendUint32(p, e[1])
 	}
 	return h2Frame{Type: frameSettings, Payload: p}
@@ -109,7 +109,7 @@ func TestH2CancelledRequestsEarnNoResetAllowance(t *testing.T) {
 	s := newBenchH2Server(Config{BodyDelivery: BodyWhole, Advanced: AdvancedConfig{MaxFramesPerBatch: 1}, MaxConcurrentStreams: 1000})
 	const flat = 1 * 4
 	for i := range 50 {
-		id := uint32(2*i + 1) //nolint:gosec // G115: i < 50
+		id := uint32(2*i + 1)
 		_, _, err := s.consume([]h2Frame{headersFrame(id, endBoth, headBlock("GET", "/")), rstFrame(id)})
 		queued(t, s)
 		if err != nil {
@@ -130,7 +130,7 @@ func TestH2CancelledRequestsEarnNoResetAllowance(t *testing.T) {
 func TestH2StreamedRequestCountsAsServed(t *testing.T) {
 	s := newBenchH2Server(Config{BodyDelivery: BodyStreamed})
 	for i := range 3 {
-		id := uint32(2*i + 1) //nolint:gosec // G115: i < 3
+		id := uint32(2*i + 1)
 		if ready := feed(t, s, headersFrame(id, flagEndHeaders, headBlock("POST", "/"))); len(ready) != 1 {
 			t.Fatalf("stream %d: %d requests handed over, want 1", id, len(ready))
 		}

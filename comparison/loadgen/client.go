@@ -99,7 +99,7 @@ func (c campaign) newClient() (*client, error) {
 	// never trusts it blindly by default.
 	switch {
 	case st.noVerify:
-		cfg.InsecureSkipVerify = true //nolint:gosec // G402: asked for by -no-verify, see above
+		cfg.InsecureSkipVerify = true
 	case st.ca != "":
 		pem, err := os.ReadFile(st.ca)
 		if err != nil {
@@ -436,7 +436,7 @@ func (c *client) do(ctx context.Context, hc *http.Client, j job, deadline time.D
 	res := result{wait: time.Since(j.due)}
 	ctx, cancel := context.WithDeadline(ctx, j.due.Add(deadline))
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, j.req.method, c.url+j.req.path, bytes.NewReader(j.req.body)) //nolint:gosec // G704: the URL is the -url flag, a load generator's whole purpose
+	req, err := http.NewRequestWithContext(ctx, j.req.method, c.url+j.req.path, bytes.NewReader(j.req.body))
 	if err != nil {
 		res.err, res.nature = err, natureOther
 		return res
@@ -480,7 +480,7 @@ func (c *client) do(ctx context.Context, hc *http.Client, j job, deadline time.D
 		}
 		return res
 	}
-	resp, err := hc.Do(req) //nolint:gosec // G704: same
+	resp, err := hc.Do(req)
 	res.handshake, res.resumed = handshake.Load(), resumed.Load()
 	if err != nil {
 		return failed(err)

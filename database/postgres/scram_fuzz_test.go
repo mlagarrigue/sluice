@@ -204,7 +204,7 @@ func (p fuzzPeer) Close() error                { return nil }
 func FuzzAuthenticate(f *testing.F) {
 	msg := func(typ byte, body []byte) []byte {
 		out := []byte{typ, 0, 0, 0, 0}
-		binary.BigEndian.PutUint32(out[1:], uint32(len(body)+4)) //nolint:gosec // G115: a fuzz seed
+		binary.BigEndian.PutUint32(out[1:], uint32(len(body)+4))
 		return append(out, body...)
 	}
 	auth := func(code uint32, data string) []byte {

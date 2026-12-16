@@ -47,7 +47,7 @@ func TestECNMarkIsReadBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer cli.Close()
-			to := netip.AddrPortFrom(netip.MustParseAddr(tc.peer), uint16(srv.LocalAddr().(*net.UDPAddr).Port)) //nolint:gosec // G115: a port
+			to := netip.AddrPortFrom(netip.MustParseAddr(tc.peer), uint16(srv.LocalAddr().(*net.UDPAddr).Port))
 			marks := []uint8{2, 3, 1}
 			if runtime.GOOS == "windows" {
 				// Winsock refuses CE from an application: only the network

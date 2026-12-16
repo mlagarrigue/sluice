@@ -55,7 +55,7 @@ func (m *memTable) exec(t *testing.T) func(string, [][]byte, map[string]string) 
 				}
 				row := [][]byte{
 					pgtype.AppendInt8(nil, l.OrderID),
-					pgtype.AppendInt4(nil, int32(l.Index)), //nolint:gosec // a test line index
+					pgtype.AppendInt4(nil, int32(l.Index)),
 					pgtype.AppendInt8(nil, l.SaleQty),
 					pgtype.AppendInt8(nil, l.Price),
 				}

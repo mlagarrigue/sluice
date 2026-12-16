@@ -669,7 +669,7 @@ func TestProcessAckMeasuresTheLostSpan(t *testing.T) {
 	t.Run("an acknowledgement in the same frame splits the run", func(t *testing.T) {
 		var s sentTracker
 		for pn, ms := range []int{1000, 900, 800, 700, 600} {
-			s.record(sent(uint64(pn), ms, true)) //nolint:gosec // G115: a loop index
+			s.record(sent(uint64(pn), ms, true))
 		}
 		s.record(sent(6, 0, true))
 		out := ack(t, &s, now, 2, 6) // packet 2 sits between the losses
@@ -680,7 +680,7 @@ func TestProcessAckMeasuresTheLostSpan(t *testing.T) {
 	t.Run("an earlier acknowledgement splits it too", func(t *testing.T) {
 		var s sentTracker
 		for pn, ms := range []int{1000, 900, 800, 700, 600} {
-			s.record(sent(uint64(pn), ms, true)) //nolint:gosec // G115: a loop index
+			s.record(sent(uint64(pn), ms, true))
 		}
 		s.record(sent(6, 0, true))
 		if out := ack(t, &s, at(650), 2); out.lostCount != 0 {

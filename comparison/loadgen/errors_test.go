@@ -138,7 +138,7 @@ func TestClassify(t *testing.T) {
 	defer cancel()
 	for _, tc := range []struct {
 		name    string
-		ctx     context.Context //nolint:containedctx // a case of the table
+		ctx     context.Context // a case of the table
 		err     error
 		opening bool
 		want    nature

@@ -304,7 +304,7 @@ func exportedAt(t *testing.T, rev string) map[string]bool {
 		args = append(args, rev)
 	}
 	args = append(args, "--", "*.go", ":!*_test.go")
-	out, err := exec.Command("git", args...).Output() //nolint:gosec // G204: fixed arguments and a tag name
+	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		t.Fatalf("git grep at %q: %v", rev, err)
 	}

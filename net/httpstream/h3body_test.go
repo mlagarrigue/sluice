@@ -36,12 +36,12 @@ func h3StreamServer(t *testing.T, cfg Config, handle Handler) (*quic.Conn, int) 
 		default:
 		}
 	})
-	return conn, int(params.InitialMaxStreamDataBidiRemote) //nolint:gosec // G115: a window in a test
+	return conn, int(params.InitialMaxStreamDataBidiRemote)
 }
 
 // h3DataHead is a DATA frame's type and length, for a payload written apart.
 func h3DataHead(length int) []byte {
-	return varint.Append(varint.Append(nil, h3Data), uint64(length)) //nolint:gosec // G115: positive
+	return varint.Append(varint.Append(nil, h3Data), uint64(length))
 }
 
 // Two uploads at once, each four times the stream window: one as a single

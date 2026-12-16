@@ -797,7 +797,7 @@ func TestH3AnswersAStatusOnAnOversizedStream(t *testing.T) {
 			var served atomic.Int32
 			conn, _, _ := startH3With(t, tt.cfg, quic.DefaultConfig(), quic.DefaultConfig(),
 				func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
-					served.Add(int32(b.Len())) //nolint:gosec // G115: a test's batch size
+					served.Add(int32(b.Len()))
 					res := make([]Response, b.Len())
 					for i := range res {
 						res[i] = Response{Status: 200}
@@ -1227,7 +1227,7 @@ func TestH3AnswersAWellFormedConnectWith501(t *testing.T) {
 	var served atomic.Int32
 	conn, _, _ := startH3With(t, Config{}, quic.DefaultConfig(), quic.DefaultConfig(),
 		func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
-			served.Add(int32(b.Len())) //nolint:gosec // G115: a test's batch size
+			served.Add(int32(b.Len()))
 			res := make([]Response, b.Len())
 			for i := range res {
 				res[i] = Response{Status: 200}

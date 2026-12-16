@@ -115,9 +115,6 @@ func BenchmarkReadPipelinedBuffer(b *testing.B) {
 		b.Run(fmt.Sprintf("buffer=%dKiB", size>>10), func(b *testing.B) {
 			requests := size / len(req)
 			cfg := Config{Advanced: AdvancedConfig{MaxRequestsPerBatch: 64}, MaxRequestsPerConn: requests, BodyDelivery: BodyWhole}.mustResolve()
-			if size > cfg.maxBuffer() {
-				b.Skipf("buffer %d is past maxBuffer %d", size, cfg.maxBuffer())
-			}
 			data := []byte(strings.Repeat(req, requests))
 			buf := make([]byte, size)
 			b.ReportAllocs()

@@ -29,7 +29,7 @@ func TestIntegrationAuthMethods(t *testing.T) {
 	if os.Getenv("SLUICE_PG_HBA") != "1" {
 		t.Skip("SLUICE_PG_HBA is not set: scripts/pg-hba.sh has not put the methods in front of the server")
 	}
-	const password = "hba-pass" //nolint:gosec // G101: throwaway roles' password
+	const password = "hba-pass"
 	admin := dial(t)
 	for _, r := range []struct{ role, encryption string }{
 		{"sluice_hba_md5", "md5"},

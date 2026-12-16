@@ -145,7 +145,7 @@ func replayedList(bodies [][]byte) []byte {
 	var script []byte
 	msg := func(typ byte, body []byte) {
 		script = append(script, typ)
-		script = binary.BigEndian.AppendUint32(script, uint32(4+len(body))) //nolint:gosec // G115: short messages
+		script = binary.BigEndian.AppendUint32(script, uint32(4+len(body)))
 		script = append(script, body...)
 	}
 	msg('1', nil) // ParseComplete
@@ -187,9 +187,9 @@ func syntheticRows(n int) []orderRow {
 // field count, then each value's length and bytes, in the binary format the
 // connector asks for (int8 as eight bytes, text as it is).
 func dataRow(values ...[]byte) []byte {
-	b := binary.BigEndian.AppendUint16(nil, uint16(len(values))) //nolint:gosec // G115: three fields
+	b := binary.BigEndian.AppendUint16(nil, uint16(len(values)))
 	for _, v := range values {
-		b = binary.BigEndian.AppendUint32(b, uint32(len(v))) //nolint:gosec // G115: short values
+		b = binary.BigEndian.AppendUint32(b, uint32(len(v)))
 		b = append(b, v...)
 	}
 	return b

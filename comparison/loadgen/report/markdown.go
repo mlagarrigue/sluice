@@ -281,7 +281,7 @@ func batchTable(in *inputs, family string) string {
 			fmt.Fprintf(&b, "| %s | — | — | no grouping counter |\n", c)
 			continue
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c, thousands(int(batches)), thousands(int(keys)), //nolint:gosec // G115: a campaign's counts
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c, thousands(int(batches)), thousands(int(keys)),
 			trim(float64(keys)/float64(batches)))
 	}
 	return b.String()

@@ -324,7 +324,7 @@ func TestTheAmplificationLimitCountsTheGatheredPadding(t *testing.T) {
 				c.amplActive, c.amplRecv, c.amplSent = true, 1200, 3600-left
 				c.gatherLocked(true)
 				for i, p := range []struct{ space, n int }{{tc.firstSp, tc.first}, {tc.nextSp, tc.second}} {
-					if err := c.sendPacketLocked(p.space, cryptoPayload(uint64(i)*2000, p.n, 'x'), sendOpts{}); err != nil { //nolint:gosec // G115: 0 or 1
+					if err := c.sendPacketLocked(p.space, cryptoPayload(uint64(i)*2000, p.n, 'x'), sendOpts{}); err != nil {
 						t.Fatal(err)
 					}
 				}

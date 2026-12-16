@@ -2384,7 +2384,7 @@ func TestIntegrationSCRAMIterationBounds(t *testing.T) {
 	// A name of its own: two go test runs against one server must not drop
 	// each other's role.
 	role := "sluice_scram_iter_" + strings.ToLower(rand.Text())
-	const password = "iter-pass" //nolint:gosec // G101: a throwaway role's password
+	const password = "iter-pass"
 	addr, cfg := pgTarget(t)
 	admin := dial(t)
 	drop := func(ctx context.Context) error {

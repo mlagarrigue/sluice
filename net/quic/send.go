@@ -1801,7 +1801,7 @@ func splitDataFrame(f Frame, room int) (first, second []byte) {
 	if !stream && f.Type != frameCrypto {
 		return nil, nil
 	}
-	header := 1 + varintBytes(f.offset) + varintBytes(uint64(max(room, 0))) //nolint:gosec // G115: non-negative
+	header := 1 + varintBytes(f.offset) + varintBytes(uint64(max(room, 0)))
 	if stream {
 		header += varintBytes(uint64(f.StreamID))
 	}
@@ -1821,7 +1821,7 @@ func splitDataFrame(f Frame, room int) (first, second []byte) {
 		return append(dst, data...)
 	}
 	first = encode(nil, f.offset, f.Data[:k], false)
-	second = encode(nil, f.offset+uint64(k), f.Data[k:], f.Fin) //nolint:gosec // G115: k is positive
+	second = encode(nil, f.offset+uint64(k), f.Data[k:], f.Fin)
 	return first, second
 }
 

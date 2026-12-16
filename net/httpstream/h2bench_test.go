@@ -114,7 +114,7 @@ func BenchmarkH2ConsumeLongConn(b *testing.B) {
 	const depth, rounds = 8, 512
 	frames := make([]h2Frame, 0, depth*rounds)
 	for i := range depth * rounds {
-		raw := h2HeadersFrame(uint32(2*i+1), fmt.Sprintf("/orders/%d", i)) //nolint:gosec // G115: 2i+1 for i < 4096
+		raw := h2HeadersFrame(uint32(2*i+1), fmt.Sprintf("/orders/%d", i))
 		parsed, _, err := parseFrame(raw, defaultMaxFrameSize)
 		if err != nil {
 			b.Fatal(err)
@@ -207,7 +207,7 @@ func BenchmarkH2StreamBody(b *testing.B) {
 			go w.run()
 			s := &h2Conn{cfg: cfg, w: w, settled: make(chan struct{}, 1)}
 
-			spent := int32(chunksPerBatch * len(payload)) //nolint:gosec // G115: a few KB
+			spent := int32(chunksPerBatch * len(payload))
 			// One producer for the loop: a streamer keeps it on the heap, so
 			// one made per iteration would count the benchmark's own closure
 			// among the server's allocations. A handler's Stream is on the
@@ -281,7 +281,7 @@ func BenchmarkPark(b *testing.B) {
 func BenchmarkH2SettingsThatRepeatTheWindow(b *testing.B) {
 	ids := make([]uint32, 1000)
 	for i := range ids {
-		ids[i] = uint32(2*i + 1) //nolint:gosec // G115: under a thousand
+		ids[i] = uint32(2*i + 1)
 	}
 	w := testWriter(ids...)
 	v := w.initial
@@ -307,7 +307,7 @@ func BenchmarkH2BatchBesideOpenUploads(b *testing.B) {
 				block = appendHPACK(block, ":scheme", "https")
 				block = appendHPACK(block, ":authority", "example.com")
 				block = appendHPACK(block, "content-length", "1048576")
-				heads = append(heads, h2Frame{Type: frameHeaders, Flags: flagEndHeaders, StreamID: uint32(2*i + 1), Payload: block}) //nolint:gosec // G115: a thousand at most
+				heads = append(heads, h2Frame{Type: frameHeaders, Flags: flagEndHeaders, StreamID: uint32(2*i + 1), Payload: block})
 			}
 			ready, _, err := s.consume(heads)
 			if err != nil || len(ready) != n {
@@ -335,11 +335,11 @@ func parkProducers(tb testing.TB, w *h2Writer, n int) (release func()) {
 	parked := make(chan struct{}, n)
 	w.mu.Lock()
 	for i := range n {
-		w.windows[uint32(2*i+1)] = 0 //nolint:gosec // G115: a thousand at most
+		w.windows[uint32(2*i+1)] = 0
 	}
 	w.mu.Unlock()
 	for i := range n {
-		id := uint32(2*i + 1) //nolint:gosec // G115: a thousand at most
+		id := uint32(2*i + 1)
 		left.Go(func() {
 			var jobs [2]h2Job
 			jobs[0].done, jobs[1].done = true, true

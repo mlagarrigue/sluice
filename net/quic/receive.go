@@ -1884,7 +1884,7 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 			if lim := uint64((1 << 62) / time.Microsecond); micros > lim {
 				micros = lim
 			}
-			ackDelay = time.Duration(micros) * time.Microsecond //nolint:gosec // G115: bounded above
+			ackDelay = time.Duration(micros) * time.Microsecond
 			// RFC 9002 §5.3: the declared delay is capped at the peer's own
 			// max_ack_delay only once the handshake is confirmed — before
 			// that the peer is allowed to hold ACKs longer (its own timers

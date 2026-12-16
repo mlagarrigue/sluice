@@ -71,7 +71,7 @@ func (f *fakePG) exec(sql string, _ [][]byte, settings map[string]string) pgfake
 		}
 		res.Rows = append(res.Rows, [][]byte{
 			pgtype.AppendInt8(nil, r.line.OrderID),
-			pgtype.AppendInt4(nil, int32(r.line.Index)), //nolint:gosec // a test line index
+			pgtype.AppendInt4(nil, int32(r.line.Index)),
 			sale,
 			pgtype.AppendInt8(nil, r.line.Price),
 		})

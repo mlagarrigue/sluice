@@ -26,7 +26,7 @@ func TestATooLongFieldIsWrittenWithARefusedLength(t *testing.T) {
 	if got := length(buf); got != refusedFieldLength {
 		t.Errorf("EndField past the bound: length %#x, want %#x", got, refusedFieldLength)
 	}
-	if n := int32(binary.BigEndian.Uint32(binary.BigEndian.AppendUint32(nil, refusedFieldLength))); n >= -1 { //nolint:gosec // G115: the bits as the server reads them
+	if n := int32(binary.BigEndian.Uint32(binary.BigEndian.AppendUint32(nil, refusedFieldLength))); n >= -1 {
 		t.Errorf("the refused length reads as %d: not below NULL's -1", n)
 	}
 }

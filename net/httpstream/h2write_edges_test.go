@@ -285,7 +285,7 @@ func wakes(t *testing.T, w *h2Writer, f func() error) bool {
 // and an interim head wake the write goroutine.
 func TestH2WriterRefusalAtTheWindowsEdge(t *testing.T) {
 	w := testWriter(1)
-	n := int32(len(transportError(400).Body)) //nolint:gosec // G115: one line of text
+	n := int32(len(transportError(400).Body))
 	w.connWind, w.initial = n, n
 	if !wakes(t, w, func() error { return w.refuse(1, 400, false, errNoError) }) {
 		t.Error("the refusal did not wake the write goroutine")

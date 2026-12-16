@@ -67,14 +67,14 @@ func FuzzRowsAppendReproducesTheRow(f *testing.F) {
 		// which is exactly the kind of loss no assertion about one field
 		// catches.
 		var back []byte
-		back = binary.BigEndian.AppendUint16(back, uint16(fields)) //nolint:gosec // G115: bounded above
+		back = binary.BigEndian.AppendUint16(back, uint16(fields))
 		for i := range fields {
 			v, isNull := r.Value(0, i)
 			if isNull {
 				back = binary.BigEndian.AppendUint32(back, ^uint32(0)) // -1
 				continue
 			}
-			back = binary.BigEndian.AppendUint32(back, uint32(len(v))) //nolint:gosec // G115: bounded by the input
+			back = binary.BigEndian.AppendUint32(back, uint32(len(v)))
 			back = append(back, v...)
 		}
 		if !bytes.Equal(back, body) {
@@ -116,14 +116,14 @@ func FuzzRowsAppendBatchReproducesEachRow(f *testing.F) {
 		// The first row must still read as itself with the second behind it.
 		for row, body := range [][]byte{first, second} {
 			var back []byte
-			back = binary.BigEndian.AppendUint16(back, uint16(fields)) //nolint:gosec // G115: bounded above
+			back = binary.BigEndian.AppendUint16(back, uint16(fields))
 			for i := range fields {
 				v, isNull := r.Value(row, i)
 				if isNull {
 					back = binary.BigEndian.AppendUint32(back, ^uint32(0))
 					continue
 				}
-				back = binary.BigEndian.AppendUint32(back, uint32(len(v))) //nolint:gosec // G115: bounded by the input
+				back = binary.BigEndian.AppendUint32(back, uint32(len(v)))
 				back = append(back, v...)
 			}
 			if !bytes.Equal(back, body) {

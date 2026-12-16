@@ -38,7 +38,7 @@ func printedEveryWay(t *testing.T, name string, v any, secrets map[string][]byte
 	slog.New(slog.NewJSONHandler(&js, nil)).Info("up", "v", v)
 	outs := map[string]string{"slog text": text.String(), "slog json": js.String()}
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d", "%t"} {
-		outs[verb] = fmt.Sprintf(verb, v) //nolint:govet // the verb is the subject
+		outs[verb] = fmt.Sprintf(verb, v)
 	}
 	for verb, out := range outs {
 		for sname, k := range secrets {
@@ -134,8 +134,8 @@ func peerTokens(c *Conn) (n int) {
 func TestAListenerPrintedHidesItsKeys(t *testing.T) {
 	var reset, retry [32]byte
 	for i := range reset {
-		reset[i] = byte(7 * (i + 3))  //nolint:gosec // a probe
-		retry[i] = byte(11*(i+5) + 1) //nolint:gosec // a probe
+		reset[i] = byte(7 * (i + 3))
+		retry[i] = byte(11*(i+5) + 1)
 	}
 	for _, tc := range []struct {
 		name string

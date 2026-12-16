@@ -315,7 +315,7 @@ func delayCopy(dst, src net.Conn, oneWay time.Duration) {
 		time.Sleep(time.Until(ch.at.Add(oneWay)))
 		if _, err := dst.Write(ch.b); err != nil {
 			// Keep draining so the reader is never blocked on a full queue.
-			for range queue { //nolint:revive // discarding is the point
+			for range queue { // discarding is the point
 			}
 			return
 		}

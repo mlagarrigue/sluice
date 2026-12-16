@@ -270,12 +270,12 @@ func parseInt(b []byte) (int64, error) {
 		if n > 1<<63 {
 			return 0, fmt.Errorf("%w: an integer below the int64 range", ErrProtocol)
 		}
-		return -int64(n), nil //nolint:gosec // G115: checked against 2^63 just above
+		return -int64(n), nil
 	}
 	if n > 1<<63-1 {
 		return 0, fmt.Errorf("%w: an integer past the int64 range", ErrProtocol)
 	}
-	return int64(n), nil //nolint:gosec // G115: checked against the int64 range just above
+	return int64(n), nil
 }
 
 // appendCommand writes one command as RESP: an array of bulk strings.

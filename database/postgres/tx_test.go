@@ -332,7 +332,7 @@ func bindParams(t *testing.T, srv *fakeServer) [][][]byte {
 		b = b[2:]
 		params := make([][]byte, 0, nparams)
 		for range nparams {
-			n := int32(binary.BigEndian.Uint32(b)) //nolint:gosec // G115: -1 is the NULL marker
+			n := int32(binary.BigEndian.Uint32(b))
 			b = b[4:]
 			if n < 0 {
 				params = append(params, nil)

@@ -91,7 +91,7 @@ func TestTimeTZOfKeepsTheInstant(t *testing.T) {
 	for _, east := range []int{7200, -5 * 3600, 5*3600 + 1800, 0} {
 		at := time.Date(2026, 1, 15, 9, 30, 15, 250_000_000, time.FixedZone("", east))
 		v := TimeTZOf(at)
-		if v.SecondsWest != int32(-east) { //nolint:gosec // G115: a zone offset
+		if v.SecondsWest != int32(-east) {
 			t.Errorf("UTC%+d: SecondsWest %d, want %d", east/3600, v.SecondsWest, -east)
 		}
 		got, err := DecodeTimeTZ(AppendTimeTZ(nil, v))
@@ -114,7 +114,7 @@ func TestTimeTZOffsetSignIsTheWireConvention(t *testing.T) {
 	if len(raw) != 12 {
 		t.Fatalf("timetz encoded to %d bytes, want 12", len(raw))
 	}
-	if got := int32(binary.BigEndian.Uint32(raw[8:12])); got != -7200 { //nolint:gosec // G115: the protocol field is int32
+	if got := int32(binary.BigEndian.Uint32(raw[8:12])); got != -7200 {
 		t.Errorf("offset on the wire = %d, want -7200 for UTC+2", got)
 	}
 

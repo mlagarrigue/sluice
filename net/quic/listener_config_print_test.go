@@ -21,7 +21,7 @@ import (
 func TestListenerConfigHidesItsKeys(t *testing.T) {
 	var k [32]byte
 	for i := range k {
-		k[i] = byte(200 + i%50) //nolint:gosec // G115: under 250
+		k[i] = byte(200 + i%50)
 	}
 	cfg := quic.ListenerConfig{MaxConns: 77, Advanced: quic.AdvancedListenerConfig{RetryTokenKey: quic.NewSecretKey(k), StatelessResetKey: quic.NewSecretKey(k), MaxEarlyDataTickets: 77}}
 	var js, text, ajs bytes.Buffer

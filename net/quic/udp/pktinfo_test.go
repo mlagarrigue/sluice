@@ -41,7 +41,7 @@ func TestPacketInfoAnswersFromDestination(t *testing.T) {
 			}
 			defer cli.Close()
 			port := srv.LocalAddr().(*net.UDPAddr).Port
-			to := net.UDPAddrFromAddrPort(netip.AddrPortFrom(second, uint16(port))) //nolint:gosec // G115: a port
+			to := net.UDPAddrFromAddrPort(netip.AddrPortFrom(second, uint16(port)))
 			if _, err := cli.WriteTo([]byte("ping"), to); err != nil {
 				t.Fatalf("send to %v: %v", second, err)
 			}

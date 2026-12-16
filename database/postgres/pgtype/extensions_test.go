@@ -183,7 +183,7 @@ func FuzzDecodeVector(f *testing.F) {
 // duplicate whatever the count says.
 func TestDecodeHstoreAllocatesForThePairsRead(t *testing.T) {
 	refused := func(n int) []byte {
-		b := binary.BigEndian.AppendUint32(nil, uint32(n)) //nolint:gosec // G115: a test's small count
+		b := binary.BigEndian.AppendUint32(nil, uint32(n))
 		for range n {
 			b = binary.BigEndian.AppendUint32(b, 0)          // an empty key
 			b = binary.BigEndian.AppendUint32(b, 0xffffffff) // a NULL value

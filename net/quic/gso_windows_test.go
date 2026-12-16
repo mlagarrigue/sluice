@@ -21,7 +21,7 @@ func TestSegmentSizeMessageLayout(t *testing.T) {
 	}
 	length := int(binary.NativeEndian.Uint32(oob))
 	if ptr == 8 {
-		length = int(binary.NativeEndian.Uint64(oob)) //nolint:gosec // G115: a small test value
+		length = int(binary.NativeEndian.Uint64(oob))
 	}
 	level := binary.NativeEndian.Uint32(oob[ptr:])
 	typ := binary.NativeEndian.Uint32(oob[ptr+4:])

@@ -74,7 +74,7 @@ func TestH3ControlFramesOnARequestStreamAreRefusedOnTheirHeader(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := testAssembler(cfg)
-			declared := varint.Append(varint.Append(nil, tt.typ), uint64(resolved.MaxBodyBytes)) //nolint:gosec // G115: positive config
+			declared := varint.Append(varint.Append(nil, tt.typ), uint64(resolved.MaxBodyBytes))
 			stream := append(append([]byte(nil), head...), declared...)
 			batch, _, failed, err := a.Frames([]quic.Frame{streamFrame(0, stream, false)})
 			if batch.Len() != 0 || len(failed) != 0 {

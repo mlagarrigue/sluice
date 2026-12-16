@@ -37,7 +37,7 @@ func TestAPreferredSocketOnTheUnspecifiedAddressAnswersFromTheAnnouncedOne(t *te
 		_ = main.Close()
 		t.Fatal(err)
 	}
-	announced := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), uint16(pref.LocalAddr().(*net.UDPAddr).Port)) //nolint:gosec // G115: a port
+	announced := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), uint16(pref.LocalAddr().(*net.UDPAddr).Port))
 	l, err := NewListener(main, ServerTLSForTest(t), DefaultConfig(), ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: pref, PreferredIPv4: announced.Addr()}})
 	if err != nil {
 		t.Fatal(err)

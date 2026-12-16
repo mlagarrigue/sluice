@@ -1246,7 +1246,7 @@ func TestH3AssemblerManualCreditBalances(t *testing.T) {
 	}
 	balance := func(stage string, handedOff uint64) {
 		t.Helper()
-		if releasedTotal+uint64(retained())+handedOff != delivered { //nolint:gosec // G115: test sums
+		if releasedTotal+uint64(retained())+handedOff != delivered {
 			t.Fatalf("%s: delivered %d ≠ released %d + retained %d + handed-off %d",
 				stage, delivered, releasedTotal, retained(), handedOff)
 		}

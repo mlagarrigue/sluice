@@ -36,7 +36,7 @@ func newProbeBudget(t *testing.T, left int64, initial, handshake []int, received
 	for space, flight := range map[int][]int{spaceInitial: initial, spaceHandshake: handshake} {
 		sp := &c.spaces[space]
 		for _, n := range flight {
-			start := uint64(b.flights[space]) //nolint:gosec // G115: a test's small positive count
+			start := uint64(b.flights[space])
 			b.starts[space] = append(b.starts[space], start)
 			sp.lastElicit = sent
 			sp.sent.record(sentPacket{
@@ -83,7 +83,7 @@ func (b *probeBudget) checkTracked(t *testing.T) {
 				}
 				if f.Type == frameCrypto {
 					for i := range f.Data {
-						held[int(f.offset)+i] = true //nolint:gosec // G115: under n
+						held[int(f.offset)+i] = true
 					}
 				}
 				p = rest

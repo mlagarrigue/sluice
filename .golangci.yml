@@ -26,8 +26,13 @@ linters:
     - nilerr
     - godot          # doc comments end in a period, as go/doc expects
     - funlen         # no production function past 300 lines, comments included
+    - nolintlint     # a waiver names its linter, and has something to waive
 
   settings:
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+      allow-unused: false
     errorlint:
       errorf: true
     gocritic:

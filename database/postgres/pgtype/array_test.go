@@ -228,7 +228,7 @@ func TestVariableWidthElementLengthsArePatchedCorrectly(t *testing.T) {
 		if len(body) < 4 {
 			t.Fatalf("ran out of bytes at element %d", i)
 		}
-		got := int(int32(binary.BigEndian.Uint32(body))) //nolint:gosec // G115: the protocol field is int32
+		got := int(int32(binary.BigEndian.Uint32(body)))
 		if got != want {
 			t.Fatalf("element %d declares %d bytes, want %d", i, got, want)
 		}
@@ -491,10 +491,10 @@ func TestArrayErrorsSayWhatTheyFound(t *testing.T) {
 		b := binary.BigEndian.AppendUint32(nil, 1)
 		b = binary.BigEndian.AppendUint32(b, 0)
 		b = binary.BigEndian.AppendUint32(b, OIDInt8)
-		b = binary.BigEndian.AppendUint32(b, uint32(count)) //nolint:gosec // G115: test vectors
+		b = binary.BigEndian.AppendUint32(b, uint32(count))
 		return binary.BigEndian.AppendUint32(b, 1)
 	}
-	word := func(w int32) []byte { return binary.BigEndian.AppendUint32(nil, uint32(w)) } //nolint:gosec // G115: -1 on purpose
+	word := func(w int32) []byte { return binary.BigEndian.AppendUint32(nil, uint32(w)) }
 	empty := append(appendSlice(Int8Codec(), nil, nil), 0)
 	for _, tc := range []struct {
 		name string

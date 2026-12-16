@@ -273,7 +273,7 @@ func Open(s Spec) (*Target, error) {
 		t.Now = time.Now()
 	}
 	if s.TLSChain != "" {
-		b, err := os.ReadFile(s.TLSChain) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.TLSChain)
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +302,7 @@ func Open(s Spec) (*Target, error) {
 		t.ModuleDir = s.Module
 	}
 	if s.Dockerfile != "" {
-		b, err := os.ReadFile(s.Dockerfile) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.Dockerfile)
 		if err != nil {
 			return nil, err
 		}
@@ -332,7 +332,7 @@ func Open(s Spec) (*Target, error) {
 		}
 		t.ContainerName = s.Container
 	case s.ContainerJSON != "":
-		b, err := os.ReadFile(s.ContainerJSON) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.ContainerJSON)
 		if err != nil {
 			return nil, err
 		}
@@ -342,14 +342,14 @@ func Open(s Spec) (*Target, error) {
 		t.ContainerName = s.ContainerJSON
 	}
 	if s.KernelLog != "" {
-		b, err := os.ReadFile(s.KernelLog) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.KernelLog)
 		if err != nil {
 			return nil, err
 		}
 		t.KernelLogPath, t.KernelLog = s.KernelLog, string(b)
 	}
 	if s.AppLog != "" {
-		b, err := os.ReadFile(s.AppLog) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.AppLog)
 		if err != nil {
 			return nil, err
 		}
@@ -363,7 +363,7 @@ func Open(s Spec) (*Target, error) {
 		t.Postgres = pg
 	}
 	if s.Firewall != "" {
-		b, err := os.ReadFile(s.Firewall) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.Firewall)
 		if err != nil {
 			return nil, err
 		}
@@ -373,7 +373,7 @@ func Open(s Spec) (*Target, error) {
 		t.Firewall.Path = s.Firewall
 	}
 	if s.ProxyConfig != "" {
-		b, err := os.ReadFile(s.ProxyConfig) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.ProxyConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -383,7 +383,7 @@ func Open(s Spec) (*Target, error) {
 		t.Proxy.Path = s.ProxyConfig
 	}
 	if s.AppArgs != "" {
-		b, err := os.ReadFile(s.AppArgs) //nolint:gosec // G304: the path is the caller's
+		b, err := os.ReadFile(s.AppArgs)
 		if err != nil {
 			return nil, err
 		}

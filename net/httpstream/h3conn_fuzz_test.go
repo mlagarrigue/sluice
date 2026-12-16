@@ -137,7 +137,7 @@ func FuzzH3Assembler(f *testing.F) {
 			for _, u := range a.unis {
 				retained += len(u.buf)
 			}
-			if balanced && released+uint64(retained)+handedOff != delivered { //nolint:gosec // G115: test sums
+			if balanced && released+uint64(retained)+handedOff != delivered {
 				t.Fatalf("delivered %d ≠ released %d + retained %d + handed off %d",
 					delivered, released, retained, handedOff)
 			}

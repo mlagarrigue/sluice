@@ -118,9 +118,9 @@ func TestH3GreaseVaries(t *testing.T) {
 // When bodies stream, the stream window offered is the room for a head
 // when that is larger than the transport's own.
 func TestQUICConfigStreamedRoomsAHead(t *testing.T) {
-	headers := int(quic.DefaultConfig().InitialMaxStreamDataBidiRemote) //nolint:gosec // G115: a window
+	headers := int(quic.DefaultConfig().InitialMaxStreamDataBidiRemote)
 	p := mustQUICConfig(Config{MaxHeaderBytes: headers})
-	if want := uint64(headers) + h3FrameSlack; p.InitialMaxStreamDataBidiRemote != want { //nolint:gosec // G115: positive
+	if want := uint64(headers) + h3FrameSlack; p.InitialMaxStreamDataBidiRemote != want {
 		t.Errorf("InitialMaxStreamDataBidiRemote = %d, want %d", p.InitialMaxStreamDataBidiRemote, want)
 	}
 }
@@ -239,9 +239,9 @@ func TestH3DeliveryRefusesOneAndServesTheOther(t *testing.T) {
 func TestH3CreditAtTheWindowsEdges(t *testing.T) {
 	whole := Config{BodyDelivery: BodyWhole, MaxBodyBytes: 1 << 16}.mustResolve()
 	streamed := Config{MaxBodyBytes: 1 << 16}.mustResolve()
-	wholeStream := uint64(whole.MaxBodyBytes+whole.MaxHeaderBytes) + h3FrameSlack //nolint:gosec // G115: positive
-	wholeConn := uint64(4*whole.MaxBodyBytes+whole.MaxHeaderBytes) + h3FrameSlack //nolint:gosec // G115: positive
-	head := uint64(streamed.MaxHeaderBytes) + h3FrameSlack                        //nolint:gosec // G115: positive
+	wholeStream := uint64(whole.MaxBodyBytes+whole.MaxHeaderBytes) + h3FrameSlack
+	wholeConn := uint64(4*whole.MaxBodyBytes+whole.MaxHeaderBytes) + h3FrameSlack
+	head := uint64(streamed.MaxHeaderBytes) + h3FrameSlack
 	for _, tt := range []struct {
 		name         string
 		cfg          Config

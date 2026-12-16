@@ -698,7 +698,7 @@ func idleDuration(ms uint64) time.Duration {
 	if ms > most {
 		ms = most
 	}
-	return time.Duration(ms) * time.Millisecond //nolint:gosec // G115: bounded by most just above
+	return time.Duration(ms) * time.Millisecond
 }
 
 // earlyWriteStillLocked reports that this end would put application data in

@@ -141,7 +141,7 @@ func TestDialRefusesAClientChainTLS13Forbids(t *testing.T) {
 		"§4.3.3":   serverConfig(sha1DER, sha1Key, caDER),
 	} {
 		pc := &recordingPC{addr: fakeFuzzAddr("dialcert:self")}
-		cfg.InsecureSkipVerify = true //nolint:gosec // G402: nothing is dialled; the chain is refused first
+		cfg.InsecureSkipVerify = true
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		c, err := Dial(ctx, pc, fakeFuzzAddr("dialcert:peer"), cfg, DefaultConfig())
 		cancel()

@@ -35,8 +35,8 @@ func TestH2QueuedStreamedJobKeepsNoFramedBytes(t *testing.T) {
 			if hdr[3] == frameData && n > 0 {
 				id := binary.BigEndian.Uint32(hdr[5:9]) &^ (1 << 31)
 				time.Sleep(200 * time.Microsecond)
-				_ = w.credit(id, int32(n)) //nolint:gosec // G115: a frame's length
-				_ = w.creditConn(int32(n)) //nolint:gosec // G115: a frame's length
+				_ = w.credit(id, int32(n))
+				_ = w.creditConn(int32(n))
 			}
 		}
 	}()

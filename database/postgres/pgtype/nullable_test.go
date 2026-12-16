@@ -38,7 +38,7 @@ func TestNullableArrayNullElementIsMinusOne(t *testing.T) {
 	if len(body) != 4 {
 		t.Fatalf("a NULL element occupies %d bytes, want 4 (its length and nothing else)", len(body))
 	}
-	if got := int32(binary.BigEndian.Uint32(body)); got != -1 { //nolint:gosec // G115: the protocol field is int32
+	if got := int32(binary.BigEndian.Uint32(body)); got != -1 {
 		t.Errorf("NULL element length = %d, want -1", got)
 	}
 }

@@ -237,7 +237,7 @@ func TestAcknowledgedResetsGiveTheirStreamSlotsBack(t *testing.T) {
 	// The first reset's record goes at once: nothing older than it is in
 	// flight (pruneResetIDsLocked), so its stream retires; every other one
 	// holds its slot.
-	if held != int(opened)-1 { //nolint:gosec // G115: a stream count under the limit
+	if held != int(opened)-1 {
 		t.Fatalf("%d streams held before any ACK, want %d of the %d opened", held, opened-1, opened)
 	}
 

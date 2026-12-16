@@ -234,8 +234,8 @@ func (s *Stream) deliver(f Frame, dst []byte) (delta []byte, finished bool, high
 func (s *Stream) keepForRead(delta []byte, finished bool) (dropped uint64) {
 	s.mu.Lock()
 	if s.endTaken {
-		dropped = uint64(len(delta)) //nolint:gosec // G115: a byte count, positive
-		s.recvQ.consumed += dropped  // the stream's own window earns no grant: §3.3, "Recv" only
+		dropped = uint64(len(delta))
+		s.recvQ.consumed += dropped // the stream's own window earns no grant: §3.3, "Recv" only
 	} else {
 		s.buf = append(s.buf, delta...)
 	}
@@ -1208,7 +1208,7 @@ func (c *Conn) maybeRemoveLocked(s *Stream) {
 func (s *Stream) dropUnreadLocked() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := uint64(len(s.buf)) //nolint:gosec // G115: a byte count, positive
+	n := uint64(len(s.buf))
 	if n == 0 {
 		return 0
 	}

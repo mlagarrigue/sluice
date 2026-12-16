@@ -21,7 +21,7 @@ func TestRefusedSegmentationFallsBackAndRemembers(t *testing.T) {
 	}
 	var serr error
 	if err := rc.Control(func(fd uintptr) {
-		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_NO_CHECK, 1) //nolint:gosec // G115: a socket descriptor
+		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_NO_CHECK, 1)
 	}); err != nil {
 		t.Fatal(err)
 	}

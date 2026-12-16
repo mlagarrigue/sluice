@@ -34,7 +34,7 @@ func TestH2ClosedStreamsAreCompact(t *testing.T) {
 	s := newBenchH2Server(Config{MaxConcurrentStreams: n})
 	frames := make([]h2Frame, n)
 	for i := range frames {
-		raw := h2HeadersFrame(uint32(2*i+1), "/") //nolint:gosec // G115: i < n
+		raw := h2HeadersFrame(uint32(2*i+1), "/")
 		frames[i] = h2Frame{
 			Type:     raw[3],
 			Flags:    raw[4],
@@ -172,7 +172,7 @@ func TestH2ConnectionHeapNearH1(t *testing.T) {
 		payload := make([]byte, 1<<14)
 		for sent := 0; sent < requests; sent += depth {
 			for i := range depth {
-				out = append(out, h2HeadersFrame(uint32(2*(sent+i)+1), "/")...) //nolint:gosec // G115: under requests
+				out = append(out, h2HeadersFrame(uint32(2*(sent+i)+1), "/")...)
 			}
 			if _, err := c.Write(out); err != nil {
 				return err
@@ -245,7 +245,7 @@ func TestH2EndedAnswersAreBoundedByTheReader(t *testing.T) {
 		s.w.mu.Unlock()
 	}
 	for i := range 1000 {
-		id := uint32(2*i + 1) //nolint:gosec // G115: a small loop index
+		id := uint32(2*i + 1)
 		s.w.open(id)
 		switch i % 3 {
 		case 0: // answered, then retired
@@ -258,7 +258,7 @@ func TestH2EndedAnswersAreBoundedByTheReader(t *testing.T) {
 			s.remember(id, stateClosed)
 		}
 		if i%3 == 1 && i >= 12 {
-			end(uint32(2*(i-9) + 1)) //nolint:gosec // G115: a small loop index
+			end(uint32(2*(i-9) + 1))
 		}
 	}
 	s.w.mu.Lock()

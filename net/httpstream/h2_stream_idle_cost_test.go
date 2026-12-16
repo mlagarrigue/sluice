@@ -53,7 +53,7 @@ func TestH2IdleConnectionKeepsOneStreamer(t *testing.T) {
 		// the server's goroutines a moment to park.
 		time.Sleep(100 * time.Millisecond)
 		goroutines = float64(runtime.NumGoroutine()-base) / conns
-		bytes = (int64(liveMemory()) - int64(before)) / conns //nolint:gosec // G115: a few megabytes
+		bytes = (int64(liveMemory()) - int64(before)) / conns
 		for _, c := range held {
 			_ = c.conn.Close()
 		}
