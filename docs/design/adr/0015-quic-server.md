@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-16 (a connection that fails its handshake holds its pending place while it closes); 25 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-16 (at most three challenges per probe timeout while the path in use is proven); 25 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -167,6 +167,23 @@ path, the peer's own packets on it move the connection — which defeats a
 migration forged from copied packets. A path that never validates is
 abandoned and the last validated one restored (§9.3.2); if no path was ever
 validated, the connection closes silently.
+
+The validated path a move leaves is challenged too (§9.3.3), three times per
+probe timeout at most, resends aside. Each is 1200 bytes that no budget holds
+back, for a packet of any size, so a peer alternating between two paths would
+choose how much the server sends. Past the third, §9.3.3's MUST is not met:
+the server follows the move and sends no challenge. Refusing the move instead
+would keep to the letter, but holds a client away from its own address once
+someone replaying copied packets has spent the three.
+
+The server's own probe from the preferred socket, when the client's data
+calls for it (§9.6.2), is drawn the same way and counts among the three; past
+them it waits for the next probe timeout.
+
+What is lost is a prompt to a silent client. Its next packet from the path
+left still brings the connection back, as does a new path that never
+validates; on one that a forwarder had validated, the connection stays until
+the client sends.
 
 The return goes under the identifier that path used, the one its address has
 been answered under since, one never used, or, for a NAT rebinding, the one

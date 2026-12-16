@@ -646,6 +646,10 @@ type Conn struct {
 	// (RFC 9000 §9.6.3).
 	preferredCandidate preferredCandidate
 	migrations         uint64
+	// provenChallenges counts the challenges the peer drew from a proven path
+	// since provenChallengesSince (mayChallengeProvenLocked).
+	provenChallenges      int
+	provenChallengesSince time.Time
 	// lastValidated* is the path a server last proved — address, socket,
 	// the peer identifier sequence used on it, and the one of this end its
 	// packets named (pathLocalSeq) — recorded when a migration leaves it:

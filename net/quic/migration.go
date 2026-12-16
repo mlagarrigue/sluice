@@ -1004,18 +1004,20 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 // path (reclaimAnsweredLocked). It reports whether a probe left. Without an
 // identifier for it one is asked for, and the client's next packet there
 // tries again: one series of challenges a packet at most, none while one is
-// under way. None either before the path in use is proven, whose own
+// under way, and no more in a probe timeout than mayChallengeProvenLocked
+// allows. None either before the path in use is proven, whose own
 // challenge it would take the place of: the packet may be a copy, its client
 // deaf to the preferred address, and the failure of that probe would send the
 // server back to an address the client has left (abandonViaProbeLocked).
 // Callers hold mu.
 func (c *Conn) startPreferredProbeLocked(now time.Time) bool {
-	if c.pathUnprovenLocked() {
+	if c.pathUnprovenLocked() || !c.mayChallengeProvenLocked(now) {
 		return false
 	}
 	c.flushControlLocked() // before the probe's size is decided, as in sendPathChallengeLocked
 	probe, dcid := c.preferredPathChallengeLocked(now)
 	if probe == nil {
+		c.provenChallenges-- // none leaves
 		c.reclaimAnsweredLocked()
 		return false
 	}
@@ -1141,7 +1143,8 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 	// forged from copied packets, and "any subsequent migration to another
 	// path restarts this entire process". An unproven path left — a second
 	// migration before the first validated — is challenged the same way,
-	// and its answer makes it the path to fall back to.
+	// and its answer makes it the path to fall back to. A proven path is
+	// left unchallenged past a bound (mayChallengeProvenLocked).
 	if data, err := randomID(8); err == nil {
 		copy(c.pathProbe.oldData[:], data)
 		c.pathProbe.oldPending, c.pathProbe.oldSentOnce = true, false
@@ -1149,7 +1152,11 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		c.pathProbe.oldPeer, c.pathProbe.oldPC = c.peer, c.pc
 		c.pathProbe.oldSeq, c.pathProbe.oldLocalSeq = c.currentPeerSeq, c.pathLocalSeq
 		c.pathProbe.oldValidated = !unvalidated
-		c.sendOldPathChallengeLocked()
+		if unvalidated || c.mayChallengeProvenLocked(now) {
+			c.sendOldPathChallengeLocked()
+		} else {
+			c.pathProbe.oldPending = false
+		}
 		// The books of the path being left, taken after its own challenge
 		// has been paid for out of them: from here they are the only thing
 		// bounding what goes to that address, since the move below gives
@@ -1227,6 +1234,39 @@ func (c *Conn) mayFollowLocked(to net.Addr, via net.PacketConn) bool {
 		return true
 	}
 	return c.pickPeerCIDLocked(true) >= 0
+}
+
+// maxProvenChallengesPerPTO is how many challenges a server lets its peer
+// draw in one probe timeout from a proven path, resends aside. A client
+// that really moves draws one, or two when the network it found fails it at
+// once or a NAT rebinding joins in; the third is margin.
+const maxProvenChallengesPerPTO = 3
+
+// mayChallengeProvenLocked reports whether a challenge the peer's packet calls
+// for may leave, the path in use being proven, and counts it: the one for
+// the path a move leaves (§9.3.3), and the one from the preferred socket
+// (startPreferredProbeLocked). Each is 1200 bytes outside the congestion
+// window for a packet of any size, and no §8.1 budget holds there, so a peer
+// alternating between two paths would choose how much this end sends. The
+// first maxProvenChallengesPerPTO go, in a window of one probe timeout that
+// the first one opens.
+//
+// Past them a move is followed all the same: refusing it would hold a client
+// away from its own address when the moves are an attacker's. The path left
+// is then not challenged, and stays the one to go back to: on the peer's
+// next non-probing packet there, or when the new path does not validate
+// (§9.3.2). A path not proven yet is always challenged, within its budget
+// or, when only its full size is in doubt, once for the round trip that
+// proved its address. Callers hold mu.
+func (c *Conn) mayChallengeProvenLocked(now time.Time) bool {
+	if now.Sub(c.provenChallengesSince) >= c.probeIntervalLocked(0) {
+		c.provenChallengesSince, c.provenChallenges = now, 0
+	}
+	if c.provenChallenges == maxProvenChallengesPerPTO {
+		return false
+	}
+	c.provenChallenges++
+	return true
 }
 
 // probePreferredAddressLocked is the client half of §9.6.2: a PATH_CHALLENGE

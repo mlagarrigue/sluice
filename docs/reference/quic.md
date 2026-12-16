@@ -162,7 +162,8 @@ A section number with no RFC named is RFC 9000's.
   a path validated by a smaller one is validated again at full size
   (§8.2.1).
 
-  The path left behind is challenged too (§9.3.3), and the peer
+  The path left behind is challenged too (§9.3.3; three times per probe
+  timeout at most when it was proven, resends aside), and the peer
   returning to it ends the move; a probe unanswered after three
   retransmissions sends the connection back to the last validated path
   (§9.3.2) rather than leaving it throttled, except when no identifier is

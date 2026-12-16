@@ -198,10 +198,11 @@ package's own 114 at most.
 
 ## The QUIC transport, in detail
 
-Seven requirements of RFC 9000 and RFC 9001 are met otherwise than the text
-writes them. Each was chosen, and a conformant peer loses nothing by it:
-the departure only touches a peer that already breaks the protocol or,
-for the last, an answer its path's validation does not need. For
+Eight requirements of RFC 9000 and RFC 9001 are met otherwise than the text
+writes them. Each was chosen, and a conformant peer loses nothing by it, or
+next to nothing: the departure only touches a peer that already breaks the
+protocol or, for the last two, an answer its path's validation does not need
+and a prompt past the third in one probe timeout. For
 each: what the text says, what the package does, why, and where to read
 the code in `net/quic`.
 
@@ -287,9 +288,27 @@ particular challenge rather than to any of them. Code:
 `Conn.holdResponseLocked` and `Conn.sendHeldResponseLocked`
 (`migration.go`), `Conn.heldResponse` (`conn.go`).
 
-In plain words: these seven departures are choices, not oversights. Each
+**Past three in a probe timeout, the path left is not challenged**
+(RFC 9000 §9.3.3). When packets start arriving from another address, the
+text has the server validate the path it leaves with a PATH_CHALLENGE, so
+that a client still there answers and undoes a move forged from copied
+packets. Here three such challenges leave per probe timeout when that path is
+proven, resends aside; past them the server follows the move and sends none.
+Its own probe from the preferred socket (§9.6.2), when the client's data
+calls for it, counts among the three, and past them waits for the next probe
+timeout. Why:
+each is 1200 bytes outside the congestion window, for a packet of any size,
+and a peer alternating between two addresses would choose how much the
+server sends. The cost falls on a client that stays silent after someone has
+replayed its packets from several addresses: its next packet brings the
+connection back, and no challenge prompts it. Code:
+`Conn.mayChallengeProvenLocked` (`migration.go`); the reasons in full are in
+[ADR 0015](../design/adr/0015-quic-server.md).
+
+In plain words: these eight departures are choices, not oversights. Each
 avoids a cost — a send toward a doubtful address, one more datagram, a
-double count — and changes nothing for a peer that follows the protocol. A
+double count — and changes nothing, or next to nothing, for a peer that
+follows the protocol. A
 peer found to fail on one of them is the reason to revisit it.
 
 ## TLS, in detail
