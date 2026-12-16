@@ -79,8 +79,8 @@ func TestNonceConstruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := unhex(t, "fa044b2f42a3fd3b46fb255e"); !bytes.Equal(k.nonce(2), want) {
-		t.Errorf("nonce for packet 2\n got %x\nwant %x", k.nonce(2), want)
+	if want := unhex(t, "fa044b2f42a3fd3b46fb255e"); !bytes.Equal(k.appendNonce(nil, 2), want) {
+		t.Errorf("nonce for packet 2\n got %x\nwant %x", k.appendNonce(nil, 2), want)
 	}
 }
 

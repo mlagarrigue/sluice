@@ -205,7 +205,7 @@ func chachaAEAD(key []byte) (cipher.AEAD, error) {
 //
 // The mask is written into dst rather than returned: an AES block encrypts
 // through an interface, so a local array escaped and cost the sealer one
-// allocation per packet. The sealer passes an array it owns.
+// allocation per packet. The sealer and the opener pass an array they own.
 type headerProtector interface {
 	mask(dst *[16]byte, sample []byte)
 }
@@ -343,6 +343,13 @@ type packetOpener struct {
 	// lock by noteCurrentPN and read by openPhased on the receive goroutine
 	// alone, so openPhased reads the phase without the lock.
 	phase *keyPhase
+	// nonce and mask are openPhased's scratch, as the sealer's are Seal's:
+	// a local of either escaped, two allocations per packet received. No
+	// lock guards them: one goroutine at a time opens packets with an
+	// opener — the one that checks a client's first Initial, then, each
+	// started by the one before, those that read for the connection.
+	nonce [12]byte
+	mask  [16]byte
 }
 
 // keyPhase is what a 1-RTT receiver keeps beside its current keys to read
@@ -506,15 +513,13 @@ func verifyRetryTag(odcid, packet []byte) bool {
 	return subtle.ConstantTimeCompare(tag[:], packet[len(packet)-16:]) == 1
 }
 
-// nonce is the IV exclusive-ored with the packet number, right-aligned
-// (RFC 9001 §5.3). Reusing a nonce under one key is what breaks GCM
-// completely, and this is the only thing standing between the protocol and
-// that: the packet number must never repeat.
-func (k keys) nonce(pn uint64) []byte { return k.appendNonce(nil, pn) }
-
-// appendNonce is nonce written after dst, which the sealer passes empty over
-// an array it owns: the AEAD takes the nonce through an interface, so a
-// buffer of nonce's own escaped, one allocation per packet.
+// appendNonce appends to dst the nonce of packet pn: the IV exclusive-ored
+// with the packet number, right-aligned (RFC 9001 §5.3). Reusing a nonce
+// under one key is what breaks GCM completely, and this is the only thing
+// standing between the protocol and that: the packet number must never
+// repeat. The sealer and the opener pass dst empty over an array they own:
+// the AEAD takes the nonce through an interface, so a local buffer escaped,
+// one allocation per packet.
 func (k keys) appendNonce(dst []byte, pn uint64) []byte {
 	out := append(dst, k.iv...)
 	for i := range 8 {
@@ -603,11 +608,10 @@ func (o *packetOpener) openPhased(packet []byte, pnOffset int, largestPN uint64)
 	// step is what reveals how long the second one is: the packet-number
 	// length lives in the two low bits of the first byte, and those bits are
 	// themselves protected.
-	var mask [16]byte
-	o.k.hp.mask(&mask, buf[sampleAt:sampleAt+16])
-	maskFirstByte(buf, mask)
+	o.k.hp.mask(&o.mask, buf[sampleAt:sampleAt+16])
+	maskFirstByte(buf, o.mask)
 	pnLen := int(buf[0]&0x03) + 1
-	maskPacketNumber(buf, mask, pnOffset, pnLen)
+	maskPacketNumber(buf, o.mask, pnOffset, pnLen)
 
 	var truncated uint64
 	for i := range pnLen {
@@ -631,7 +635,7 @@ func (o *packetOpener) openPhased(packet []byte, pnOffset int, largestPN uint64)
 	}
 	header := buf[:pnOffset+pnLen]
 	body := buf[pnOffset+pnLen:]
-	payload, err = k.aead.Open(body[:0], k.nonce(pn), body, header)
+	payload, err = k.aead.Open(body[:0], k.appendNonce(o.nonce[:0], pn), body, header)
 	if err != nil {
 		return nil, 0, usedCurrent, fmt.Errorf("%w: the packet did not authenticate", ErrQUIC)
 	}
