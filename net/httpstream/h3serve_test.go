@@ -596,6 +596,90 @@ func TestH3AControlStreamWithoutCreditDoesNotOutliveTheGrace(t *testing.T) {
 		"the SETTINGS write waits for credit the client withholds, and nothing closes the connection at the forced stop")
 }
 
+// settingsParked is a server connection whose SETTINGS write waits for the
+// credit its client withholds, and that client, once the server's control
+// stream has arrived.
+func settingsParked(t *testing.T, cfg Config) (server, client *quic.Conn, served func(*h3Cut, context.Context) <-chan error) {
+	t.Helper()
+	serverPC, clientPC := dgram.Pair()
+	t.Cleanup(func() { _ = serverPC.Close(); _ = clientPC.Close() })
+	clientParams := quic.DefaultConfig()
+	clientParams.InitialMaxStreamDataUni = 8 // under the SETTINGS frame
+
+	accepts := make(chan struct{})
+	var accept error
+	go func() {
+		defer close(accepts)
+		server, accept = acceptOne(t, serverPC, h3ServerTLS(t), mustQUICConfig(cfg))
+	}()
+	client, err := quic.Dial(context.Background(), clientPC, serverPC.LocalAddr(), h3ClientTLS(), clientParams)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	<-accepts
+	if accept != nil {
+		t.Fatalf("the server: %v", accept)
+	}
+	return server, client, func(cut *h3Cut, forced context.Context) <-chan error {
+		out := make(chan error, 1)
+		go func() { out <- serveH3(t.Context(), forced, server, cfg, h3OKHandler, cut) }()
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		if _, err := client.AcceptStream(ctx); err != nil {
+			t.Fatalf("waiting for the server's control stream: %v", err)
+		}
+		return out
+	}
+}
+
+func waitServeH3(t *testing.T, served <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-served:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveH3 did not return after the connection was closed")
+		return nil
+	}
+}
+
+// The grace closes the connection before it cancels the handlers, so a write
+// the close ends can be read before the cancellation is: the stop must be
+// recognised by what it set before it closed. Here the stop is driven by hand
+// and the cancellation is held back until serveH3 has returned, so that no
+// timing decides the outcome.
+func TestH3SettingsWriteEndedByTheGraceCloseIsNotAnError(t *testing.T) {
+	cfg := Config{}.mustResolve()
+	server, _, start := settingsParked(t, cfg)
+	forced, force := context.WithCancel(context.Background())
+	defer force()
+	var cut h3Cut
+	served := start(&cut, forced)
+	// The stop's first two steps, with the third not yet taken.
+	cut.mark()
+	_ = server.CloseWithError(h3GracefulCode())
+	if err := waitServeH3(t, served); err != nil {
+		t.Errorf("serveH3 returned %v, wanted nil: the grace closed the connection under the SETTINGS write, and cut no request", err)
+	}
+}
+
+// The stop beginning is not the stop ending the write: a client that fails
+// the connection once the grace has begun, before its close, still caused it.
+func TestH3SettingsWriteEndedByTheClientWhileTheGraceBeginsIsAnError(t *testing.T) {
+	cfg := Config{}.mustResolve()
+	_, client, start := settingsParked(t, cfg)
+	forced, force := context.WithCancel(context.Background())
+	defer force()
+	var cut h3Cut
+	cut.mark()
+	served := start(&cut, forced)
+	_ = client.CloseWithError(h3InternalError)
+	if err := waitServeH3(t, served); err == nil {
+		t.Error("serveH3 returned nil, wanted the error the client's close caused")
+	}
+}
+
 // The same client without a cancellation: the SETTINGS write is a write
 // like a response's, bounded by Config.WriteTimeout, and a connection whose
 // control stream cannot open is not served — it is closed with

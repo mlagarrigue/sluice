@@ -176,7 +176,7 @@ func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Han
 	// needs would otherwise park this write for the life of the connection.
 	wb := writeBoundOf(cfg)
 	if err := wb.write(control.SetWriteDeadline, control.Write, appendH3Control(nil, uint64(cfg.MaxHeaderBytes))); err != nil { //nolint:gosec // G115: positive config, set by Config.resolve
-		return settingsFailed(forced, c, control, err)
+		return settingsFailed(c, control, err)
 	}
 	stop := armH3Drain(drain, forced, c, control, a, wb)
 	defer stop()
@@ -308,13 +308,25 @@ func h3Credit(c *quic.Conn, cfg Config, a *h3Assembler) quic.CreditPolicy {
 // stream cannot open is one nobody can serve. Under the forced stop, its
 // close ended the write; no request was admitted yet, so the stop cut
 // nothing and ServeH3Conn reports none (ADR 0017 §3).
-func settingsFailed(forced context.Context, c *quic.Conn, control *quic.Stream, err error) error {
+func settingsFailed(c *quic.Conn, control *quic.Stream, err error) error {
 	if code, reset := control.WasReset(); reset {
 		_ = c.CloseWithError(h3ClosedCriticalStream)
 		return controlStopped(code)
 	}
+	// Read before this end closes the connection, and without waiting: the
+	// forced stop closes it before it cancels anything, so a close this end
+	// made is what says the stop ended the write (Err is nil for a close of
+	// this end's own, and the stop is the only one that makes it here). A
+	// stop that has begun and not yet closed, and a peer that failed the
+	// connection, leave it open or closed with the peer's error.
+	stopped := false
+	select {
+	case <-c.Done():
+		stopped = c.Err() == nil
+	default:
+	}
 	_ = c.CloseWithError(h3InternalError)
-	if forced.Err() != nil {
+	if stopped {
 		return nil //nolint:nilerr // the forced stop closed the connection under the write: err is that close, and no request was admitted yet
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
