@@ -1,7 +1,7 @@
 # ADR 0018 — Zero is the safe default, the bound is mandatory
 
 - **Created:** 2026-10-15
-- **Revised:** 2026-11-12 (QUIC's `MaxIdleTimeout` refused at zero; `MaxConcurrentStreams` at most 4096 for HTTP/2 as well); 8 earlier, from 2026-10-21, in its `git log`
+- **Revised:** 2026-12-16 (the expert fields named where they are, under `Config.Advanced`; `LingerTimeout`, which HTTP/2 reads too, out of the HTTP/1.1 list); 9 earlier, from 2026-10-21, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -41,8 +41,8 @@ never removed.**
    what its zero is worth ("Zero means 32 KiB"). The default is safe on a
    public socket: modest rather than generous. Zero is the one value that
    stands for another: a negative value, or one outside the range the
-   protocol allows (`MaxFrameSize` in 16384..2^24−1,
-   `InitialWindowSize` at most 2^31−1, RFC 9113 §6.5.2;
+   protocol allows (`Advanced.MaxFrameSize` in 16384..2^24−1,
+   `Advanced.InitialWindowSize` at most 2^31−1, RFC 9113 §6.5.2;
    `MaxConcurrentStreams` at most 4096, the request queue an HTTP/2
    connection allocates when it is accepted and the streams `ServeH3Conn`
    serves on one connection), is refused before the
@@ -56,10 +56,10 @@ never removed.**
    fields whose zero is the protocol's own value (QUIC's transport
    parameters) are named in the test.
 
-   A default may depend on another field: `LingerTimeout` at zero is one
-   second, or `ReadTimeout` if shorter; `MaxStreamedBodyBytes` at zero is
-   `MaxBodyBytes`; a value set is kept as is. There is
-   no "unbounded" setting: `math.MaxInt` is one. `Config{}` is a bounded
+   A default may depend on another field: `Advanced.LingerTimeout` at zero
+   is one second, or `ReadTimeout` if shorter; `MaxStreamedBodyBytes` at
+   zero is `MaxBodyBytes`; a value set is kept as is. There is no
+   "unbounded" setting: `math.MaxInt` is one. `Config{}` is a bounded
    server, not a server waiting to be bounded.
 
    A zero is not always a size. `BodyDelivery` is a named type whose zero
@@ -96,25 +96,28 @@ never removed.**
    lock it.
 
 4. **A field says which protocols read it.** A field read by one protocol
-   stays in `Config` and says so ("HTTP/1.1 only": `MaxRequestLineBytes`,
-   `MaxRequestsPerBatch`, `MaxRequestsPerConn`, `LingerTimeout`; "HTTP/2
-   and HTTP/3 only": `MaxConcurrentStreams`; "HTTP/2 only":
-   `MaxFrameSize`, `MaxFramesPerBatch`, `MaxContinuationFrames`,
-   `InitialWindowSize`, `MaxPendingControlBytes`, `MaxWriteBufferBytes`;
-   "HTTP/3 only": `QPACKStatic`). A field that reaches a protocol through another object
-   says so and is derived there: `IdleTimeout` also becomes the
-   `max_idle_timeout` that `Config.QUICConfig` produces, beside the
-   HTTP/3 idle clock that reads the field itself, and a connection served
-   on other parameters has those parameters' transport timeout.
+   stays in the one `Config` and says so; the expert ones are grouped in its
+   `Advanced` field, an `AdvancedConfig`, so that `go doc` shows a
+   deployment's settings first. "HTTP/1.1 only": `MaxRequestLineBytes`,
+   `MaxRequestsPerConn`, `Advanced.MaxRequestsPerBatch`; "HTTP/2 and HTTP/3
+   only": `MaxConcurrentStreams`; "HTTP/2 only": `Advanced.MaxFrameSize`,
+   `Advanced.MaxFramesPerBatch`, `Advanced.MaxContinuationFrames`,
+   `Advanced.InitialWindowSize`, `Advanced.MaxPendingControlBytes`,
+   `Advanced.MaxWriteBufferBytes`; "HTTP/3 only": `Advanced.QPACKStatic`;
+   that is the whole list. A field that reaches a protocol through another
+   object says so and is derived there: `IdleTimeout` also becomes the
+   `max_idle_timeout` that `Config.QUICConfig` produces, beside the HTTP/3
+   idle clock that reads the field itself, and a connection served on other
+   parameters has those parameters' transport timeout.
 
 5. **The boundary is the package, not the name on the wire.** `Config`
    carries everything an `httpstream` server bounds, whether or not the
    protocol names it on the wire: an HTTP/2 `SETTINGS_*` such as
-   `InitialWindowSize` or `MaxFrameSize` is a field like any other there.
-   What belongs to the transport stays in its package: the QUIC windows are
-   `quic.Config`'s transport parameters, which `Config.QUICConfig` derives
-   and `ServeH3Conn` takes as they are, because `net/quic` also serves
-   connections that do not speak HTTP/3.
+   `Advanced.InitialWindowSize` or `Advanced.MaxFrameSize` is a field like
+   any other there. What belongs to the transport stays in its package: the
+   QUIC windows are `quic.Config`'s transport parameters, which
+   `Config.QUICConfig` derives and `ServeH3Conn` takes as they are, because
+   `net/quic` also serves connections that do not speak HTTP/3.
 
 6. **The rule holds for every `Config` of the periphery, not for
    `httpstream` alone.** `postgres.Config` follows it, with one exception

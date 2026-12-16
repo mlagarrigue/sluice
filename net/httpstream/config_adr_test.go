@@ -63,8 +63,9 @@ func TestADR0018ListsMatchConfig(t *testing.T) {
 	}
 }
 
-// configFieldDocs reads Config's fields and their documentation, whitespace
-// collapsed, from this package's source.
+// configFieldDocs reads the fields of Config and their documentation,
+// whitespace collapsed, from this package's source; those of AdvancedConfig
+// are named as a caller writes them, Advanced.MaxFrameSize.
 func configFieldDocs(t *testing.T) map[string]string {
 	t.Helper()
 	f, err := parser.ParseFile(token.NewFileSet(), "httpstream.go", nil, parser.ParseComments)
@@ -74,18 +75,22 @@ func configFieldDocs(t *testing.T) map[string]string {
 	docs := map[string]string{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		ts, ok := n.(*ast.TypeSpec)
-		if !ok || ts.Name.Name != "Config" {
+		if !ok || ts.Name.Name != "Config" && ts.Name.Name != "AdvancedConfig" {
 			return true
+		}
+		prefix := ""
+		if ts.Name.Name == "AdvancedConfig" {
+			prefix = "Advanced."
 		}
 		for _, field := range ts.Type.(*ast.StructType).Fields.List {
 			for _, name := range field.Names {
-				docs[name.Name] = strings.Join(strings.Fields(field.Doc.Text()), " ")
+				docs[prefix+name.Name] = strings.Join(strings.Fields(field.Doc.Text()), " ")
 			}
 		}
 		return false
 	})
-	if len(docs) == 0 {
-		t.Fatal("no Config fields found in httpstream.go")
+	if docs["ReadTimeout"] == "" || docs["Advanced.MaxFrameSize"] == "" {
+		t.Fatalf("Config and AdvancedConfig not both found in httpstream.go: %d fields", len(docs))
 	}
 	return docs
 }
@@ -107,7 +112,7 @@ func between(t *testing.T, text, start, end string) string {
 // namesIn returns the backquoted Config field names in s.
 func namesIn(s string, fields map[string]string) []string {
 	var names []string
-	for _, m := range regexp.MustCompile("`([A-Za-z]+)`").FindAllStringSubmatch(s, -1) {
+	for _, m := range regexp.MustCompile("`([A-Za-z.]+)`").FindAllStringSubmatch(s, -1) {
 		if _, ok := fields[m[1]]; ok && !slices.Contains(names, m[1]) {
 			names = append(names, m[1])
 		}

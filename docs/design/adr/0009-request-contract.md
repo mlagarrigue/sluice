@@ -1,7 +1,7 @@
 # ADR 0009 — One request contract for three protocols
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-11-12 (`ReadAll`'s bound is named `maxBytes`); 6 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-16 (the stream window named under `Config.Advanced`; the Rationale in the present); 7 earlier, from 2026-10-15, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -83,10 +83,10 @@ enforces it:
      several streamed bodies; a stream's window is returned as its body is
      consumed, never as data arrives, and the connection's as data arrives.
      What a streamed body holds is therefore bounded by the stream window
-     (`InitialWindowSize`; on HTTP/3 the transport's stream window), and by
-     `MaxConcurrentStreams` times it across a connection; the aggregate
-     bound (four times `MaxBodyBytes`) stays the bound of the bodies
-     assembled whole.
+     (`Config.Advanced.InitialWindowSize`; on HTTP/3 the transport's stream
+     window), and by `MaxConcurrentStreams` times it across a connection;
+     the aggregate bound (four times `MaxBodyBytes`) stays the bound of the
+     bodies assembled whole.
 
    - **HTTP/3 streams on manual credit.** The connection's credit
      (`MAX_DATA`) and the stream's (`MAX_STREAM_DATA`) can only be returned
@@ -163,9 +163,9 @@ the protocol rather than of the server's memory; returning the
 connection's on arrival is what keeps one unread body from stalling the
 others.
 
-Counting a streamed body against the aggregate bound as well was the first
-form and was measured wrong: two concurrent uploads, each within its window,
-had the second reset with `ENHANCE_YOUR_CALM` — a conforming client refused
+A streamed body does not count against the aggregate bound as well.
+Measured, that counting resets the second of two concurrent uploads, each
+within its window, with `ENHANCE_YOUR_CALM` — a conforming client refused
 for doing what it was granted. The window already bounds what such a body
 holds; a workload that needs a tighter connection bound gets it by
 withholding windows, so that the client waits, never by resetting a client

@@ -1,7 +1,7 @@
 # ADR 0008 — A multiplexed connection is a reader, a responder and a writer
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-11-12 (each streamed response pulled on a goroutine of its own; the diagram before the rules it draws; the rules listed); 11 earlier, from 2026-10-05, in its `git log`
+- **Revised:** 2026-12-16 (the expert bounds named under `Config.Advanced`; the Rationale in the present); 12 earlier, from 2026-10-05, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -68,29 +68,31 @@ flowchart LR
     R -- "≤ MaxConcurrentStreams batches,<br/>never blocks" --> P[responder<br/>response framing]
     H -- answers --> P
     P -- "one goroutine per<br/>streamed response,<br/>≤ MaxConcurrentStreams" --> S[streamers<br/>streamed bodies]
-    S -- "one batch ahead per stream,<br/>MaxWriteBufferBytes" --> W
-    R -- "control frames,<br/>≤ MaxPendingControlBytes,<br/>the reader blocks when full" --> W[writer<br/>send windows,<br/>scheduling]
+    S -- "one batch ahead per stream,<br/>Advanced.MaxWriteBufferBytes" --> W
+    R -- "control frames,<br/>≤ Advanced.MaxPendingControlBytes,<br/>the reader blocks when full" --> W[writer<br/>send windows,<br/>scheduling]
     P -- "buffered bodies,<br/>bounded by the stream slots" --> W
     W --> OUT[(socket, write side)]
 ```
 
 Every hand-off is bounded and the bound is stated: reader → responder is a
-channel of `MaxConcurrentStreams` batches that cannot block (a request
-holds its stream slot until its response has left the writer); reader →
-writer for control frames is bounded by `MaxPendingControlBytes` and the
-reader blocks when full, which is the prescribed back-pressure; responder →
-writer for buffered bodies is a queue bounded by the same stream slot — the
-responder queues a batch and moves on to the next, so a stream waiting for
-its window does not hold the others, and the writer hands the batch's
-buffer back once each of its answers is written, dropped or expired. A
-streamed body is pulled by its streamer, at the socket's pace, once its
+channel of `MaxConcurrentStreams` batches that cannot block (a request holds
+its stream slot until its response has left the writer); reader → writer for
+control frames is bounded by `Advanced.MaxPendingControlBytes` (`Config`'s
+expert settings are in its `Advanced` field) and the reader blocks when full,
+which is the prescribed back-pressure; responder → writer for buffered bodies
+is a queue bounded by the same stream slot — the responder queues a batch and
+moves on to the next, so a stream waiting for its window does not hold the
+others, and the writer hands the batch's buffer back once each of its answers
+is written, dropped or expired.
+
+A streamed body is pulled by its streamer, at the socket's pace, once its
 head is out, and the writer interleaves its frames with every other
 answer's, buffered or streamed, by the same byte-budget rounds.
 
 Six rules govern what crosses them:
 
-- **Flow control waits instead of refusing**, bounded by `WriteTimeout`
-  read as a time without progress (`WriteProgressBytes`, 4 KiB by default).
+- **Flow control waits instead of refusing**, bounded by `WriteTimeout` read as
+  a time without progress (`Advanced.WriteProgressBytes`, 4 KiB by default).
 - **Scheduling** is round-robin per byte-budget round, control frames
   first.
 - **Failures are classified**: a stream error resets one stream; a
@@ -101,8 +103,8 @@ Six rules govern what crosses them:
   only a block on a stream the client never opened is the connection error.
 - **The idle clock does not run** while answers are owed.
 - **The connection receive window** is the sum of the stream windows
-  (`MaxConcurrentStreams` × `InitialWindowSize`, 6,553,500 bytes at the
-  defaults), never less than 1 MiB.
+  (`MaxConcurrentStreams` × `Advanced.InitialWindowSize`, 6,553,500 bytes at
+  the defaults), never less than 1 MiB.
 
 ### What a call hands back
 
@@ -185,13 +187,13 @@ parallel calls and 1.48-2.32 serialised, its p50 1.07-1.18 against
 (`BenchmarkH3FromQuicGo/plain`, median of twelve paired rounds, within the
 noise of a sign test).
 
-A streamed response pulled on the responder, as it was until 2026-11-12,
-held every other response of its connection for as long as its producer
-ran — a later one, buffered or streamed, and one of the same batch — and
-`WriteTimeout`, a time without progress, never stepped in, since the stream
-was progressing. A browser has one HTTP/2 connection per origin, so it held
-the page. What a client loses now is an order: two streamed responses of
-one batch no longer arrive one after the other.
+Pulled on the responder, a streamed response would hold every other
+response of its connection for as long as its producer ran — a later one,
+buffered or streamed, and one of the same batch — and `WriteTimeout`, a time
+without progress, would never step in, since the stream progresses. A
+browser has one HTTP/2 connection per origin, so it would hold the page.
+What a streamer each costs the client is an order: two streamed responses of
+one batch may arrive interleaved.
 
 Each streamed response has a streamer, kept with its buffers and its
 goroutine on a free list of the connection, the goroutine parked on a
@@ -277,9 +279,7 @@ and the extensible priorities of RFC 9218 that replace it are not read),
 and server push (`ENABLE_PUSH` 0). A general write queue with its own
 memory bound was rejected: blocking hand-offs give exact back-pressure with
 no copy and no policy for a full queue. A producer that never returns keeps
-its streamer's goroutine, and the end of the connection waits for it, as it
-waited for the responder that pulled it before: the exposure is the one a
-producer always had, not widened.
+its streamer's goroutine, and the end of the connection waits for it.
 
 Three connection refusals carry PROTOCOL_ERROR where RFC 9113 names a more
 specific code: a PADDED HEADERS or DATA with no pad-length octet and a
