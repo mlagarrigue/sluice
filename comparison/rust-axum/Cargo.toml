@@ -14,7 +14,7 @@ publish = false
 name = "server"
 path = "src/main.rs"
 
-# The variant "with" grouping (CMP-28): src/main.rs with its unit reads
+# The variant "with" grouping: src/main.rs with its unit reads
 # through async-graphql's DataLoader.
 [[bin]]
 name = "dataloader"

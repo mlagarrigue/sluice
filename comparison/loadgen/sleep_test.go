@@ -586,7 +586,7 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// CMP-01: the list case is "N lignes par requête" (§2.2), and the table runs
+// The list case is "N rows per request" (§2.2), and the table runs
 // one page past the keyspace so that a list drawn on any key, the last one
 // included, is a full page. A page short of listLimit rows, or empty, is a
 // wrong answer wherever it comes from: until 2026-10-29 the last key's
@@ -634,7 +634,7 @@ func listPage(from int64, n int) []byte {
 	return append(b, "]}"...)
 }
 
-// CMP-02: the list's cheap control is one validation pass and one scan; it
+// The list's cheap control is one validation pass and one scan; it
 // must refuse what the encoding/json control refused.
 func TestCheckListRefusesWhatItMust(t *testing.T) {
 	rq := request{kind: list, keyField: "from", key: 10}

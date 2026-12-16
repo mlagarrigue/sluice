@@ -45,8 +45,11 @@ var ErrPoolClosed = errors.New("postgres: the pool is closed")
 // There is no idle timeout, lifetime or setting of any kind: they are a
 // deployment's tuning, and a pool that needs them is a module of its own
 // (ADR 0022). The look before a lend is not one: it has nothing to tune, and
-// it spares every caller a retry of its own. The zero Pool is not usable; build one with [NewPool] and
-// release it with [Pool.Close].
+// it spares every caller a retry of its own.
+//
+// A Pool is safe for concurrent use: lending a connection to each of several
+// goroutines is what it is for. The zero Pool is not usable; build one with
+// [NewPool] and release it with [Pool.Close].
 type Pool struct {
 	connect func(context.Context) (*Conn, error)
 	slots   chan struct{} // one token per connection lent or being opened

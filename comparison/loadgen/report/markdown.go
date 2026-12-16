@@ -65,9 +65,9 @@ func render(in *inputs) files {
 		fmt.Fprint(&b, "### The short table\n\n")
 		fmt.Fprint(&b, shortTable(in, family))
 		if in.cost == nil {
-			fmt.Fprint(&b, "\nLines of code and dependencies are counted by CMP-32 and are not in\n"+
-				"this campaign's files; a dependency count compares inside an ecosystem\n"+
-				"and barely across (npm, cargo and go do not cut a module the same way).\n\n")
+			fmt.Fprint(&b, "\nLines of code and dependencies are counted by comparison/chain/cost.sh\n"+
+				"and are not in this campaign's files; a dependency count compares inside an\n"+
+				"ecosystem and barely across (npm, cargo and go do not cut a module the same\nway).\n\n")
 		} else {
 			fmt.Fprint(&b, "\nLines of code and dependencies are comparison/chain/cost.sh's (§1.1):\n"+
 				"the code lines written by hand, then the contract code the versions of a\n"+

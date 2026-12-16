@@ -205,8 +205,8 @@ func TestReportCoversSection5(t *testing.T) {
 		t.Error("a contender without a grouping counter must be named all the same")
 	}
 
-	// The two columns CMP-32 counts are left empty, and said to be.
-	if !strings.Contains(doc, "Lines of code and dependencies are counted by CMP-32") {
+	// The two columns cost.sh counts are left empty, and said to be.
+	if !strings.Contains(doc, "Lines of code and dependencies are counted by comparison/chain/cost.sh") {
 		t.Error("the report does not say why two columns of §5.3 are empty")
 	}
 	// The three sentences are the author's, and the hole is visible.

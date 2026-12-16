@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// TestConformsToR is CMP-09's check for this contender: both versions, on
+// TestConformsToR is the conformance check of this contender: both versions, on
 // every protocol they serve, answer the generator's conformance requests as
 // the study's server in R does, after parsing (comparison/README.md,
 // "Checking a contender against R"). It builds the two versions, R and the

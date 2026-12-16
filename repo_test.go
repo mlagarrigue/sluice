@@ -2215,7 +2215,8 @@ func TestEveryDecisionRecordIsLinked(t *testing.T) {
 // rather than in the reader's editor. A block that declares at package level
 // is checked as a file, any other as the body of a function. The names a
 // block leaves to the reader — ctx, ln, handle, the reader's own types — are
-// the one error tolerated: "undefined: x", never "undefined: pkg.X".
+// the one error tolerated: "undefined: x", never "undefined: pkg.X". The
+// architecture also shows signatures alone, whose missing body is its point.
 func TestGuideCodeBlocksTypeCheck(t *testing.T) {
 	if testing.Short() {
 		t.Skip("type-checks the module from source")
@@ -2224,7 +2225,8 @@ func TestGuideCodeBlocksTypeCheck(t *testing.T) {
 	fset := token.NewFileSet()
 	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
 	files := guidePages(t)
-	files = append([]string{"README.md"}, files...)
+	const architecture = "docs/design/architecture.md"
+	files = append([]string{"README.md", architecture}, files...)
 	tolerated := regexp.MustCompile(`^(undefined: \w+|declared and not used: \w+|"[\w/.]+" imported and not used)$`)
 	qualifier := regexp.MustCompile(`\b([a-z][a-z0-9]*)\.[A-Za-z]`)
 	for _, f := range files {
@@ -2271,7 +2273,8 @@ func TestGuideCodeBlocksTypeCheck(t *testing.T) {
 					t.Errorf("%s:%d: %v", f, b.line, err)
 					return
 				}
-				if !tolerated.MatchString(te.Msg) {
+				signature := f == architecture && strings.HasSuffix(te.Msg, "missing function body")
+				if !signature && !tolerated.MatchString(te.Msg) {
 					t.Errorf("%s:%d: %s", f, at(te.Pos), te.Msg)
 				}
 			}

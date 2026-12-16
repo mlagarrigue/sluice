@@ -71,17 +71,17 @@ func Load(ctx context.Context, conn *postgres.Conn, r io.Reader) (int64, error) 
 	var loadErr error
 	for b := range typed {
 		tuples = tuples[:0]
-		for _, r := range b.Items {
-			if r.err != nil {
-				loadErr = fmt.Errorf("record %d: %w", r.record, r.err)
+		for _, l := range b.Items {
+			if l.err != nil {
+				loadErr = fmt.Errorf("record %d: %w", l.record, l.err)
 				break
 			}
 			tuples = postgres.AppendTupleHeader(tuples, 3)
-			scratch = pgtype.AppendInt8(scratch[:0], r.order.ID)
+			scratch = pgtype.AppendInt8(scratch[:0], l.order.ID)
 			tuples = postgres.AppendField(tuples, scratch)
-			scratch = pgtype.AppendText(scratch[:0], r.order.Customer)
+			scratch = pgtype.AppendText(scratch[:0], l.order.Customer)
 			tuples = postgres.AppendField(tuples, scratch)
-			scratch = pgtype.AppendInt8(scratch[:0], r.order.Cents)
+			scratch = pgtype.AppendInt8(scratch[:0], l.order.Cents)
 			tuples = postgres.AppendField(tuples, scratch)
 		}
 		if loadErr != nil {

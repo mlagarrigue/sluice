@@ -344,7 +344,7 @@ func TestParseStage(t *testing.T) {
 }
 
 // The level 1 matrix is the defaults. Its keyspace holds the envelope of
-// CMP-35: the study's server held 26 036 req/s of unit/h1 on one physical
+// The study's server held 26 036 req/s of unit/h1 on one physical
 // core of the local rehearsal (2026-11-14), and a web VM of the study has
 // at most eight. The survey's worst case breaks at 1.25 × that capacity,
 // which bounds the fixed points at 0.8 × 1.25 C over 90 s + 5 s: 95 C keys.

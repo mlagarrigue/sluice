@@ -348,7 +348,7 @@ each, the tester's cores pass 70 % before web breaks), it runs end to end
 in 23 minutes, 81 stages, none invalidated, and nothing it measures is a
 figure.
 
-`rehearsal.json` is the dress rehearsal of levels 1 and 2 (CMP-34): every
+`rehearsal.json` is the dress rehearsal of levels 1 and 2: every
 image of every contender played at least once, in three families — the
 unit read under h1 (R, `sluice-reference`, Go standard and `dataloader`,
 Node standard and `dataloader`, Rust, Python, Java), the mixed scenario
@@ -671,7 +671,7 @@ Five programs, so that the study counts their lines apart (§1.1):
 |---|---|---|
 | `standard/` | h1 and h2 over TLS, h1 in clear | h3 (`net/http` has none), any compression (`net/http` offers none): published "not supported" |
 | `optimised/` | h1, h2, h3; gzip at level 1 | deflate, br, zstd |
-| `dataloader/` | as `standard/`: the variant "with" grouping (CMP-14) | as `standard/` |
+| `dataloader/` | as `standard/`: the variant "with" grouping | as `standard/` |
 | `gin-standard/`, `gin-optimised/` | h1, h2, h3 (Gin documents HTTP/3 through `quic-go`, `RunQUIC`) | any compression (Gin's is a module of its own, `gin-contrib/gzip`) |
 
 What they share without being measured on it lives in `internal/contract`:
@@ -728,7 +728,7 @@ log (`net/http` has none); database errors go to the standard `log`.
 Nothing else: no GC setting, no `GOMAXPROCS`, no cache. What each
 optimisation is worth is the campaign's to say.
 
-**Gin (`gin-standard/`, `gin-optimised/`, CMP-15).** The standard version
+**Gin (`gin-standard/`, `gin-optimised/`).** The standard version
 follows Gin's quick start: `gin.Default()` (the `Logger` and `Recovery`
 middleware), `c.JSON`, `ShouldBindJSON`, the default (debug) mode. It
 writes **one access log line per request** to stdout, published with its
@@ -760,7 +760,7 @@ each protocol it serves, gzip included (CI's postgres job);
 fewer batches than keys in `batches`; `TestRefusesWhatItDoesNotServe`
 checks the refusals.
 
-**The images** (CMP-17, §1.4): two per contender, as for the code — the
+**The images** (§1.4): two per contender, as for the code — the
 documentation's image for the standard version and its variant "with", an
 optimised image for the optimised version. `comparison/go-nethttp/Dockerfile`,
 built from the repository's root, has one target per program:
@@ -793,7 +793,7 @@ Dependabot opens security updates only.
 |---|---|---|
 | `standard/` | h1 over TLS, h1 in clear; gzip | h2 (Express does not run on `node:http2`), h3 (Node serves none): published "not supported"; deflate, br, zstd |
 | `optimised/` | the same | the same |
-| `dataloader/` | as `standard/`: the variant "with" grouping (CMP-25) | as `standard/` |
+| `dataloader/` | as `standard/`: the variant "with" grouping | as `standard/` |
 | `dataloader-optimised/` | as `optimised/`: the optimised variant "with" | as `optimised/` |
 
 What they share without being measured on it lives in `contract.js`: the
@@ -867,7 +867,7 @@ docker build -f comparison/node-express/Dockerfile --target optimised-opt -t slu
 comparison/chain/conform.sh sluice-node-express:optimised-opt h1 gzip
 ```
 
-### Fastify (`fastify-standard/`, `fastify-optimised/`, CMP-26)
+### Fastify (`fastify-standard/`, `fastify-optimised/`)
 
 The performance-minded Node framework (level 2), in the same folder: the
 same packages, the same `contract.js`, the same base images (targets
@@ -943,7 +943,7 @@ and without gzip, conformant. Sizes: 29 MB for the documentation's image
 (musl, Alpine), 55 MB for the optimised one (glibc, distroless) — the
 documentation's image is the smaller, a result of §1.4 published as it is.
 
-**The variant "with" (`src/bin/dataloader.rs`, CMP-28)** is `src/main.rs`
+**The variant "with" (`src/bin/dataloader.rs`)** is `src/main.rs`
 whose unit reads go through `async-graphql`'s `DataLoader`, used on its own,
 without GraphQL (§2.5: it takes a batch function and a Tokio spawner). One
 deviation from the documentation, declared (§2.1): `async-graphql` builds

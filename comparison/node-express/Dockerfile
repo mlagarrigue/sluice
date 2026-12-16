@@ -5,9 +5,9 @@
 #   docker build -f comparison/node-express/Dockerfile --target optimised-opt -t sluice-node-express:optimised-opt .
 #
 # dataloader-doc is the standard version's image running its variant "with" a
-# DataLoader (CMP-25); dataloader-optimised-opt is the optimised image running
+# DataLoader; dataloader-optimised-opt is the optimised image running
 # the optimised variant "with", its batches on a time window. The Fastify
-# contender (CMP-26) shares the folder, the packages and the two images:
+# contender shares the folder, the packages and the two images:
 # fastify-standard-doc and fastify-optimised-opt.
 #
 # standard-doc is Docker's guide for Node: the alpine Node image, the

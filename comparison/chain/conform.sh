@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A contender's image against R (CMP-09, comparison/README.md "Checking a
+# A contender's image against R (comparison/README.md "Checking a
 # contender against R"), from a container: the image runs on the Docker
 # network where the database is, R and the generator are built from this
 # tree and run beside it, and `loadgen -conformance` compares the two on

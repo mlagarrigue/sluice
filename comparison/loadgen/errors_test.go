@@ -180,7 +180,7 @@ func TestVerdictAddsTheInjectedRTT(t *testing.T) {
 // TestABudgetThatWillNotOpenIsAStage: against a port nobody listens on,
 // the budget's openings are refused, and the stage is written all the
 // same — broken, its refusals counted — rather than ended without a line,
-// which a campaign can only read as its own chain failing (CMP-34: an
+// which a campaign can only read as its own chain failing (an
 // HTTP/3 server that stopped answering new connections stopped the
 // rehearsal).
 func TestABudgetThatWillNotOpenIsAStage(t *testing.T) {

@@ -5,7 +5,7 @@
 #   docker build -f comparison/rust-axum/Dockerfile --target optimised-opt -t sluice-rust-axum:optimised-opt .
 #
 # dataloader-doc is the documentation's image running the variant "with" a
-# DataLoader (CMP-28).
+# DataLoader.
 #
 # standard-doc is Docker's guide for Rust: the server built in the Rust
 # Alpine image with the guide's build packages and its caches mounted, run
