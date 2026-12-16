@@ -83,11 +83,12 @@ import (
 // # The context
 //
 // ctx is cancelled when the server stops by force — [Server.Close], or the
-// grace of [Serve] or [ServeH3Conn] passing with the handler still running — and
-// not when it stops normally, which lets the requests in flight finish. It is
-// the context a handler hands to what it calls on the batch's behalf, a
-// database query or an upstream request, so that a forced stop reaches them
-// rather than leaving them to run with nobody waiting for the answer.
+// grace of [Serve], [ServeH2Conn] or [ServeH3Conn] passing with the handler
+// still running — and not when it stops normally, which lets the requests in
+// flight finish. It is the context a handler hands to what it calls on the
+// batch's behalf, a database query or an upstream request, so that a forced
+// stop reaches them rather than leaving them to run with nobody waiting for
+// the answer.
 //
 // ctx is also cancelled when no request of the batch has a client left. It
 // is one context for the whole batch, because the batch is answered as a
@@ -121,10 +122,9 @@ import (
 //
 // Over net/http, by contrast, the standard server owns the read loop and
 // calls a handler per request, so the pipeline begins at Request, one
-// element at a time. Measured, that costs ×141 against the same six steps
-// written by hand (BenchmarkWebBatchOne), which is 0.14% of what the
-// transport itself costs — affordable, but the batch model does not apply
-// there.
+// element at a time. That pipeline of one costs little beside the transport
+// itself (docs/benchmarks.md, BenchmarkWebBatchOne), but the batch model
+// does not apply there.
 //
 // # What a batch is worth
 //
@@ -161,7 +161,7 @@ import (
 // batches by waiting.
 //
 // **The pipelined client is where net/http costs something real.** Not the
-// 0.14% of transport overhead, but 32 round trips against one — because the
+// pipeline built per request, but 32 round trips against one — because the
 // standard server serves a connection's requests strictly in sequence, so
 // requests that arrived together reach the gateway one at a time and each
 // waits out its Within alone.
@@ -213,7 +213,7 @@ type Handler func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Res
 // preface is served HTTP/2, and one that did not is served HTTP/1.1.
 //
 // A configuration [Config] refuses is returned as an error before the
-// listener is read.
+// listener is read, and the listener is then left open.
 func Serve(ctx context.Context, ln net.Listener, cfg Config, handle Handler) error {
 	if handle == nil {
 		panic("httpstream: Serve requires a handler")

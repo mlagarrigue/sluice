@@ -38,7 +38,9 @@ import (
 	"github.com/mlagarrigue/sluice"
 )
 
-// Requests reads a connection as a stream of request batches.
+// Requests reads a connection as a stream of request batches, over HTTP/1.1
+// alone: [Serve] also takes HTTP/2, [ServeH2Conn] and [ServeH3Conn] are the
+// entry points of the two others.
 //
 // A batch is what arrived together: one read of the socket, parsed into as
 // many complete requests as it held. A client that waits for each answer

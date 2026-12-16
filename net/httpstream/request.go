@@ -33,6 +33,8 @@ type Header struct {
 // Request is one parsed request. Every field borrows the read buffer — see
 // [Header] — which is what makes parsing a request allocation-free.
 type Request struct {
+	// Method is the request's method as the client sent it, case included
+	// ("GET"): a token (RFC 9110 §9.1), not checked against a list.
 	Method []byte
 
 	// Target is raw and origin-form: it begins with "/", the query is still

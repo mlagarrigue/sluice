@@ -313,13 +313,13 @@ func (s *h2Conn) appendHead(dst []byte, id uint32, method []byte, r Response, ma
 		// with a space or a colon is a second field at the first hop that
 		// re-serialises this response toward HTTP/1.1.
 		if !isToken(name) {
-			return nil, fmt.Errorf("%w: response header %q is not a token", ErrH2Protocol, h.Name)
+			return nil, fmt.Errorf("%w: response header %q is not a token", ErrMalformed, h.Name)
 		}
 		if hasCRLF(h.Value) {
 			return nil, ErrHeaderInjection
 		}
 		if hasFieldControl(h.Value) {
-			return nil, fmt.Errorf("%w: the value of %q holds a control character", ErrH2Protocol, h.Name)
+			return nil, fmt.Errorf("%w: the value of %q holds a control character", ErrMalformed, h.Name)
 		}
 		if err := checkResponseField(name); err != nil {
 			return nil, err
@@ -335,15 +335,15 @@ func (s *h2Conn) appendHead(dst []byte, id uint32, method []byte, r Response, ma
 		// TE, whose §8.2.2 exception holds in a request alone, was refused
 		// above by checkResponseField as a request's field.
 		if connectionSpecific(name) {
-			return nil, fmt.Errorf("%w: the connection-specific response field %q", ErrH2Protocol, h.Name)
+			return nil, fmt.Errorf("%w: the connection-specific response field %q", ErrMalformed, h.Name)
 		}
 		if string(name) == "content-length" {
-			return nil, fmt.Errorf("%w: content-length is set by the writer, not the caller", ErrH2Protocol)
+			return nil, fmt.Errorf("%w: content-length is set by the writer, not the caller", ErrMalformed)
 		}
 		// The h1 writer's refusal too: a Trailer on a response without
 		// Trailers promises fields that never come.
 		if string(name) == "trailer" && r.Trailers == nil {
-			return nil, fmt.Errorf("%w: trailer announced on a response without Trailers", ErrH2Protocol)
+			return nil, fmt.Errorf("%w: trailer announced on a response without Trailers", ErrMalformed)
 		}
 		block = appendHPACK(block, name, h.Value)
 		listSize += uint64(len(name)+len(h.Value)) + 32
@@ -362,7 +362,7 @@ func (s *h2Conn) appendHead(dst []byte, id uint32, method []byte, r Response, ma
 	// gives the peer's MAX_FIELD_SECTION_SIZE.
 	if limit := s.peerMaxHeaderList.Load(); limit > 0 && listSize > uint64(limit) {
 		return nil, fmt.Errorf("%w: a header list of %d bytes, over the peer's %d limit",
-			ErrH2Protocol, listSize, limit)
+			ErrMalformed, listSize, limit)
 	}
 
 	// A block larger than one frame goes out as HEADERS followed by
@@ -405,7 +405,7 @@ func (s *h2Conn) appendTrailersWith(sc *h2Scratch, dst []byte, id uint32, r Resp
 	sc.block = block
 	if limit := s.peerMaxHeaderList.Load(); limit > 0 && listSize > uint64(limit) {
 		return nil, fmt.Errorf("%w: a trailer list of %d bytes, over the peer's %d limit",
-			ErrH2Protocol, listSize, limit)
+			ErrMalformed, listSize, limit)
 	}
 	return appendHeaderFrames(dst, id, flagEndStream, block, maxFrame)
 }
@@ -739,7 +739,15 @@ func addWindow(cur, delta int32) (int32, error) {
 }
 
 // sendInterim is [Request.Interim] over HTTP/2: a HEADERS without
-// END_STREAM on the request's stream, queued ahead of its final head.
+// END_STREAM on the request's stream, queued ahead of its final head. It is
+// held to the peer's SETTINGS_MAX_HEADER_LIST_SIZE as the final head is.
 func (s *h2Conn) sendInterim(sid uint64, status int, fields []Header) error {
+	listSize := uint64(len(":status") + 3 + 32)
+	for _, f := range fields {
+		listSize += uint64(len(f.Name)+len(f.Value)) + 32
+	}
+	if limit := s.peerMaxHeaderList.Load(); limit > 0 && listSize > uint64(limit) {
+		return fmt.Errorf("%w: an interim header list of %d bytes, over the peer's %d limit", ErrMalformed, listSize, limit)
+	}
 	return s.w.interim(uint32(sid), status, fields) //nolint:gosec // G115: an HTTP/2 stream id, stamped from a uint32
 }

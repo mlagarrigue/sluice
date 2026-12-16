@@ -58,10 +58,18 @@ import (
 	"github.com/mlagarrigue/sluice/internal/ipkey"
 )
 
-// ErrMalformed reports a request this package will not parse. The connection
-// is answered with a status and closed: a stream whose framing is in doubt
-// cannot be resynchronised, exactly as [github.com/mlagarrigue/sluice/database/postgres.ErrProtocol] argues for the
-// other wire protocol in this repository.
+// ErrMalformed reports a message this package will not parse or write.
+//
+// A request: the connection is answered with a status and closed, since a
+// stream whose framing is in doubt cannot be resynchronised, exactly as
+// [github.com/mlagarrigue/sluice/database/postgres.ErrProtocol] argues for
+// the other wire protocol in this repository.
+//
+// A response, interim or final, or its trailers, whatever the protocol: what
+// the handler built cannot be sent ([Response]). A final one is answered 500
+// in its place, or cut short when its body has already left, as for the
+// trailers of a streamed one; neither is logged. [Request.Interim] and
+// [WriteBatch] return it.
 var ErrMalformed = errors.New("httpstream: malformed request")
 
 // ErrTooLarge reports a request past one of [Config]'s bounds. The server
@@ -161,8 +169,8 @@ const (
 	BodyStreamed BodyDelivery = iota
 
 	// BodyWhole holds a body until it is complete, so every request handed
-	// to a handler has its body in [Request.Body] and [Request.Stream] is
-	// nil. What one connection may hold is then bounded by
+	// to a handler has its body in [Request.Body] and [Request.Stream]
+	// yields nothing. What one connection may hold is then bounded by
 	// [Config.MaxBodyBytes], and four times it across the bodies an HTTP/2
 	// or HTTP/3 connection assembles at once.
 	BodyWhole
@@ -622,10 +630,9 @@ type AdvancedConfig struct {
 	// The window is what a client may have in flight on one stream before it
 	// hears back, so on a link with latency it is the ceiling on an upload's
 	// throughput: 65535 bytes per round trip is about 0.65 MB/s at 100 ms of
-	// RTT, whatever the link carries. The test behind this field moves a
-	// 4 MiB body over a proxy that adds 100 ms of round trip; a window of
-	// 1 MiB carried it eleven times faster than the default on that bench
-	// (0.48 MB/s against 5.5 MB/s, h2rtt_test.go).
+	// RTT, whatever the link carries. docs/guide/deployments.md, "HTTP/2
+	// uploads on a link with latency", says what a larger one was measured
+	// to gain.
 	//
 	// What it costs: a client may send the whole window before this end has
 	// read any of it, so the window is memory the peer can make this side
@@ -669,6 +676,10 @@ type AdvancedConfig struct {
 	// the whole of it and pays a single syscall for it, and several streams
 	// share it a frame at a time so that a large response does not hold a
 	// small one behind it.
+	//
+	// It also bounds how far a [Response.Stream] producer may run ahead of
+	// the socket, per stream: with that much yielded and not yet framed, its
+	// yield waits.
 	MaxWriteBufferBytes int
 
 	// QPACKStatic overrides RFC 9204 Appendix A's static table, which this

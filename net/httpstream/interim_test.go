@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -173,5 +174,88 @@ func TestInterimRefusals(t *testing.T) {
 	}
 	if _, err := interimFields([]Header{{Name: []byte("Connection"), Value: []byte("close")}}); !errors.Is(err, ErrMalformed) {
 		t.Errorf("a connection field in an interim response: %v, want ErrMalformed", err)
+	}
+}
+
+// An interim response the client's credit holds past WriteTimeout returns
+// the write's own error: a slow client broke no rule of HTTP/3, which is
+// what [ErrH3Protocol] would say.
+func TestAnInterimThatCannotLeaveReturnsTheWriteError(t *testing.T) {
+	clientParams := quic.DefaultConfig()
+	clientParams.InitialMaxStreamDataBidiLocal = 8 // under the 103's frame
+	sent := make(chan error, 1)
+	conn, _, _ := startH3With(t, Config{WriteTimeout: 200 * time.Millisecond}, quic.DefaultConfig(), clientParams,
+		func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+			sent <- b.Items[0].Interim(103, []Header{{Name: []byte("Link"), Value: []byte(earlyLink)}})
+			return sluice.Batch[Response]{Items: make([]Response, b.Len())}
+		})
+	askH3(t, conn, h3Request("GET", "/hint"))
+	select {
+	case err := <-sent:
+		if !errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, ErrH3Protocol) {
+			t.Errorf("Interim = %v, want the write's os.ErrDeadlineExceeded and not ErrH3Protocol", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Interim did not return")
+	}
+}
+
+// An interim response larger than what the client accepts is the handler's,
+// refused with [ErrMalformed] as its other fields are; the protocols'
+// sentinels are for a client that broke the rules.
+func TestAnInterimOverThePeersLimitIsTheHandlersError(t *testing.T) {
+	long := []Header{{Name: []byte("link"), Value: []byte(strings.Repeat("a", 1<<15))}}
+	w := newBenchH2Server(Config{}).w
+	w.windows[1] = initialWindow
+	for name, send := range map[string]func() error{
+		"HTTP/2": func() error { return w.interim(1, 103, long) },
+		"HTTP/3": func() error { return h3Interim{fieldSection: 1 << 10}.sendInterim(0, 103, long) },
+	} {
+		if err := send(); !errors.Is(err, ErrMalformed) || errors.Is(err, ErrH2Protocol) || errors.Is(err, ErrH3Protocol) {
+			t.Errorf("%s: %v, want ErrMalformed and no protocol error", name, err)
+		}
+	}
+}
+
+// SETTINGS_MAX_HEADER_LIST_SIZE counts each field as its name, its value and
+// 32 bytes (RFC 9113 §6.5.2), :status among them: an interim head at the
+// client's limit leaves, one byte over is refused.
+func TestAnH2InterimIsHeldToThePeersHeaderList(t *testing.T) {
+	fields := []Header{{Name: []byte("link"), Value: []byte(earlyLink)}}
+	size := uint32(len(":status") + len("103") + 32 + len("link") + len(earlyLink) + 32)
+	s := newBenchH2Server(Config{})
+	s.w.windows[1] = initialWindow
+	s.peerMaxHeaderList.Store(size)
+	if err := s.sendInterim(1, 103, fields); err != nil {
+		t.Errorf("at the peer's limit of %d: %v", size, err)
+	}
+	queued := len(s.w.ctrl)
+	s.peerMaxHeaderList.Store(size - 1)
+	if err := s.sendInterim(1, 103, fields); !errors.Is(err, ErrMalformed) {
+		t.Errorf("one byte over the peer's limit: %v, want ErrMalformed", err)
+	}
+	if len(s.w.ctrl) != queued {
+		t.Errorf("a refused interim head queued %d bytes", len(s.w.ctrl)-queued)
+	}
+}
+
+// A refused interim head does not take the table size update with it: the
+// next header block still opens with it (RFC 7541 §4.2).
+func TestARefusedInterimKeepsTheTableUpdateOwed(t *testing.T) {
+	w := newBenchH2Server(Config{}).w
+	w.windows[1] = initialWindow
+	w.tableUpdate = true
+	long := []Header{{Name: []byte("link"), Value: []byte(strings.Repeat("a", 1<<15))}}
+	if err := w.interim(1, 103, long); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("an interim head past a frame: %v, want ErrMalformed", err)
+	}
+	if !w.tableUpdate {
+		t.Error("the refused head took the owed table size update with it")
+	}
+	if err := w.interim(1, 103, nil); err != nil {
+		t.Fatal(err)
+	}
+	if w.tableUpdate || len(w.ctrl) <= frameHeaderSize || w.ctrl[frameHeaderSize]&0xe0 != 0x20 {
+		t.Errorf("the next head does not open with the table size update: % x", w.ctrl)
 	}
 }

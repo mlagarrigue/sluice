@@ -86,13 +86,13 @@ func appendH3Response(dst []byte, r Response, method []byte, peerFieldSection ui
 		// second field, or a malformed one, at the first hop that
 		// re-serialises this response toward HTTP/1.1.
 		if !isToken(name) {
-			return nil, fmt.Errorf("%w: response field %q is not a token", ErrH3Protocol, h.Name)
+			return nil, fmt.Errorf("%w: response field %q is not a token", ErrMalformed, h.Name)
 		}
 		if hasCRLF(h.Value) {
 			return nil, ErrHeaderInjection
 		}
 		if hasFieldControl(h.Value) {
-			return nil, fmt.Errorf("%w: the value of %q holds a control character", ErrH3Protocol, h.Name)
+			return nil, fmt.Errorf("%w: the value of %q holds a control character", ErrMalformed, h.Name)
 		}
 		if err := checkResponseField(name); err != nil {
 			return nil, err
@@ -103,13 +103,13 @@ func appendH3Response(dst []byte, r Response, method []byte, peerFieldSection ui
 		// TE, whose §4.2 exception holds in a request alone, was refused
 		// above by checkResponseField as a request's field.
 		if connectionSpecific(name) {
-			return nil, fmt.Errorf("%w: the connection-specific response field %q", ErrH3Protocol, h.Name)
+			return nil, fmt.Errorf("%w: the connection-specific response field %q", ErrMalformed, h.Name)
 		}
 		if string(name) == "content-length" {
-			return nil, fmt.Errorf("%w: content-length is set by the writer, not the caller", ErrH3Protocol)
+			return nil, fmt.Errorf("%w: content-length is set by the writer, not the caller", ErrMalformed)
 		}
 		if string(name) == "trailer" && r.Trailers == nil {
-			return nil, fmt.Errorf("%w: trailer announced on a response without Trailers", ErrH3Protocol)
+			return nil, fmt.Errorf("%w: trailer announced on a response without Trailers", ErrMalformed)
 		}
 		fields = append(fields, Header{Name: name, Value: h.Value})
 	}
@@ -146,7 +146,7 @@ func checkH3FieldSection(fields []Header, peerFieldSection uint64) error {
 	}
 	if size > peerFieldSection {
 		return fmt.Errorf("%w: a field section of %d bytes, over the peer's %d limit",
-			ErrH3Protocol, size, peerFieldSection)
+			ErrMalformed, size, peerFieldSection)
 	}
 	return nil
 }

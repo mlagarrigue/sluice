@@ -96,11 +96,11 @@ func TestLowercasedNameFeedsTheEncoder(t *testing.T) {
 	}
 	for _, name := range []string{"Connection", "Content-Length", "Transfer-Encoding"} {
 		bad := Response{Status: 200, Headers: []Header{{Name: []byte(name), Value: []byte("1")}}}
-		if _, err := s.appendHead(nil, 1, []byte("GET"), bad, defaultMaxFrameSize); !errors.Is(err, ErrH2Protocol) {
-			t.Errorf("h2 %s: got %v, want ErrH2Protocol", name, err)
+		if _, err := s.appendHead(nil, 1, []byte("GET"), bad, defaultMaxFrameSize); !errors.Is(err, ErrMalformed) {
+			t.Errorf("h2 %s: got %v, want ErrMalformed", name, err)
 		}
-		if _, err := appendH3Response(nil, bad, []byte("GET"), h3NoFieldSectionLimit, &h3Scratch{}, testDate); !errors.Is(err, ErrH3Protocol) {
-			t.Errorf("h3 %s: got %v, want ErrH3Protocol", name, err)
+		if _, err := appendH3Response(nil, bad, []byte("GET"), h3NoFieldSectionLimit, &h3Scratch{}, testDate); !errors.Is(err, ErrMalformed) {
+			t.Errorf("h3 %s: got %v, want ErrMalformed", name, err)
 		}
 	}
 	// Two mixed-case names in one HTTP/3 response share the scratch and

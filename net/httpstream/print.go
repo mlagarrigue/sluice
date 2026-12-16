@@ -39,14 +39,15 @@ func (s *Server) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.String
 // LogValue is String for slog, whose JSON handler would marshal the value.
 func (s *Server) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
-// Format prints the request line, the method and the target as received,
-// under every verb fmt hands to a Formatter. It is not handed %w or %p, and a
-// Request is not an error: [fmt.Errorf] with %w, and %p on a Request value,
-// print a bad-verb dump of the struct, whose header values and body come out
-// as lists of byte values, an authorization header included. go vet flags the
-// %w but not the %p. A nil *Request prints <nil> through fmt, which recovers
-// the panic of a value method called on it; slog, given no LogValue, prints
-// what it does for any other value, <nil> in text and null in JSON.
+// Format prints the request line, the method and the target as
+// [Request.Target] holds it, under every verb fmt hands to a Formatter. It is
+// not handed %w or %p, and a Request is not an error: [fmt.Errorf] with %w,
+// and %p on a Request value, print a bad-verb dump of the struct, whose
+// header values and body come out as lists of byte values, an authorization
+// header included. go vet flags the %w but not the %p. A nil *Request prints
+// <nil> through fmt, which recovers the panic of a value method called on it;
+// slog, given no LogValue, prints what it does for any other value, <nil> in
+// text and null in JSON.
 func (r Request) Format(f fmt.State, _ rune) {
 	_, _ = fmt.Fprintf(f, "httpstream.Request{%s %s}", r.Method, r.Target)
 }

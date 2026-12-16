@@ -619,8 +619,9 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 // handler starts, and the responder marks it idle once the last answer is
 // out, so an idle verdict cannot land after a stream the reader has just
 // opened. A peer that never acknowledges the PING holds the connection
-// until the grace closes it, which is the bound every drain has. A nil
-// state is a test driving the connection directly, which nothing drains.
+// until its idle clock ends it or the grace cuts it, whichever comes first.
+// A nil state is a test driving the connection directly, which nothing
+// drains.
 //
 // serveH2Conn runs in this order: build the connection's state and start the
 // writer; queue SETTINGS (hello); register with the drain; start the responder

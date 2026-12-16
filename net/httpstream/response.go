@@ -41,8 +41,8 @@ type Response struct {
 	// handler's own Date stays where the handler put it, and must be an
 	// IMF-fixdate (§5.6.7), the one form a sender may generate.
 	//
-	// The three writers refuse, with [ErrMalformed] or the protocol's
-	// error, what no response may carry whatever the field: a name that is
+	// The three writers refuse, with [ErrMalformed], what no response may
+	// carry whatever the field: a name that is
 	// not a token, a value holding CR, LF or another control octet
 	// ([ErrHeaderInjection]), the framing and connection fields this
 	// package states itself (Content-Length, Transfer-Encoding,
@@ -94,7 +94,10 @@ type Response struct {
 	// Content-Length from the writer.
 	//
 	// A yield that returns false means the stream or the connection is gone;
-	// the package documentation states what each protocol does then.
+	// the producer returns then, since nothing it yields is written any more.
+	// It is the only signal a producer gets, at its next yield: one blocked
+	// in its own code is not interrupted (docs/reference/httpstream.md, "One
+	// connection, three goroutines and a call per batch").
 	//
 	// Over HTTP/1.1, a client that half-closes its connection once its
 	// request is sent — shutdown(SHUT_WR), as netcat and the simplest

@@ -1628,12 +1628,12 @@ func TestIsSchemeIsRFC3986Scheme(t *testing.T) {
 func TestResponseFieldNamesMustBeTokens(t *testing.T) {
 	for _, name := range []string{"x bad", "x:y", "x\x00", ""} {
 		r := Response{Status: 200, Headers: []Header{{Name: []byte(name), Value: []byte("v")}}}
-		if _, err := appendH3Response(nil, r, []byte("GET"), h3NoFieldSectionLimit, &h3Scratch{}, testDate); !errors.Is(err, ErrH3Protocol) {
-			t.Errorf("h3, name %q: got %v, want ErrH3Protocol", name, err)
+		if _, err := appendH3Response(nil, r, []byte("GET"), h3NoFieldSectionLimit, &h3Scratch{}, testDate); !errors.Is(err, ErrMalformed) {
+			t.Errorf("h3, name %q: got %v, want ErrMalformed", name, err)
 		}
 		s := newBenchH2Server(Config{})
-		if _, err := s.appendHead(nil, 1, []byte("GET"), r, defaultMaxFrameSize); !errors.Is(err, ErrH2Protocol) {
-			t.Errorf("h2, name %q: got %v, want ErrH2Protocol", name, err)
+		if _, err := s.appendHead(nil, 1, []byte("GET"), r, defaultMaxFrameSize); !errors.Is(err, ErrMalformed) {
+			t.Errorf("h2, name %q: got %v, want ErrMalformed", name, err)
 		}
 	}
 	ok := Response{Status: 200, Headers: []Header{{Name: []byte("x-ok"), Value: []byte("v")}}}
@@ -1652,11 +1652,11 @@ func TestTrailerWithoutTrailersRefusedOnEveryVersion(t *testing.T) {
 		t.Errorf("h1: got %v, want ErrMalformed", err)
 	}
 	s := newBenchH2Server(Config{})
-	if _, err := s.appendHead(nil, 1, []byte("GET"), bare, defaultMaxFrameSize); !errors.Is(err, ErrH2Protocol) {
-		t.Errorf("h2: got %v, want ErrH2Protocol", err)
+	if _, err := s.appendHead(nil, 1, []byte("GET"), bare, defaultMaxFrameSize); !errors.Is(err, ErrMalformed) {
+		t.Errorf("h2: got %v, want ErrMalformed", err)
 	}
-	if _, err := appendH3Response(nil, bare, []byte("GET"), h3NoFieldSectionLimit, &h3Scratch{}, testDate); !errors.Is(err, ErrH3Protocol) {
-		t.Errorf("h3: got %v, want ErrH3Protocol", err)
+	if _, err := appendH3Response(nil, bare, []byte("GET"), h3NoFieldSectionLimit, &h3Scratch{}, testDate); !errors.Is(err, ErrMalformed) {
+		t.Errorf("h3: got %v, want ErrMalformed", err)
 	}
 
 	with := bare
@@ -1676,16 +1676,11 @@ func TestTrailerWithoutTrailersRefusedOnEveryVersion(t *testing.T) {
 // field makes the response malformed (RFC 9114 §4.2), and a caller's
 // content-length is a second opinion on framing this package states itself.
 func TestH3RefusesConnectionSpecificResponseFields(t *testing.T) {
-	// te too: RFC 9114 §4.2 allows it in a request alone, and
-	// checkResponseField refuses it first, as a request's field (ErrMalformed).
+	// te too: RFC 9114 §4.2 allows it in a request alone.
 	for _, field := range []string{"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "content-length"} {
 		res := Response{Status: 200, Headers: []Header{{Name: []byte(field), Value: []byte("1")}}}
-		want := ErrH3Protocol
-		if field == "te" {
-			want = ErrMalformed
-		}
-		if _, err := appendH3ResponseBasic(nil, res); !errors.Is(err, want) {
-			t.Errorf("%s: got %v, want %v", field, err, want)
+		if _, err := appendH3ResponseBasic(nil, res); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: got %v, want ErrMalformed", field, err)
 		}
 	}
 }

@@ -66,7 +66,11 @@ func stampInterim(reqs []Request, sids func(i int) uint64, to interimSender) *in
 // the final response may already be on its way; on HTTP/1.1 for every
 // request of a batch but the first, whose responses wait for the ones
 // before them; to an HTTP/1.0 client, which RFC 9110 §15.2 forbids; and for
-// a request built by hand.
+// a request built by hand. It returns [ErrMalformed], [ErrHeaderInjection]
+// included, for a status or a field it refuses, and over HTTP/2 and HTTP/3
+// for a head larger than the client accepts. Any other error is the
+// write's own: [os.ErrDeadlineExceeded] past [Config.WriteTimeout], or what
+// the connection or the stream ended with.
 func (r Request) Interim(status int, fields []Header) error {
 	if status < 102 || status > 199 {
 		return fmt.Errorf("%w: an interim status is 102 to 199, not %d", ErrMalformed, status)

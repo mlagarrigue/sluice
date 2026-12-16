@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"net"
 	"os"
 	"strconv"
 	"sync"
@@ -304,29 +305,21 @@ func h3Credit(c *quic.Conn, cfg Config, a *h3Assembler) quic.CreditPolicy {
 //
 // A client that withheld the credit until the write timeout passed is
 // closed the same way, with H3_INTERNAL_ERROR: a connection whose control
-// stream cannot open is one nobody can serve. Under the forced stop, its
-// close ended the write; no request was admitted yet, so the stop cut
-// nothing and ServeH3Conn reports none (ADR 0017 §3).
+// stream cannot open is one nobody can serve. A connection that ended under
+// the write is reported as one that ends while served, by its cause: nil
+// under the forced stop, whose close ended the write, since no request was
+// admitted yet and the stop cut nothing (ADR 0017 §3).
 func settingsFailed(c *quic.Conn, control *quic.Stream, err error) error {
 	if code, reset := control.WasReset(); reset {
 		_ = c.CloseWithError(h3ClosedCriticalStream)
 		return controlStopped(code)
 	}
-	// Read before this end closes the connection, and without waiting: the
-	// forced stop closes it before it cancels anything, so a close this end
-	// made is what says the stop ended the write (Err is nil for a close of
-	// this end's own, and the stop is the only one that makes it here). A
-	// stop that has begun and not yet closed, and a peer that failed the
-	// connection, leave it open or closed with the peer's error.
-	stopped := false
-	select {
-	case <-c.Done():
-		stopped = c.Err() == nil
-	default:
-	}
 	_ = c.CloseWithError(h3InternalError)
-	if stopped {
-		return nil //nolint:nilerr // the forced stop closed the connection under the write: err is that close, and no request was admitted yet
+	if errors.Is(err, net.ErrClosed) {
+		// Closed before the write could end: Err is the cause, the peer's or
+		// the transport's, and nil for a close of this end's own, which the
+		// forced stop alone makes here.
+		return h3CloseErr(c.Err())
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return fmt.Errorf("httpstream: the client's credit on the control stream took no SETTINGS within the write timeout: %w", err)
@@ -895,7 +888,7 @@ func (s *h3Serving) end() error {
 	// producer is not waited for — the producer is the caller's code, and
 	// one blocked on something other than its yield would hold this return
 	// forever. It learns the connection is gone at its next yield, which
-	// returns false (see the package documentation), and its goroutine ends
+	// returns false (see [Response.Stream]), and its goroutine ends
 	// then. A handler that has not returned is the same case one level up:
 	// after a cancellation the wait for it ends with the forced stop, as
 	// Serve's does (ADR 0017 §2), and the goroutine below ends when the
@@ -1289,10 +1282,7 @@ func (h h3Interim) sendInterim(sid uint64, status int, fields []Header) error {
 	if err != nil {
 		return err
 	}
-	if !writeH3Bounded(s, appendH3Frame(nil, h3Headers, appendQPACK(nil, section)), false, h.wb) {
-		return fmt.Errorf("%w: the interim response did not leave", ErrH3Protocol)
-	}
-	return nil
+	return writeH3Bounded(s, appendH3Frame(nil, h3Headers, appendQPACK(nil, section)), false, h.wb)
 }
 
 // h3Interim100 is the HEADERS frame of an interim 100 (Continue): :status
@@ -1321,7 +1311,7 @@ func writeH3Interim(c *quic.Conn, id quic.StreamID, fieldSection uint64, wb writ
 	if err != nil {
 		return // unreachable: the head arrived on it, within the limit
 	}
-	writeH3Bounded(s, h3Interim100, false, wb)
+	_ = writeH3Bounded(s, h3Interim100, false, wb)
 }
 
 // h3ScratchPool recycles the per-response framing scratch across writer
@@ -1389,9 +1379,9 @@ func writeH3Response(c *quic.Conn, id quic.StreamID, s *quic.Stream, r Response,
 		// one datagram for a response that fits one, where a write and then
 		// CloseWrite sent the FIN in a datagram of its own — one more per
 		// request, measured at 1.0 per request over 20,000 small responses.
-		return writeH3Bounded(s, head, true, wb)
+		return writeH3Bounded(s, head, true, wb) == nil
 	}
-	if !writeH3Bounded(s, head, false, wb) {
+	if writeH3Bounded(s, head, false, wb) != nil {
 		return false // the stream is gone or given up on; its neighbours are not
 	}
 	// The payload follows as DATA frames on the same stream, at the pace the
@@ -1410,7 +1400,7 @@ func writeH3Response(c *quic.Conn, id quic.StreamID, s *quic.Stream, r Response,
 		// it ended, and the transport refuses a write past its deadline.
 		// One that fails resets the stream, so the client never waits on a
 		// body that will not end.
-		return writeH3Bounded(s, nil, true, wb)
+		return writeH3Bounded(s, nil, true, wb) == nil
 	}
 	tail, err := appendH3Trailers(sc.head[:0], r, fieldSection, sc)
 	if err != nil {
@@ -1424,19 +1414,19 @@ func writeH3Response(c *quic.Conn, id quic.StreamID, s *quic.Stream, r Response,
 	sc.head = tail
 	// The trailer section and the FIN leave in one write, as a buffered
 	// response's last frame and its FIN do.
-	return writeH3Bounded(s, tail, true, wb)
+	return writeH3Bounded(s, tail, true, wb) == nil
 }
 
 // writeH3Bounded writes p on s under [Config.WriteTimeout], read as a time
 // without progress (see writeBound), and the FIN with it when fin is set,
-// reporting whether it all went out. A write the peer starves of credit is
-// given up on and its stream reset with H3_REQUEST_CANCELLED, the code
+// returning what kept it from all going out. A write the peer starves of
+// credit is given up on and its stream reset with H3_REQUEST_CANCELLED, the code
 // RFC 9114 §4.1.1 says a server SHOULD abort with when it "abandons a
 // response after partial processing": the peer granted less than the
 // response needs, which it is entitled to do, and this end is the one that
 // stopped waiting — the same reading as the HTTP/2 writer's CANCEL after its
 // write timeout. Any other failure means the stream is already gone.
-func writeH3Bounded(s *quic.Stream, p []byte, fin bool, wb writeBound) bool {
+func writeH3Bounded(s *quic.Stream, p []byte, fin bool, wb writeBound) error {
 	write := s.Write
 	if fin {
 		write = s.WriteFinal
@@ -1445,13 +1435,11 @@ func writeH3Bounded(s *quic.Stream, p []byte, fin bool, wb writeBound) bool {
 	// which is what wb's deadline before each write amounts to, without
 	// the connection's lock that SetWriteDeadline takes.
 	s.SetWriteTimeout(wb.timeout)
-	if err := wb.write(noDeadline, write, p); err != nil {
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			_ = s.Reset(h3RequestCancelled)
-		}
-		return false
+	err := wb.write(noDeadline, write, p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		_ = s.Reset(h3RequestCancelled)
 	}
-	return true
+	return err
 }
 
 // noDeadline is writeBound.write's setDeadline for a stream that times
@@ -1490,7 +1478,7 @@ func streamH3Body(c *quic.Conn, s *quic.Stream, stream sluice.Stream[[]byte], le
 		if len(out) == 0 {
 			return true // an empty batch is cadence, not an end
 		}
-		if !writeH3Bounded(s, out, false, wb) {
+		if writeH3Bounded(s, out, false, wb) != nil {
 			ok = false
 			return false
 		}

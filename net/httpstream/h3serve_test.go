@@ -675,8 +675,11 @@ func TestH3SettingsWriteEndedByTheClientWhileTheGraceBeginsIsAnError(t *testing.
 	cut.mark()
 	served := start(&cut, forced)
 	_ = client.CloseWithError(h3InternalError)
-	if err := waitServeH3(t, served); err == nil {
-		t.Error("serveH3 returned nil, wanted the error the client's close caused")
+	// The cause, not the write's "the connection is closed": that one says
+	// nothing of who closed it, and reportConnEnd logs no closed connection.
+	err := waitServeH3(t, served)
+	if ce, ok := errors.AsType[*quic.ConnectionError](err); !ok || ce.Code != h3InternalError {
+		t.Errorf("serveH3 returned %v, wanted the client's close with H3_INTERNAL_ERROR", err)
 	}
 }
 

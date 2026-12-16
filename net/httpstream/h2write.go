@@ -1068,12 +1068,14 @@ func (w *h2Writer) interim(id uint32, status int, fields []Header) error {
 		return nil
 	}
 	var buf [16]byte // a size update and :status fit without the heap
+	owed := w.tableUpdate
 	block := w.bareHeadLocked(buf[:0], status)
 	for _, f := range fields {
 		block = appendHPACK(block, f.Name, f.Value)
 	}
 	if len(block) > w.maxFrame {
-		return fmt.Errorf("%w: the interim head takes %d bytes, past the peer's frame size %d", ErrH2Protocol, len(block), w.maxFrame)
+		w.tableUpdate = owed // the next head carries it (RFC 7541 §4.2)
+		return fmt.Errorf("%w: the interim head takes %d bytes, past the peer's frame size %d", ErrMalformed, len(block), w.maxFrame)
 	}
 	if err := w.appendCtrl(h2Frame{Type: frameHeaders, Flags: flagEndHeaders, StreamID: id, Payload: block}); err != nil {
 		return err
