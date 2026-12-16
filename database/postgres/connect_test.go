@@ -363,6 +363,12 @@ func TestDialTLSRefusals(t *testing.T) {
 			if errors.Is(err, ErrProtocol) != tc.protocol {
 				t.Errorf("DialTLS = %v, errors.Is(ErrProtocol) = %v, want %v", err, !tc.protocol, tc.protocol)
 			}
+			// The server never answers the ClientHello: a client that read
+			// ahead and kept the stuffed bytes out of TLS would fail too, by
+			// its context, and that is not the failure wanted.
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("DialTLS = %v: it waited for its context instead of refusing what the server sent", err)
+			}
 			if strings.Contains(err.Error(), "password") {
 				t.Errorf("DialTLS = %v repeats the unauthenticated server's text", err)
 			}

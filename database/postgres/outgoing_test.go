@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -213,4 +214,57 @@ func TestAnOversizedSQLTextLeavesTheConnectionUsable(t *testing.T) {
 			t.Fatalf("the connection is broken after a refusal that sent nothing: %v", err)
 		}
 	})
+}
+
+// The Bind counts its parameters on 16 bits: one more than it can say is
+// refused before a byte leaves, by a query as by a pipeline's part, and the
+// connection serves the next query. Sent, the count would have wrapped and
+// the values been read as something else. The parameters are empty, so no
+// bound on the message's size stands in for this one.
+func TestTooManyParametersLeaveTheConnectionUsable(t *testing.T) {
+	params := make([]Param, math.MaxUint16+1)
+	for _, tc := range []struct {
+		name string
+		run  func(ctx context.Context, conn *Conn) error
+	}{
+		{"Conn.Query", func(ctx context.Context, conn *Conn) error {
+			src := conn.Query(ctx, "SELECT 1", params, QueryConfig{})
+			src.Stream()(func(sluice.Batch[Row]) bool { return true })
+			return src.Err()
+		}},
+		{"Tx.Pipeline", func(ctx context.Context, conn *Conn) error {
+			conn.inTx = true
+			parts := []Part{{SQL: "SELECT 1"}, {SQL: "SELECT 1", Params: params}}
+			return (&Tx{conn: conn, gen: conn.txGen}).Pipeline(ctx, parts, QueryConfig{},
+				func(int, sluice.Batch[Row]) bool { return true })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, conn := newScriptedPipe(t)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if got := srv.read(); got != "PBDEH" {
+						t.Errorf("the first write the server saw carried %q, want exactly the next query's PBDEH", got)
+					}
+					srv.answer()
+					srv.read() // its Sync
+					srv.write(beReadyForQuery())
+				}()
+				err := tc.run(t.Context(), conn)
+				if err == nil || errors.Is(err, ErrConnBroken) {
+					t.Fatalf("%s with %d parameters ended with %v, want a refusal and not ErrConnBroken", tc.name, len(params), err)
+				}
+				if err := conn.Err(); err != nil {
+					t.Fatalf("the connection is broken after a refusal that sent nothing: %v", err)
+				}
+				readAll(t, conn, "SELECT 1")
+				if err := conn.settleReady(); err != nil {
+					t.Errorf("reading the ReadyForQuery owed: %v", err)
+				}
+				<-done
+			})
+		})
+	}
 }
