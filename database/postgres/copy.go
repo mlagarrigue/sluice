@@ -637,16 +637,10 @@ type copyReader struct {
 	lastErr   error  // the latest ErrorResponse, for closedAfter: the FATAL that ends the stream comes last
 	broken    error  // a transport or protocol failure: the position is lost
 	status    []byte // the ReadyForQuery body
-	// params is the ParameterStatus bodies seen, by name, the last one of
-	// a name winning as recordParameter has it; paramBytes is their names
-	// and values together. Both are bounded here (queueParameter), by the
-	// numbers recordParameter enforces, because recordParameter runs only
-	// in endCopy, once the COPY is over, and a load runs for hours: a
-	// server announcing parameters while the client writes its rows is
-	// otherwise one body per message, up to MaxMessageBytes each, with nothing
-	// reading the queue before the end.
-	params     map[string][]byte
-	paramBytes int
+	// params is the parameters announced since the COPY began, bounded as
+	// the connection's own are: endCopy files them there only once the COPY
+	// is over, and a load runs for hours with nothing else reading them.
+	params serverParameters
 }
 
 func startCopyReader(r *pgwire.Reader) *copyReader {
@@ -682,7 +676,15 @@ func (rd *copyReader) run(r *pgwire.Reader) {
 				}
 			}
 		case pgwire.BackendParameterStatus:
-			if rd.broken = rd.queueParameter(m.Body); rd.broken != nil {
+			// One that cannot be read or passes a bound ends the reader, as
+			// any protocol failure does: the next WriteTuples or Close
+			// breaks the connection with ErrProtocol.
+			name, val, err := parseParameterStatus(m.Body)
+			if err == nil {
+				err = rd.params.set(name, val)
+			}
+			if err != nil {
+				rd.broken = err
 				return
 			}
 		case pgwire.BackendCommandComplete, pgwire.BackendNoticeResponse, pgwire.BackendNotificationResponse:
@@ -696,37 +698,6 @@ func (rd *copyReader) run(r *pgwire.Reader) {
 	}
 }
 
-// queueParameter keeps a ParameterStatus body for endCopy, under the two
-// bounds recordParameter applies — maxServerParameters distinct names,
-// maxServerParameterBytes of names and values — so that what waits for the
-// end of the COPY is never more than what the connection would keep.
-// Beyond either, the server is not a PostgreSQL, and the reader stops as it
-// does on any protocol failure: the next WriteTuples or Close breaks the
-// connection with ErrProtocol.
-func (rd *copyReader) queueParameter(body []byte) error {
-	name, val, err := parseParameterStatus(body)
-	if err != nil {
-		return err
-	}
-	total := rd.paramBytes + len(name) + len(val)
-	old, known := rd.params[name]
-	if known {
-		total -= len(old) - 2 // replaced, not added: a body is its name and value plus two NULs
-	}
-	if total > maxServerParameterBytes {
-		return fmt.Errorf("%w: a ParameterStatus of %d bytes takes the parameters queued during copy-in past their %d-byte budget", ErrProtocol, len(name)+len(val), maxServerParameterBytes)
-	}
-	if !known && len(rd.params) >= maxServerParameters {
-		return fmt.Errorf("%w: the server announced more than %d distinct runtime parameters during copy-in", ErrProtocol, maxServerParameters)
-	}
-	if rd.params == nil {
-		rd.params = make(map[string][]byte)
-	}
-	rd.params[name] = bytes.Clone(body)
-	rd.paramBytes = total
-	return nil
-}
-
 // endCopy waits for the copy's reader to reach ReadyForQuery and folds what
 // it saw into the connection, returning what drainToReady would have: the
 // server's error, with the connection still usable, or the reason it broke.
@@ -735,8 +706,8 @@ func (cp *Copier) endCopy() error {
 	<-rd.done
 	cp.rd, c.copier = nil, nil
 	var paramErr error
-	for _, body := range rd.params {
-		if err := c.recordParameter(body); err != nil && paramErr == nil {
+	for name, val := range rd.params.values {
+		if err := c.setParameter(name, val); err != nil && paramErr == nil {
 			paramErr = err
 		}
 	}

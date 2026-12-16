@@ -143,6 +143,7 @@ func FuzzParseParameterStatus(f *testing.F) {
 	f.Add([]byte("server_version\x0016.2\x00"))
 	f.Add([]byte("\x00\x00"))
 	f.Add([]byte("name-only\x00"))
+	f.Add([]byte("TimeZone\x00UTC\x00past the value"))
 	f.Add([]byte("unterminated"))
 	f.Add([]byte{})
 
@@ -157,7 +158,7 @@ func FuzzParseParameterStatus(f *testing.F) {
 			if strings.IndexByte(name, 0) >= 0 || strings.IndexByte(val, 0) >= 0 {
 				t.Fatalf("a NUL survived into %q = %q", name, val)
 			}
-			if !bytes.HasPrefix(body, []byte(name+"\x00"+val+"\x00")) {
+			if !bytes.Equal(body, []byte(name+"\x00"+val+"\x00")) {
 				t.Fatalf("parseParameterStatus(%q) = %q, %q: not what the body holds", body, name, val)
 			}
 		}
@@ -171,8 +172,8 @@ func FuzzParseParameterStatus(f *testing.F) {
 			if !errors.Is(rerr, ErrProtocol) && !errors.Is(rerr, ErrConnBroken) {
 				t.Fatalf("recordParameter: unclassified error %v for %q", rerr, body)
 			}
-			if len(c.params) != 0 {
-				t.Fatalf("recordParameter kept %d entries while refusing", len(c.params))
+			if len(c.params.values) != 0 {
+				t.Fatalf("recordParameter kept %d entries while refusing", len(c.params.values))
 			}
 			return
 		}

@@ -148,14 +148,11 @@ type Conn struct {
 	broken   error
 
 	// params holds the ParameterStatus values the server announced during
-	// startup. It is nil for a Conn built by NewConn, which never saw them.
-	params map[string]string
-	// paramBytes is what params holds in names and values together, held
-	// under maxServerParameterBytes by recordParameter.
-	paramBytes int
+	// startup. It is empty for a Conn built by NewConn, which never saw them.
+	params serverParameters
 
 	// encodingChosen is set when the caller named client_encoding in
-	// [Config.Params]. Without it, recordParameter breaks the
+	// [Config.Params]. Without it, setParameter breaks the
 	// connection on any client_encoding other than UTF8, whenever the server
 	// announces it: at startup, or after a SET mid-session.
 	encodingChosen bool
@@ -564,7 +561,7 @@ func (c *Conn) Parameter(name string) string {
 		_ = c.settleCancel(ctx, w, c.settleReady())
 		cancel()
 	}
-	return c.params[name]
+	return c.params.values[name]
 }
 
 // Protocol returns the protocol version the server settled on during

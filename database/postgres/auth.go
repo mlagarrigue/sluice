@@ -1012,6 +1012,36 @@ func quoteShort(val string) string {
 	return strconv.Quote(val)
 }
 
+// serverParameters is the runtime parameters a server has announced, by name,
+// under the two bounds above: what [Conn] remembers, and what the copy-in
+// reader holds until its COPY ends.
+type serverParameters struct {
+	values map[string]string
+	bytes  int // the names and values held, together
+}
+
+// set files val under name, the last value of a name winning, or refuses it
+// when it would pass a bound: the far end is then not a PostgreSQL.
+func (p *serverParameters) set(name, val string) error {
+	total := p.bytes + len(name) + len(val)
+	old, known := p.values[name]
+	if known {
+		total -= len(name) + len(old) // replaced, not added
+	}
+	if total > maxServerParameterBytes {
+		// The name is not quoted: it is part of what is oversized.
+		return fmt.Errorf("%w: a ParameterStatus of %d bytes takes the remembered parameters past their %d-byte budget", ErrProtocol, len(name)+len(val), maxServerParameterBytes)
+	}
+	if !known && len(p.values) >= maxServerParameters {
+		return fmt.Errorf("%w: the server announced more than %d distinct runtime parameters", ErrProtocol, maxServerParameters)
+	}
+	if p.values == nil {
+		p.values = make(map[string]string)
+	}
+	p.values[name], p.bytes = val, total
+	return nil
+}
+
 // recordParameter files a ParameterStatus under its name.
 //
 // The protocol allows one at any point in a session, not only during startup:
@@ -1019,24 +1049,18 @@ func quoteShort(val string) string {
 // changes one mid-statement. Every read loop in this package therefore records
 // them, because the alternative is [Conn.Parameter] quietly reporting what was
 // true when the connection opened. The copy-in reader, which cannot touch the
-// Conn from its goroutine, queues them under the same two bounds
-// (copyReader.queueParameter) and records them when the COPY ends.
+// Conn from its goroutine, holds them in a serverParameters of its own, and
+// endCopy files them here when the COPY ends.
 func (c *Conn) recordParameter(body []byte) error {
 	name, val, err := parseParameterStatus(body)
 	if err != nil {
 		return err
 	}
-	if c.params == nil {
-		c.params = make(map[string]string)
-	}
-	total := c.paramBytes + len(name) + len(val)
-	if old, known := c.params[name]; known {
-		total -= len(name) + len(old) // replaced, not added
-	}
-	if total > maxServerParameterBytes {
-		// The name is not quoted: it is part of what is oversized.
-		return fmt.Errorf("%w: a ParameterStatus of %d bytes takes the remembered parameters past their %d-byte budget", ErrProtocol, len(name)+len(val), maxServerParameterBytes)
-	}
+	return c.setParameter(name, val)
+}
+
+// setParameter is recordParameter once the message is parsed.
+func (c *Conn) setParameter(name, val string) error {
 	if name == "client_encoding" && !c.encodingChosen && !strings.EqualFold(val, "UTF8") {
 		// UTF8 was asked for, not granted: a pooler or a server-side default
 		// can answer with another encoding at startup, and a SET can change
@@ -1046,23 +1070,23 @@ func (c *Conn) recordParameter(body []byte) error {
 		// rather than carry on as they do for a payload they cannot read.
 		return c.breakConn(fmt.Errorf("the server reports client_encoding %s, and this package decodes text as UTF-8 — set Config.Params[\"client_encoding\"] to decode another encoding yourself", quoteShort(val)))
 	}
-	if _, known := c.params[name]; !known && len(c.params) >= maxServerParameters {
-		return fmt.Errorf("%w: the server announced more than %d distinct runtime parameters", ErrProtocol, maxServerParameters)
-	}
-	c.params[name] = val
-	c.paramBytes = total
-	return nil
+	return c.params.set(name, val)
 }
 
-// parseParameterStatus splits a ParameterStatus message into its two C strings.
+// parseParameterStatus splits a ParameterStatus message into its two C
+// strings, which are all it holds (PostgreSQL 17, §53.7): bytes after the
+// second are refused, as after a RowDescription's last column.
 func parseParameterStatus(body []byte) (name, val string, err error) {
 	name, rest, ok := cstring(body)
 	if !ok {
 		return "", "", fmt.Errorf("%w: unterminated name in ParameterStatus", ErrProtocol)
 	}
-	val, _, ok = cstring(rest)
+	val, rest, ok = cstring(rest)
 	if !ok {
 		return "", "", fmt.Errorf("%w: unterminated value in ParameterStatus", ErrProtocol)
+	}
+	if len(rest) != 0 {
+		return "", "", fmt.Errorf("%w: ParameterStatus has %d bytes after its value", ErrProtocol, len(rest))
 	}
 	return name, val, nil
 }

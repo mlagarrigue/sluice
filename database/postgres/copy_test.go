@@ -1014,36 +1014,13 @@ func TestEndCopyReportsWhatTheReaderMet(t *testing.T) {
 	}
 
 	conn = NewConn(&fakeServer{}, Config{})
-	conn.paramBytes = maxServerParameterBytes - 1
+	conn.params.bytes = maxServerParameterBytes - 1
 	cp = &Copier{conn: conn, rd: &copyReader{
 		done:   done,
 		status: []byte{'I'},
-		params: map[string][]byte{"abc": []byte("abc\x00xyz\x00")},
+		params: serverParameters{values: map[string]string{"abc": "xyz"}},
 	}}
 	if err := cp.endCopy(); !errors.Is(err, ErrProtocol) {
 		t.Errorf("endCopy with a parameter past the budget = %v, want ErrProtocol", err)
-	}
-}
-
-// The budget of parameters queued during a copy-in: reached exactly, it
-// holds; one byte past it, the ParameterStatus is refused with its own size;
-// and a replaced value counts its name and value, not its NULs.
-func TestCopyParameterQueueAtItsBound(t *testing.T) {
-	status := func(name, val string) []byte { return []byte(name + "\x00" + val + "\x00") }
-	rd := &copyReader{paramBytes: maxServerParameterBytes - 11}
-	if err := rd.queueParameter(status("abcdefgh", "xyz")); err != nil {
-		t.Fatalf("a parameter that reaches the budget exactly: %v", err)
-	}
-	rd = &copyReader{paramBytes: maxServerParameterBytes - 10}
-	err := rd.queueParameter(status("abcdefgh", "xyz"))
-	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "a ParameterStatus of 11 bytes") {
-		t.Fatalf("a parameter one byte past the budget: %v, want ErrProtocol naming its 11 bytes", err)
-	}
-	rd = &copyReader{
-		params:     map[string][]byte{"abcdefgh": status("abcdefgh", "x")},
-		paramBytes: maxServerParameterBytes - 1, // "abcdefgh" and "x" among them
-	}
-	if err := rd.queueParameter(status("abcdefgh", "xyz")); !errors.Is(err, ErrProtocol) {
-		t.Fatalf("a replacement two bytes longer at one byte under the budget: %v, want ErrProtocol", err)
 	}
 }

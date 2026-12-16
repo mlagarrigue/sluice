@@ -1210,14 +1210,25 @@ func TestQuoteShortKeeps32Bytes(t *testing.T) {
 // size, and the budget counts every parameter already held.
 func TestParameterBudgetAtItsBound(t *testing.T) {
 	status := func(name, val string) []byte { return []byte(name + "\x00" + val + "\x00") }
-	c := &Conn{params: map[string]string{}, paramBytes: maxServerParameterBytes - 11}
+	c := &Conn{params: serverParameters{bytes: maxServerParameterBytes - 11}}
 	if err := c.recordParameter(status("abcdefgh", "xyz")); err != nil {
 		t.Fatalf("a parameter that reaches the budget exactly: %v", err)
 	}
-	c = &Conn{params: map[string]string{}, paramBytes: maxServerParameterBytes - 10}
+	c = &Conn{params: serverParameters{bytes: maxServerParameterBytes - 10}}
 	err := c.recordParameter(status("abcdefgh", "xyz"))
 	if !errors.Is(err, ErrProtocol) || !strings.Contains(err.Error(), "a ParameterStatus of 11 bytes") {
 		t.Fatalf("a parameter one byte past the budget: %v, want ErrProtocol naming its 11 bytes", err)
+	}
+	// A replaced value leaves the budget before the new one enters it.
+	c = &Conn{params: serverParameters{
+		values: map[string]string{"abcdefgh": "x"},
+		bytes:  maxServerParameterBytes - 2, // "abcdefgh" and "x" among them
+	}}
+	if err := c.recordParameter(status("abcdefgh", "xyz")); err != nil {
+		t.Fatalf("a replacement that reaches the budget exactly: %v", err)
+	}
+	if err := c.recordParameter(status("abcdefgh", "wxyz")); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a replacement one byte longer, at the budget: %v, want ErrProtocol", err)
 	}
 }
 

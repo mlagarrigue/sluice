@@ -283,12 +283,11 @@ func TestCopyReaderBoundsTheParametersItQueues(t *testing.T) {
 		_ = client.Close()
 		return rd
 	}
-	queued := func(rd *copyReader) (bodies, bytes int) {
-		for _, b := range rd.params {
-			bodies++
-			bytes += len(b)
+	queued := func(rd *copyReader) (names, bytes int) {
+		for name, val := range rd.params.values {
+			bytes += len(name) + len(val)
 		}
-		return bodies, bytes
+		return len(rd.params.values), bytes
 	}
 
 	for _, tc := range []struct {
@@ -311,6 +310,14 @@ func TestCopyReaderBoundsTheParametersItQueues(t *testing.T) {
 			}
 			return nil
 		}},
+		{"bytes after the value's NUL", func(w net.Conn) error {
+			for i := range maxServerParameterBytes>>20 + 1 {
+				if _, err := w.Write(frame(pgwire.BackendParameterStatus, fmt.Sprintf("p%d\x00v\x00%s", i, big))); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rd := readAll(t, tc.send)
@@ -318,7 +325,7 @@ func TestCopyReaderBoundsTheParametersItQueues(t *testing.T) {
 			if !errors.Is(rd.broken, ErrProtocol) {
 				t.Fatalf("queued %d bodies, %d bytes, broken = %v: want ErrProtocol once the bound is passed", bodies, n, rd.broken)
 			}
-			if bodies > maxServerParameters || n > maxServerParameterBytes+2*maxServerParameters {
+			if bodies > maxServerParameters || n > maxServerParameterBytes {
 				t.Errorf("queued %d bodies, %d bytes: past the bounds the connection keeps (%d, %d)", bodies, n, maxServerParameters, maxServerParameterBytes)
 			}
 		})
