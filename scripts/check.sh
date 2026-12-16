@@ -39,8 +39,13 @@ check() {
   fi
 }
 
+# The root's files and the top-level directories git tracks, not ".": a
+# directory the repository excludes may hold Go files of its own, which this
+# check does not judge. They are given as directories, so that gofumpt leaves
+# out what it leaves out of a walk (testdata, generated files).
 format() {
-  unformatted=$(gofumpt -l .)
+  # shellcheck disable=SC2046 # one argument per directory, none has a space
+  unformatted=$(gofumpt -l ./*.go $(git ls-files '*.go' | sed -n 's#/.*##p' | sort -u))
   if [ -n "$unformatted" ]; then
     echo "not gofumpt-formatted:"
     echo "$unformatted"
