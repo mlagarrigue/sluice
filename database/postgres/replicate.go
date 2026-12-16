@@ -160,7 +160,7 @@ func Replicate(ctx context.Context, dial DialFunc, cfg Config, rcfg ReplicationC
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.rw.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = c.closeRW() })
 	err = c.startReplication(sql)
 	if !stop() {
 		err = fmt.Errorf("postgres: starting replication: %w", context.Cause(ctx))
@@ -315,7 +315,7 @@ func (r *Replication) Changes(ctx context.Context) sluice.Source[Change] {
 		})
 	}
 	stream := func(yield func(sluice.Batch[Change]) bool) {
-		stop := context.AfterFunc(ctx, func() { _ = r.c.rw.Close() })
+		stop := context.AfterFunc(ctx, func() { _ = r.c.closeRW() })
 		defer func() {
 			if !stop() && r.err == nil {
 				r.err = context.Cause(ctx)

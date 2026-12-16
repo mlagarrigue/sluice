@@ -477,3 +477,120 @@ func TestACopyRefusedThenClosedByTheServerReportsBoth(t *testing.T) {
 		})
 	}
 }
+
+// strictLink is a transport whose second Close fails, as a socket's does.
+type strictLink struct {
+	mutePeer
+	closes atomic.Int32
+	err    error // what the first Close returns
+}
+
+func (l *strictLink) Close() error {
+	if l.closes.Add(1) > 1 {
+		return net.ErrClosed
+	}
+	_ = l.mutePeer.Close()
+	return l.err
+}
+
+// A transport the package closed itself, because a write failed, is not
+// closed twice: Close reports nothing for it, and still reports a transport
+// that fails to close when the package had not.
+func TestCloseAfterThePackageClosedTheTransportReportsNothing(t *testing.T) {
+	for _, op := range []struct {
+		name string
+		run  func(*Conn) error
+	}{
+		{"Conn.Exec", func(c *Conn) error { return c.Exec(t.Context(), "UPDATE orders SET status = 'late'") }},
+		{"Tx.Pipeline", func(c *Conn) error { return runPipeline(t.Context(), c) }},
+		{"Tx.Savepoints", func(c *Conn) error { return runSavepoints(t.Context(), c) }},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := &strictLink{mutePeer: mutePeer{closed: make(chan struct{})}}
+				c := NewConn(l, Config{})
+				if err := op.run(c); !errors.Is(err, ErrConnBroken) {
+					t.Fatalf("err = %v, want a broken connection", err)
+				}
+				if l.closes.Load() == 0 {
+					t.Fatal("the transport was not closed by the failed write: the case is not the one under test")
+				}
+				if err := c.Close(); err != nil {
+					t.Errorf("Close = %v, want nil for a transport the package had closed", err)
+				}
+			})
+		})
+	}
+	// A transport the ctx, or a cancellation that could not be confirmed, closed.
+	for _, op := range []struct {
+		name string
+		run  func(context.Context, *quietLink) error
+	}{
+		{"Conn.Exec, cancellation not confirmed", func(ctx context.Context, l *quietLink) error {
+			c := NewConn(l, Config{})
+			c.cancelKey = &CancelKey{PID: 9, Secret: testSecret}
+			c.cancelDial = func(context.Context) (io.ReadWriteCloser, error) { return nil, errors.New("no route") }
+			err := c.Exec(ctx, "SELECT pg_sleep(60)")
+			return errors.Join(err, c.Close())
+		}},
+		{"Conn.Exec, cancellation confirmed and ineffective", func(ctx context.Context, l *quietLink) error {
+			c := NewConn(l, Config{})
+			c.cancelKey = &CancelKey{PID: 9, Secret: testSecret}
+			c.cancelDial = cancelHolding(0, make(chan []byte, 1))
+			c.cancelTimeout = 2 * time.Second
+			err := c.Exec(ctx, "SELECT pg_sleep(60)")
+			return errors.Join(err, c.Close())
+		}},
+		{"Listener.Notifications, ctx ended", func(ctx context.Context, l *quietLink) error {
+			li := &Listener{c: NewConn(l, Config{}), batch: 10}
+			src := li.Notifications(ctx)
+			src.Stream()(func(sluice.Batch[Notification]) bool { return true })
+			return errors.Join(src.Err(), li.Close())
+		}},
+		{"Replication.Changes, ctx ended", func(ctx context.Context, l *quietLink) error {
+			r := &Replication{c: NewConn(l, Config{}), batch: 10, batchBytes: defaultBatchBytes, interval: time.Hour}
+			src := r.Changes(ctx)
+			src.Stream()(func(sluice.Batch[Change]) bool { return true })
+			return errors.Join(src.Err(), r.Close())
+		}},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				l := &quietLink{closed: make(chan struct{})}
+				err := op.run(ctx, l)
+				if l.closes.Load() != 1 {
+					t.Fatalf("the transport was closed %d times, want once: the package's own close, and none after", l.closes.Load())
+				}
+				if errors.Is(err, net.ErrClosed) {
+					t.Errorf("err = %v: Close reported a close the package had already made", err)
+				}
+			})
+		})
+	}
+	t.Run("a real close error is reported", func(t *testing.T) {
+		failing := errors.New("close failed")
+		c := NewConn(&strictLink{mutePeer: mutePeer{closed: make(chan struct{})}, err: failing}, Config{})
+		if err := c.Close(); !errors.Is(err, failing) {
+			t.Errorf("Close = %v, want %v", err, failing)
+		}
+	})
+}
+
+// quietLink takes every write and says nothing: Read returns only once the
+// transport is closed. Its second Close fails, as a socket's does.
+type quietLink struct {
+	closed chan struct{}
+	closes atomic.Int32
+}
+
+func (l *quietLink) Write(p []byte) (int, error) { return len(p), nil }
+func (l *quietLink) Read([]byte) (int, error)    { <-l.closed; return 0, net.ErrClosed }
+func (l *quietLink) Close() error {
+	if l.closes.Add(1) > 1 {
+		return net.ErrClosed
+	}
+	close(l.closed)
+	return nil
+}

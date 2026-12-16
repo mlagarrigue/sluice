@@ -73,7 +73,7 @@ func Listen(ctx context.Context, dial DialFunc, cfg Config, lcfg ListenConfig) (
 		return nil, err
 	}
 	l := &Listener{c: c, batch: batch}
-	stop := context.AfterFunc(ctx, func() { _ = c.rw.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = c.closeRW() })
 	err = l.subscribe(sql)
 	if !stop() {
 		err = fmt.Errorf("postgres: subscribing: %w", context.Cause(ctx))
@@ -218,7 +218,7 @@ func (l *Listener) Notifications(ctx context.Context) sluice.Source[Notification
 		})
 	}
 	stream := func(yield func(sluice.Batch[Notification]) bool) {
-		stop := context.AfterFunc(ctx, func() { _ = l.c.rw.Close() })
+		stop := context.AfterFunc(ctx, func() { _ = l.c.closeRW() })
 		defer stop()
 		for {
 			b, err := l.readBatch()

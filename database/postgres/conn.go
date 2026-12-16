@@ -136,10 +136,16 @@ var ErrConnBusy = errors.New("postgres: a query is already in progress on this c
 // interleave two conversations into nonsense; that is a protocol violation
 // before it is a data race, and no mutex would make it mean anything.
 type Conn struct {
-	rw     io.ReadWriteCloser
-	r      *pgwire.Reader
-	w      *pgwire.Writer
-	broken error
+	rw io.ReadWriteCloser
+	// rwClosed says the transport has been closed, by Close or by one of the
+	// package's own closes (a failed write's deferred close, a cancellation
+	// that could not be confirmed, a ctx that ended): closing it again would
+	// report "use of closed network connection" for a close that was the
+	// package's doing, and release nothing.
+	rwClosed atomic.Bool
+	r        *pgwire.Reader
+	w        *pgwire.Writer
+	broken   error
 
 	// params holds the ParameterStatus values the server announced during
 	// startup. It is nil for a Conn built by NewConn, which never saw them.
@@ -509,10 +515,23 @@ const readBufferSize = 64 << 10
 // protocol position still allows it. A Conn is not safe for concurrent use:
 // call Close from the goroutine that uses it, once its last stream has ended,
 // and end a stream that is still running through its context.
+//
+// A connection that is already closed, by an earlier Close or by the package
+// itself (a write that failed, a cancellation the server did not confirm, a
+// context that ended), is not closed again: the call returns nil.
 func (c *Conn) Close() error {
 	if c.broken == nil {
 		c.w.Terminate()
 		_ = c.w.Flush() // best effort: the socket is closing either way
+	}
+	return c.closeRW()
+}
+
+// closeRW closes the transport once: the first call returns what the
+// transport's Close says, a later one nil. It is safe from any goroutine.
+func (c *Conn) closeRW() error {
+	if c.rwClosed.Swap(true) {
+		return nil
 	}
 	return c.rw.Close()
 }
@@ -2071,7 +2090,7 @@ func (s *sender) settle(err error) {
 	if err != nil {
 		s.own = !s.cut.Load()
 		s.timer = time.AfterFunc(drainGrace, func() {
-			_ = s.c.rw.Close()
+			_ = s.c.closeRW()
 			close(s.fired)
 		})
 	}
@@ -2164,7 +2183,7 @@ func (c *Conn) joinSender(s *sender) error {
 	readerBroke := c.broken != nil
 	if readerBroke {
 		s.cut.Store(true)
-		_ = c.rw.Close()
+		_ = c.closeRW()
 	}
 	sendErr := <-s.done
 	s.stopTimer()

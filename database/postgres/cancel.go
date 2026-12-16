@@ -282,7 +282,7 @@ func (w *cancelWatch) run(c *Conn, ctx context.Context) {
 		// Closed here rather than when the statement settles: its
 		// goroutine may be blocked in a read the server will never
 		// answer, and only the close releases it.
-		_ = c.rw.Close()
+		_ = c.closeRW()
 		return
 	}
 	timeout := c.cancelBound()
@@ -292,7 +292,7 @@ func (w *cancelWatch) run(c *Conn, ctx context.Context) {
 	case <-w.over:
 	case <-t.C:
 		w.err = fmt.Errorf("%w Config.CancelTimeout (%v) later", errCancelNoEffect, timeout)
-		_ = c.rw.Close()
+		_ = c.closeRW()
 	}
 }
 
