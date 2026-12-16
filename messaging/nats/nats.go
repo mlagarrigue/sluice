@@ -455,6 +455,10 @@ func (c *Conn) check(msgs []Outbound) error {
 //     the error's text says, what an earlier call sent, a [Conn.Publish] most
 //     likely.
 //
+// The request leaves in the same write as the subscription to its reply: when
+// the server refused that subscription, as when the connection broke, it may
+// still have reached a responder.
+//
 // An error alone is returned as it is, several are joined.
 func (c *Conn) Request(ctx context.Context, subject string, data []byte) (Msg, error) {
 	var m Msg
