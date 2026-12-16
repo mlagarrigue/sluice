@@ -52,6 +52,14 @@ const CodeInternal = "Transport.Request.Internal"
 // standard library was told to abandon, and would log a bug where there is
 // none.
 //
+// # The writer next receives
+//
+// next gets a writer of this package around the server's, which is neither an
+// [http.Flusher] nor an [http.Hijacker]: w.(http.Flusher) is false there. Its
+// Unwrap method is how [http.NewResponseController] reaches the server's own,
+// so write http.NewResponseController(w).Flush(), and Hijack or the deadlines
+// the same way.
+//
 // # The body never carries the panic
 //
 // A panic value is internal state — a nil dereference names a field, a failed
@@ -139,6 +147,10 @@ func Recover(observe func(any), next http.Handler) http.Handler {
 // [http.ErrAbortHandler] so the truncated response is aborted rather than
 // ended cleanly; [Recover] re-raises that sentinel. Anything that is not a
 // sentinel keeps unwinding, into [Recover] or out of the process.
+//
+// next and answer get the same writer as under [Recover], neither an
+// [http.Flusher] nor an [http.Hijacker]: flush it with
+// [http.NewResponseController].
 func TryHandler(observe func(error), answer func(http.ResponseWriter, *http.Request, error), next http.Handler) http.Handler {
 	if next == nil {
 		panic("web: TryHandler requires a handler")

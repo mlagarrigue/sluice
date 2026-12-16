@@ -10,7 +10,7 @@ import (
 	"github.com/mlagarrigue/sluice/web/internal/reqbody"
 )
 
-// DecodeJSON reads an open exchange's body into dst, bounded to limit bytes,
+// DecodeJSON reads an open exchange's body into dst, bounded to maxBytes bytes,
 // refusing the exchange when it cannot.
 //
 // It is [web.DecodeJSON] over an exchange's body, whichever form it arrived

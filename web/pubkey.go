@@ -10,6 +10,8 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"math/big"
 	"slices"
@@ -91,6 +93,18 @@ func (c PublicKeyConfig) String() string {
 	return fmt.Sprintf("web.PublicKeyConfig{Keys: {%s}, Audience: %q, Issuer: %q, TenantClaim: %q, Leeway: %v, MaxTokenBytes: %d}",
 		strings.Join(keys, ", "), c.Audience, c.Issuer, c.TenantClaim, c.Leeway, c.MaxTokenBytes)
 }
+
+// GoString prints as String does, for the code that calls it directly: fmt
+// itself goes through Format.
+func (c PublicKeyConfig) GoString() string { return c.String() }
+
+// Format prints as String does under every verb fmt gives to a method, as
+// [HMACConfig.Format] does.
+func (c PublicKeyConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// LogValue gives slog the printed form. Without it the JSON handler fails on
+// the Now function, as [HMACConfig.LogValue] says.
+func (c PublicKeyConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // String prints the verifier's configuration (see [PublicKeyConfig.String]).
 func (v *PublicKeyVerifier) String() string { return "web.PublicKeyVerifier{" + v.cfg.String() + "}" }

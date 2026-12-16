@@ -95,8 +95,8 @@ the address (`{order}`), which `http.ServeMux` can extract since Go 1.22;
 `QueryInt64` reads a query parameter (`?limit=50`) the same way, an absent
 one and an unparseable one being two diagnostics with two fixes.
 `Status` picks the code from the diagnostics (see above); `IsTransport`
-tells one of this package's — a body that would not parse, a parameter
-that was not there — from a business rule's, usually a 422, and
+tells a refusal of the request as it was sent — a body that would not parse,
+a parameter that was not there — from a business rule's, usually a 422, and
 `TransportStatus` gives the code of such a refusal: 415, 413 or 400, the
 ones `web/stream` writes for the same refusal. `WriteJSON` writes the
 response as JSON.

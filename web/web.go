@@ -111,6 +111,12 @@ const (
 // decodes into a struct as no assignment at all, so the handler would go on
 // with a value the client never sent.
 //
+// An unknown field, an object member dst does not declare, is refused rather
+// than lost in silence: a client sends what dst reads and nothing more. A
+// second JSON value behind the first, or anything but whitespace, is refused
+// as a request smuggled behind the one decoded. Both come under
+// [CodeMalformedBody].
+//
 // The request must say it carries JSON: one Content-Type, application/json or
 // a +json subtype. Any other label, or none, is refused under
 // [CodeUnsupportedMediaType] before a byte is read — a browser posts
@@ -301,10 +307,14 @@ func TransportStatus(d diagnostics.Diagnostic) int {
 	return Status([]diagnostics.Diagnostic{d})
 }
 
-// IsTransport reports whether a diagnostic came from this package rather than
-// from a business rule — a body that would not parse, a parameter that was not
-// there. Those usually deserve a 400 rather than a 422, and the decision is
-// the handler's.
+// IsTransport reports whether a diagnostic refuses the request as it was sent
+// — a body [DecodeJSON] would not read, a path or query parameter missing or
+// unreadable — rather than by a business rule. [TransportStatus] gives the
+// status of those, 400, 413 or 415 rather than a 422, and the decision is the
+// handler's. It is false for this package's other codes, whose answer is not
+// about the request's form and has a status of its own:
+// [CodeUnauthenticated] (401), [CodeForbidden] (403), [CodeTooEarly] (425)
+// and [CodeInternal] (500).
 func IsTransport(d diagnostics.Diagnostic) bool {
 	switch d.Code {
 	case CodeMalformedBody, CodeUnsupportedMediaType, CodeUnsupportedContentEncoding, CodeBodyTooLarge, CodeMissingParam, CodeInvalidParam:
@@ -434,11 +444,18 @@ func Remedies(as []diagnostics.Affordance) []Remedy {
 // The body is encoded before anything is written. Encoding straight to the
 // wire would commit the status first and then, on a marshaler that fails
 // halfway, leave the client a truncated document under a status that promised
-// a whole one. Encoding first means a failure is returned with nothing on the
-// wire — the caller can still answer — and a success goes out in one write,
-// with a Content-Length instead of chunked framing. A write failure after the
-// status is committed is returned for the caller to log; there is no honest
-// way to report it to the client.
+// a whole one. Encoded first, the document goes out whole, with a
+// Content-Length instead of chunked framing.
+//
+// The returned error is for the log, never for a second answer: the status
+// is already written. When body does not encode, the status goes out alone,
+// with no Content-Type: left unwritten, it would become net/http's default
+// 200 under a caller that ignores the error. A write that fails comes after
+// the status too, and there is no honest way to report it to the client.
+//
+// A document also carries X-Content-Type-Options: nosniff and, from 400 up,
+// Cache-Control: no-store unless the caller set that field. A 204, a 205 and
+// a 304 have no content: the status goes out alone and body is not read.
 func WriteJSON(w http.ResponseWriter, status int, body any) error {
 	// 204, 205 and 304 carry no content (RFC 9110 §15.3.5, §15.3.6,
 	// §15.4.5), so the body is not encoded and only the status goes out —

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -10,6 +11,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/big"
 	"strings"
 	"sync"
@@ -360,5 +363,27 @@ func TestNewPublicKeyVerifierRefusesWhatCannotBeSafe(t *testing.T) {
 		if _, err := NewPublicKeyVerifier(tc.cfg); err == nil {
 			t.Errorf("%s: accepted", tc.name)
 		}
+	}
+}
+
+// A PublicKeyConfig prints as an HMACConfig does, under every verb and
+// through slog: its Now function is a field encoding/json cannot write, so
+// without LogValue the JSON handler wrote an error in place of it.
+func TestAPublicKeyConfigIsWrittenByFmtAndSlog(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := PublicKeyConfig{Keys: map[string]PublicKey{"k1": {Key: pub, Algorithm: "Ed25519"}}, Audience: "orders"}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
+		if out := fmt.Sprintf(format, cfg); out != cfg.String() {
+			t.Errorf("%s prints %s, want %s", format, out, cfg)
+		}
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("auth", "config", cfg)
+	var line struct{ Config string }
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil || line.Config != cfg.String() {
+		t.Errorf("slog JSON wrote %s (%v), want the configuration as String prints it", buf.String(), err)
 	}
 }

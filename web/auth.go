@@ -62,8 +62,10 @@ var (
 	ErrTokenMalformed = errors.New("web: the bearer token is not a well-formed token")
 
 	// ErrTokenAlgorithm reports a token whose algorithm this verifier will not
-	// accept — including `none`, and including any algorithm other than the
-	// one the verifier was built for.
+	// accept: `none`, and any that none of its keys signs with. That leaves
+	// HS256 alone for an [HMACVerifier], and for a [PublicKeyVerifier] every
+	// algorithm among its keys. An algorithm of that set on a token whose own
+	// key signs with another is [ErrTokenSignature].
 	ErrTokenAlgorithm = errors.New("web: the token's algorithm is not accepted")
 
 	// ErrTokenSignature reports a token whose signature does not verify. It is

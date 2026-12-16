@@ -272,8 +272,12 @@ const DefaultShutdownGrace = 5 * time.Second
 //	    log.Fatal(err)
 //	}
 //
-// grace bounds the drain, counted from the moment ctx is cancelled — not from
-// the process start, and not from the first signal handler. Zero means
+// grace is one deadline for the whole stop, counted from the moment ctx is
+// cancelled — not from the process start, and not from the first signal
+// handler. The server's drain and then each closer, in [Shutdown]'s order,
+// share it: a drain that uses it up leaves a gateway a context already ended,
+// so one that stops waiting at once. A [CloseFunc] takes no context and runs
+// to its return, past the deadline if it must. Zero means
 // [DefaultShutdownGrace], 5s, the zero of httpstream's Config.ShutdownGrace
 // too: a main that serves both with one setting left unset waits the same
 // on each side. A negative grace means no bound, which is a choice rather

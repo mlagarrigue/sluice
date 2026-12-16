@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"time"
@@ -89,6 +90,27 @@ func ExampleRecover() {
 	// Output:
 	// observed: nil order
 	// 500
+}
+
+// A handler behind Recover that streams flushes through
+// http.NewResponseController: the writer it receives is no http.Flusher, and
+// the controller reaches the server's own.
+func ExampleRecover_flush() {
+	h := web.Recover(func(any) {},
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, direct := w.(http.Flusher)
+			fmt.Println("an http.Flusher:", direct)
+			_, _ = io.WriteString(w, "data: 1\n\n")
+			fmt.Println("flush:", http.NewResponseController(w).Flush())
+		}))
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/events", nil))
+	fmt.Println("reached the client:", w.Flushed)
+	// Output:
+	// an http.Flusher: false
+	// flush: <nil>
+	// reached the client: true
 }
 
 // A sentinel the library raised — here an overflow under the Fail policy —
