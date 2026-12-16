@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/mlagarrigue/sluice/internal/pgwire"
 )
@@ -81,11 +83,43 @@ type Error struct {
 // Error renders the error for a log line. The SQLSTATE follows the severity,
 // ahead of the message, because it is the part a reader acts on, and the
 // part that does not change with the server's language.
+//
+// It is one line, whatever the server sent: a character that is not visible
+// — a line break, a terminal's escape — is written as Go escapes it, and
+// Message and Detail are each cut to 1024 bytes, a cut marked by "…". The
+// fields keep the server's text whole.
 func (e *Error) Error() string {
-	if e.Detail == "" {
-		return fmt.Sprintf("postgres: %s %s: %s", e.Severity, e.Code, e.Message)
+	s := fmt.Sprintf("postgres: %s %s: %s", logText(e.Severity, 32), logText(e.Code, 32), logText(e.Message, 1024))
+	if e.Detail != "" {
+		s += " (" + logText(e.Detail, 1024) + ")"
 	}
-	return fmt.Sprintf("postgres: %s %s: %s (%s)", e.Severity, e.Code, e.Message, e.Detail)
+	return s
+}
+
+// logText is s fit for one log line: cut past limit bytes, between two
+// characters, and every character that is not graphic escaped. Quotes and
+// backslashes stay as they are, where strconv.Quote would double them in
+// every message that names a constraint.
+func logText(s string, limit int) string {
+	mark := ""
+	if len(s) > limit {
+		for limit > 0 && !utf8.RuneStart(s[limit]) {
+			limit--
+		}
+		s, mark = s[:limit], "…"
+	}
+	var b strings.Builder
+	for s != "" {
+		r, n := utf8.DecodeRuneInString(s)
+		if strconv.IsGraphic(r) && (r != utf8.RuneError || n > 1) {
+			b.WriteString(s[:n])
+		} else {
+			q := strconv.Quote(s[:n])
+			b.WriteString(q[1 : len(q)-1])
+		}
+		s = s[n:]
+	}
+	return b.String() + mark
 }
 
 // parseError decodes an ErrorResponse or NoticeResponse body: a sequence of
@@ -145,7 +179,7 @@ func parseError(body []byte) (*Error, error) {
 			// server gave none" — a silent loss rather than a refusal.
 			n, err := strconv.Atoi(val)
 			if err != nil || n < 1 {
-				return nil, fmt.Errorf("%w: ErrorResponse position %q is not a positive integer", ErrProtocol, val)
+				return nil, fmt.Errorf("%w: ErrorResponse position %s is not a positive integer", ErrProtocol, quoteShort(val))
 			}
 			if typ == 'P' {
 				e.Position = n
@@ -203,7 +237,7 @@ func parseRowDescription(dst []Field, body []byte) ([]Field, error) {
 		// type size (2), type modifier (4), format code (2).
 		const fixed = 18
 		if len(rest) < fixed {
-			return nil, fmt.Errorf("%w: RowDescription column %q is truncated", ErrProtocol, name)
+			return nil, fmt.Errorf("%w: RowDescription column %s is truncated", ErrProtocol, quoteShort(name))
 		}
 		dst = append(dst, Field{
 			Name:     name,

@@ -795,3 +795,60 @@ func TestRowsRetentionAtItsEdges(t *testing.T) {
 		t.Error("a store of exactly the retained size was given back")
 	}
 }
+
+// Error's text goes into a caller's log line, and its words are the
+// server's: a Detail quotes the values of a duplicate key, and a peer that
+// refuses the connection has proved nothing about who it is. So a control
+// character is escaped and a long field cut, while the fields, and the text
+// a reader can see, stay as they came.
+func TestErrorTextIsOneBoundedLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		e    Error
+		want string
+	}{
+		{
+			"line breaks and controls",
+			Error{Severity: "ERROR", Code: "23505", Message: "duplicate\nINFO forged", Detail: "(x\r\n\x1b[2Jy\u2028\u202ez\xff)"},
+			`postgres: ERROR 23505: duplicate\nINFO forged ((x\r\n\x1b[2Jy\u2028\u202ez\xff))`,
+		},
+		{
+			"severity and code",
+			Error{Severity: "ER\nROR", Code: "2\n3", Message: "m"},
+			`postgres: ER\nROR 2\n3: m`,
+		},
+		{
+			"quotes, backslashes, accents and no-break spaces",
+			Error{Severity: "ERROR", Code: "42601", Message: "erreur près de «\u00a0\"a\\b\"\u00a0»"},
+			"postgres: ERROR 42601: erreur près de «\u00a0\"a\\b\"\u00a0»",
+		},
+	} {
+		if got := tc.e.Error(); got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+
+	long := strings.Repeat("é", 30<<10)
+	e, err := parseError([]byte("S" + long + "\x00C" + long + "\x00M" + long + "\x00D" + long + "\x00\x00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := e.Error(); len(s) > 4<<10 || !strings.Contains(s, "é…") {
+		t.Errorf("Error() of four 60 KiB fields is %d bytes: want each cut between two characters, and marked", len(s))
+	}
+	if e.Severity != long || e.Code != long || e.Message != long || e.Detail != long {
+		t.Error("the fields were changed: they are the server's, whole")
+	}
+}
+
+// A position that is not a number is quoted in the error, cut like every
+// other text of a server that may have authenticated nothing.
+func TestAnUnreadablePositionIsCutInItsError(t *testing.T) {
+	_, err := parseError([]byte("P" + strings.Repeat("9x", 30<<10) + "\x00\x00"))
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("parseError = %v, want ErrProtocol", err)
+	}
+	if len(err.Error()) > 256 {
+		t.Errorf("the error is %d bytes long: the position is quoted whole", len(err.Error()))
+	}
+}
