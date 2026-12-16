@@ -22,6 +22,9 @@ import (
 // subject, and acknowledges it after the PONG of the PING that follows, as a
 // stream does, whose acknowledgement waits for the storage. "mapped.>" is a
 // subject the account maps to "denied.target": the refusal names that one.
+// Nobody answers on "nobody.>": the reply is the 503 of no responders. On
+// "last.>" the server sends the replies it holds and goes away; on "fatal.>"
+// it goes away after an -ERR.
 type permissionServer struct {
 	noInbox bool
 
@@ -49,6 +52,7 @@ func (s *permissionServer) dial(t *testing.T) DialFunc {
 		t.Cleanup(func() { _ = server.Close() })
 		out := make(chan string, 256)
 		go func() { // the writer, apart: net.Pipe has no buffer
+			defer func() { _ = server.Close() }()
 			for m := range out {
 				if _, err := server.Write([]byte(m)); err != nil {
 					return
@@ -104,14 +108,30 @@ func (s *permissionServer) serve(br *bufio.Reader, out chan<- string) {
 				out <- fmt.Sprintf("-ERR 'Permissions Violation for Publish to %q'\r\n", subject)
 				continue
 			}
+			if strings.HasPrefix(subject, "fatal.") {
+				out <- "-ERR 'User Authentication Expired'\r\n"
+				return
+			}
 			if len(f) != 4 {
 				continue
 			}
 			for inbox, sid := range sids {
-				if strings.HasPrefix(f[2], inbox) {
-					seq++
-					ack := fmt.Sprintf(`{"stream":"ORDERS","seq":%d}`, seq)
-					acks = append(acks, fmt.Sprintf("MSG %s %s %d\r\n%s\r\n", f[2], sid, len(ack), ack))
+				if !strings.HasPrefix(f[2], inbox) {
+					continue
+				}
+				if strings.HasPrefix(subject, "nobody.") {
+					const hdr = "NATS/1.0 503\r\n\r\n"
+					acks = append(acks, fmt.Sprintf("HMSG %s %s %d %d\r\n%s\r\n", f[2], sid, len(hdr), len(hdr), hdr))
+					continue
+				}
+				seq++
+				ack := fmt.Sprintf(`{"stream":"ORDERS","seq":%d}`, seq)
+				acks = append(acks, fmt.Sprintf("MSG %s %s %d\r\n%s\r\n", f[2], sid, len(ack), ack))
+				if strings.HasPrefix(subject, "last.") {
+					for _, a := range acks {
+						out <- a
+					}
+					return
 				}
 			}
 		}
@@ -274,6 +294,176 @@ func TestARefusedRequestEndsItsSubscription(t *testing.T) {
 		t.Errorf("the next Request: %+v, %v; want its reply", m, err)
 	}
 	srv.wantEnded(ctx, t, c)
+}
+
+// An error that is the only one of its call is returned as it is, not joined:
+// a caller may tell it by a type assertion or by comparing it, which a joined
+// error defeats without a word from the compiler.
+func TestAnErrorAloneIsReturnedAsItIs(t *testing.T) {
+	request := func(subject string) func(context.Context, *Conn) error {
+		return func(ctx context.Context, c *Conn) error {
+			_, err := c.Request(ctx, subject, nil)
+			return err
+		}
+	}
+	publish := func(ctx context.Context, c *Conn) error {
+		_, err := c.PublishAcked(ctx, batchOf("orders.a"))
+		return err
+	}
+	//nolint:errorlint // the assertion a caller may write is what is tested
+	isStatus := func(err error) bool { se, ok := err.(*StatusError); return ok && se.Code == 503 }
+	//nolint:errorlint // likewise
+	isError := func(err error) bool { _, ok := err.(*Error); return ok }
+	//nolint:errorlint // likewise
+	isCanceled := func(err error) bool { return err == context.Canceled }
+	for name, tc := range map[string]struct {
+		noInbox, ended bool
+		call           func(context.Context, *Conn) error
+		itself         func(error) bool
+	}{
+		"Request, no responders":             {call: request("nobody.home"), itself: isStatus},
+		"Request, subject refused":           {call: request("denied.get"), itself: isError},
+		"Request, subscription refused":      {noInbox: true, call: request("orders.get"), itself: isError},
+		"Request, context ended before":      {ended: true, call: request("orders.get"), itself: isCanceled},
+		"PublishAcked, subscription refused": {noInbox: true, call: publish, itself: isError},
+		"PublishAcked, context ended before": {ended: true, call: publish, itself: isCanceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &permissionServer{noInbox: tc.noInbox}
+			ctx, c := connectTo(t, srv.dial(t))
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if tc.ended {
+				cancel()
+			}
+			if err := tc.call(ctx, c); !tc.itself(err) {
+				t.Errorf("the call returned a %T (%v), want the error itself", err, err)
+			}
+		})
+	}
+}
+
+// Two errors of one call are both there: its own, and the refusal an earlier
+// Publish left.
+func TestACallsOwnErrorIsKeptBesideAnEarlierRefusal(t *testing.T) {
+	srv := &permissionServer{}
+	ctx, c := connectTo(t, srv.dial(t))
+	if err := c.Publish(ctx, batchOf("denied.b")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	m, err := c.Request(ctx, "nobody.home", nil)
+	var status *StatusError
+	var refused *Error
+	if !errors.As(err, &status) || status.Code != 503 || !errors.As(err, &refused) || !strings.Contains(refused.Message, `"denied.b"`) {
+		t.Errorf("Request's error is %v, want its 503 and the refusal of the earlier denied.b", err)
+	}
+	if m.Subject != "" {
+		t.Errorf("Request = %+v, want no reply", m)
+	}
+}
+
+// The same for PublishAcked when its subscription is refused: both errors are
+// an *Error, its own first.
+func TestARefusedSubscriptionIsKeptBesideAnEarlierRefusal(t *testing.T) {
+	srv := &permissionServer{noInbox: true}
+	ctx, c := connectTo(t, srv.dial(t))
+	if err := c.Publish(ctx, batchOf("denied.b")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	acks, err := c.PublishAcked(ctx, batchOf("orders.a"))
+	if acks != nil {
+		t.Errorf("PublishAcked = %+v, want a nil slice", acks)
+	}
+	var first *Error
+	if !errors.As(err, &first) || !strings.Contains(first.Message, "Subscription") {
+		t.Errorf("the error is %v, want the refusal of the subscription first", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "an earlier call sent, 1 in all") || !strings.Contains(err.Error(), `"denied.b"`) {
+		t.Errorf("the error is %v, want the refusal of the earlier denied.b too", err)
+	}
+}
+
+// A connection lost after the subscription was refused is reported as lost,
+// with the refusal beside it.
+func TestARefusedSubscriptionThenALostConnectionReportsBoth(t *testing.T) {
+	srv := &permissionServer{noInbox: true}
+	ctx, c := connectTo(t, srv.dial(t))
+	acks, err := c.PublishAcked(ctx, batchOf("fatal.a"))
+	if acks != nil || !errors.Is(err, ErrConnBroken) || !strings.Contains(err.Error(), "Violation for Subscription") {
+		t.Errorf("PublishAcked = %+v, %v; want a nil slice, ErrConnBroken and the refusal", acks, err)
+	}
+}
+
+// The error of a batch wraps its first failure alone: the refusal of a later
+// message is in that message's PubAck.
+func TestABatchErrorWrapsItsFirstFailureAlone(t *testing.T) {
+	srv := &permissionServer{}
+	ctx, c := connectTo(t, srv.dial(t))
+	acks, err := c.PublishAcked(ctx, batchOf("nobody.home", "denied.b"))
+	if len(acks) != 2 {
+		t.Fatalf("PublishAcked = %+v, %v; want the outcome of both messages", acks, err)
+	}
+	var status *StatusError
+	var refused *Error
+	if !errors.As(err, &status) || status.Code != 503 || errors.As(err, &refused) {
+		t.Errorf("the error is %v, want it to wrap the 503 of message 0 alone", err)
+	}
+	if !errors.As(acks[1].Err, &refused) || !strings.Contains(refused.Message, `"denied.b"`) {
+		t.Errorf("message 1: %+v, want its refusal", acks[1])
+	}
+}
+
+// A reply read before the connection breaks is not lost with it.
+func TestARequestKeepsItsReplyWhenTheConnectionBreaksAfterIt(t *testing.T) {
+	srv := &permissionServer{}
+	ctx, c := connectTo(t, srv.dial(t))
+	m, err := c.Request(ctx, "last.get", nil)
+	if m.Subject == "" || len(m.Data) == 0 || !errors.Is(err, ErrConnBroken) {
+		t.Errorf("Request = %+v, %v; want its reply and ErrConnBroken", m, err)
+	}
+}
+
+// The same for a batch: once every message has its outcome, a connection that
+// breaks before the call ends does not take the slice, which would have a
+// batch already stored published again. With one outcome missing there is none.
+func TestABatchKeepsItsOutcomesWhenTheConnectionBreaksAfterThem(t *testing.T) {
+	for name, tc := range map[string]struct {
+		subjects []string
+		stored   []bool // nil: no slice
+	}{
+		"every message stored": {[]string{"orders.a", "last.b"}, []bool{true, true}},
+		"one refused":          {[]string{"denied.a", "last.b"}, []bool{false, true}},
+		"one without a reply":  {[]string{"orders.a", "last.b", "orders.c"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &permissionServer{}
+			ctx, c := connectTo(t, srv.dial(t))
+			acks, err := c.PublishAcked(ctx, batchOf(tc.subjects...))
+			if !errors.Is(err, ErrConnBroken) {
+				t.Errorf("the error is %v, want ErrConnBroken", err)
+			}
+			if len(acks) != len(tc.stored) || (acks == nil) != (tc.stored == nil) {
+				t.Fatalf("PublishAcked = %+v, %v; want %d outcomes", acks, err, len(tc.stored))
+			}
+			for i, stored := range tc.stored {
+				if (acks[i].Err == nil) != stored {
+					t.Errorf("message %d: %+v, want stored %t", i, acks[i], stored)
+				}
+			}
+		})
+	}
+}
+
+// An -ERR the server closes the connection after is an *Error too: only
+// ErrConnBroken tells it from a refusal that keeps the connection.
+func TestAFatalServerErrorIsAlsoABrokenConnection(t *testing.T) {
+	srv := &permissionServer{}
+	ctx, c := connectTo(t, srv.dial(t))
+	_, err := c.Request(ctx, "fatal.get", nil)
+	var se *Error
+	if !errors.As(err, &se) || !errors.Is(err, ErrConnBroken) {
+		t.Errorf("Request's error is %v, want an *Error and ErrConnBroken together", err)
+	}
 }
 
 // lateConn ends its caller's context as the PONG that settles a call is read:

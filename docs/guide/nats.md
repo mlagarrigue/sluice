@@ -124,6 +124,10 @@ publish to. The error returned is not nil as soon as one message was not
 stored, and names the first; the connection is kept. A batch of a few thousand messages is the measure: the
 server holds the acknowledgements until the write ends.
 
+The slice can also come with `nats.ErrConnBroken`, when the connection broke
+after the last message's outcome: the slice stands, and the next call needs
+another connection.
+
 A nil slice with an error says one of two things. Nothing was sent: a
 message was refused as below, the connection was already broken, or `ctx`
 ended while another call held the connection. Or the batch was sent and
@@ -136,8 +140,8 @@ subscribe to `_INBOX.>`.
 `Publish` reads nothing, so it cannot tell you that the server refused a
 message. The next `PublishAcked` or `Request` on the connection does: its
 error then holds a `*nats.Error` that says it answers an earlier call,
-beside a result that stands — the slice is there, and a message whose `Err`
-is nil was stored. A consumer's stream that meets such a refusal ends with
+beside the call's own result: a slice or a reply returned with it stands.
+A consumer's stream that meets such a refusal ends with
 it.
 
 Both refuse, before anything is sent, a subject that is empty or holds white

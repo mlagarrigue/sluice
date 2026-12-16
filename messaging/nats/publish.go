@@ -3,7 +3,6 @@ package nats
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 )
 
@@ -40,22 +39,22 @@ func (e *APIError) Error() string {
 // returns the stream's acknowledgement of each, in msgs' order, read once
 // the write is done: one round trip for the batch, not one per message.
 //
-// With the slice, the outcome of every message is known: each [PubAck.Err]
-// says which were not stored, the error names the first, and the others were
-// stored. The connection is kept, a refused subject included.
+// With a slice, the outcome of every message is known, whatever the error: a
+// message whose [PubAck.Err] is nil was stored, the others were not. The error
+// wraps the first of their failures alone.
 //
-// With the slice nil and an error, there are two cases. Nothing was sent: a
-// message refused as said below, a connection already broken, or ctx ended
-// while another call held the connection. Or it was sent and nothing is known
-// of what was stored: the connection broke, ctx ending before every
-// acknowledgement came included, as replies would still be on their way
-// ([ErrConnBroken]); or the server refused the call's own subscription to the
-// replies, an [*Error], and the connection is kept.
+// With a nil slice and an error, either nothing was sent — a message refused as
+// said below, a connection already broken, ctx ended before this call's turn
+// — or nothing is known of what was stored: the connection broke before the
+// last outcome, as it does when ctx ends there, or the server refused the
+// subscription to the replies.
 //
-// The server may also have refused what an earlier [Conn.Publish] sent, which
-// confirms nothing. The first call to read from the connection then reports it
-// in its error, as an [*Error], beside its own outcome: the slice is there,
-// and the messages whose Err is nil were stored.
+// Test the error in this order:
+//   - [ErrConnBroken]: the connection is lost, with or without a slice. An
+//     [*Error] beside it may be a refusal, not what ended the connection.
+//   - [*Error]: the server refused something and the connection is kept. It is
+//     a message, the subscription to the replies, or else, as the error's text
+//     says, what an earlier call sent, a [Conn.Publish] most likely.
 //
 // A subject that is empty or holds white space, and a payload past the
 // server's max_payload, are refused before anything is sent. The server
@@ -66,15 +65,17 @@ func (c *Conn) PublishAcked(ctx context.Context, msgs []Outbound) ([]PubAck, err
 		return nil, nil
 	}
 	acks := make([]PubAck, len(msgs))
+	known := 0
 	earlier, err := c.ask(ctx, msgs, func(i int, o op, refused error) {
+		known++
 		if refused != nil {
 			acks[i] = PubAck{Err: refused}
 		} else {
 			acks[i] = pubAck(o)
 		}
 	})
-	if err != nil {
-		return nil, errors.Join(err, earlier)
+	if known < len(msgs) {
+		return nil, joined(err, earlier)
 	}
 	failed, first := 0, -1
 	for i := range acks {
@@ -86,10 +87,11 @@ func (c *Conn) PublishAcked(ctx context.Context, msgs []Outbound) ([]PubAck, err
 			first = i
 		}
 	}
+	var notStored error
 	if failed > 0 {
-		err = fmt.Errorf("nats: %d of %d messages not stored; message %d: %w", failed, len(msgs), first, acks[first].Err)
+		notStored = fmt.Errorf("nats: %d of %d messages not stored; message %d: %w", failed, len(msgs), first, acks[first].Err)
 	}
-	return acks, errors.Join(err, earlier)
+	return acks, joined(notStored, err, earlier)
 }
 
 // pubAck reads one reply to a published message.

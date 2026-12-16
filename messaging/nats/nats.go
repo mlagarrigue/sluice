@@ -46,6 +46,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -444,10 +445,17 @@ func (c *Conn) check(msgs []Outbound) error {
 // the others). A subject no one answers on returns a [*StatusError] of
 // code 503 (no responders).
 //
-// A permission the server refuses, to publish on subject or to subscribe to
-// the reply, is an [*Error]; the connection is kept. With a reply, an error
-// that is an [*Error] is not about this request: the server refused what an
-// earlier call sent, a [Conn.Publish] most likely.
+// A reply, whose Subject is then set, stands whatever the error. Test the
+// error in this order:
+//   - [ErrConnBroken]: the connection is lost, with or without a reply. An
+//     [*Error] beside it may be a refusal, not what ended the connection.
+//   - [*StatusError]: no one answered.
+//   - [*Error]: the server refused something and the connection is kept. It is
+//     this request, its subject or the subscription to its reply, or else, as
+//     the error's text says, what an earlier call sent, a [Conn.Publish] most
+//     likely.
+//
+// An error alone is returned as it is, several are joined.
 func (c *Conn) Request(ctx context.Context, subject string, data []byte) (Msg, error) {
 	var m Msg
 	var failed error
@@ -461,7 +469,18 @@ func (c *Conn) Request(ctx context.Context, subject string, data []byte) (Msg, e
 			m = Msg{Subject: o.subject, Reply: o.reply, Header: o.header, Data: o.data}
 		}
 	})
-	return m, errors.Join(err, failed, earlier)
+	return m, joined(err, failed, earlier)
+}
+
+// joined is errors.Join, but for an error that is alone, which it returns as
+// it is: errors.Join wraps even a single one, and the caller's type assertion
+// or comparison would no longer find it.
+func joined(errs ...error) error {
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil })
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return errors.Join(errs...)
 }
 
 // ask publishes msgs in one write, each with a reply subject under one
@@ -477,10 +496,11 @@ func (c *Conn) Request(ctx context.Context, subject string, data []byte) (Msg, e
 // the message's. A refusal before the first PONG answers an earlier call;
 // earlier counts them and wraps the first.
 //
-// err says that nothing is known of msgs, whatever answer was called with:
-// they were not sent, or the connection broke, or the server refused the
-// subscription, which keeps the connection and does not say whether the
-// messages were published.
+// With err nil, answer was called for every message. With err, it may have been
+// called for all, the connection having broken after the last outcome, and they
+// stand; or for some or none: the messages were not sent, the connection broke,
+// or the server refused the subscription, which keeps the connection and does
+// not say whether the messages were published.
 func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op, refused error)) (earlier, err error) {
 	if err := c.check(msgs); err != nil {
 		return nil, err
@@ -507,7 +527,7 @@ func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op
 	}
 
 	var refusals []error // of these messages, in their order
-	var unsubscribed error
+	var unsubscribed, broken error
 	others := 0
 	defer func() {
 		if others > 0 {
@@ -518,7 +538,8 @@ func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op
 		}
 	}()
 	seen := make([]bool, len(msgs))
-	for pongs, got := 0, 0; pongs < 2 || unsubscribed == nil && got+len(refusals) < len(msgs); {
+	pongs, got := 0, 0
+	for broken == nil && (pongs < 2 || unsubscribed == nil && got+len(refusals) < len(msgs)) {
 		o, err := c.next()
 		var se *Error
 		switch {
@@ -536,7 +557,8 @@ func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op
 			}
 			continue
 		case err != nil:
-			return earlier, c.fail(ctx, err)
+			broken = c.fail(ctx, err)
+			continue
 		case o.kind == opPong:
 			pongs++
 			continue
@@ -545,14 +567,15 @@ func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op
 		}
 		i, err := strconv.Atoi(strings.TrimPrefix(o.subject, inbox))
 		if err != nil || !strings.HasPrefix(o.subject, inbox) || i < 0 || i >= len(msgs) || seen[i] {
-			return earlier, c.fail(ctx, fmt.Errorf("%w: a publish reply on %q", ErrProtocol, clip(o.subject)))
+			broken = c.fail(ctx, fmt.Errorf("%w: a publish reply on %q", ErrProtocol, clip(o.subject)))
+			continue
 		}
 		seen[i] = true
 		got++
 		answer(i, o, nil)
 	}
-	if unsubscribed != nil {
-		return earlier, fmt.Errorf("nats: the subscription to the replies was refused, nothing is known of what was published: %w", unsubscribed)
+	if unsubscribed != nil || got+len(refusals) < len(msgs) {
+		return earlier, joined(broken, unsubscribed)
 	}
 	next := 0
 	for i := range msgs {
@@ -561,7 +584,7 @@ func (c *Conn) ask(ctx context.Context, msgs []Outbound, answer func(i int, o op
 			next++
 		}
 	}
-	return earlier, nil
+	return earlier, broken
 }
 
 // StatusError is a status the server sent as a message with headers and no

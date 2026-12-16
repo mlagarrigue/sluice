@@ -103,6 +103,22 @@ behavior that keep the signatures — a value now refused — come last.
   and `PublishAcked` take and what is received (`Msg`) differed by one vowel. The fields are the same,
   `Subject` and `Data`: replace `nats.Message{` with `nats.Outbound{` and `[]nats.Message` with
   `[]nats.Outbound`.
+- **`PublishAcked` returns the outcomes it knows beside the error** (`d6bd26f`): when the server had
+  refused one of its messages, or what an earlier `Publish` sent, it returned a nil slice and the
+  `*nats.Error` itself.
+  With a slice, now, read each `PubAck.Err`, whatever the error: publish again only the messages where
+  it is set. A refused message has its `*nats.Error` there, and the returned error wraps the first
+  failure alone.
+  With a nil slice, as before, nothing was sent or nothing is known.
+  In both cases, replace `err.(*nats.Error)` by two tests, in this order: `errors.Is(err, nats.ErrConnBroken)`,
+  the connection is lost, which a complete slice can come with too; then `errors.As(err, &refused)`,
+  the server refused something and the connection is kept.
+- **`Request` can return its reply beside an error** (`d6bd26f`): when the server had refused what an
+  earlier `Publish` sent, it returned an empty `Msg` and that `*nats.Error`.
+  When the `Subject` of the `Msg` is set, the reply stands, whatever the error: an earlier call's
+  refusal, or a connection lost once the reply was read. Replace `err.(*nats.StatusError)` by
+  `errors.As`, since the 503 of a subject no one answers on can be joined to either of these; test the
+  rest as for `PublishAcked`, in the same order.
 
 ### Long jobs: `phase`
 
