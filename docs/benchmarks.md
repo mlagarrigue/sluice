@@ -10,8 +10,8 @@ the machine that produced it.
 How the page is kept: `internal/bench/scripts/consolidate.sh` regenerates
 the tables between `consolidate` markers, under [Measured in one
 session](#measured-in-one-session), and rewrites nothing else; every other
-line is edited by hand, and the sections before that one are measurements of
-their own, each dated. The figures the README quotes are copied from those
+line is edited by hand, and a measurement above that section carries its own
+date. The figures the README quotes are copied from those
 tables by `internal/bench/scripts/readme-figures.sh`, and a test refuses a
 README figure that differs, to the character, from the median of its row.
 
@@ -91,7 +91,8 @@ README figure that differs, to the character, from the median of its row.
   **above 15% is flagged `**`**, and the row must not be quoted; two figures
   carry no flag, the range speaks for itself.
 - **Prefer the paired verdicts** at the end of the document to any single
-  row above them: a row is an order that invites ranking; the sign test says
+  row above them: a row is an order that invites ranking; the sign test (how
+  often one side wins when the two run in turn) says
   which differences survive interleaving.
 - **A figure without its row is not quoted.** The README quotes only figures
   present here, and a test checks it.
@@ -458,13 +459,13 @@ cd interop && go test -run xxx -bench 'H2|H3' -benchtime 3s -count 3
 
 Median of three passes on 2026-10-10, on the same machine as the rest of
 this document (laptop, WSL2, not pinned: a socket bench cannot be pinned),
-after the commit `perf(httpstream): coalesce streamed batches into one
-write` (1ed3551). Absolute times move from one session to the next on this
-machine — `plain` over HTTP/2 read 118 µs in the session before 1ed3551, 196
-µs in this one — so only the ratios within a column compare; the last column
-recalls the earlier session's figures.
+with the batches of a streamed response gathered into one write (commit
+`1ed3551`). Absolute times move from one session to the next on this machine —
+`plain` over HTTP/2 read 118 µs in an earlier session, 196 µs in this one — so
+only the ratios within a column compare. The column "one write per batch"
+gives that earlier session, where each batch was written alone.
 
-| benchmark | median | spread | B/op | allocs/op | before 1ed3551 |
+| benchmark | median | spread | B/op | allocs/op | one write per batch |
 |---|---|---|---|---|---|
 | `BenchmarkH2FromNetHTTP/plain` | 196 µs | ±9% | 5.8 KB | 56 | 118 µs |
 | `BenchmarkH2FromNetHTTP/stream` | 309 µs | ±2% | 5.4 KB | 59 | 334 µs (2.8 × plain) |
@@ -485,10 +486,9 @@ the job still in the writer's queue (`h2Streamer.body`), and waits only if
 that job holds one round's budget (`MaxWriteBufferBytes`) of unframed bytes;
 END_STREAM rides on the last DATA frame.
 
-The last column is the price of waiting for the wire at each batch, as the
-code did before 1ed3551: one TLS write, two hand-overs between goroutines
-and one TCP segment per batch, plus an empty DATA frame for END_STREAM. That
-is about 70 µs per batch pulled, whatever its size, and nearly three times
+The column "one write per batch" is the price of waiting for the wire at each
+batch: one TLS write, two hand-overs between goroutines and one TCP segment
+per batch, plus an empty DATA frame for END_STREAM. That is about 70 µs per batch pulled, whatever its size, and nearly three times
 the plain response for three batches.
 
 What remains is a cost of rhythm, not of code: the first batch leaves as soon
@@ -633,7 +633,7 @@ goroutines write at once.
   keeps its share of the CPU: that day's profiles read 20% under the lock
   and 22% out of it. With requests sent one at a time, what bounds the
   throughput is the round trip between goroutines, not mutual exclusion.
-- *Several writers: a quarter less time* (measured 2026-11-18). In the
+- *Several writers: 14% to 25% less time* (measured 2026-11-18). In the
   comparison study's HTTP/3 scenarios (`static-h3`, `list1000-h3`, 64
   requests at once over one connection), `Stream.Write` under the lock was
   40% (static) and 72% (list) of the wait on `mu`, and the process used 4.7
@@ -652,7 +652,7 @@ no writer, the queue empty).
 
 > **In plain words.** When several responses leave on one connection, one
 > goroutine hands their packets to the kernel while the others prepare the
-> next ones, instead of each waiting for the one before to finish: a quarter
+> next ones, instead of each waiting for the one before to finish: 14% to 25%
 > less time per request when 64 requests share a connection, no gain when
 > there is only one.
 
@@ -1317,8 +1317,8 @@ a round as well as on a plateau.
 BBR version 1, an earlier draft, is not in the palette: beside a Reno flow it
 took 0.60 to 0.69 of the line where this one takes 0.56. Its median with 1%
 loss was 376 ms against 277 here, two separate runs and not a paired
-measure; on `DeepBuffer` and `TwoFlows` the two are within 1%. Its figures
-are in this page at `f209b83`.
+measure; on `DeepBuffer` and `TwoFlows` the two are within 1%. Its full table
+is in the history of this page (`git show f209b83:docs/benchmarks.md`).
 
 BBR is measured the same way as CUBIC, eight rounds on 2026-10-14, interleaved
 with the same binary and `SLUICE_QUIC_CC=bbr`, on five of the profiles above
@@ -1366,8 +1366,8 @@ are noisy by ±3% either way (median 0.99 of the line, 1.01 at the ninetieth
 percentile, 1.04 at most in a round) and the max filter keeps the highest
 over two ProbeBW cycles, so the cruise paces at 0.99 × 1.056 of the line and
 adds 4% of a product to the queue every round, with nothing to drain it
-before the next probe (two to three seconds, or 63 rounds) or ProbeRTT (five
-seconds when this was measured, under draft -06; ten since draft -07). That
+before the next probe (two to three seconds, or 63 rounds) or ProbeRTT (every
+five seconds in this measurement; draft -07 makes it ten). That
 figure is not a property of the draft on a path without a signal; it asks
 for ECN (§3.7: measured below) or an estimator that does not keep upward
 noise. Nothing in the controller is tuned toward either figure. Reno stays
@@ -1375,8 +1375,11 @@ the default: nothing here is a measurement against a real client.
 
 ### BBR with ECN
 
-draft-ietf-ccwg-bbr-07 §3.7 specifies no response to CE marks, only that a
-connection that marks its packets ECT MUST treat them as congestion. The
+With ECN, a sender marks its packets "ECT" to say it understands the signal,
+and a router whose queue builds turns that mark into "CE", congestion
+experienced. draft-ietf-ccwg-bbr-07 §3.7 specifies no response to CE marks,
+only that a connection that marks its packets ECT MUST treat them as
+congestion. The
 response here reads a mark as a loss without the retransmission: a round
 that saw one between probes cuts the short-term model to 0.7, and while
 probing the marks count with the losses against the 2% that bounds
@@ -1414,10 +1417,10 @@ against a real client, and the marking AQM is the emulator's: a step at
 a threshold, not CoDel's or PIE's.
 
 Marks do not end BBR's Startup, the first phase, where the rate doubles
-every round trip: the end of the growth does, or losses. Ending it on
-marks was built and measured on 2026-12-15 — a round with at least six
-marked packets and more than 2% of its volume marked, and lower floors for
-the cut a marked round makes afterwards. It was not kept. Twenty-four
+every round trip: the end of the growth does, or losses. The table gives what
+ending it on marks would do, measured on 2026-12-15: Startup ends after a
+round with at least six marked packets and more than 2% of its volume marked,
+with lower floors for the cut a marked round makes afterwards. Twenty-four
 transfers per version and path, the versions alternated; the path is
 50 Mbit/s with a 20 ms round trip and a mark at 5 ms of queue, except for
 what each row names. The round trip is the transfer's mean, over the
@@ -1605,7 +1608,7 @@ the connection's credit form a queue, each waiting on its own stream's
 condition, and a MAX_DATA wakes the first, which passes the turn on when it
 leaves credit behind.
 
-The measurement that led there compares one condition every frame wakes
+The measurement behind that choice compares one condition every frame wakes
 whole — one writer takes the byte, the others park again — with a condition
 of the connection's credit alone, woken one writer at a time. Paired A/B,
 twelve alternated rounds, same machine, 2026-11-12 (`3e80149`), mean per

@@ -51,9 +51,7 @@ func TestDocsIndexLinksEveryPage(t *testing.T) {
 
 // llms.txt is what a code assistant reads when it has nothing else: every
 // guide, every reference page and the glossary are linked from it, as
-// docs/README.md links every page. The guides to long jobs and to what
-// "experimental" promises were missing from it while every test passed, and
-// so were two reference pages.
+// docs/README.md links every page.
 func TestLLMsTxtLinksEveryGuideAndReference(t *testing.T) {
 	index, err := os.ReadFile("llms.txt")
 	if err != nil {

@@ -1024,7 +1024,7 @@ type QueryConfig struct {
 //
 // A cancelled query **does not break the connection**. The stream ends, the
 // connection is resynchronised to the next ReadyForQuery — past the batches
-// already asked for, 64 at most ([QueryConfig.BatchRows]), or as [FetchAll]
+// already asked for, 64 at most whatever their size, or as [FetchAll]
 // says for a result asked for whole — and the next query on it works.
 // [sluice.Source.Err] reports ctx.Err() wrapped, so errors.Is against
 // [context.Canceled] and [context.DeadlineExceeded] answers.

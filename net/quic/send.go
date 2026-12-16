@@ -2533,7 +2533,8 @@ type blockedKey struct {
 // heldBlockedLocked is the set of *_BLOCKED frames waiting in the control
 // queue, read in one walk. Callers hold mu.
 func (c *Conn) heldBlockedLocked() map[blockedKey]bool {
-	// A size hint, not a bound: few *_BLOCKED frames are under three bytes.
+	// A size hint, not a bound: the queue holds other frames too, and few of
+	// any kind are under three bytes.
 	held := make(map[blockedKey]bool, len(c.control)/3)
 	for q := c.control; len(q) > 0; {
 		f, rest, err := parseFrame(q)

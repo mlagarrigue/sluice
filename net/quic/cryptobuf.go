@@ -25,8 +25,9 @@ const cryptoRingMin = 4 << 10
 // a byte per frame. The stream reassembly keeps a sorted table of runs,
 // which a byte filed in front of the others shifts by one slot each: with
 // its fragment bound raised to 4096 for CRYPTO, 4096 one-byte fragments sent
-// from the highest offset down would move 8 million 64-byte slots, 1.2 MB and
-// 5 ms per space, on the Initial space before any address validation.
+// from the highest offset down would shift 8 million slots, allocate 1.2 MB
+// and take 5 ms per space, on the Initial space before any address
+// validation.
 //
 // So CRYPTO bytes park in place instead: a ring the size of the window
 // still to fill, a byte at offset o in slot o mod its length, and a bitmap
@@ -44,9 +45,9 @@ const cryptoRingMin = 4 << 10
 // a ring of cryptoRingMin stays: let go too, the next out-of-order byte would
 // allocate it again, and pairs of one-byte frames sent second byte first,
 // from the Initial space on, would cost a whole ring per pair (some 460 bytes
-// allocated per byte received). Growing it again takes a byte parked past
-// cryptoRingMin, which only the bytes before it can empty: an allocation in
-// proportion to the bytes received.
+// allocated per byte on the wire, frame headers included). Growing it
+// again takes a byte parked past cryptoRingMin, which only the bytes before
+// it can empty: an allocation in proportion to the bytes received.
 
 // addThenTakeWithin files CRYPTO bytes at an offset and appends whatever is
 // now contiguous with the delivered prefix to dst. Bytes reaching past

@@ -8,8 +8,8 @@ An ETL job (extract, transform, load) that runs for hours and whose
 process dies — a machine restarted, a deployment, memory run out — starts
 over from the beginning. The package `phase` cuts the job into **phases**,
 records each one when it finishes, and on the next run skips the phases
-done, once each has passed its check, and resumes at the first one that is
-not.
+done, once each has passed its check (a function you write, `Verify`), and
+resumes at the first one that is not.
 
 > **In plain words: a phase is a unit of restart.** Nothing resumes in the
 > middle of a phase: it starts again from its beginning. So a phase must be
