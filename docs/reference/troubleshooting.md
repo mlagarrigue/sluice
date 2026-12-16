@@ -145,7 +145,7 @@ question for a CPU profile: no counter can answer it.
 
 | Error | When | What to do |
 |---|---|---|
-| `httpstream.ErrMalformed` | A request this package will not parse. The server answers with a status and closes. | Fix the client; a request whose framing is in doubt cannot be resynchronised. |
+| `httpstream.ErrMalformed` | A request this package will not parse: the server answers with a status and closes. Or a response it will not write, whatever the protocol: a field, a status or trailers no response may carry, or a head larger than the client accepts. A final response is then replaced by a 500, or cut short when its body has already left, as for the trailers of a streamed one; neither is logged. `Request.Interim` and `WriteBatch` return it. | For a request, fix the client: one whose framing is in doubt cannot be resynchronised. For a response, fix what your handler builds; the text names the field. |
 | `httpstream.ErrTooLarge` | A request past one of `Config`'s bounds. The server answers it (413, or 414 for the request line, 431 for headers) before any handler runs, except for a body that streams (`BodyStreamed`) without announcing its length: its stream then ends with this error in your handler, which answers. `Request.ReadAll` returns it too, for a body past the bound you pass. | Raise the matching `Config` field if the size is legitimate; for large uploads, raise `Config.MaxStreamedBodyBytes`, which bounds a body that streams. |
 | `httpstream.ErrHeaderInjection` | A response header carries CR, LF or another control byte; it is not written. | Remove the control bytes from the value your handler sets. |
 | `httpstream.ErrHPACK` | An HTTP/2 header block this package will not decode. The connection ends. | Fix the client's HTTP/2 encoder. |
@@ -158,8 +158,8 @@ question for a CPU profile: no counter can answer it.
 
 | Error | When | What to do |
 |---|---|---|
-| `quic.ErrQUIC` | Marks every error about QUIC itself: bytes it will not parse, a connection or stream used in a state that does not allow it. | `errors.Is(err, quic.ErrQUIC)` tells them from a context's or the socket's own errors. |
-| `quic.ErrTruncated` | A buffer ends inside what it was describing. | In a datagram, the packet is malformed; on a stream, wait for more bytes. |
+| `quic.ErrQUIC` | Marks every error about QUIC itself: bytes it will not parse, a connection or stream used in a state that does not allow it. | `errors.Is(err, quic.ErrQUIC)` tells them from a context's or the socket's own errors. A call on a closed connection also matches `net.ErrClosed`; `Conn.Err` says why it ended. |
+| `quic.ErrTruncated` | The peer sent a frame that ends inside what it was describing: the cause this end closed the connection for, returned by `Dial` during the handshake and by `Conn.Err` after it. | The connection is closed, so there is nothing to wait for; reconnect, and fix the peer if it happens again. |
 | `quic.ErrIdleTimeout` | Neither end sent anything for the negotiated idle period. The peer is presumed gone. | Reconnect; keep the connection alive with traffic if it must stay idle longer. |
 | `quic.ErrStatelessReset` | The peer answered with a stateless reset: it no longer holds this connection, as after a restart. | Reconnect. |
 | `quic.ErrVersionNegotiation` | The server's version list does not include version 1, the only one this package speaks. | Use a server that speaks QUIC version 1. |

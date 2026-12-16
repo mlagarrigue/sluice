@@ -48,10 +48,12 @@ var ErrShutdownForced = errors.New("httpstream: the shutdown grace passed with r
 // second, or when Shutdown's context ends first; [Serve] is that sequence
 // with [Config.ShutdownGrace] between the two.
 //
-// Config and Handler are read on the first call of any method and not
-// after. The zero Server is not usable: Handler is required. A Server is
-// stopped for good once Shutdown or Close has been called; a listener handed
-// to it afterwards is closed at once.
+// Config is read on the first call of any method and not after; Handler is
+// read by each call of Serve or ServeQUIC and for each connection they
+// accept, so it is set before the first one and left alone. The zero Server
+// is not usable: Handler is required. A Server is stopped for good once
+// Shutdown or Close has been called; a listener handed to it afterwards is
+// closed at once.
 type Server struct {
 	Config  Config
 	Handler Handler
@@ -111,7 +113,8 @@ const acceptWarnEvery = time.Minute
 // until the server stops. It returns nil when Shutdown or Close closed ln,
 // without waiting for the connections — Shutdown is what waits — and an
 // error when ln fails, in which case what it accepted is still served. A
-// configuration [Config] refuses is returned before ln is read.
+// configuration [Config] refuses is returned before ln is read, and ln is
+// left open.
 //
 // What Serve speaks, and what it does with a temporary Accept failure, is
 // what the package function [Serve] says.
@@ -281,14 +284,19 @@ func (s *Server) ServeQUIC(ln *quic.Listener) error {
 // the stop to finish or ctx to end, whichever comes first.
 //
 // Every listener stops accepting: a TCP one is closed at once, a QUIC one
-// once its connections are done (see [Server.ServeQUIC]). A connection with
-// no request in flight — parked between two keep-alive requests, or accepted
-// and silent — is closed at once: nothing is owed to it, and waiting for it
-// means stopping when the last idle client happens to time out. A connection
-// with a request in flight is left to finish it: the handler runs to its
-// end and its response goes out whole, after which the connection closes —
-// with Connection: close on HTTP/1.1, a GOAWAY on HTTP/2 and HTTP/3, which
-// tell the client which requests were not taken and may be sent again.
+// once its connections are done (see [Server.ServeQUIC]). An HTTP/1.1
+// connection with no request in flight — parked between two keep-alive
+// requests, or accepted and silent — is closed right away: nothing is owed to
+// it, and waiting for it means stopping when the last idle client happens to
+// time out. An HTTP/2 or HTTP/3 one is told with a GOAWAY and closes once the
+// client has acknowledged, a round trip or two later. A client that never does
+// is waited for until its connection times out as idle: [Config.IdleTimeout]
+// over HTTP/2, [Config.ReadTimeout] if it never sent a request, and QUIC's own
+// idle timeout over HTTP/3. A connection with a request in flight is left to
+// finish it: the handler runs to its end and its response goes out whole,
+// after which the connection closes — with Connection: close on HTTP/1.1, a
+// GOAWAY on HTTP/2 and HTTP/3, which tell the client which requests were not
+// taken and may be sent again.
 //
 // Shutdown returns nil when every connection has finished, and ctx's error
 // when ctx ends first; the connections still open are then left as they

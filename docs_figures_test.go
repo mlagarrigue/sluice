@@ -390,7 +390,7 @@ var ratio = regexp.MustCompile(`×(\d+(?:\.\d+)?)\b`)
 var unsourcedRatios = map[string]string{
 	"docs/design/architecture.md ×22":                              "DataFusion's published gain, the reference pushdown is compared with",
 	"pushdown/demand.go ×22":                                       "DataFusion's published gain, the reference pushdown is compared with",
-	"docs/design/adr/0018-zero-values-and-mandatory-bounds.md ×11": "a test's measurement, not a benchmark: h2rtt_test.go, 0.48 against 5.5 MB/s, quoted beside Config.InitialWindowSize",
+	"docs/design/adr/0018-zero-values-and-mandatory-bounds.md ×11": "a test's measurement, not a benchmark: h2rtt_test.go, 0.48 against 5.5 MB/s, quoted in docs/guide/deployments.md too",
 }
 
 // Every multiple a design document, a decision record, a guide, the README or

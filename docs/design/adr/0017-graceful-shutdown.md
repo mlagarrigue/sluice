@@ -1,7 +1,7 @@
 # ADR 0017 — Shutdown drains, it does not cut
 
 - **Created:** 2026-10-15
-- **Revised:** 2026-12-16 (§3: `nil` promises on no protocol that the last response arrived; closing stages: an HTTP/2 connection closes in two, whose wait starts again while a client still reads an answer written since the drain began); 9 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-16 (§3: `nil` promises on no protocol that the last response arrived; closing stages: an HTTP/2 connection closes in two, whose wait starts again while a client still reads an answer; a silent client ends by its idle clock too); 9 earlier, from 2026-10-15, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -136,7 +136,8 @@ sequenceDiagram
      streams already on the wire — a second GOAWAY with the last stream
      actually taken; a stream opened past it is refused `REFUSED_STREAM`,
      the open streams finish, the connection closes. A peer that never
-     acknowledges the PING is closed by the grace.
+     acknowledges the PING is closed by its idle clock or by the grace,
+     whichever comes first.
 
      A connection with no stream open is told the same way and closes at the
      PING's acknowledgement, one round trip later, then waits for the client
@@ -172,7 +173,7 @@ sequenceDiagram
      no stream is both admitted and named (§5.2: "requests with the
      indicated identifier or greater are rejected") — a request from there
      on reset `H3_REQUEST_REJECTED`. A client that never acknowledges is
-     closed by the grace.
+     closed by QUIC's idle timeout or by the grace, whichever comes first.
 
      The admitted requests are answered, then `H3_NO_ERROR` (or §8.1's
      grease) once the last answer is acknowledged, which

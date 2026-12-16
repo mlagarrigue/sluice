@@ -169,8 +169,10 @@ if err := srv.Shutdown(ctx); err != nil { // nothing new accepted, requests in f
 }
 ```
 
-> **In plain words.** `Shutdown` does not wait for idle connections: it
-> closes them at once. It waits for those with a request in flight, and
+> **In plain words.** `Shutdown` closes an idle HTTP/1.1 connection at once.
+> It tells an idle HTTP/2 or HTTP/3 one that the server is leaving, and the
+> connection closes as soon as the client has acknowledged, usually within a
+> round trip or two. It waits for those with a request in flight, and
 > each closes once its response is out. The context given to `Shutdown`
 > is the only bound on that wait; `ShutdownGrace` is for `Serve`,
 > `ServeH2Conn` and `ServeH3Conn` alone.
