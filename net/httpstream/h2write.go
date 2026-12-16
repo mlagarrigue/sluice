@@ -364,8 +364,8 @@ func (w *h2Writer) run() {
 // The expiry timer is one per writer, re-armed per wakeup: an AfterFunc
 // allocated per wakeup costs 2 allocations (128 B) and about
 // 1.6x the time of Reset, which allocates nothing (BenchmarkPark, median of
-// ten: 302 ns against 185 ns, 2026-10-04), and a stalled
-// round wakes once per WINDOW_UPDATE the peer trickles in. Reset on a timer
+// ten: 302 ns against 185 ns, 2026-10-04), and a job whose peer
+// trickles in its credit parks once per WINDOW_UPDATE. Reset on a timer
 // whose function may be running is safe since Go 1.23, and the callback
 // re-checks state under the lock anyway.
 func (w *h2Writer) park() {
@@ -1301,10 +1301,11 @@ func (w *h2Writer) credit(id uint32, inc int32) error {
 		return streamError{id: id, code: errFlowControlError, err: err}
 	}
 	w.windows[id] = next
-	w.work.Signal()
+	w.opened(cur, next)
 	return nil
 }
 
+// creditConn adds to the connection's send window.
 func (w *h2Writer) creditConn(inc int32) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1312,9 +1313,23 @@ func (w *h2Writer) creditConn(inc int32) error {
 	if err != nil {
 		return err // connection-level: a connection error, as §6.9.1 says
 	}
+	w.opened(w.connWind, next)
 	w.connWind = next
-	w.work.Signal()
 	return nil
+}
+
+// opened wakes the writer for a window that a grant took from before to
+// after, when it was shut and no longer is. Any other grant changes no
+// answer of canWrite, which asks only whether a window is positive: the
+// writer it would wake finds nothing and parks again, once per WINDOW_UPDATE
+// of a peer that never lets its window run out. No wake-up is lost: the
+// writer looks (runnable) and parks in one critical section, so a window it
+// saw shut opens after it parked, and one that opens while it is writing is
+// read when it looks again. Called with mu held.
+func (w *h2Writer) opened(before, after int32) {
+	if before <= 0 && after > 0 {
+		w.work.Signal()
+	}
 }
 
 // setInitialWindow applies SETTINGS_INITIAL_WINDOW_SIZE, which is the one
