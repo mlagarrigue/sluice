@@ -426,12 +426,16 @@ type Config struct {
 	// Every protocol. What it bounds is the handler and the response's writes
 	// together, not either alone: WriteTimeout governs one write, this
 	// governs how long a stopping server stays up for a response that was
-	// owed. An HTTP/1.1 connection with no request in flight is closed at
-	// once and spends none of it; an idle HTTP/2 or HTTP/3 peer that does not
-	// answer the drain's PING holds its connection open for all of it, and
-	// the grace then closes it, returning nil. A
-	// [Server] does not read it: the context given to [Server.Shutdown] is
-	// its bound. See docs/design/adr/0017.
+	// owed. An HTTP/1.1 connection between two requests, or accepted and
+	// silent, is closed at once and spends none of it; one whose last
+	// response is written waits for the client to close, for at most
+	// Advanced.LingerTimeout and never past the grace; so does a drained
+	// HTTP/2 connection, except that its wait starts again from each read
+	// that brings bytes when an answer was written after the drain began. An
+	// idle HTTP/2 or HTTP/3 peer that does not answer the drain's PING holds
+	// its connection open for all of it, and the grace then closes it,
+	// returning nil. A [Server] does not read it: the context given to
+	// [Server.Shutdown] is its bound. See docs/design/adr/0017.
 	ShutdownGrace time.Duration
 
 	// KeepAlive is how long a connection may stay silent before this end
@@ -558,13 +562,24 @@ type AdvancedConfig struct {
 	IPv4PrefixBits int
 	IPv6PrefixBits int
 
-	// LingerTimeout is how long a closing HTTP/1.1 connection, its write side
+	// LingerTimeout is how long a closing connection, its write side
 	// already shut, reads and drops what the client still sends before the
 	// socket is closed — so that the close does not turn the response still
 	// in flight into a reset. Zero means a second, or ReadTimeout if that is
 	// shorter: this is a tail being drained, not a request being waited for,
-	// and a client that neither closes nor stops is not owed more. HTTP/1.1
-	// only.
+	// and a client that neither closes nor stops is not owed more. It
+	// applies to HTTP/1.1 and to HTTP/2, which closes the same way after a
+	// connection error, an idle timeout or a drain; during a shutdown it is
+	// also how long an HTTP/2 peer that has not sent its SETTINGS is given to
+	// send them, so that a peer that sent its preface and nothing else holds
+	// the connection for twice this. The wait is fixed, except when an answer
+	// was written after the drain began: it then starts again from each read
+	// that brings bytes, for a client that is still reading, and the grace
+	// bounds it (under a [Server], [Server.Close]). A client that reads
+	// without sending anything for longer than this — one that reopens its
+	// flow-control window only every megabyte or so, on a slow link — can
+	// lose the end of the answer: raise it to the longest such gap. HTTP/3
+	// does not use it.
 	LingerTimeout time.Duration
 
 	// MaxFrameSize is the largest frame payload accepted. Zero means 16384,
