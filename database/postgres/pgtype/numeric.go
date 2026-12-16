@@ -201,8 +201,10 @@ func AppendNumeric(dst []byte, n Numeric) []byte {
 		dst = binary.BigEndian.AppendUint16(dst, uint16(n.Sign))
 		return binary.BigEndian.AppendUint16(dst, uint16(n.Dscale)) //nolint:gosec // G115: two's complement
 	}
-	dst = binary.BigEndian.AppendUint16(dst, uint16(len(n.Digits))) //nolint:gosec // G115: a value's digit count
-	dst = binary.BigEndian.AppendUint16(dst, uint16(n.Weight))      //nolint:gosec // G115: two's complement
+	// A count past the field is written as its largest: digits are then left
+	// over, and the server refuses the parameter.
+	dst = binary.BigEndian.AppendUint16(dst, uint16(min(len(n.Digits), math.MaxUint16))) //nolint:gosec // G115: capped by min
+	dst = binary.BigEndian.AppendUint16(dst, uint16(n.Weight))                           //nolint:gosec // G115: two's complement
 	dst = binary.BigEndian.AppendUint16(dst, uint16(n.Sign))
 	dst = binary.BigEndian.AppendUint16(dst, uint16(n.Dscale)) //nolint:gosec // G115: two's complement
 	for _, d := range n.Digits {
@@ -303,7 +305,7 @@ func ParseNumeric(s string) (Numeric, error) {
 	if weight < math.MinInt16 || weight > math.MaxInt16 {
 		return Numeric{}, fmt.Errorf("%w: %q is past the range numeric carries", ErrCodec, s)
 	}
-	n.Weight = int16(weight) //nolint:gosec // G115: checked above
+	n.Weight = int16(weight)
 	n.Digits = digits
 	return n, nil
 }
@@ -313,7 +315,7 @@ func groupValue(s string) int16 {
 	for i := range 4 {
 		v = v*10 + int(s[i]-'0')
 	}
-	return int16(v) //nolint:gosec // G115: four decimal digits fit in int16
+	return int16(v)
 }
 
 // String renders the value exactly, with the number of decimals its scale
@@ -406,7 +408,7 @@ func (n Numeric) Float64() float64 {
 			// an exported field, so a hand-built value still converts.
 			return n.float64Sum()
 		}
-		buf = append(buf, byte('0'+d/1000), byte('0'+d/100%10), byte('0'+d/10%10), byte('0'+d%10)) //nolint:gosec // G115: d is in [0, 9999]
+		buf = append(buf, byte('0'+d/1000), byte('0'+d/100%10), byte('0'+d/10%10), byte('0'+d%10))
 	}
 	buf = append(buf, 'e')
 	buf = strconv.AppendInt(buf, 4*(int64(n.Weight)+1-int64(len(n.Digits))), 10)

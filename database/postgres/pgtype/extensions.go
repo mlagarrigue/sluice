@@ -167,9 +167,10 @@ func VectorCodec(oids TypeOIDs) Codec[[]float32] {
 // AppendVector appends a pgvector vector: the dimension and an unused word as
 // two int16, then each element as a float4. The server refuses an empty
 // vector, more than 16,000 dimensions, NaN and infinities; those are its
-// refusals to make.
+// refusals to make. A dimension past what the field holds is written as the
+// field's largest, which the server refuses too.
 func AppendVector(dst []byte, v []float32) []byte {
-	dst = binary.BigEndian.AppendUint16(dst, uint16(len(v))) //nolint:gosec // G115: bounded by the server's refusal past 16000
+	dst = binary.BigEndian.AppendUint16(dst, uint16(min(len(v), math.MaxInt16))) //nolint:gosec // G115: capped by min
 	dst = binary.BigEndian.AppendUint16(dst, 0)
 	for _, x := range v {
 		dst = binary.BigEndian.AppendUint32(dst, math.Float32bits(x))

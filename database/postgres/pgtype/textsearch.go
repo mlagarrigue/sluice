@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 )
 
 // The text search types, as tsvectorsend and tsquerysend write them
@@ -33,12 +34,12 @@ func (p TSPosition) Weight() byte { return 'D' - byte(p>>14) }
 // the order given, which must be the server's — by bytes, the shorter first
 // on a common prefix, no duplicate — or the server refuses the value
 // ("tsvector lexemes are misordered"), as it does positions that do not
-// rise.
+// rise, or more than 256 of them for one lexeme.
 func AppendTSVector(dst []byte, lexemes []Lexeme) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(lexemes))) //nolint:gosec // G115: a count bounded by memory
 	for _, l := range lexemes {
 		dst = append(append(dst, l.Word...), 0)
-		dst = binary.BigEndian.AppendUint16(dst, uint16(len(l.Positions))) //nolint:gosec // G115: at most 256 positions, the server's own bound
+		dst = binary.BigEndian.AppendUint16(dst, uint16(min(len(l.Positions), math.MaxUint16))) //nolint:gosec // G115: capped by min
 		for _, p := range l.Positions {
 			dst = binary.BigEndian.AppendUint16(dst, uint16(p))
 		}
