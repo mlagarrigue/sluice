@@ -261,6 +261,7 @@ func (s *h2Conn) answer(got *h2Applied) {
 // against [Config.MaxConcurrentStreams] on this end's side, and the
 // responder rechecks whether a drained connection is done.
 func (s *h2Conn) answered() {
+	s.answeredSinceDrain.Store(true)
 	s.inFlight.Add(-1)
 	select {
 	case s.settled <- struct{}{}:

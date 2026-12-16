@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/mlagarrigue/sluice"
@@ -113,7 +114,7 @@ var ErrH2Protocol = errors.New("httpstream: HTTP/2 protocol error")
 // Payloads borrow the read buffer and are valid for the duration of the call
 // that received the batch.
 func h2Frames(c net.Conn, cfg Config) sluice.Source[h2Frame] {
-	return framesWith(c, cfg, nil, nil, nil)
+	return framesWith(c, cfg, nil, nil, nil, nil)
 }
 
 // framesWith is h2Frames with the server's view of whether the connection is
@@ -133,8 +134,8 @@ func h2Frames(c net.Conn, cfg Config) sluice.Source[h2Frame] {
 // due is a reader with no assembly above it.
 //
 // cfg is resolved: every caller has been through Config.resolve.
-func framesWith(c net.Conn, cfg Config, busy func() bool, live func(id uint32) bool, due func() time.Time) sluice.Source[h2Frame] {
-	r := &frameReader{conn: c, cfg: cfg, busy: busy, live: live, due: due}
+func framesWith(c net.Conn, cfg Config, busy func() bool, live func(id uint32) bool, due func() time.Time, woken *atomic.Bool) sluice.Source[h2Frame] {
+	r := &frameReader{conn: c, cfg: cfg, busy: busy, live: live, due: due, woken: woken}
 	return sluice.NewSource(sluice.Stream[h2Frame](r.stream), func() error { return r.err })
 }
 
@@ -190,6 +191,11 @@ type frameReader struct {
 	// due is framesWith's: the earliest assembly deadline, which bounds
 	// every read along with the frame's and the idle clock's.
 	due func() time.Time
+	// woken is set by whoever ends this reader from outside, before it moves
+	// the read deadline into the past: fill looks at it after it has armed
+	// its own deadline and before it reads, so the wake cannot be overwritten
+	// whichever of the two armed last. Nil for a reader nobody wakes.
+	woken *atomic.Bool
 
 	// continuations and headerBlock track an open header block across
 	// CONTINUATION frames, which is where the flood defence lives.
@@ -253,6 +259,10 @@ func (r *frameReader) next() ([]h2Frame, bool) {
 		}
 	}
 }
+
+// errReadWoken ends a read that the connection's own end asked to stop (see
+// frameReader.woken): not a failure of the peer, and ignoreEOF drops it.
+var errReadWoken = errors.New("httpstream: the read was woken to end the connection")
 
 // errAssemblyDue ends a read that reached the earliest assembly deadline
 // with nothing to show (see framesWith's due). It never leaves the reader.
@@ -432,6 +442,9 @@ func (r *frameReader) fill() error {
 		if err := r.conn.SetReadDeadline(deadline); err != nil {
 			return err
 		}
+		if r.woken != nil && r.woken.Load() {
+			return errReadWoken
+		}
 		var n int
 		var err error
 		if r.readErr != nil {
@@ -455,6 +468,9 @@ func (r *frameReader) fill() error {
 		}
 		if errors.Is(err, io.EOF) {
 			return fmt.Errorf("%w: the connection closed mid-frame", ErrH2Protocol)
+		}
+		if isTimeout(err) && r.woken != nil && r.woken.Load() {
+			return errReadWoken
 		}
 		if dueCut && isTimeout(err) {
 			return errAssemblyDue

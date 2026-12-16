@@ -409,12 +409,25 @@ type h2Conn struct {
 	// for that wait, stopped when the reader ends.
 	greeted   atomic.Int32
 	greetWait atomic.Pointer[time.Timer]
-	// drained is set just before the socket of a drained connection is
-	// closed — by the responder after the last answer, by beginDrain for a
-	// peer that never got past its preface — so the reader knows the error
-	// that unparks it is the close and not a failure. Swapped, never stored:
-	// the two must not both close.
+	// drained is set when a drained connection is over — by the responder
+	// after the last answer, by refuseSilent for a peer that never got past
+	// its preface — and the reader has been woken (wakeReader) to end it.
+	// The close itself is serveH2Conn's, in two stages (linger). Swapped,
+	// never stored: the two must not both end it.
 	drained atomic.Bool
+	// answeredSinceDrain is set when a request is answered, and cleared when
+	// the drain begins, before its PING is queued. An answer counted before
+	// that was written to the socket ahead of the PING, since the writer
+	// counts it once the write has returned, so the peer's acknowledgement
+	// of the PING proves it was read. One counted after may still be on its
+	// way when the connection ends, and what the peer sends meanwhile is its
+	// flow-control updates (see linger).
+	answeredSinceDrain atomic.Bool
+	// refused is closed when refuseSilent has run, whatever it decided.
+	refused chan struct{}
+	// woken tells the frame reader that the connection's own end has asked it
+	// to stop (see frameReader.woken).
+	woken atomic.Bool
 
 	// readEnded is set by the reader once it has stopped reading — the peer
 	// closed, the connection was cancelled, or a connection error ended it.
@@ -579,16 +592,22 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 //   - at the PING's acknowledgement, a second GOAWAY naming the last stream
 //     actually taken, after which a new stream is refused (REFUSED_STREAM,
 //     the code that says it may be retried elsewhere);
-//   - when no stream is open or in flight, the close — by the reader if that
-//     is already true at the second GOAWAY, by the responder when it has
-//     written the last answer.
+//   - when no stream is open or in flight, the end — by the reader if that
+//     is already true at the second GOAWAY, by the responder, which wakes
+//     the reader, when it has written the last answer. The socket is then
+//     closed in two stages, the write side first and what the peer still
+//     sends read and dropped until it closes or LingerTimeout passes
+//     (linger): a peer still reopening its flow-control window as it reads
+//     the last answer would otherwise have it erased by the reset a close
+//     with unread bytes brings.
 //
 // A peer still short of the SETTINGS that ends its preface is told the same
 // way and given LingerTimeout to send it; without it, a GOAWAY naming stream
 // 0 and the close (see beginDrain).
 //
 // The state's phase says busy while a stream is open or in flight, idle
-// otherwise, which is what a forced stop counts as cut. The drain tells
+// otherwise, and closing once the connection is being torn down; a forced
+// stop counts as cut what connState.busy reports. The drain tells
 // every HTTP/2 connection rather than closing an idle one (ADR 0017). Two
 // goroutines write it, under phaseMu: the reader marks it busy before a
 // handler starts, and the responder marks it idle once the last answer is
@@ -605,7 +624,8 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 // handed to the calls, the drain's GOAWAY and PING sent when idle; then wake
 // the handlers waiting on a streamed body, leave the drain's count, wait for
 // the calls and the responder, send the last GOAWAY with the code the end
-// deserves, and linger on an error so that GOAWAY is read.
+// deserves, and linger after an error or a drain so that the last frames are
+// read.
 func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, handler Handler) error {
 	s := &h2Conn{
 		cfg:      cfg,
@@ -618,6 +638,7 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		recvWind: connWindow(cfg),
 		w:        newH2Writer(c, cfg),
 		settled:  make(chan struct{}, 1),
+		refused:  make(chan struct{}),
 	}
 	s.w.answered = s.answered
 	if st != nil {
@@ -691,12 +712,15 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 			// inFlight up then open down: read in this order, a stream
 			// mid-hand-off is counted at least once. Nothing opens after the
 			// second GOAWAY, so both at zero is final. The writer goes first
-			// so the answer is on the wire before the socket closes under the
-			// reader.
+			// so the answer is on the wire before the reader is woken; the
+			// socket is not closed here, since a close with the peer's
+			// WINDOW_UPDATEs still unread is answered with a reset that can
+			// erase the end of that answer. serveH2Conn closes it in two
+			// stages once the reader has returned.
 			if s.drainStep.Load() == drainAnnounced && s.open.Load() == 0 && s.inFlight.Load() == 0 && s.drained.CompareAndSwap(false, true) {
 				s.w.stop()
 				<-s.w.done
-				_ = c.Close()
+				s.wakeReader()
 			}
 		}
 	}()
@@ -712,9 +736,11 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 	// batches: the stream table is the one consume keeps.
 	src := framesWith(c, cfg, func() bool { return s.inFlight.Load() > 0 },
 		func(id uint32) bool { return s.streams[id] != nil || id > s.lastID },
-		func() time.Time { return s.assemblyDue })
+		func() time.Time { return s.assemblyDue }, &s.woken)
 	var fatal error
 	greeted := false
+	// drainEnd is set when the reader ends the drained connection itself.
+	drainEnd := false
 	src.Stream()(func(b sluice.Batch[h2Frame]) bool {
 		if !greeted && len(b.Items) > 0 {
 			if !s.greeted.CompareAndSwap(greetPending, greetTaken) {
@@ -749,6 +775,7 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		if !live && s.drainStep.Load() == drainAnnounced {
 			// Drained with nothing left to answer: the second GOAWAY is out
 			// and this end owes nothing more, so this is the clean close.
+			drainEnd = true
 			return false
 		}
 		// A peer's GOAWAY does not stop the reader. While answers are still
@@ -769,8 +796,10 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		return true
 	})
 	s.readEnded.Store(true)
-	if t := s.greetWait.Load(); t != nil {
-		t.Stop()
+	if t := s.greetWait.Load(); t != nil && !t.Stop() {
+		// refuseSilent has begun: it stops the writer and wakes this reader,
+		// and its wake must not land on the deadline linger sets below.
+		<-s.refused
 	}
 	// A handler waiting for a streamed body's bytes learns that none are
 	// coming before it is waited for.
@@ -799,12 +828,9 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 	close(in)
 	<-answered
 
+	// What woke the reader (errReadWoken) is the connection's own end, not a
+	// failure; an error the peer caused while it drained is still reported.
 	err := errors.Join(fatal, ignoreEOF(src.Err()))
-	if s.drained.Load() {
-		// The responder closed the socket under this reader once the last
-		// answer was written; the read error that unparked it is that close.
-		err = nil
-	}
 	code := uint32(errNoError)
 	if err != nil {
 		code = codeFor(err)
@@ -816,7 +842,10 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 	}
 	s.w.stop()
 	<-s.w.done
-	if err != nil || errors.Is(src.Err(), errIdleTimeout) {
+	if drainLane := drainEnd || s.drained.Load(); err != nil || errors.Is(src.Err(), errIdleTimeout) || drainLane {
+		// A drained connection is closed this way too, the last answer of a
+		// large response included: the peer's WINDOW_UPDATEs are still on
+		// their way, and a reset on them would erase what it has not read.
 		// The peer may still be writing — the frames behind the one that
 		// failed, a flood, or the PINGs of a peer the idle clock has just
 		// closed on. Closing a socket with unread bytes in it makes TCP
@@ -826,17 +855,24 @@ func serveH2Conn(ctx context.Context, c net.Conn, st *connState, cfg Config, han
 		// tearDown) applies here too. A peer that closed first has nothing
 		// left to send, and is not waited for.
 		st.set(connClosing)
-		linger(c, cfg)
+		// The deadline renews while the peer may still be reading an answer
+		// that came after the drain began, whichever goroutine ended the
+		// connection: the writer sends the drain's PING ahead of the data it
+		// holds back, so the PING's acknowledgement proves nothing about that
+		// answer, and the peer's flow-control updates arrive as it reads.
+		// Where no answer is in that case the deadline is fixed.
+		linger(c, cfg, err == nil && drainLane && s.answeredSinceDrain.Load())
 	}
 	return errors.Join(err, s.w.failure())
 }
 
 // ignoreEOF drops the two clean ends of a connection: the peer closing it,
-// and the idle timeout closing it for the peer. Neither is a failure, and an
-// idle close is GOAWAY(NO_ERROR) — RFC 9113 §6.8's graceful shutdown — not
-// the INTERNAL_ERROR an unexplained error maps to.
+// and the idle timeout closing it for the peer, and the wake that ends a
+// drained connection's read. None is a failure, and an idle close is
+// GOAWAY(NO_ERROR) — RFC 9113 §6.8's graceful shutdown — not the
+// INTERNAL_ERROR an unexplained error maps to.
 func ignoreEOF(err error) error {
-	if errors.Is(err, io.EOF) || errors.Is(err, errIdleTimeout) {
+	if errors.Is(err, io.EOF) || errors.Is(err, errIdleTimeout) || errors.Is(err, errReadWoken) {
 		return nil
 	}
 	return err
@@ -970,6 +1006,8 @@ const maxStreamID = 1<<31 - 1
 // the time this package gives a closing connection to say its last bytes,
 // for its first frame; with none by then, refuseSilent takes the connection.
 func (s *h2Conn) beginDrain() {
+	// Before the PING is queued: see answeredSinceDrain.
+	s.answeredSinceDrain.Store(false)
 	s.goAwayWith(maxStreamID, errNoError)
 	// Begun before the PING is queued, not after: the reader takes the
 	// PING's acknowledgement only in this step, and a peer that answers as
@@ -989,6 +1027,7 @@ func (s *h2Conn) beginDrain() {
 // once the writer has sent it. The reader's first batch races this on
 // greeted, so a stream is either taken before the decision or never.
 func (s *h2Conn) refuseSilent() {
+	defer close(s.refused)
 	if !s.greeted.CompareAndSwap(greetPending, greetRefused) {
 		return
 	}
@@ -997,8 +1036,18 @@ func (s *h2Conn) refuseSilent() {
 	if s.drained.CompareAndSwap(false, true) {
 		s.w.stop()
 		<-s.w.done
-		_ = s.w.conn.Close()
+		s.wakeReader()
 	}
+}
+
+// wakeReader ends the reader's wait for the peer: the connection is over and
+// serveH2Conn closes it once the reader has returned, so that one goroutine
+// reads the socket at a time. The flag is set before the deadline moves, and
+// the reader looks at it after arming its own deadline and before it reads
+// (frameReader.fill): whichever of the two armed last, the read ends.
+func (s *h2Conn) wakeReader() {
+	s.woken.Store(true)
+	_ = s.w.conn.SetReadDeadline(time.Unix(1, 0))
 }
 
 func be32(b []byte) uint32 {

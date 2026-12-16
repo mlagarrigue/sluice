@@ -506,15 +506,17 @@ func (s *connSet) closeBusy() int {
 }
 
 // drain begins the shutdown: it refuses new connections, tells the readers
-// not to take another request, and closes every connection that has none in
-// flight. The order matters against the reader, which marks itself idle
-// before it looks at draining: a reader that marked itself after this scan
-// sees the context cancelled; one that marked itself before is closed here.
+// not to take another request, and closes every idle HTTP/1.1 connection; one
+// lingering after its last response is left to its tearDown. The order
+// matters against the reader, which marks itself idle before it looks at
+// draining: a reader that marked itself after this scan sees the context
+// cancelled; one that marked itself before is closed here.
 // Either way no idle HTTP/1.1 connection outlives the call. An HTTP/2
 // connection is told instead, idle or not (see serveH2Conn): the
-// cancellation runs its GOAWAY pair, and it closes itself once the PING is
+// cancellation runs its GOAWAY pair, and it ends itself once the PING is
 // acknowledged and every stream answered — one round trip for an idle one,
-// where closing it here raced the GOAWAY its own goroutine was queuing.
+// where closing it here raced the GOAWAY its own goroutine was queuing —
+// then closes in two stages, up to LingerTimeout.
 //
 // The connections are closed after mu is released, each on a goroutine of
 // its own: a Close that blocks — a tls.Conn's sends its close_notify, up to
@@ -831,14 +833,22 @@ func serveConn(ctx context.Context, c *prefixConn, st *connState, cfg Config, ha
 // cannot half-close (a pipe, a wrapper without CloseWrite) is closed in one
 // stage as before.
 func tearDown(c *prefixConn, cfg Config) {
-	linger(c.Conn, cfg)
+	linger(c.Conn, cfg, false)
 }
 
 // linger is tearDown's two stages on any connection: the write side closed,
 // then what the peer still sends read and dropped until it closes in turn
-// or [AdvancedConfig.LingerTimeout] passes. A connection put behind a prefixConn is
-// unwrapped first, since the half-close is the underlying socket's.
-func linger(c net.Conn, cfg Config) {
+// or [AdvancedConfig.LingerTimeout] passes. A connection put behind a
+// prefixConn is unwrapped first, since the half-close is the underlying
+// socket's.
+//
+// With renew, the deadline starts again from each read that brings bytes: the
+// peer may still be reading an answer this end wrote, and what it sends
+// meanwhile are its flow-control updates, which stop once it has the answer.
+// A peer that stays silent for longer than the deadline while it reads is not
+// waited for. The bound is then the caller's: the grace, under [Serve] and
+// [ServeH2Conn], or [Server.Close], which close the socket under the read.
+func linger(c net.Conn, cfg Config, renew bool) {
 	if pc, ok := c.(*prefixConn); ok {
 		c = pc.Conn
 	}
@@ -851,7 +861,11 @@ func linger(c net.Conn, cfg Config) {
 	}
 	var sink [4 << 10]byte
 	for {
-		if _, err := c.Read(sink[:]); err != nil {
+		n, err := c.Read(sink[:])
+		if err != nil {
+			return
+		}
+		if renew && n > 0 && c.SetReadDeadline(time.Now().Add(cfg.Advanced.LingerTimeout)) != nil {
 			return
 		}
 	}
