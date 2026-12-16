@@ -415,7 +415,7 @@ func BenchmarkHydrateRowMajorBatchOne(b *testing.B) {
 // Row.Block is the bridge from a Query's batch of Row views to the scanners,
 // which take the whole *RowBlock, and, with Row.Index, to the generated
 // hydration functions: every view of one batch reaches the same RowBlock, at
-// its own index, and a view retained past its query panics the same way Value
+// its own index, and a view retained past its batch panics the same way Value
 // does rather than reading the next result's bytes.
 func TestRowReachesItsRows(t *testing.T) {
 	rows := newRows(1, 4, 0)
@@ -426,8 +426,10 @@ func TestRowReachesItsRows(t *testing.T) {
 	}
 	c := &Conn{}
 	var got *RowBlock
+	var kept Row
 	c.emitRows(t.Context(), rows, nil, func(b sluice.Batch[Row]) bool {
-		got = b.Items[0].Block()
+		kept = b.Items[0]
+		got = kept.Block()
 		for i, r := range b.Items {
 			if r.Block() != got {
 				t.Fatal("two rows of one batch view different RowBlocks")
@@ -445,12 +447,11 @@ func TestRowReachesItsRows(t *testing.T) {
 	if got != rows {
 		t.Fatal("Row.Block() is not the batch's RowBlock")
 	}
-	// Retained past the query: the accumulator moved on.
-	stale := Row{rows: rows, idx: 0, gen: rows.gen - 1}
+	// Retained past its batch: the accumulator moved on.
 	defer func() {
 		if r := recover(); r != ErrRowRetained { //nolint:errorlint // a panic value, compared by identity
 			t.Fatalf("a retained Row's Rows() panicked with %v, want ErrRowRetained", r)
 		}
 	}()
-	_ = stale.Block()
+	_ = kept.Block()
 }

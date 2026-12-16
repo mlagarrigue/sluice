@@ -26,7 +26,9 @@ import (
 // sluice.Collect(Tumbling(...)) would return panes that all read back as the last one,
 // with no error anywhere. Documentation cannot prevent that, because the
 // operators doing the copying are correct. The copy is one allocation per
-// window, amortized over the window's elements.
+// window, amortized over the window's elements. What the elements borrow is not
+// copied: a type that views its batch's storage, as a row of the postgres
+// package does, is decoded first ([sluice.Convert]).
 //
 // The batch carrying the pane is a normal batch and follows the normal rule:
 // its Items slice is valid for the call only. Copy the Pane values out of it,

@@ -199,7 +199,9 @@ rows are fetched, the demand pushed down and where the command tag goes:
 
 ## Decoding
 
-A `Row` is a view into its batch, valid for the call (rule 1 of
+A `Row` is a view into its batch, valid for the call, and a copy of it,
+`slices.Clone(b.Items)` included, is the same view: what you keep is the
+decoded values (rule 1 of
 [Getting started](getting-started.md)). `row.Value(col)` returns a column's
 bytes and a boolean "is it NULL?". **NULL is never the empty value**: an
 absent string and an empty string are two things, and the protocol tells
@@ -218,6 +220,23 @@ keys to send as `= ANY`. Their `rows` is the batch's storage, reached by
 `b.Items[0].Block()`: it holds every row the query read for that batch,
 those a `Take`, a `Drop` or a `Filter` left out included. Behind one of
 these, read the column row by row, with `row.Value(col)`.
+
+**Decode first, retain after.** Some operators keep elements from one batch
+to the next: `Coalesce`, `Split`, `Collect`, `First`, and those of `join`,
+`window` and `parallel`. On rows, they would keep views into a batch that is
+gone. So the stage that decodes comes before them:
+
+```go
+rows := sluice.Filter(src.Stream(), wanted)   // keeps nothing: on rows, fine
+orders := sluice.Convert(rows, decodeOrder)   // func(postgres.Row) Order: the values are copied
+full := sluice.Coalesce(orders, 1024)         // keeps orders, which are yours
+```
+
+Placed before `Convert`, `Coalesce` would hand over rows whose batch has
+passed: reading one panics with `postgres.ErrRowRetained` rather than
+return the values of another row. Do not count on that panic behind
+`parallel` or `window.CoalesceWithin`: there, one goroutine refills the batch
+while another reads it, which is a data race.
 
 ## Hydrating: from rows to structs, without reflection
 
@@ -857,6 +876,10 @@ return src.Err()
 > have lost them. The flip side is that a slot nobody reads keeps the server's
 > log growing, so drop a slot you no longer use
 > (`SELECT pg_drop_replication_slot('orders_slot')`).
+
+The values of a change (`c.New`, `c.Old`) are bytes of its batch. Decode them
+before an operator that keeps elements, as [for rows](#decoding); here no
+panic would tell you, and the values read would be those of a later change.
 
 A position is an `LSN`; `postgres.ParseLSN` reads one as PostgreSQL writes
 it (`0/16B3748`, the `confirmed_flush_lsn` column of `pg_replication_slots`),

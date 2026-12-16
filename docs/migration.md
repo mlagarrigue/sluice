@@ -91,6 +91,11 @@ behavior that keep the signatures — a value now refused — come last.
   during a deployment, a run of the old version and one of the new do not exclude each other, so let
   the old runs end before you start the new version. An unqualified name now also reaches an existing
   table further down the search path, where it used to create another in the first schema.
+- **A `Row` is refused once its batch has passed, not only once its query has**
+  (fix(postgres): refuse a Row kept past its batch): a `Row` kept from one batch to the next, by your
+  code or by `sluice.Coalesce`, read the values of another row without an error. Reading it, its
+  `Fields` included, now panics with `ErrRowRetained`, after the last batch too. Decode or hydrate
+  the rows before the operator that keeps elements, and read `Fields` while the batch is there.
 
 ### Messaging: `nats`
 

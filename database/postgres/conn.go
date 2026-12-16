@@ -42,28 +42,40 @@ import (
 // Row is one row of a result: a view into the flat storage its batch shares,
 // not a copy of it.
 //
-// It is where the row lives, which one it is, and which result it belonged
+// It is where the row lives, which one it is, and which batch it belonged
 // to, so a batch of them is one reused slice and the values stay packed end
 // to end where a generated hydration function can walk a column across every
 // row. Like every batch in this library, a Row is valid only for the
-// duration of the call that received its batch.
+// duration of the call that received its batch: read later, it panics with
+// [ErrRowRetained].
+//
+// Copying a Row copies the view, not the values. So an operator that holds
+// elements from one batch to the next — [sluice.Coalesce], [sluice.Split],
+// [sluice.Collect], [sluice.First], those of join, window and parallel — goes
+// behind the stage that decodes the rows ([sluice.Convert], a hydration
+// function), never in front of it. Behind parallel or window.CoalesceWithin
+// the panic is not guaranteed: two goroutines share the storage, one refills
+// it while the other reads the Row, a data race.
 type Row struct {
 	rows *RowBlock
 	idx  int
 
 	// gen is the accumulator's generation when this view was made. The
-	// accumulator is the connection's scratch, reused by the next query on
-	// the same connection: without the check below, a Row retained past its
-	// query would silently read that next query's bytes — under row-level
-	// security, another tenant's. The check keeps the violation a
-	// deterministic crash rather than plausible wrong data.
+	// accumulator is the connection's scratch, refilled by the next batch
+	// and by the next query on the same connection: without the check below,
+	// a Row retained past its batch would silently read another row's bytes
+	// — past its query and under row-level security, another tenant's. The
+	// check keeps the violation a deterministic crash rather than plausible
+	// wrong data.
 	gen uint32
 }
 
-// ErrRowRetained is what a [Row] panics with when read after its query: the
-// batch it arrived in was valid only for the duration of the call that
-// received it, and the storage it viewed now belongs to a later result.
-var ErrRowRetained = errors.New("postgres: Row read after its query — a batch is valid only for the duration of the call that received it; copy what must be retained")
+// ErrRowRetained is what a [Row] panics with when read after its batch: it
+// was valid only for the duration of the call that received it, and the
+// storage it viewed now belongs to a later batch or a later result. Decode or
+// hydrate the rows before an operator that holds elements, [sluice.Coalesce]
+// for one.
+var ErrRowRetained = errors.New("postgres: Row read after its batch — a batch is valid only for the duration of the call that received it; decode or copy what must be retained")
 
 // Value returns the bytes of one column, and whether it is NULL. The slice
 // borrows the batch's storage.
@@ -93,7 +105,7 @@ func (r Row) Value(col int) (b []byte, isNull bool) {
 // [sluice.Filter] — leaves rows out of the batch's Items, never out of the
 // block: behind one, read the Items, each at its [Row.Index], as the
 // hydration functions sluicegen generates do. Like [Row.Value], Block refuses
-// a row retained past its query.
+// a row retained past its batch.
 func (r Row) Block() *RowBlock {
 	if r.gen != r.rows.gen {
 		panic(ErrRowRetained)
@@ -267,8 +279,8 @@ type Conn struct {
 	// accumulator and view slice — the row buffer alone is BatchRows-sized —
 	// for every query. The batch contract already forbids retaining any of
 	// it beyond the call that received it, and [Row]'s generation check turns
-	// a retention that crosses into the next query from silent wrong data
-	// into a panic. Measured on the replayed-read benchmarks when this was
+	// a retention that crosses into the next batch or the next query from
+	// silent wrong data into a panic. Measured on the replayed-read benchmarks when this was
 	// introduced: BenchmarkPGReadRows 51.0 → 20.5 ns/element and 36 → 6
 	// allocations per query, BenchmarkPGPrepareHit −32%, paired A/B against
 	// the parent commit on a quiet machine.

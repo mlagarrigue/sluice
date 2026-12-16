@@ -44,8 +44,10 @@ import (
 //
 // Memory is O(size) for the accumulation buffer, claimed on the first element,
 // plus two upstream batches in transport. Elements are copied into the buffer
-// as they arrive, so nothing of the upstream's is retained (the architecture's
-// S14) and an upstream that reuses its output buffer composes safely.
+// as they arrive (the architecture's S14), so an upstream that reuses its output
+// buffer composes safely. What the elements borrow is not copied: a type that
+// views its batch's storage, as a row of the postgres package does, is decoded
+// first ([sluice.Convert]).
 //
 // Output batches reuse the accumulation buffer: valid for the duration of the
 // call, retaining requires a copy. Order is preserved. An empty upstream batch

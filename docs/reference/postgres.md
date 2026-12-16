@@ -50,6 +50,12 @@ Each field left at zero takes the value of the "Zero" column; what
 | `KeyParam` | the bound is not pushed down | 1-based | the parameter the demand's lower bound replaces |
 | `Tag` | nothing copied | | receives the command tag, read once the source is consumed |
 
+A `Row` is valid until the call that received its batch returns; read later,
+it panics with `ErrRowRetained`, or is a data race when goroutines are
+involved. An operator that keeps elements between two
+batches goes after the stage that decodes or hydrates the rows
+([Decoding](../guide/postgres.md#decoding)).
+
 ## Logical replication settings
 
 `ReplicationConfig`, the argument of `Replicate`:

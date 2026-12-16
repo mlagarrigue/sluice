@@ -128,6 +128,7 @@ func (s Source[T]) Consume(f func(Batch[T]) bool) error {
 //
 // It is O(n) in memory, like the package-level [Collect], and takes no bound
 // for the same reason: compose it with [Take] on the stream when one is needed.
+// As there, what the elements borrow is not copied.
 func (s Source[T]) Collect() ([]T, error) {
 	var out []T
 	err := s.Consume(func(b Batch[T]) bool {

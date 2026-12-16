@@ -6,6 +6,10 @@ package sluice
 // batches from propagating across several stages. A size of zero means
 // [DefaultBatchSize]; a negative size panics.
 //
+// What it holds from one batch to the next is a copy of the elements, not of
+// what they borrow: a type that views its batch's storage, as a row of the
+// postgres package does, is decoded first ([Convert]) and regrouped after.
+//
 // Coalesce accumulates into an internal buffer, so it costs O(size) memory, and
 // the batch it produces is valid only for the duration of the call. The buffer
 // is claimed when the first element arrives rather than up front — a large size

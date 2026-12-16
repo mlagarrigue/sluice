@@ -291,13 +291,12 @@ type RowBlock struct {
 	// maxRowBytes when the caller set none, so full pays one comparison.
 	maxBytes int
 
-	// gen counts the results this accumulator has been initialised for. A
-	// [Row] view captures it and refuses to read once it moves on: the
-	// accumulator is reused across queries by the connection's scratch, and
-	// without the check a view retained past its query would silently read
-	// the next query's bytes. Bumped by Rows.start, not by Rows.reset —
-	// within one result, batch-to-batch reuse is the ordinary buffer
-	// contract.
+	// gen counts the times this accumulator was emptied, once per batch and
+	// once per result. A [Row] view captures it and refuses to read once it
+	// moves on: without the check, a view retained past its batch — by an
+	// operator that holds elements, as much as by a caller — would silently
+	// read what the next batch or the next query put in its place. Bumped by
+	// reset, which start goes through.
 	gen uint32
 
 	// keep decides when storage past the retained sizes goes back (see
@@ -387,12 +386,11 @@ func (r *RowBlock) start(desc []Field, maxRows, maxBytes int) {
 	r.fields = len(desc)
 	r.maxRows = maxRows
 	r.maxBytes = rowBytes(maxBytes)
-	r.gen++
 }
 
 // reset empties the accumulator, keeping its storage for the next batch —
 // unless [retention] gives it back, in which case the next batch starts
-// small. An empty batch is not counted.
+// small. An empty batch is not counted. The views made so far stop reading.
 //
 // The byte buffer is not cleared: every byte it hands out is covered by an
 // offset written when it was filled, so a stale tail is unreachable rather
@@ -405,6 +403,7 @@ func (r *RowBlock) reset() {
 	r.buf = r.buf[:0]
 	r.ends = r.ends[:0]
 	r.rows = 0
+	r.gen++
 }
 
 // Len reports how many rows are held.

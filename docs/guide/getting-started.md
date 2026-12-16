@@ -211,6 +211,11 @@ s = sluice.Filter(s, rare)
 s = sluice.Coalesce(s, sluice.DefaultBatchSize) // full batches again
 ```
 
+`Coalesce` keeps elements from one batch to the next, so they must be yours:
+an `Order` is, a row just read from PostgreSQL is not (it is a view into its
+batch, rule 1). Turn the rows into structs first, then regroup
+([PostgreSQL: decoding](postgres.md#decoding)).
+
 > **In plain words.** Think of it after a very selective `Filter` or a
 > join. When in doubt, it is not urgent: a sparse batch is still faster than
 > element-by-element processing.

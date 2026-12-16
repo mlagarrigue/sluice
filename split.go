@@ -66,7 +66,9 @@ var ErrSplitDrained = batch.NewSentinel("sluice: Split branch consumed after the
 //     the source advances, which any branch can make it do: copy it to keep
 //     it, or before calling next on a sibling. A batch still waiting for its
 //     branch when a sibling pulls the next is copied by Split first, so an
-//     upstream that reuses its buffer does not rewrite it.
+//     upstream that reuses its buffer does not rewrite it. What the elements
+//     borrow is not copied: a type that views its batch's storage, as a row of
+//     the postgres package does, is decoded first ([Convert]).
 //   - A branch that stops early keeps the source open for its siblings. If
 //     the last one read stops early and the others are never read, the
 //     source's coroutine stays parked for the life of the process (S9 in

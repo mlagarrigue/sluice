@@ -20,9 +20,9 @@ var ErrState = batch.NewSentinel("sluice: OrderedWithState state factory failed"
 // OrderedWithState is [Ordered] with a private state per worker, built once by
 // mkState before that worker processes anything.
 //
-//	enriched := OrderedWithState(rows, 4,
+//	enriched := OrderedWithState(records, 4,
 //	    func() (*Reader, error) { return OpenReader(path) },
-//	    func(r *Reader, b sluice.Batch[Row]) sluice.Batch[Entity] { ... })
+//	    func(r *Reader, b sluice.Batch[[]string]) sluice.Batch[Entity] { ... })
 //
 // It exists for the state that Ordered's contract shuts out: f runs
 // concurrently, so a decoder's scratch table, a compressor's dictionary or a
@@ -33,8 +33,8 @@ var ErrState = batch.NewSentinel("sluice: OrderedWithState state factory failed"
 // to run concurrently against *other* state — it closes over nothing shared —
 // but everything reachable from its W parameter is that worker's alone.
 //
-// Ordering, shutdown, panic propagation and the S14 input copy are exactly
-// [Ordered]'s: same machinery, same guarantees, same measured costs. A
+// Ordering, shutdown, panic propagation and the S14 input copy, of the elements
+// and not of what they borrow, are exactly [Ordered]'s: same machinery, same guarantees, same measured costs. A
 // source that goes quiet holds back finished results the same way, as
 // [Ordered] explains.
 //

@@ -42,8 +42,9 @@ func ForEach[T any](s Stream[T], f func(T) bool) {
 
 // Collect gathers every element into a slice.
 //
-// The elements are copied, so the result outlives the batches that carried them
-// and is safe to retain.
+// The elements are copied, so the result outlives the batches that carried them.
+// What they borrow is not: a type that views its batch's storage, as a row of
+// the postgres package does, is decoded first ([Convert]).
 //
 // Collect is O(n) in memory and never returns on an infinite stream. That is
 // not a flaw to guard against with a mandatory limit — the bound belongs where
@@ -108,7 +109,9 @@ func Reduce[T, A any](s Stream[T], init A, f func(A, T) A) A {
 // It stops the stream as soon as it has that element, so it terminates on an
 // infinite source and releases the pipeline's resources on the way out.
 //
-// The element is a copy, valid after the batch that carried it is gone.
+// The element is a copy, valid after the batch that carried it is gone. What it
+// borrows is not copied: a type that views its batch's storage, as a row of the
+// postgres package does, is decoded first ([Convert]).
 func First[T any](s Stream[T]) (elem T, ok bool) {
 	var out T
 	var found bool

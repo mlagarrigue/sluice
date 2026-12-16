@@ -28,6 +28,14 @@ the answer before you open the documentation:
 > you chose. Everything elsewhere retains something, and makes
 > you write how much, at most.
 
+What is retained is a copy of the elements, not of what they borrow. A
+`postgres.Row` is a view into its batch, which the next batch overwrites:
+on a query's rows, decode or hydrate first, then place the operator that
+retains, `Coalesce`, `Split`, `Collect` and `First` included. The other way
+round, a row read too late panics with `postgres.ErrRowRetained`, or, when
+goroutines are involved, is a data race
+([PostgreSQL: decoding](postgres.md#decoding)).
+
 ## The root retains nothing beyond one batch
 
 `Map`, `Convert`, `Filter`, `FlatMap`, `Peek`, `Scan`, `Take`, `Drop`,
@@ -275,8 +283,11 @@ because it waits on disk or network, you want several running at once.
 | `parallel.Async(s, depth)` | one goroutine and `depth` batches of lead | decoupling a stage that waits (reading, writing) from what follows |
 
 ```go
-// Expensive decoding, order preserved, four goroutines.
-decoded := parallel.Ordered(rows, 4, func(b sluice.Batch[Row]) sluice.Batch[Entity] {
+// Expensive decoding, order preserved, four goroutines. A CSV record is a
+// []string of its own, which another goroutine may read.
+src := csvstream.Read(file, csvstream.ReadConfig{})
+records := src.Stream() // once consumed, src.Err() says whether the file was read whole
+decoded := parallel.Ordered(records, 4, func(b sluice.Batch[[]string]) sluice.Batch[Entity] {
     out := make([]Entity, len(b.Items))
     for i, r := range b.Items {
         out[i] = decode(r)
@@ -285,15 +296,15 @@ decoded := parallel.Ordered(rows, 4, func(b sluice.Batch[Row]) sluice.Batch[Enti
 })
 
 // One reader per goroutine, opened once, closed at the end.
-enriched := parallel.OrderedWithState(rows, 4,
+enriched := parallel.OrderedWithState(records, 4,
     func() (*Reader, error) { return OpenReader(path) },
-    func(r *Reader, b sluice.Batch[Row]) sluice.Batch[Entity] { return r.hydrate(b) })
+    func(r *Reader, b sluice.Batch[[]string]) sluice.Batch[Entity] { return r.decode(b) })
 // A factory that fails stops the pipeline with a panic, parallel.ErrState,
 // which wraps its error: Try turns it into an error, and errors.Is answers
 // for either.
 
 // Reading the file goes on while the rest works: up to four batches of lead.
-rows := parallel.Async(readCSV(path), 4)
+ahead := parallel.Async(records, 4)
 ```
 
 > **In plain words: parallelism pays less than you think.**
@@ -323,8 +334,9 @@ waiting with the work, halves the wall clock of a three-stage ETL.
 
 All these operators own the goroutines they start and stop them before
 handing back, on every exit path, panic included: no goroutine outlives the
-call. The input batch is copied on the way, so that the previous stage may
-reuse its buffer while a goroutine reads.
+call. The elements of the input batch are copied on the way, so that the
+previous stage may reuse its buffer while a goroutine reads; what they borrow
+is not, so a `postgres.Row` is decoded first, by a `Convert` in front.
 
 ## `distinct` retains keys
 

@@ -13,7 +13,7 @@ import (
 // Ordered applies f to each batch on up to workers goroutines, preserving
 // order.
 //
-//	decoded := Ordered(rows, 4, func(b sluice.Batch[Row]) sluice.Batch[Entity] { ... })
+//	decoded := Ordered(records, 4, func(b sluice.Batch[[]string]) sluice.Batch[Entity] { ... })
 //
 // The batch is what makes this worth doing: coordination is paid once per ~1024
 // elements rather than once per element, so f only has to be meaningfully more
@@ -81,8 +81,10 @@ import (
 // operators legitimately reuse their output buffer ([sluice.Convert], [sluice.Filter],
 // [sluice.Scan], [sluice.FlatMap], the joins), Ordered copies Items into a buffer owned by
 // the job slot at the hand-off (guarantee S14). The copy is what makes
-// composing Ordered downstream of any operator safe. The slot's buffer is
-// reused, so the steady state allocates nothing, where a job, a channel and
+// composing Ordered downstream of an operator that reuses its buffer safe. What
+// the elements borrow is not copied: a type that views its batch's storage, as a
+// row of the postgres package does, is decoded first ([sluice.Convert]). The
+// slot's buffer is reused, so the steady state allocates nothing, where a job, a channel and
 // a queue entry made per batch would cost ~2.2 allocations per batch.
 //
 // # A source that goes quiet

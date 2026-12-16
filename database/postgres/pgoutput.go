@@ -70,7 +70,9 @@ func (k ChangeKind) String() string {
 //
 // Like a [Row], a Change borrows its batch: the bytes of its tuples are valid
 // until the stream moves to the next batch, and a consumer that keeps a value
-// past that copies it. Relation is the exception, and stays valid for good.
+// past that copies it, before an operator that holds elements, Coalesce
+// for one: nothing refuses a Change read too late, as a Row does. Relation is
+// the exception, and stays valid for good.
 type Change struct {
 	Kind ChangeKind
 

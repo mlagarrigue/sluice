@@ -51,7 +51,9 @@ import (
 //
 // The producer retains each upstream batch beyond the yield that produced it,
 // so it copies Items into a recycled buffer at the hand-off — guarantee S14,
-// the same rule and the same memcpy cost as [Ordered]. Downstream, the
+// the same rule and the same memcpy cost as [Ordered]. What the elements borrow
+// is not copied: a type that views its batch's storage, as a row of the postgres
+// package does, is decoded first ([sluice.Convert]). Downstream, the
 // batches Async emits reuse those buffers: valid only for the duration of the
 // call, retaining one requires a copy. Order is preserved — single producer,
 // FIFO hand-off. sluice.Empty batches cross too, keeping the upstream cadence.

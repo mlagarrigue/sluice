@@ -135,7 +135,9 @@ func BindOrder(fields []postgres.Field) (OrderPlan, error) {
 }
 
 // HydrateOrder appends rows to dst: a batch's Items, those it is given and
-// in their order, so a row that a Take or a Filter left out stays out.
+// in their order, so a row that a Take or a Filter left out stays out. Call
+// it before any operator that holds elements, Coalesce for one: a row kept
+// past its batch panics with postgres.ErrRowRetained.
 //
 // On an error dst is returned as it stood before this batch — capacity and
 // prior contents intact — so a caller that logs and moves on keeps its reuse
@@ -149,7 +151,7 @@ func HydrateOrder(dst []Order, rows []postgres.Row, p OrderPlan) ([]Order, error
 	dst = slices.Grow(dst, len(rows))
 	for i, row := range rows {
 		// Once per row, not per column: Block is what panics on a row
-		// retained past its query.
+		// retained past its batch.
 		block, at := row.Block(), row.Index()
 		var e Order
 		{

@@ -1061,7 +1061,9 @@ func Coalesce[T any](s Stream[T], targetSize int) Stream[T]
 
 > **Rule.** Place a `Coalesce` after a selective operator — `Filter`, inner
 > join, `Split`/Partition — when several stages follow it: each of them would
-> otherwise pay its per-batch cost on batches that hold a few elements.
+> otherwise pay its per-batch cost on batches that hold a few elements. Like
+> every operator that retains elements, it copies them, not what they borrow:
+> one that views its batch's storage, a `postgres.Row`, is decoded first.
 
 **Target size: measured.** The plateau starts at 8 elements and does not degrade
 up to 1M ([Batch size](#batch-size-1024-by-default)). The gap with DuckDB (2048) and DataFusion (8192) has no effect

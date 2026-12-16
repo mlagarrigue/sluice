@@ -244,6 +244,51 @@ func TestHydrateRefusesARowKeptPastItsQuery(t *testing.T) {
 	t.Errorf("hydrated %+v, %v from a row of an earlier query", got, err)
 }
 
+// Coalesce holds the rows of one batch until the next fills its buffer, and a
+// Row views storage each batch overwrites: hydrated behind it, the rows
+// collected were those of the later batch, under the earlier ones' names.
+// They are refused; decoded first, what Coalesce holds is its own.
+func TestRowsHeldFromOneBatchToTheNextAreRefused(t *testing.T) {
+	at := time.Date(2024, 5, 4, 10, 0, 0, 0, time.UTC)
+	id := func(r postgres.Row) int64 {
+		b, _ := r.Value(2) // the third column of orderFields
+		v, err := pgtype.DecodeInt8(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	odd := func() (sluice.Stream[postgres.Row], func() error) {
+		src := scriptedQuery(t, orderFields(), [][][]byte{
+			{orderRow(1, 1, at, nil, true, "a"), orderRow(2, 2, at, nil, true, "b"), orderRow(3, 3, at, nil, true, "c")},
+			{orderRow(4, 4, at, nil, true, "d"), orderRow(5, 5, at, nil, true, "e"), orderRow(6, 6, at, nil, true, "f")},
+		}, false)
+		return sluice.Filter(src.Stream(), func(r postgres.Row) bool { return id(r)%2 == 1 }), src.Err
+	}
+
+	t.Run("decoded before Coalesce", func(t *testing.T) {
+		rows, errOf := odd()
+		got := sluice.Collect(sluice.Coalesce(sluice.Convert(rows, id), 3))
+		if err := errOf(); err != nil || !slices.Equal(got, []int64{1, 3, 5}) {
+			t.Errorf("collected %v, %v; the filter kept [1 3 5]", got, err)
+		}
+	})
+	t.Run("hydrated behind Coalesce", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r != postgres.ErrRowRetained { //nolint:errorlint // a panic value, compared by identity
+				t.Errorf("recovered %v, want ErrRowRetained", r)
+			}
+		}()
+		rows, errOf := odd()
+		got, err := entity.CollectOrder(nil, sluice.NewSource(sluice.Coalesce(rows, 3), errOf))
+		ids := make([]int64, len(got))
+		for i, o := range got {
+			ids[i] = o.ID
+		}
+		t.Errorf("collected %v, %v; the filter kept [1 3 5]", ids, err)
+	})
+}
+
 // The first silent failure the generator exists to prevent: a column whose
 // type changed under the entity. Two bigint columns swapped would decode
 // perfectly and mean something else, so the type is checked when the result

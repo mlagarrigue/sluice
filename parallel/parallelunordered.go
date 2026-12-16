@@ -39,7 +39,9 @@ import (
 // # Contracts shared with Ordered
 //
 // The input batch is copied at the hand-off (the architecture's S14), so
-// composing downstream of a buffer-reusing operator is safe. f runs
+// composing downstream of a buffer-reusing operator is safe. What the elements
+// borrow is not copied: a type that views its batch's storage, as a row of the
+// postgres package does, is decoded first ([sluice.Convert]). f runs
 // concurrently and must be safe to; the batch handed to f is valid for that
 // call only, except as f's result: f may return it, or a part of it, and
 // its copy is kept until that result is emitted. The batch f returns is
