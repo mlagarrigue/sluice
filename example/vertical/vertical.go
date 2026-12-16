@@ -263,6 +263,7 @@ func (s *Service) serveGroup(ctx context.Context, tx *postgres.Tx, tenant string
 		postgres.ArrayParamOf(pgtype.Int4Codec(), indexes),
 	}, postgres.QueryConfig{
 		BatchRows: 256, Fetch: postgres.FetchAll,
+		Columns: 4, // what decodeLine reads
 	})
 	var decodeErr error
 	src.Stream()(func(rows sluice.Batch[postgres.Row]) bool {

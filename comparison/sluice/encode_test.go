@@ -118,7 +118,7 @@ func BenchmarkListDecode(b *testing.B) {
 	}
 	conn := postgres.NewConn(replay{bytes.NewReader(replayedList(bodies))}, postgres.Config{})
 	src := conn.Query(b.Context(), "SELECT id, total, label FROM bench_orders", nil,
-		postgres.QueryConfig{BatchRows: listLimit + 1})
+		postgres.QueryConfig{BatchRows: listLimit + 1, Columns: orderColumns})
 	for batch := range src.Stream() {
 		acc := batch.Items[0].Block()
 		b.ReportAllocs()

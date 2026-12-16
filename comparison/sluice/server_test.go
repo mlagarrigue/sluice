@@ -485,7 +485,7 @@ func countWrites(t *testing.T) int64 {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	src := c.Query(context.Background(), `SELECT count(*) FROM comparison_writes`, nil, postgres.QueryConfig{BatchRows: 2})
+	src := c.Query(context.Background(), `SELECT count(*) FROM comparison_writes`, nil, postgres.QueryConfig{BatchRows: 2, Columns: 1})
 	var n int64
 	for b := range src.Stream() {
 		v, _ := b.Items[0].Value(0)

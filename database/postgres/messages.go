@@ -14,10 +14,10 @@ import (
 
 // ErrProtocol reports a backend message stream this package can no longer
 // follow: a message that does not parse, one of a kind that has no place where
-// it arrived, or, before the answer to LISTEN, more notifications than it keeps.
-// The connection is finished — there is no way to resynchronise a protocol
-// whose framing has been misread, or whose server is not answering what was
-// asked.
+// it arrived, an answer of another width than [QueryConfig.Columns], or,
+// before the answer to LISTEN, more notifications than it keeps. The
+// connection is finished — there is no way to resynchronise a protocol whose
+// framing has been misread, or whose server is not answering what was asked.
 var ErrProtocol = errors.New("postgres: malformed backend message")
 
 // The wire layer's errors, which surface through a connection's error.
@@ -531,7 +531,9 @@ func (r *RowBlock) truncate(n int) {
 //
 // It panics on an out-of-range row or column, like a slice index: those are
 // programming errors, and returning a zero value for them would let a typo in
-// a generated hydration function read as legitimate NULLs.
+// a generated hydration function read as legitimate NULLs. The number of
+// columns is the one the server announced: [QueryConfig.Columns] refuses an
+// answer of another width before a batch of it is delivered.
 //
 // It panics with [IndexError], which carries the indices rather than a
 // formatted sentence.
@@ -565,7 +567,9 @@ func (r *RowBlock) Value(row, col int) (b []byte, isNull bool) {
 }
 
 // IndexError is what [RowBlock.Value] panics with when asked for a field that
-// does not exist: a programming error, like a slice index out of range.
+// does not exist: a programming error, like a slice index out of range. The
+// program can be right and the answer narrower than its statement: a query
+// that sets [QueryConfig.Columns] gets an error for that instead.
 //
 // A value rather than a formatted string, for the same reason the rest of this
 // package panics with sentinels: whoever recovers one can read the indices

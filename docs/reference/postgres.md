@@ -49,6 +49,10 @@ Each field left at zero takes the value of the "Zero" column; what
 | `Demand` | none | exclusive of `FetchAll` | what the consumer no longer needs (a limit, a lower bound) |
 | `KeyParam` | the bound is not pushed down | 1-based | the parameter the demand's lower bound replaces |
 | `Tag` | nothing copied | | receives the command tag, read once the source is consumed |
+| `Columns` | any width accepted | ≥ 0 | the columns the program reads by position; an answer of another width breaks the connection with `ErrProtocol` before its first batch |
+
+In a `Tx.Pipeline`, each part has a width of its own: `Part.Columns`, with
+the same meaning. `QueryConfig.Columns` is refused there.
 
 A `Row` is valid until the call that received its batch returns; read later,
 it panics with `ErrRowRetained`, or is a data race when goroutines are

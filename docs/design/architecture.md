@@ -1760,7 +1760,7 @@ nested calls, so a chain would break exactly where a pipeline does its work.
 | # | Guarantee | Verification |
 |---|---|---|
 | S1 | No unbounded allocation: a zero is a safe default or a refusal, never the absence of a bound ([ADR 0018](adr/0018-zero-values-and-mandatory-bounds.md)); two named exceptions, below. | Overflow → error, not OOM: `TestJoinLimitCeilingIsNamed`, `TestCopyRequiresRowsPerTx`, `TestDiagnosticsZeroValue`, `TestADR0018ListsMatchConfig`; an HTTP/1.1 connection's read-ahead stays within its request bound: `TestReadAheadStaysWithinTheConnectionBound` |
-| S2 | No `panic` crosses a public boundary while data flows, other than the sentinels `Try` converts ([ADR 0006](adr/0006-sentinel-panics-and-try.md)). | Fuzzed parsers, where a panic fails the fuzz (`FuzzParseRequest`, `FuzzH2Connection`, `FuzzParseLongHeader`, `FuzzReaderNext`, `FuzzPathJSONPointerRoundTrip`); `TestTryKnowsEverySentinel`; a server's index outside the batch refused rather than indexed: `TestAPublishReplyOutsideTheBatchIsRefused` (NATS) |
+| S2 | No `panic` crosses a public boundary while data flows, other than the sentinels `Try` converts ([ADR 0006](adr/0006-sentinel-panics-and-try.md)). | Fuzzed parsers, where a panic fails the fuzz (`FuzzParseRequest`, `FuzzH2Connection`, `FuzzParseLongHeader`, `FuzzReaderNext`, `FuzzPathJSONPointerRoundTrip`); `TestTryKnowsEverySentinel`; a server's index outside the batch refused rather than indexed: `TestAPublishReplyOutsideTheBatchIsRefused` (NATS), `TestAQueryRefusesAnAnswerOfAnotherWidth` (PostgreSQL) |
 | S3 | Restrictive default limits. | The values are fixed in the code, each beside its field; that zero takes them is tested: `TestADR0018ListsMatchConfig`, `TestServeBoundsHeaderReadsAndIdleConnectionsByDefault`, and that zero takes the value each field's comment names: `TestZeroConfigResolvesToTheDefaultsItsCommentsName` |
 | S4 | `unsafe` forbidden except under a named audit. One exception: `net/quic/udp/configure_windows.go`, for the input buffer of `syscall.WSAIoctl`. | `scripts/check-hygiene.sh` fails on any import of `unsafe` outside the audited list |
 | S5 | Mandatory timeouts on the network I/O the library waits on alone: reads, what TLS writes under a read (its side of the handshake, the answer to a key update), responses; a forced stop closes a connection in about five seconds at most, whatever its peer reads, unless a wrapper around the connection does not pass `SetWriteDeadline` on. The connectors' (PostgreSQL, Redis, NATS) is bounded by the caller's context. QUIC's datagram writes carry no deadline: on a UDP socket one waits only for room in the kernel's send buffer, which no peer holds; on any other `net.PacketConn`, not waiting is [the caller's contract](../reference/quic.md#the-socket-is-the-callers). | Silent connection → released: `TestSilentConnectionHasReadTimeoutToSpeak` (httpstream), `TestIdleTimeoutEndsASilentConnection` (QUIC); a TLS peer that reads nothing → released: `TestHandshakeWithAPeerThatReadsNothingEndsAtReadTimeout`, `TestUnreadKeyUpdateDoesNotHoldTheConnection`, `TestForcedStopIsNotHeldByAnUnreadKeyUpdate` (httpstream); a connector against a silent server ends with its context: `TestACallToASilentServerEndsWithItsContext` (NATS) |
@@ -1787,7 +1787,11 @@ lists `TestADR0018ListsMatchConfig` holds to the fields' documentation.
 size that is not positive — is outside it: raised when the pipeline is
 built, before any data, and documented on the constructor (CONTRIBUTING, "A
 constructor panics on a programming error"). Every sentinel goes through one
-constructor, which is how `Try` knows them all.
+constructor, which is how `Try` knows them all. `postgres.ErrRowRetained`
+(a row read after its batch) and `postgres.IndexError` (a row or a column the
+batch does not hold) are programming errors too, raised while data flows:
+`Try` raises them again. `QueryConfig.Columns` turns an answer of another
+width into an error.
 
 **S9** — if the sequence is not exhausted and `stop()` is not called, the
 coroutine **never** terminates.

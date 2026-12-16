@@ -81,18 +81,21 @@ func resolvePhaseTable(ctx context.Context, conn *Conn, schema, table string) (i
 		name = quoteIdent(schema) + "." + name
 	}
 	text := pgtype.TextCodec()
-	err = conn.queryOwn(ctx, `SELECT coalesce(n.nspname, nullif($2, '')::name, current_schema())::text,
+	src := conn.Query(ctx, `SELECT coalesce(n.nspname, nullif($2, '')::name, current_schema())::text,
 			coalesce(c.relname, $3::name)::text, (c.oid IS NOT NULL)::text
 		FROM (SELECT to_regclass($1) AS oid) AS named
 		LEFT JOIN pg_class AS c ON c.oid = named.oid
 		LEFT JOIN pg_namespace AS n ON n.oid = c.relnamespace`,
-		[]Param{ParamOf(text, name), ParamOf(text, schema), ParamOf(text, table)}, QueryConfig{}, 3, func(r Row) {
+		[]Param{ParamOf(text, name), ParamOf(text, schema), ParamOf(text, table)}, QueryConfig{Columns: 3})
+	for b := range src.Stream() {
+		for _, r := range b.Items {
 			s, _ := r.Value(0)
 			t, _ := r.Value(1)
 			there, _ := r.Value(2)
 			inSchema, named, exists = string(s), string(t), string(there) == "true"
-		})
-	if err != nil {
+		}
+	}
+	if err := src.Err(); err != nil {
 		return "", "", false, fmt.Errorf("postgres: resolving PhaseStore.Table %s: %w", name, err)
 	}
 	if inSchema == "" {
@@ -265,11 +268,12 @@ func (l *pgLease) Release(ctx context.Context) error {
 // queryOne runs a statement of one column and reads its first row as text,
 // false when the query returned no row.
 func queryOne(ctx context.Context, conn *Conn, sql string, params []Param) (value string, found bool, err error) {
-	err = conn.queryOwn(ctx, sql, params, QueryConfig{}, 1, func(r Row) {
+	src := conn.Query(ctx, sql, params, QueryConfig{Columns: 1})
+	for b := range src.Stream() {
 		if !found {
-			v, _ := r.Value(0)
-			value, found = string(v), true // copied: the row is valid for this call only
+			v, _ := b.Items[0].Value(0)
+			value, found = string(v), true // copied: the row is valid for this batch only
 		}
-	})
-	return value, found, err
+	}
+	return value, found, src.Err()
 }

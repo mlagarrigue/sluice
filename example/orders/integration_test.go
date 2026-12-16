@@ -89,7 +89,7 @@ func TestIntegrationVerticalAgainstPostgres(t *testing.T) {
 	// and still have written nothing.
 	src := conn.Query(t.Context(),
 		"SELECT line_index, sale_qty FROM order_lines WHERE order_id = 1 ORDER BY line_index",
-		nil, postgres.QueryConfig{BatchRows: 16})
+		nil, postgres.QueryConfig{BatchRows: 16, Columns: 2})
 
 	seen := 0
 	src.Stream()(func(b sluice.Batch[postgres.Row]) bool {

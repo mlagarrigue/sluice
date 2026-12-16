@@ -64,7 +64,7 @@ func dial(t *testing.T) *postgres.Conn {
 
 func count(t *testing.T, conn *postgres.Conn) (rows, cents int64) {
 	t.Helper()
-	src := conn.Query(t.Context(), "SELECT count(*)::text, coalesce(sum(total_cents), 0)::text FROM orders", nil, postgres.QueryConfig{})
+	src := conn.Query(t.Context(), "SELECT count(*)::text, coalesce(sum(total_cents), 0)::text FROM orders", nil, postgres.QueryConfig{Columns: 2})
 	for b := range src.Stream() {
 		for _, r := range b.Items {
 			a, _ := r.Value(0)

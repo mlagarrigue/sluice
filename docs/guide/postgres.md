@@ -124,7 +124,7 @@ keys := []int64{1, 2, 3 /* … a thousand */}
 src := conn.Query(ctx,
     "SELECT id, total FROM orders WHERE id = ANY($1)",
     []postgres.Param{postgres.ArrayParamOf(pgtype.Int8Codec(), keys)}, // the parameter: a bigint[] array
-    postgres.QueryConfig{BatchRows: 1024},
+    postgres.QueryConfig{BatchRows: 1024, Columns: 2}, // Columns: how many the loop reads
 )
 for b := range src.Stream() {
     for _, row := range b.Items {
@@ -194,7 +194,8 @@ trip per batch.
 > nothing. Ask for one more than you expect.
 
 `QueryConfig`, the last argument of `Query`, sets the batch bounds, how the
-rows are fetched, the demand pushed down and where the command tag goes:
+rows are fetched, the demand pushed down, where the command tag goes and how
+many columns you read:
 [reference](../reference/postgres.md#query-settings).
 
 ## Decoding
@@ -206,6 +207,17 @@ decoded values (rule 1 of
 bytes and a boolean "is it NULL?". **NULL is never the empty value**: an
 absent string and an empty string are two things, and the protocol tells
 them apart.
+
+**Say how many columns you read.** `row.Value(1)` reads by position, and it
+is the server that says how many columns an answer has, not the text of
+your query. `QueryConfig.Columns` is the number your code counts on: an
+answer of another width, even without a row, ends the query with an error
+(`postgres.ErrProtocol`) before the first batch, and the connection is to
+be closed. Without it, reading a column the answer does not have panics with
+`postgres.IndexError`, like an index past the end of a slice. Name the
+columns in the query: the width of a `SELECT *` changes the day its table
+gains one. The code `sluicegen` generates, below, finds its columns by name
+and does not need the setting.
 
 The codec lives in its own package, `database/postgres/pgtype`, which needs
 no connection. Its `Decode*` functions turn bytes into a Go value:

@@ -80,6 +80,11 @@ var ErrRowRetained = errors.New("postgres: Row read after its batch — a batch 
 // Value returns the bytes of one column, and whether it is NULL. The slice
 // borrows the batch's storage.
 //
+// It panics with [IndexError] for a column the answer does not have. How many
+// it has is what the server announced ([Row.Fields]), not what the statement
+// selects: [QueryConfig.Columns] has an answer of another width refused with
+// an error, before its rows reach a read by position.
+//
 // The bytes are PostgreSQL's binary encoding, not a Go value: turn one into
 // a value with its decoder in
 // [github.com/mlagarrigue/sluice/database/postgres/pgtype] — DecodeInt8,
@@ -972,6 +977,20 @@ type QueryConfig struct {
 	// Nil, the default, copies nothing, so a query that does not ask for the
 	// tag pays no allocation for it.
 	Tag *CommandTag
+
+	// Columns is how many columns the program reads by position, with
+	// [Row.Value] or a Scan function. How many an answer has is the server's
+	// word, not the statement's: one of another width breaks the connection
+	// with [ErrProtocol] before any of its rows is delivered, where reading a
+	// column it does not have would panic with [IndexError]. An answer without
+	// rows is judged too, and a statement that returns no result has zero
+	// columns. The refusal undoes nothing: outside a transaction, a statement
+	// that writes may have been committed.
+	//
+	// Zero checks nothing; a negative value is refused. Name the columns in the
+	// statement: the width of a SELECT * changes with its table. The functions
+	// sluicegen generates bind columns by name and do not need it.
+	Columns int
 }
 
 // Query runs sql with the given binary parameters and returns its rows as a
@@ -979,7 +998,7 @@ type QueryConfig struct {
 //
 //	ids := ArrayParamOf(pgtype.Int8Codec(), keys) // one parameter, a thousand keys
 //	src := conn.Query(ctx, "SELECT id, total FROM orders WHERE id = ANY($1)",
-//	    []Param{ids}, QueryConfig{BatchRows: 1024})
+//	    []Param{ids}, QueryConfig{BatchRows: 1024, Columns: 2})
 //	for b := range src.Stream() {
 //	    for _, row := range b.Items { ... }
 //	}
@@ -989,6 +1008,11 @@ type QueryConfig struct {
 // parameter in one round trip, no value ever touches SQL text (architecture,
 // "Security by construction"), and the rows come back as batches the rest of
 // the library already knows how to operate on.
+//
+// The width of the answer is the one the server announces. Columns says how
+// many the loop reads by position, so that an answer of another width is the
+// source's error and not an [IndexError] panic in the loop: see
+// [QueryConfig.Columns].
 //
 // # What ctx stops, and what it does not
 //
@@ -1086,7 +1110,10 @@ func (c *Conn) runQuery(ctx context.Context, sql string, params []Param, cfg Que
 	if err != nil {
 		return err
 	}
-	q := &query{conn: c, ctx: ctx, batchRows: batchRows, batchBytes: batchBytes, fetch: cfg.Fetch, entry: -1, tag: cfg.Tag, ahead: minAhead, allowed: -1}
+	if cfg.Columns < 0 {
+		return fmt.Errorf("postgres: QueryConfig.Columns %d is negative — zero means no check", cfg.Columns)
+	}
+	q := &query{conn: c, ctx: ctx, batchRows: batchRows, batchBytes: batchBytes, columns: cfg.Columns, fetch: cfg.Fetch, entry: -1, tag: cfg.Tag, ahead: minAhead, allowed: -1}
 	if cfg.Demand != nil {
 		if cfg.Fetch == FetchAll {
 			return errors.New("postgres: QueryConfig.Demand and FetchAll are exclusive")
@@ -1128,28 +1155,14 @@ func (c *Conn) runQuery(ctx context.Context, sql string, params []Param, cfg Que
 	return queryErr
 }
 
-// queryOwn runs a statement this package wrote and calls each with every row
-// of its answer, valid for that call only. The callers read their columns by
-// fixed index, and how many came is the server's word: an answer of another
-// width than the columns the statement selects is an answer to something
-// else, so it breaks the connection with [ErrProtocol], where reading it would
-// panic with the [IndexError] meant for a caller's own mistake.
-func (c *Conn) queryOwn(ctx context.Context, sql string, params []Param, cfg QueryConfig, columns int, each func(Row)) error {
-	src := c.Query(ctx, sql, params, cfg)
-	var refused error
-	for b := range src.Stream() {
-		if n := len(b.Items[0].Fields()); n != columns {
-			refused = c.breakConn(fmt.Errorf("%w: the answer has %d columns where the statement selects %d", ErrProtocol, n, columns))
-			break
-		}
-		for _, r := range b.Items {
-			each(r)
-		}
+// checkWidth refuses an answer of another width than the columns the program
+// said it reads, zero for a program that said nothing. It is asked once per
+// description, so the rows pay nothing for it.
+func checkWidth(got, want int) error {
+	if want == 0 || got == want {
+		return nil
 	}
-	if refused != nil {
-		return refused
-	}
-	return src.Err()
+	return fmt.Errorf("%w: the answer has %d columns where Columns says the program reads %d", ErrProtocol, got, want)
 }
 
 // query holds one execution's state, so Conn keeps none between calls.
@@ -1158,6 +1171,7 @@ type query struct {
 	ctx        context.Context
 	batchRows  int
 	batchBytes int
+	columns    int // [QueryConfig.Columns]
 	fetch      Fetch
 	allRows    bool  // decided in run: every row asked for at once
 	synced     bool  // the Sync went out with the query, so resync must not send another
@@ -1601,6 +1615,9 @@ func (q *query) readChunk(yield func(sluice.Batch[Row]) bool) (done bool, err er
 				// lost conversation.
 				return false, err
 			}
+			if err := checkWidth(len(desc), q.columns); err != nil {
+				return false, c.breakConn(err)
+			}
 			q.rows, q.items = c.beginResult(desc, q.batchRows, q.batchBytes)
 
 		case pgwire.BackendDataRow:
@@ -1709,7 +1726,10 @@ func (q *query) readChunk(yield func(sluice.Batch[Row]) bool) (done bool, err er
 			q.bindCompleted()
 
 		case pgwire.BackendNoData:
-			// Expected acknowledgement.
+			// The description of a statement that returns no result.
+			if err := checkWidth(0, q.columns); err != nil {
+				return false, c.breakConn(err)
+			}
 
 		case pgwire.BackendReadyForQuery:
 			// Can only appear here if a Sync was already outstanding, and

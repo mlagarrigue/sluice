@@ -280,35 +280,42 @@ func TestPipelineDrainsWhenTheCallbackPanics(t *testing.T) {
 // to drive fn(len(parts), …) — an index-out-of-range panic in the documented
 // usage `serve(parts[i], b)`. It must be a protocol error instead.
 func TestPipelineRefusesAnExtraResultCycle(t *testing.T) {
-	var script []byte
-	script = append(script, beSimple(pgwire.BackendParseComplete)...)
-	script = append(script, beSimple(pgwire.BackendBindComplete)...)
-	script = append(script, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
-	script = append(script, beDataRow(int8Val(1))...)
-	script = append(script, beCommandComplete("SELECT 1")...)
-	// A second cycle nobody asked for.
-	script = append(script, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
-	script = append(script, beDataRow(int8Val(99))...)
-	script = append(script, beCommandComplete("SELECT 1")...)
-	script = append(script, beReadyForQuery()...)
+	// The second cycle nobody asked for, as it begins with rows or without.
+	rows := beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})
+	rows = append(rows, beDataRow(int8Val(99))...)
+	for name, extra := range map[string][]byte{
+		"rows":      append(rows, beCommandComplete("SELECT 1")...),
+		"no result": append(beSimple(pgwire.BackendNoData), beCommandComplete("INSERT 0 1")...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var script []byte
+			script = append(script, beSimple(pgwire.BackendParseComplete)...)
+			script = append(script, beSimple(pgwire.BackendBindComplete)...)
+			script = append(script, beRowDescription([]string{"id"}, []uint32{pgtype.OIDInt8})...)
+			script = append(script, beDataRow(int8Val(1))...)
+			script = append(script, beCommandComplete("SELECT 1")...)
+			script = append(script, extra...)
+			script = append(script, beReadyForQuery()...)
 
-	srv := &fakeServer{responses: [][]byte{script}}
-	conn := NewConn(srv, Config{})
-	tx := &Tx{conn: conn}
+			srv := &fakeServer{responses: [][]byte{script}}
+			conn := NewConn(srv, Config{})
+			tx := &Tx{conn: conn}
 
-	parts := []Part{{SQL: "SELECT id"}}
-	err := tx.Pipeline(t.Context(), parts, QueryConfig{BatchRows: 4},
-		func(i int, b sluice.Batch[Row]) bool {
-			_ = parts[i] // the documented usage: panics if i runs past the parts
-			return true
+			parts := []Part{{SQL: "SELECT id", Columns: 1}}
+			err := tx.Pipeline(t.Context(), parts, QueryConfig{BatchRows: 4},
+				func(i int, b sluice.Batch[Row]) bool {
+					_ = parts[i] // the documented usage: panics if i runs past the parts
+					return true
+				})
+			if !errors.Is(err, ErrProtocol) {
+				t.Fatalf("Pipeline returned %v, want ErrProtocol for a result cycle beyond the parts", err)
+			}
+			// The count can no longer be trusted, so neither can the attribution
+			// of anything already delivered: the connection is done.
+			if !errors.Is(err, ErrConnBroken) {
+				t.Errorf("Pipeline returned %v, want it to also report the connection broken", err)
+			}
 		})
-	if !errors.Is(err, ErrProtocol) {
-		t.Fatalf("Pipeline returned %v, want ErrProtocol for a result cycle beyond the parts", err)
-	}
-	// The count can no longer be trusted, so neither can the attribution of
-	// anything already delivered: the connection is done.
-	if !errors.Is(err, ErrConnBroken) {
-		t.Errorf("Pipeline returned %v, want it to also report the connection broken", err)
 	}
 }
 

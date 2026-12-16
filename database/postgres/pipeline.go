@@ -37,6 +37,11 @@ type Part struct {
 	// SQL is the statement, and Params its parameters.
 	SQL    string
 	Params []Param
+
+	// Columns is how many columns the program reads from this part's answer,
+	// as [QueryConfig.Columns] is for a query: zero checks nothing, an answer
+	// of another width breaks the connection, a negative value is refused.
+	Columns int
 }
 
 // Pipeline runs one query per part in a single round trip.
@@ -118,6 +123,9 @@ type Part struct {
 //
 // # The rows belong to the batch
 //
+// cfg bounds the batches of every part; how many columns a part's answer must
+// have is the part's own, [Part.Columns], and cfg.Columns is refused.
+//
 // fn is called once per part that produced rows, with the batch valid only for
 // the duration of the call — the library's ordinary rule. Returning false
 // stops delivery; the connection is still drained to its ReadyForQuery, because
@@ -138,6 +146,9 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	if err != nil {
 		return err
 	}
+	if cfg.Columns != 0 {
+		return errors.New("postgres: QueryConfig.Columns is one width for every part of a Tx.Pipeline — set each Part.Columns instead")
+	}
 
 	// Every part is validated before the first byte is buffered — the same
 	// order [Tx.Savepoints] uses, and not for style: a refusal discovered
@@ -147,6 +158,9 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 	// take their answers for the new query's — a silently wrong result, not an
 	// error.
 	for i, p := range parts {
+		if p.Columns < 0 {
+			return fmt.Errorf("pipeline part %d: postgres: Part.Columns %d is negative — zero means no check", i, p.Columns)
+		}
 		if p.Setting != "" {
 			if err := validSettingName(p.Setting); err != nil {
 				return fmt.Errorf("pipeline part %d: %w", i, err)
@@ -322,6 +336,9 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 				return c.abortPipeline(err)
 			}
 			if !inSetting {
+				if err := c.checkPartWidth(part, len(desc), parts); err != nil {
+					return err
+				}
 				// The connection's per-query scratch, exactly as query.run
 				// uses it: parts run one after another, and each part's rows
 				// are delivered before the next one's description arrives.
@@ -394,7 +411,18 @@ func (c *Conn) readPipeline(ctx context.Context, parts []Part, batchRows, batchB
 			}
 			return nil
 
-		case pgwire.BackendParseComplete, pgwire.BackendBindComplete, pgwire.BackendNoData,
+		case pgwire.BackendNoData:
+			// The description of a part that returns no result.
+			if err := c.checkPipelinePart(part, len(parts)); err != nil {
+				return err
+			}
+			if !inSetting {
+				if err := c.checkPartWidth(part, 0, parts); err != nil {
+					return err
+				}
+			}
+
+		case pgwire.BackendParseComplete, pgwire.BackendBindComplete,
 			pgwire.BackendPortalSuspended, pgwire.BackendCloseComplete:
 			// Acknowledgements. PortalSuspended cannot happen with a row limit
 			// of zero, and is tolerated rather than treated as a protocol
@@ -463,6 +491,15 @@ func (c *Conn) checkPipelinePart(part, parts int) error {
 		return nil
 	}
 	return c.breakConn(fmt.Errorf("%w: the server answered more result cycles than the pipeline sent parts (%d)", ErrProtocol, parts))
+}
+
+// checkPartWidth refuses a part's answer of another width than its
+// [Part.Columns], as a query does.
+func (c *Conn) checkPartWidth(part, got int, parts []Part) error {
+	if err := checkWidth(got, parts[part].Columns); err != nil {
+		return c.breakConn(fmt.Errorf("pipeline part %d: %w", part, err))
+	}
+	return nil
 }
 
 // abortPipeline gives up on a pipeline whose position is still known — the

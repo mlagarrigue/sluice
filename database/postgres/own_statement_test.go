@@ -64,7 +64,7 @@ func lockAnswered(t *testing.T, closed *int, answers ...[]byte) (phase.Lease, er
 // The package reads the answers to the statements it writes itself by fixed
 // index, and how many columns came is the server's word. An answer of another
 // width is refused as any answer out of protocol, and the connection closed:
-// it does not panic with the IndexError that is a caller's own mistake.
+// it does not panic with an IndexError.
 func TestLockRefusesAnAnswerOfAnotherWidth(t *testing.T) {
 	resolved := answerOf("public", "phases", "true")
 	for _, tc := range []struct {

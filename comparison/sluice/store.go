@@ -136,7 +136,7 @@ func (s *sluiceStore) createWriteTable(ctx context.Context) error {
 func (s *sluiceStore) unit(ctx context.Context, ids []int64, found map[int64]orderRow) error {
 	s.buf = pgtype.AppendArray(s.buf[:0], pgtype.Array[int64]{Elems: ids}, pgtype.Int8Codec())
 	src := s.gwConn.Query(ctx, unitQuery, []postgres.Param{{OID: pgtype.OIDInt8Array, Value: s.buf}},
-		postgres.QueryConfig{BatchRows: s.size + 1})
+		postgres.QueryConfig{BatchRows: s.size + 1, Columns: orderColumns})
 	src.Stream()(func(rows sluice.Batch[postgres.Row]) bool {
 		for _, r := range rows.Items {
 			row, err := decodeOrder(r)
@@ -164,6 +164,7 @@ func (s *sluiceStore) listBatches(ctx context.Context, from int64, limit int, yi
 	rows := make([]orderRow, 0, listBatchRows)
 	src := conn.Query(ctx, listQuery, params, postgres.QueryConfig{
 		BatchRows: listBatchRows,
+		Columns:   orderColumns,
 	})
 	for b := range src.Stream() {
 		rows = rows[:0]
@@ -202,6 +203,9 @@ func (s *sluiceStore) write(ctx context.Context, key, total int64) error {
 	}
 	return src.Err()
 }
+
+// orderColumns is how many columns decodeOrder reads.
+const orderColumns = 3
 
 func decodeOrder(r postgres.Row) (orderRow, error) {
 	idB, _ := r.Value(0)

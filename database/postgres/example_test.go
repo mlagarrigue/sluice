@@ -31,7 +31,7 @@ func Example_anyArray() {
 	src := conn.Query(context.Background(),
 		"SELECT id, total FROM orders WHERE id = ANY($1)",
 		[]postgres.Param{{OID: pgtype.OIDInt8Array, Value: pgtype.AppendArray(nil, pgtype.Array[int64]{Elems: keys}, pgtype.Int8Codec())}},
-		postgres.QueryConfig{BatchRows: 1024},
+		postgres.QueryConfig{BatchRows: 1024, Columns: 2},
 	)
 
 	for b := range src.Stream() {

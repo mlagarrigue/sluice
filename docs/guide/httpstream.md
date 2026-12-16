@@ -283,7 +283,7 @@ var d pushdown.Demand                      // the zero value means "everything"
 src := conn.Query(ctx,
     "SELECT id, total FROM orders WHERE id > $1 ORDER BY id",
     []postgres.Param{postgres.ParamOf(pgtype.Int8Codec(), int64(0))},
-    postgres.QueryConfig{Demand: &d, KeyParam: 1})
+    postgres.QueryConfig{Demand: &d, KeyParam: 1, Columns: 2})
 rows := pushdown.AdvanceBy(src.Stream(), &d, keyOf) // publishes the key reached
 ```
 

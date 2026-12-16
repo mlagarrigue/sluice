@@ -71,6 +71,7 @@ func (s *PGStore) LoadLines(ctx context.Context, keys []LineKey) (map[LineKey]Li
 		},
 		postgres.QueryConfig{
 			BatchRows: len(keys),
+			Columns:   4, // what decodeLine reads
 		})
 
 	out := make(map[LineKey]Line, len(keys))

@@ -64,9 +64,14 @@ import (
 // is assigned at initdb and means the same type in every database.
 const firstNormalObjectID = 16384
 
-// checkColumn refuses a built-in column type the scanner does not read.
+// checkColumn refuses a column the block does not have, whose number may be
+// the statement's while the width is the server's, and a built-in column type
+// the scanner does not read.
 func checkColumn(rows *RowBlock, col int, scanner string, accepts ...uint32) error {
-	if col < 0 || col >= len(rows.desc) {
+	if col < 0 || col >= rows.fields {
+		return fmt.Errorf("%w: %s of column %d, and the answer has %d columns", pgtype.ErrCodec, scanner, col, rows.fields)
+	}
+	if col >= len(rows.desc) {
 		return nil // no description to check against
 	}
 	got := rows.desc[col].TypeOID
@@ -110,7 +115,9 @@ var ErrNullValue = fmt.Errorf("%w: NULL in a column scanned as not-null", pgtype
 // ScanNulls appends the NULL mask of a column: one bool per row.
 //
 // Like [ScanInt8], it reads every row of the block, those an operator left
-// out of the batch included.
+// out of the batch included. It has no error to return, so a column the answer
+// does not have panics with [IndexError], as [RowBlock.Value] does:
+// [QueryConfig.Columns] refuses such an answer before it gets here.
 func ScanNulls(dst []bool, rows *RowBlock, col int) []bool {
 	for i := range rows.Len() {
 		_, isNull := rows.Value(i, col)
@@ -119,7 +126,9 @@ func ScanNulls(dst []bool, rows *RowBlock, col int) []bool {
 	return dst
 }
 
-// ScanInt8 appends column col of every row, decoded as int8 (int64).
+// ScanInt8 appends column col of every row, decoded as int8 (int64). A column
+// the answer does not have is an error wrapping [pgtype.ErrCodec], here and in
+// every scanner that returns one.
 //
 // Every row is the block's: one that a [sluice.Take], a [sluice.Drop] or a
 // [sluice.Filter] left out of the batch's Items is still in it (see
@@ -231,7 +240,7 @@ func ScanText(dst []string, rows *RowBlock, col int) ([]string, error) {
 		return dst, err
 	}
 	// The OID of a created type says nothing of its shape; its values do.
-	created := col >= 0 && col < len(rows.desc) && rows.desc[col].TypeOID >= firstNormalObjectID
+	created := col < len(rows.desc) && rows.desc[col].TypeOID >= firstNormalObjectID
 	for i := range rows.Len() {
 		b, isNull := rows.Value(i, col)
 		if isNull {

@@ -98,7 +98,7 @@ func superuser(t *testing.T, conn *postgres.Conn) bool {
 	t.Helper()
 	var is bool
 	src := conn.Query(t.Context(), `SELECT current_setting('is_superuser')`, nil,
-		postgres.QueryConfig{BatchRows: 2, Fetch: postgres.FetchAll})
+		postgres.QueryConfig{BatchRows: 2, Fetch: postgres.FetchAll, Columns: 1})
 	src.Stream()(func(b sluice.Batch[postgres.Row]) bool {
 		for _, r := range b.Items {
 			v, _ := r.Value(0)
