@@ -126,16 +126,23 @@ func TestAServerFatalReadDuringASendIsNeverLost(t *testing.T) {
 }
 
 // An ordinary ErrorResponse does not announce a close: a read that fails
-// after one is reported as the read's own failure, as it always was.
+// after one is reported as the read's own failure, as it always was, and
+// nothing says the server closed the connection.
 func TestAnErrorBeforeAClosedReadIsNotTakenForTheServersClose(t *testing.T) {
-	c := NewConn(newScriptedLink(beErrorResponse("23505", "duplicate"), syscall.ECONNRESET, net.ErrClosed), Config{})
-	err := runSavepoints(t.Context(), c)
-	var pgErr *Error
-	if errors.As(err, &pgErr) && pgErr.Severity == "FATAL" {
-		t.Errorf("err = %v, a plain ERROR taken for the server's closing FATAL", err)
-	}
-	if !errors.Is(err, ErrConnBroken) {
-		t.Errorf("err = %v, want a broken connection", err)
+	for _, op := range []struct {
+		name string
+		run  func(context.Context, *Conn) error
+	}{{"Tx.Pipeline", runPipeline}, {"Tx.Savepoints", runSavepoints}} {
+		t.Run(op.name, func(t *testing.T) {
+			c := NewConn(newScriptedLink(beErrorResponse("23505", "duplicate"), syscall.ECONNRESET, net.ErrClosed), Config{})
+			err := op.run(t.Context(), c)
+			if !errors.Is(err, ErrConnBroken) || !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("err = %v, want a broken connection carrying the read's reset", err)
+			}
+			if err != nil && contains(err, "closed by the server") {
+				t.Errorf("err = %v: a plain ERROR is taken for the server announcing its close", err)
+			}
+		})
 	}
 }
 
