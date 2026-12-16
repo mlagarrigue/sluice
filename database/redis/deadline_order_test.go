@@ -90,7 +90,7 @@ func TestADeadlineOfAFinishedCallDoesNotLandOnTheNext(t *testing.T) {
 		release: make(chan struct{}),
 		done:    make(chan struct{}),
 	}
-	c := &Conn{nc: nc, max: DefaultMaxReplyBytes}
+	c := &Conn{nc: nc, maxReply: DefaultMaxReplyBytes}
 	c.r.br = bufio.NewReader(nc)
 
 	var once sync.Once

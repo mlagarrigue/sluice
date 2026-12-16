@@ -177,13 +177,13 @@ func (c Config) resolve() (Config, error) {
 // call whose context ends while it waits for its turn returns the context's
 // error, having sent nothing: the connection stays usable.
 type Conn struct {
-	mu     ctxmutex.Mutex
-	nc     net.Conn
-	bw     []byte
-	r      reader
-	max    int
-	broken error
-	closed atomic.Bool // nc is closed: see closeNC
+	mu       ctxmutex.Mutex
+	nc       net.Conn
+	bw       []byte
+	r        reader
+	maxReply int
+	broken   error
+	closed   atomic.Bool // nc is closed: see closeNC
 }
 
 // Connect opens a connection with dial and readies it: AUTH when
@@ -200,7 +200,7 @@ func Connect(ctx context.Context, dial DialFunc, cfg Config) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Conn{nc: nc, max: cfg.MaxReplyBytes}
+	c := &Conn{nc: nc, maxReply: cfg.MaxReplyBytes}
 	c.r.br = bufio.NewReaderSize(nc, 32<<10)
 	var setup [][]string
 	switch {
@@ -331,7 +331,7 @@ func (c *Conn) roundTrip(ctx context.Context, cmds [][]string) ([]Reply, error) 
 	c.r.arena = nil // the replies' bytes are the caller's from here
 	replies := make([]Reply, len(cmds))
 	for i := range replies {
-		r, err := c.r.read(c.max)
+		r, err := c.r.read(c.maxReply)
 		if err != nil {
 			return nil, c.fail(ctx, err)
 		}

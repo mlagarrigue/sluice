@@ -185,8 +185,9 @@ func (g *Group) Entries(ctx context.Context) sluice.Source[Entry] {
 // and returns the replies. The caller has taken the connection (begin), which
 // roundTrip releases. Its context does not end with ctx: ending the
 // stream is noticed between reads, and interrupting a read would leave the
-// connection broken. It ends Block after the read could have answered, so a
-// server that stops answering still breaks the stream.
+// connection broken. It lasts Block, which the server may hold the read for,
+// plus a margin of 30 s, so a server that stops answering still breaks the
+// stream.
 func (g *Group) roundTrip(ctx context.Context, cmd []string) ([]Reply, error) {
 	defer g.c.mu.Unlock()
 	g.mu.Lock()

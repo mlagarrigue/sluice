@@ -99,9 +99,9 @@ var (
 )
 
 // maxDepth bounds how deeply arrays nest in one reply. No command of the
-// server nests past a few levels (XREADGROUP: four); a peer that sends a
-// thousand opening arrays would otherwise make the reader recurse a
-// thousand times.
+// server nests past a few levels (XREADGROUP: five); a peer that sends a
+// thousand opening arrays would otherwise make the reader recurse a thousand
+// times.
 const maxDepth = 32
 
 // minElementBytes is the least an array element takes on the wire: a type
