@@ -1116,6 +1116,30 @@ func (c *Conn) runQuery(ctx context.Context, sql string, params []Param, cfg Que
 	return queryErr
 }
 
+// queryOwn runs a statement this package wrote and calls each with every row
+// of its answer, valid for that call only. The callers read their columns by
+// fixed index, and how many came is the server's word: an answer of another
+// width than the columns the statement selects is an answer to something
+// else, so it breaks the connection with [ErrProtocol], where reading it would
+// panic with the [IndexError] meant for a caller's own mistake.
+func (c *Conn) queryOwn(ctx context.Context, sql string, params []Param, cfg QueryConfig, columns int, each func(Row)) error {
+	src := c.Query(ctx, sql, params, cfg)
+	var refused error
+	for b := range src.Stream() {
+		if n := len(b.Items[0].Fields()); n != columns {
+			refused = c.breakConn(fmt.Errorf("%w: the answer has %d columns where the statement selects %d", ErrProtocol, n, columns))
+			break
+		}
+		for _, r := range b.Items {
+			each(r)
+		}
+	}
+	if refused != nil {
+		return refused
+	}
+	return src.Err()
+}
+
 // query holds one execution's state, so Conn keeps none between calls.
 type query struct {
 	conn       *Conn

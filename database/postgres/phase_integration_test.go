@@ -25,6 +25,16 @@ func phaseStore(t *testing.T) (*postgres.PhaseStore, *postgres.Conn) {
 	return &postgres.PhaseStore{Dial: postgres.DialTCP(addr), Config: cfg, Table: schema + ".etl_phases"}, admin
 }
 
+// jobLock is the condition that finds a job's lock in pg_locks by its key
+// (PhaseStore.Lock: FNV-64a of schema.table and job); a bigint key shows as
+// its high and low halves, objsubid 1.
+func jobLock(table, job string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(table + "/" + job))
+	key := h.Sum64()
+	return fmt.Sprintf(`locktype = 'advisory' AND classid = %d AND objid = %d AND objsubid = 1`, key>>32, key&0xffffffff)
+}
+
 // TestIntegrationAPhaseStoreResumesAJob: a job whose second phase fails is
 // resumed at it, its first phase skipped once verified, the record kept in
 // the application's table.
@@ -159,15 +169,9 @@ func TestIntegrationAPhaseStoreLeaseIsLostWithItsSession(t *testing.T) {
 	default:
 	}
 
-	// The session holding the job's advisory lock, found by the lock's key
-	// (PhaseStore.Lock: FNV-64a of table and job; a bigint key shows as its
-	// high and low halves, objsubid 1): its last statement is the watch's,
-	// which names nothing of this test.
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(store.Table + "/nightly"))
-	key := h.Sum64()
-	if got := queryText(t, admin, fmt.Sprintf(`SELECT count(pg_terminate_backend(pid))::text FROM pg_locks
-		WHERE locktype = 'advisory' AND classid = %d AND objid = %d AND objsubid = 1`, key>>32, key&0xffffffff)); got != "1" {
+	// The session holding the job's advisory lock, found by the lock's key:
+	// its last statement is the watch's, which names nothing of this test.
+	if got := queryText(t, admin, `SELECT count(pg_terminate_backend(pid))::text FROM pg_locks WHERE `+jobLock(store.Table, "nightly")); got != "1" {
 		t.Fatalf("terminated %s sessions, want the lease's alone", got)
 	}
 	select {
@@ -391,13 +395,19 @@ func TestIntegrationTwoSpellingsOfAPhaseTableShareItsLock(t *testing.T) {
 }
 
 // PostgreSQL cuts a name at 63 bytes, and the lock is for the name it kept:
-// the run that created the table and the one that finds it are one job.
+// the run that created the table and the one that finds it are one job. The
+// key is the cut name's even when the name is written with its schema, which
+// is what docs/migration.md tells whoever deploys beside v0.5.1.
 func TestIntegrationALongPhaseTableNameKeepsOneLock(t *testing.T) {
-	store, _ := phaseStore(t)
+	store, admin := phaseStore(t)
 	store.Table += strings.Repeat("_long", 14)
 	held, err := store.Lock(t.Context(), "nightly")
 	if err != nil {
 		t.Fatal(err)
+	}
+	schema, name, _ := strings.Cut(store.Table, ".")
+	if got := queryText(t, admin, `SELECT count(*)::text FROM pg_locks WHERE `+jobLock(schema+"."+name[:63], "nightly")); got != "1" {
+		t.Errorf("%s sessions hold the lock of the name cut at 63 bytes, want the lease's", got)
 	}
 	if again, err := store.Lock(t.Context(), "nightly"); !errors.Is(err, phase.ErrBusy) {
 		if err == nil {

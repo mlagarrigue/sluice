@@ -85,11 +85,12 @@ behavior that keep the signatures — a value now refused — come last.
 - **A `PhaseStore`'s lock follows the table, not the spelling of its name**
   (fix(postgres)!: lock the phase table the server resolves, ADR 0027): `phases` and `etl.phases`
   took two locks for one table, and two runs of one job could hold them together. The key is now the
-  hash of `schema.table` as the server resolves it. A `Table` written with its schema keeps its key.
-  One written without gets a new key: during a deployment, a run of the old version and one of the new
-  do not exclude each other, so let the old runs end before you start the new version. An unqualified
-  name now also reaches an existing table further down the search path, where it used to create
-  another in the first schema.
+  hash of `schema.table` as the server resolves it. A `Table` written with its schema keeps its key,
+  unless its schema or its table has a name of more than 63 bytes: the server cuts it there, and the
+  key is now that of the cut name. That one, and a `Table` written without its schema, get a new key:
+  during a deployment, a run of the old version and one of the new do not exclude each other, so let
+  the old runs end before you start the new version. An unqualified name now also reaches an existing
+  table further down the search path, where it used to create another in the first schema.
 
 ### Messaging: `nats`
 
