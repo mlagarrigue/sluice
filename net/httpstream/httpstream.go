@@ -70,7 +70,7 @@ import (
 // in its place, or cut short when its body has already left, as for the
 // trailers of a streamed one; neither is logged. [Request.Interim] and
 // [WriteBatch] return it.
-var ErrMalformed = errors.New("httpstream: malformed request")
+var ErrMalformed = errors.New("httpstream: malformed message")
 
 // ErrTooLarge reports a request past one of [Config]'s bounds. The server
 // answers it itself, before any handler runs, when the request line, the
