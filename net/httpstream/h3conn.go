@@ -855,7 +855,10 @@ func (a *h3Assembler) handOver() {
 		if st.body == nil {
 			moved := len(st.req.Body)
 			st.body = a.newH3Body(st)
-			st.req.Body = nil
+			// Trailers that came beside the head go with the body, whose
+			// end is still to come.
+			st.body.setTrailers(st.req.trailers)
+			st.req.Body, st.req.trailers = nil, nil
 			a.assembling -= moved
 			a.creditConn(moved)
 		}

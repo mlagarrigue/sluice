@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mlagarrigue/sluice"
+	"github.com/mlagarrigue/sluice/net/quic"
 )
 
 // trailersAfterStream reads the body through Stream to its end, then
@@ -126,6 +128,43 @@ func TestTrailersHTTP3(t *testing.T) {
 	}
 	if body, _ := readH3Body(t, s); body != "150| x-sum=1 x-sig=a b" {
 		t.Errorf("answered %q, want %q", body, "150| x-sum=1 x-sig=a b")
+	}
+}
+
+// Trailers that arrive with the head, the FIN one delivery later, go to the
+// handler with the body it streams: nil until the body has ended, then the
+// section, as when they follow the hand-over.
+func TestTrailersHTTP3BesideTheHead(t *testing.T) {
+	head := appendH3Frame(h3Request("POST", "/"), h3Data, []byte("ab"))
+	trailers := appendH3Frame(nil, h3Headers, appendQPACK(nil, []Header{{Name: []byte("x-sum"), Value: []byte("1")}}))
+	for _, tc := range []struct {
+		name          string
+		first, second []byte
+	}{
+		{"after the hand-over", head, trailers},
+		{"beside the head", slices.Concat(head, trailers), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := streamingAssembler(Config{})
+			batch, _, failed, err := a.Frames([]quic.Frame{streamFrame(0, tc.first, false)})
+			if err != nil || len(failed) != 0 || batch.Len() != 1 {
+				t.Fatalf("the head's delivery: %d requests, %v, %v", batch.Len(), failed, err)
+			}
+			r := batch.Items[0]
+			if got := r.Trailers(); got != nil {
+				t.Errorf("before the body has ended: %d trailers, want none", len(got))
+			}
+			if _, _, failed, err := a.Frames([]quic.Frame{streamFrame(0, tc.second, true)}); err != nil || len(failed) != 0 {
+				t.Fatalf("the FIN's delivery: %v, %v", failed, err)
+			}
+			if body, err := r.ReadAll(nil, 1<<16); err != nil || string(body) != "ab" {
+				t.Fatalf("body %q, %v, want \"ab\"", body, err)
+			}
+			got := r.Trailers()
+			if len(got) != 1 || string(got[0].Name) != "x-sum" || string(got[0].Value) != "1" {
+				t.Errorf("once the body has ended: trailers %q, want x-sum: 1", got)
+			}
+		})
 	}
 }
 
