@@ -292,9 +292,9 @@ rows := pushdown.AdvanceBy(src.Stream(), &d, keyOf) // publishes the key reached
 Measured on the case it exists for — a reader advancing in key order, a
 source skipping whole pages — ×6.9.
 
-> **In plain words.** What is pushed down is the limit and the key bound;
-> the column set is published but not acted on, because the SQL is yours
-> and the connector does not rewrite it.
+> **In plain words.** What is pushed down is the limit and the key bound,
+> never a choice of columns: the SQL is yours, and the connector does not
+> rewrite it.
 
 ## The end-to-end example
 

@@ -407,9 +407,8 @@ names them.
 
 ## What comes next
 
-In this order: the connector inventory and prioritisation, the end-to-end
-bench, the comparative study, streaming compression, and the exit from experimental
-of what meets its conditions. The end-to-end bench and the comparative
+In this order: the end-to-end bench, the comparative study, streaming
+compression, and the exit from experimental of what meets its conditions. The end-to-end bench and the comparative
 study have their apparatus in `comparison/` (the study's server, one flag
 per axis, and its load generator); what they lack is the campaign on the
 machines the protocol names, and its results. `pushdown`,

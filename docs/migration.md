@@ -55,7 +55,7 @@ behavior that keep the signatures — a value now refused — come last.
   (`4490fc0`): `Rows` read as the cursor of `database/sql`.
   Rename the type and the calls, and regenerate the hydration functions with `sluicegen`.
 - **A generated `Hydrate<T>` takes the batch's rows, not its block**
-  (fix(postgres)!: hydrate the rows of the batch, not its whole block):
+  (`df4c116`):
   `rows` becomes a `[]postgres.Row` in place of a `*postgres.RowBlock`. The block holds every row the
   query read for it, so behind a `sluice.Take`, `Drop` or `Filter` the hydration, and `Collect<T>` with it,
   returned the rows the operator had left out. Run `go generate` again and write
@@ -66,13 +66,13 @@ behavior that keep the signatures — a value now refused — come last.
   and `BorrowJSONB`** (`afb8849`):
   they borrow the batch's storage, where `ByteaCodec`, `JSONCodec` and `JSONBCodec` copy. Rename the
   calls; a slice kept past its batch is copied, as before.
-- **The codecs of created types take a `pgtype.TypeOIDs`** (feat(postgres)!: created types take their OIDs as one TypeOIDs): `Conn.LookupType` returns
+- **The codecs of created types take a `pgtype.TypeOIDs`** (`e48b40c`): `Conn.LookupType` returns
   `(pgtype.TypeOIDs, error)` instead of two `uint32`, and `CitextCodec`, `HstoreCodec`, `LtreeCodec`,
   `LqueryCodec`, `LtxtqueryCodec`, `VectorCodec`, `RangeCodec` and `MultirangeCodec` take it where they
   took `oid, arrayOID`. Write `oids, err := conn.LookupType(ctx, "hstore")` then
   `pgtype.HstoreCodec(oids)`; OIDs known otherwise go in `pgtype.TypeOIDs{OID: …, ArrayOID: …}`.
 - **`pgtype.Codec`'s `Append` and `Decode` are methods, and `pgtype.NewCodec` builds a Codec**
-  (fix(postgres)!: a Codec's functions are set once, by NewCodec): a copy of `Int4Codec()` whose
+  (`35ec498`): a copy of `Int4Codec()` whose
   `Decode` was replaced kept int4's own array loop, and the new function was never called for an
   array element. Calls such as `c.Decode(b)` and `c.Append(dst, v)` are unchanged. Replace a literal
   `pgtype.Codec[T]{OID: o, ArrayOID: a, Append: f, Decode: g}` with
@@ -83,7 +83,7 @@ behavior that keep the signatures — a value now refused — come last.
   -7200. Rename the field; a value filled as Go states offsets (+7200 for UTC+2) was four hours out,
   and `pgtype.TimeTZOf(t)` now builds one from a `time.Time` instead.
 - **A `PhaseStore`'s lock follows the table, not the spelling of its name**
-  (fix(postgres)!: lock the phase table the server resolves, ADR 0027): `phases` and `etl.phases`
+  (`8c3042a`): `phases` and `etl.phases`
   took two locks for one table, and two runs of one job could hold them together. The key is now the
   hash of `schema.table` as the server resolves it. A `Table` written with its schema keeps its key,
   unless its schema or its table has a name of more than 63 bytes: the server cuts it there, and the
@@ -92,7 +92,7 @@ behavior that keep the signatures — a value now refused — come last.
   the old runs end before you start the new version. An unqualified name now also reaches an existing
   table further down the search path, where it used to create another in the first schema.
 - **A `Row` is refused once its batch has passed, not only once its query has**
-  (fix(postgres): refuse a Row kept past its batch): a `Row` kept from one batch to the next, by your
+  (`1dc9181`): a `Row` kept from one batch to the next, by your
   code or by `sluice.Coalesce`, read the values of another row without an error. Reading it, its
   `Fields` included, now panics with `ErrRowRetained`, after the last batch too. Decode or hydrate
   the rows before the operator that keeps elements, and read `Fields` while the batch is there.
@@ -142,7 +142,7 @@ behavior that keep the signatures — a value now refused — come last.
   first. Write `Advanced: httpstream.AdvancedConfig{InitialWindowSize: 1 << 20}` in a literal and
   `cfg.Advanced.InitialWindowSize` elsewhere; the defaults, the bounds and what each field does are
   unchanged, and an error now names the field `Config.Advanced.InitialWindowSize`.
-- **A grace that cuts no request is no longer a forced stop** (fix(httpstream): report a grace only when it cut a request, ADR 0017):
+- **A grace that cuts no request is no longer a forced stop** (`f8fe680`):
   `Serve` and `ServeH2Conn` returned `ErrShutdownForced`, and warned, whenever `ShutdownGrace`
   passed before the drain ended, an HTTP/2 peer that never acknowledged the PING included. They now
   return `nil` and stay silent when no request was in flight, as `ServeH3Conn` does, and
@@ -182,7 +182,7 @@ behavior that keep the signatures — a value now refused — come last.
 
 ### QUIC: `net/quic`
 
-- **The listener's two keys are a `SecretKey`** (feat(quic)!: listener keys are a SecretKey, hidden from fmt, ADR 0015):
+- **The listener's two keys are a `SecretKey`** (`6c7a929`):
   `AdvancedListenerConfig.StatelessResetKey` and `RetryTokenKey` are no longer `[32]byte` but the new
   `quic.SecretKey`, built by `quic.NewSecretKey(key)`: write `RetryTokenKey: quic.NewSecretKey(key)`
   where you wrote `RetryTokenKey: key`. The zero value and a key of 32 zero bytes both still mean
@@ -201,7 +201,7 @@ behavior that keep the signatures — a value now refused — come last.
   refused by `encoding/json` with its own message: where a `[32]byte` was read from a file as numbers,
   read the bytes yourself and call `NewSecretKey`. `encoding/gob` cannot encode a `SecretKey`, and
   `reflect.DeepEqual` tells two configurations holding the same key apart, since it compares the function.
-- **The expert listener settings move under `ListenerConfig.Advanced`** (feat(quic)!: expert listener settings move under Advanced, ADR 0015):
+- **The expert listener settings move under `ListenerConfig.Advanced`** (`6fc119e`):
   `IPv4PrefixBits`, `IPv6PrefixBits`, `PreferredSocket`, `PreferredIPv4`, `PreferredIPv6`,
   `ConnQueueLen`, `RetryTokenTTL`, `MaxSpentRetryTokens`, `StatelessResetsPerSecond`,
   `StatelessResetsPerAddress`, `StatelessResetKey`, `RetryTokenKey`, `EarlyDataWindow` and

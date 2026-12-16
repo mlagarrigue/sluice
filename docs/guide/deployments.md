@@ -2,8 +2,7 @@
 
 The network packages make deployment choices, and each one is carried at the
 place in the code that decides it. This page gathers them: what is supported
-as it is, what is only supported behind something else, what is not
-supported yet.
+as it is, and what is only supported behind something else.
 
 > **In plain words.** "Supported" means here: the code makes this choice
 > explicitly, a test covers it, and the section says where to read the

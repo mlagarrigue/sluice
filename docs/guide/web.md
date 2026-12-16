@@ -328,7 +328,8 @@ negative leeway. Its settings — the key and the keys being retired,
 the audience, issuer and tenant required, the leeway, the largest token and
 the clock: [reference](../reference/web.md#verifier-settings).
 `NewPublicKeyVerifier` refuses an RSA key under 2048 bits, an ECDSA key on
-a curve RFC 7518 does not name, and an empty list of keys or algorithms:
+a curve RFC 7518 does not name, an empty set of keys, and a key whose
+algorithm is missing or does not fit it:
 [reference](../reference/web.md#public-key-verifier-settings).
 
 ## Starting and stopping cleanly
