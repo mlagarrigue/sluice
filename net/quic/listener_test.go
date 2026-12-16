@@ -369,12 +369,12 @@ func TestListenerHandshakeSurvivesAnAmplificationLimitedFirstFlight(t *testing.T
 	}
 }
 
-// ListenerConfig.PreferredAddress, from outside the package: a listener on
-// 127.0.0.1 announces a second socket on 127.0.0.2, the client moves there
-// on its own after the handshake, the server follows onto that socket, and
-// data flows both ways afterwards. Only the public surface is read: each
-// side counts exactly one migration. Skipped where 127.0.0.2 is not a
-// local address (macOS configures only 127.0.0.1).
+// AdvancedListenerConfig.PreferredSocket, from outside the package: a
+// listener on 127.0.0.1 announces a second socket on 127.0.0.2, the client
+// moves there on its own after the handshake, the server follows onto that
+// socket, and data flows both ways afterwards. Only the public surface is
+// read: each side counts exactly one migration. Skipped where 127.0.0.2 is
+// not a local address (macOS configures only 127.0.0.1).
 func TestListenerAnnouncesItsPreferredAddress(t *testing.T) {
 	pref, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
 	if err != nil {

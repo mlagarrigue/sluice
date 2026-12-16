@@ -297,6 +297,28 @@ func TestListenerRefusesAnUnspecifiedPreferredAddress(t *testing.T) {
 	}
 }
 
+// What NewListener refuses about the preferred socket, it says under the name
+// of the field the caller set, PreferredSocket.
+func TestPreferredSocketRefusalsNameTheField(t *testing.T) {
+	udp := func(ip net.IP) net.Addr { return &net.UDPAddr{IP: ip, Port: 4433} }
+	for _, r := range []struct {
+		name  string
+		local net.Addr
+		ip4   netip.Addr
+	}{
+		{"not a UDP socket", fakeFuzzAddr("field:preferred"), netip.Addr{}},
+		{"unspecified, nothing to announce", udp(net.IPv4zero), netip.Addr{}},
+		{"bound to another address", udp(net.IPv4(127, 0, 0, 1)), netip.MustParseAddr("127.0.0.2")},
+	} {
+		_, _, err := preferredAnnouncements(r.local, r.ip4, netip.Addr{})
+		if err == nil {
+			t.Errorf("%s: accepted", r.name)
+		} else if !strings.Contains(err.Error(), "PreferredSocket ") {
+			t.Errorf("%s: the error %q does not name PreferredSocket", r.name, err)
+		}
+	}
+}
+
 // The whole §9.6 exchange over loopback: a listener on 127.0.0.1 whose
 // preferred socket is bound to 127.0.0.2. The client dials the first, is
 // told about the second in the handshake, probes it, and moves; the

@@ -249,7 +249,7 @@ type AdvancedListenerConfig struct {
 	PreferredSocket net.PacketConn
 
 	// PreferredIPv4 and PreferredIPv6 name the addresses announced for
-	// PreferredAddress's port when that socket is bound to the unspecified
+	// PreferredSocket's port when that socket is bound to the unspecified
 	// address — a dual-stack one on "[::]", typically: each a concrete
 	// address of its family this host answers at. The parameter carries one
 	// address of each family (RFC 9000 §18.2), and a client only moves to
@@ -258,7 +258,7 @@ type AdvancedListenerConfig struct {
 	// zero, the socket's own bound address is announced, which must then be
 	// concrete. With a socket bound to a concrete address, the only address
 	// allowed here is that one. An IPv4-mapped IPv6 address counts as IPv4;
-	// either set without PreferredAddress is refused by [NewListener].
+	// either set without PreferredSocket is refused by [NewListener].
 	PreferredIPv4 netip.Addr
 	PreferredIPv6 netip.Addr
 
@@ -390,10 +390,10 @@ func (c ListenerConfig) String() string {
 // itself goes through Format.
 func (c ListenerConfig) GoString() string { return c.String() }
 
-// Format prints as String does under every verb fmt gives to a method: it
-// calls String for v, s, x, X and q only, and %d or %t would print the
-// struct field by field. fmt gives none to %p, nor to %w on a value that is
-// no error.
+// Format prints what String does under every verb fmt gives to a method.
+// Without it fmt would call String for some verbs only, and %d or %t would
+// print the struct field by field. fmt gives none to %p, nor to %w on a value
+// that is no error.
 func (c ListenerConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
 
 // LogValue is String for slog, whose JSON handler would otherwise marshal
@@ -446,7 +446,7 @@ type Listener struct {
 	// that address, not from whichever the route picks, which the client
 	// does not take as the answer (RFC 9000 §8.2.2). nil otherwise.
 	preferredSourced *net.UDPConn
-	// preferred is ListenerConfig.PreferredAddress, read by its own
+	// preferred is AdvancedListenerConfig.PreferredSocket, read by its own
 	// loop and dispatched into the same demux table; preferredV4 and
 	// preferredV6 are what each handshake announces for it, one per
 	// family, nil for a family not announced.
@@ -456,19 +456,19 @@ type Listener struct {
 	cfg         *tls.Config
 	params      Config
 	// lcfg is the resolved config: every default filled in, the two keys
-	// included (StatelessResetKey for resetTokenFor, TokenKey for Retry).
-	// It is a pointer so that a Listener dumped by reflection, as fmt does
-	// under a bad verb or inside a struct a caller prints, shows an address
-	// where the keys are.
+	// included (StatelessResetKey for resetTokenFor, RetryTokenKey for
+	// Retry). It is a pointer so that a Listener dumped by reflection, as fmt
+	// does under a bad verb or inside a struct a caller prints, shows an
+	// address where the keys are.
 	lcfg *ListenerConfig
 
 	// admit serialises handleNewInitial from its reading of the bounds to
 	// bootstrapConn's counting of the connection it admits. The two are
 	// under two takings of mu with the connection built in between, and
-	// with a preferred address two read loops admit: both read the counts
-	// before either was counted, and each bound was passed by one. Taken
-	// before mu, never under it, and after the Initial decrypts — the key
-	// schedule, the costly part, stays on both loops at once.
+	// with a preferred address two read loops admit: both would read the
+	// counts before either was counted, and each bound be passed by one.
+	// Taken before mu, never under it, and after the Initial decrypts — the
+	// key schedule, the costly part, stays on both loops at once.
 	admit sync.Mutex
 	// mu is taken after a connection's own mu, never before: a connection
 	// registers identifiers (addLocalCID) with its lock held, so nothing
@@ -775,7 +775,7 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 // picks, and a client that wrote to another sees a reply from a stranger —
 // a path change to QUIC (RFC 9000 §9), or no answer at all through a NAT
 // or firewall that tracks the pair. Best-effort: without it the listener
-// behaves as before.
+// answers from the address the route picks.
 func packetInfoSocket(pc net.PacketConn) *net.UDPConn {
 	uc, ok := pc.(*net.UDPConn)
 	if !ok {
@@ -1156,7 +1156,7 @@ func peekDCID(datagram []byte) []byte {
 // protocol minimum — below it the sender has not paid enough to make this
 // listener answer anyone, which is the same anti-amplification stance
 // handleNewInitial takes. Anything that is not a plausible foreign-version
-// long header is counted and dropped as before.
+// long header is counted and dropped.
 func (l *Listener) maybeNegotiateVersion(datagram []byte, from net.Addr, via net.PacketConn) {
 	dcid, scid, ok := foreignVersionCIDs(datagram)
 	if !ok || len(datagram) < 1200 {
@@ -1223,11 +1223,11 @@ func (l *Listener) handleNewInitial(datagram []byte, from net.Addr, h longHeader
 	// destination identifier, so the check needs no state and costs one
 	// key schedule; what it buys is that a flood of sealed-looking noise
 	// cannot occupy MaxPendingConns slots for the price of sending it:
-	// each slot holds TLS state and three goroutines (runHandshake, the
-	// crypto/tls handshake it waits on, and the connection's timer loop;
-	// four once 0-RTT is accepted, with the one that waits for gone) for up
-	// to the handshake deadline, HandshakeTimeout, and the last two through
-	// the closing state of one that fails.
+	// each slot holds TLS state and four goroutines (runHandshake, the one
+	// that drives the handshake, crypto/tls's, and the connection's timer
+	// loop; a fifth once 0-RTT is accepted, which waits for gone) for up to
+	// the handshake deadline, HandshakeTimeout, and one that waits for gone
+	// through the closing state of a handshake that fails.
 	keys, ok := initialPacketDecrypts(h)
 	if !ok {
 		l.noteDiscard()
@@ -1488,12 +1488,11 @@ func (l *Listener) bootstrapConn(datagram []byte, from net.Addr, h longHeader, r
 		// handleNewInitial read the address's bound under an earlier taking
 		// of mu, and l.admit keeps other admissions out until here — but
 		// not a handshake goroutine, which proves its address meanwhile
-		// (provenLocked). One that proved the address's last free place
-		// counted itself alone and was kept, and this connection, admitted
-		// by token, is never counted against the bound again: two proven
-		// connections under MaxConnsPerIP 1, as CI saw on macOS. The bound
-		// is read again where the connection is counted, and refused as an
-		// Initial at the bound is.
+		// (provenLocked). One that takes the address's last free place counts
+		// itself alone and is kept, and this connection, admitted by token,
+		// is never counted against the bound again: the address would pass
+		// MaxConnsPerIP by one. The bound is read again where the connection
+		// is counted, and refused as an Initial at the bound is.
 		l.mu.Unlock()
 		c.endTLS()  // as for a closed listener above
 		l.forget(c) // the preferred-address identifier may already route here
@@ -1571,11 +1570,11 @@ func (l *Listener) prepareConn(c *Conn) error {
 func preferredAnnouncements(local net.Addr, ip4, ip6 netip.Addr) (v4, v6 *net.UDPAddr, err error) {
 	ua, ok := local.(*net.UDPAddr)
 	if !ok || ua == nil || ua.IP == nil {
-		return nil, nil, fmt.Errorf("%w: PreferredAddress must be a UDP socket, not %v", ErrQUIC, local)
+		return nil, nil, fmt.Errorf("%w: PreferredSocket must be a UDP socket, not %v", ErrQUIC, local)
 	}
 	if !ip4.IsValid() && !ip6.IsValid() {
 		if ua.IP.IsUnspecified() {
-			return nil, nil, fmt.Errorf("%w: PreferredAddress is bound to %v; name the addresses to announce in PreferredIPv4 and PreferredIPv6 — a client has to know where to send",
+			return nil, nil, fmt.Errorf("%w: PreferredSocket is bound to %v; name the addresses to announce in PreferredIPv4 and PreferredIPv6 — a client has to know where to send",
 				ErrQUIC, local)
 		}
 		if ua.IP.To4() != nil {
@@ -1589,7 +1588,7 @@ func preferredAnnouncements(local net.Addr, ip4, ip6 netip.Addr) (v4, v6 *net.UD
 			continue
 		}
 		if !bound.IsUnspecified() && bound != ip.WithZone(bound.Zone()) {
-			return nil, nil, fmt.Errorf("%w: PreferredIPv4 or PreferredIPv6 names %v but PreferredAddress is bound to %v, which is the only address that reaches it",
+			return nil, nil, fmt.Errorf("%w: PreferredIPv4 or PreferredIPv6 names %v but PreferredSocket is bound to %v, which is the only address that reaches it",
 				ErrQUIC, ip, ua.IP)
 		}
 		addr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, uint16(ua.Port))) //nolint:gosec // G115: a bound UDP port fits 16 bits
@@ -1878,9 +1877,9 @@ const defaultResetsPerAddress = 4
 // reads the socket.
 //
 // The per-second reset budget does not bound this: it is l.resetsSent,
-// which only a reset actually sent raises, and StatelessResetsPerAddress
-// caps one source at four of the sixteen. The budget is left to do what it
-// is for, bounding the resets this end *sends*.
+// which only a reset actually sent raises, and StatelessResetsPerAddress caps
+// one source's share of it. The budget is left to do what it is for, bounding
+// the resets this end *sends*.
 //
 // Long headers are not compared: §10.3 says "any packet", but a reset has
 // the short-header shape by construction (§10.3), a conforming peer never
