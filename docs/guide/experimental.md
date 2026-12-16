@@ -13,8 +13,9 @@ paragraph of their documentation: HTTP/3's entry points, which run over
 `stream.H3` type that tunes the last two — and
 `gateway.Partitions`. The word means the same for
 them: outside the compatibility promise
-([ADR 0020](../design/adr/0020-compatibility.md)) until their condition is
-met.
+([ADR 0020](../design/adr/0020-compatibility.md)) until their
+[condition](../reference/exit-conditions.md#experimental-symbols-of-stable-packages)
+is met.
 
 ## What "experimental" means
 

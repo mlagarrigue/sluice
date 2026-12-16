@@ -291,27 +291,27 @@ func TestGatewayPipelinePanicFailsCallers(t *testing.T) {
 	})
 }
 
-// Close answers what is queued, refuses what comes after, is idempotent, and
+// Shutdown answers what is queued, refuses what comes after, is idempotent, and
 // releases the pipeline goroutine, which the bubble checks as above.
-func TestGatewayClose(t *testing.T) {
+func TestGatewayShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gw := New(Config{Size: 8, Within: 5 * time.Millisecond}, echo)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if _, err := gw.Do(ctx, 1); err != nil {
-			t.Fatalf("Do before Close returned %v", err)
+			t.Fatalf("Do before Shutdown returned %v", err)
 		}
 
 		if err := gw.Shutdown(context.Background()); err != nil {
-			t.Errorf("Close returned %v, want nil", err)
+			t.Errorf("Shutdown returned %v, want nil", err)
 		}
 		if err := gw.Shutdown(context.Background()); err != nil {
-			t.Errorf("second Close returned %v, want nil — Close is idempotent", err)
+			t.Errorf("second Shutdown returned %v, want nil — Shutdown is idempotent", err)
 		}
 
 		if _, err := gw.Do(ctx, 2); !errors.Is(err, ErrClosed) {
-			t.Errorf("Do after Close returned %v, want ErrClosed", err)
+			t.Errorf("Do after the first Shutdown returned %v, want ErrClosed", err)
 		}
 	})
 }
@@ -476,8 +476,8 @@ func TestNewPanicsAsDocumented(t *testing.T) {
 
 // Shutdown stops waiting when its ctx ends, and only that: the gateway is
 // closed to new calls at once, the pipeline it left runs on, and the call it
-// holds is answered once the pipeline gets to it. Close, which is Shutdown
-// without a deadline, then returns the ordinary end.
+// holds is answered once the pipeline gets to it. A second Shutdown, without
+// a deadline, then returns the ordinary end.
 func TestShutdownStopsWaitingWhenItsContextEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
@@ -513,7 +513,7 @@ func TestShutdownStopsWaitingWhenItsContextEnds(t *testing.T) {
 			t.Errorf("the call the pipeline held ended with %v, want its answer", err)
 		}
 		if err := gw.Shutdown(context.Background()); err != nil {
-			t.Errorf("Close once the pipeline returned: %v", err)
+			t.Errorf("Shutdown once the pipeline returned: %v", err)
 		}
 	})
 }

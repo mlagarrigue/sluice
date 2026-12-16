@@ -60,6 +60,22 @@ func TestExperimentalSymbolsMatchTheirList(t *testing.T) {
 	for _, s := range loose {
 		t.Errorf("%s says it is experimental outside an \"Experimental:\" paragraph, so the v1 promise still covers it: open the paragraph and list it, or drop the word", s)
 	}
+	// Each has its exit condition written, as a package does: the limits guide
+	// promises it.
+	b, err = os.ReadFile("docs/reference/exit-conditions.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conditions, _ := strings.Cut(string(b), "\n## Experimental symbols of stable packages\n")
+	conditions, _, _ = strings.Cut(conditions, "\n## ")
+	for _, s := range listed {
+		// net/httpstream.(*Server).ServeQUIC is Server.ServeQUIC to a reader.
+		pkg, name, _ := strings.Cut(filepath.Base(s), ".")
+		name = strings.NewReplacer("(*", "", ")", "").Replace(name)
+		if !strings.Contains(conditions, "`"+pkg+"."+name+"`") {
+			t.Errorf("%s: experimental, and docs/reference/exit-conditions.md gives no condition for `%s.%s`", s, pkg, name)
+		}
+	}
 	if len(marked) == 0 {
 		t.Error("no symbol is marked experimental: the HTTP/3 entry points of net/httpstream should be")
 	}

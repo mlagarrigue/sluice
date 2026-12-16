@@ -79,7 +79,7 @@ import (
 )
 
 // ErrClosed reports a call submitted to a gateway that is closed or closing.
-// Do returns it once Close has begun — or the pipeline's own error, when
+// Do returns it once Shutdown has begun — or the pipeline's own error, when
 // that came first. Answer it as a service shutting down answers, 503, and
 // submit nothing more to this gateway.
 var ErrClosed = errors.New("gateway: closed")
@@ -124,8 +124,9 @@ type Config struct {
 	Size int
 
 	// Within is how long the first call of a batch may wait for company. It
-	// is required and positive: a gateway with no ceiling would hold the only
-	// call of a quiet second until a batch it will never fill.
+	// is required and positive, except under Eager, where it must be zero: a
+	// gateway with no ceiling would hold the only call of a quiet second
+	// until a batch it will never fill.
 	//
 	// It bounds the gathering, not the queueing. The window starts when the
 	// run loop takes the first call of a batch, and the loop takes nothing
@@ -261,7 +262,7 @@ type Gateway[In, Out any] struct {
 	eager  bool
 	logger *slog.Logger // where the pipeline's panic is reported
 
-	// closing is closed by Close to stop the run loop. The call channel
+	// closing is closed by Shutdown to stop the run loop. The call channel
 	// itself is never closed: Do sends on it from arbitrary goroutines, and a
 	// send racing a close would panic in the caller — a library killing its
 	// user's goroutine for calling two of its own methods.
@@ -330,7 +331,7 @@ func (g *Gateway[In, Out]) run(pipeline func(sluice.Stream[*Call[In, Out]])) {
 	defer close(g.drained)
 
 	// Three ways this returns, and they are not the same news for a caller:
-	// Close asked it to, the pipeline gave up on its own, or the pipeline
+	// Shutdown asked it to, the pipeline gave up on its own, or the pipeline
 	// panicked. Only the first is ordinary.
 	asked := false
 
@@ -492,8 +493,8 @@ func (b *batcher[In, Out]) flush() bool {
 //
 // It must only run once drained is closed — before that, the run loop is the
 // channel's consumer and a sweep would steal live calls. It runs on every
-// path that observes drained: Close, and both of Do's drained cases, the
-// latter because a Do racing the shutdown can park its call after Close's
+// path that observes drained: Shutdown, and both of Do's drained cases, the
+// latter because a Do racing the stop can park its call after Shutdown's
 // sweep has come and gone.
 func (g *Gateway[In, Out]) sweepIn() {
 	for {
@@ -539,8 +540,8 @@ func (g *Gateway[In, Out]) Do(ctx context.Context, in In) (Out, error) {
 		reply: make(chan result[Out], 1),
 	}
 
-	// Submission races with Close, which is why the gateway's channel is
-	// never closed by Close: the drained signal says the pipeline is gone and
+	// Submission races with Shutdown, which is why the gateway's channel is
+	// never closed by it: the drained signal says the pipeline is gone and
 	// the deferred sweep will answer anything already queued.
 	select {
 	case g.in <- c:
@@ -566,7 +567,7 @@ func (g *Gateway[In, Out]) Do(ctx context.Context, in In) (Out, error) {
 		//
 		// This call may be the one sitting in the buffer — the send above can
 		// win its race against drained closing — so the sweep runs here, on
-		// the path where the orphan is created. Close's own sweep cannot be
+		// the path where the orphan is created. Shutdown's own sweep cannot be
 		// complete: it may have already run when this send lands.
 		g.sweepIn()
 		// The reply is checked first: an answer written just before the

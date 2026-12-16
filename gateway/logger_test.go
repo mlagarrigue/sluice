@@ -89,7 +89,7 @@ func TestGatewayPipelinePanicIsLogged(t *testing.T) {
 			t.Errorf("the stack does not show the pipeline's frame:\n%s", s)
 		}
 		if err := gw.Shutdown(context.Background()); !errors.Is(err, ErrPipelinePanicked) {
-			t.Errorf("Close on the dead gateway = %v, want ErrPipelinePanicked", err)
+			t.Errorf("Shutdown on the dead gateway = %v, want ErrPipelinePanicked", err)
 		}
 	})
 }

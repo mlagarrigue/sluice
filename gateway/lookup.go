@@ -19,7 +19,8 @@ import "github.com/mlagarrigue/sluice"
 // settled; neither may be kept past the call. A key asked for by several
 // callers of one batch is fetched once and answers them all. fetch runs on the
 // pipeline's goroutine, one batch at a time, and a panic in it is the
-// pipeline's: every caller is released with [ErrPipelinePanicked].
+// pipeline's: every caller is released with [ErrPipelinePanicked]. Lookup
+// itself panics on a nil fetch, where it is called.
 //
 //	gw := gateway.New(gateway.Config{Size: 64, Within: 2 * time.Millisecond},
 //	    gateway.Lookup(errNotFound, func(ids []int64, found map[int64]Order) error {

@@ -1,8 +1,9 @@
 # Exit conditions
 
-What each experimental package must prove to leave the label, and where it
-stands. [Limits](../guide/limits.md) says what is missing; this page says
-what would make the label go.
+What each experimental package, and each experimental symbol of a stable
+package, must prove to leave the label, and where it stands.
+[Limits](../guide/limits.md) says what is missing; this page says what
+would make the label go.
 
 ## Experimental: the exit conditions
 
@@ -32,3 +33,22 @@ bullet per package, each condition in it checkable:
 What `net/quic` does today, and within which bounds — the limits it keeps
 whichever way the conditions go — is in the QUIC reference,
 [Limits it keeps](quic.md#limits-it-keeps).
+
+## Experimental symbols of stable packages
+
+These symbols carry the label alone, in a package that does not
+([ADR 0020](../design/adr/0020-compatibility.md)). One bullet per group:
+
+- **HTTP/3's entry points** — `httpstream.ServeH3Conn`,
+  `httpstream.Server.ServeQUIC` and `httpstream.Config.QUICConfig`,
+  `stream.ServeH3`, `stream.ServeTLSAndH3` and `stream.H3`: they leave with
+  `net/quic`, not before, since they run over it.
+  Checked by: `net/quic`'s conditions met.
+- **`gateway.Partitions`**: one condition.
+  - *Measurement*: when it pays, in [Benchmarks](../benchmarks.md) with
+    date and machine. That is, against a PostgreSQL server, the latency of
+    a batch served with one query per distinct key, as `Partitions` groups
+    it, beside that of the same calls served one by one, for several numbers
+    of distinct keys in the batch: the table says up to how many the
+    grouping wins. Missing: only its own cost is measured
+    ([partitioning by principal](../benchmarks.md#partitioning-by-principal)).

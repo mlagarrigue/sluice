@@ -1,7 +1,7 @@
 # ADR 0020 — What v1 freezes
 
 - **Created:** 2026-10-23
-- **Revised:** 2026-11-10 (the promised strings apidiff does not see have a test); 2 earlier, from 2026-10-28, in its `git log`
+- **Revised:** 2026-12-16 (every experimental symbol of a stable package named; the exit conditions where they are); 3 earlier, from 2026-10-28, in its `git log`
 - **Theme:** docs
 
 ## Problem
@@ -40,7 +40,9 @@ and `net/quic/udp`), whose breaks are still announced with `!` and
 listed in the CHANGELOG; the few symbols of a stable package whose
 documentation opens a paragraph with "Experimental:", listed in
 `scripts/api-experimental.txt` — a listed type with its fields and methods
-— today the HTTP/3 entry points of `httpstream` (ADR 0021) and
+— today HTTP/3's entry points, in `httpstream` (`ServeH3Conn`,
+`Server.ServeQUIC`, `Config.QUICConfig`, ADR 0021) and in `web/stream`
+(`ServeH3`, `ServeTLSAndH3`, `H3`), and
 `gateway.Partitions`, whose cost is measured but not yet when it pays;
 `internal/`; `example/`; the nested modules (`interop`, `benchmarks`,
 `comparison/…`, `audit`), which are not published; the text of errors and logs;
@@ -52,7 +54,7 @@ stay). A dependency is added by decision record (ADR 0002). A deprecated
 identifier (`// Deprecated:`) stays until v2. An experimental package that
 leaves the label enters the promise the day the first sentence of its
 documentation changes, a change decided against the exit conditions in
-`docs/guide/limits.md`.
+`docs/reference/exit-conditions.md`.
 
 **The mechanical reader.** `scripts/check-api.sh` compares every commit with
 its parent. Before any `v1.*` tag, a break needs a `!` in the commit
