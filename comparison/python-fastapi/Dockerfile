@@ -20,7 +20,7 @@ RUN apk add --no-cache openssl && mkdir /cert && \
       -subj /CN=study-contender -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
       -keyout /cert/key.pem -out /cert/cert.pem && chmod 644 /cert/key.pem /cert/cert.pem
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS standard-doc
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS standard-doc
 WORKDIR /code
 COPY comparison/python-fastapi/requirements.txt /code/requirements.txt
 RUN pip install --no-cache-dir --upgrade -r /code/requirements.txt
@@ -30,12 +30,12 @@ ENV STUDY_LISTEN=0.0.0.0:8443 STUDY_TLS_CERT=/cert/cert.pem STUDY_TLS_KEY=/cert/
 EXPOSE 8443
 CMD ["python", "standard/main.py"]
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS build-opt
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS build-opt
 RUN python -m venv /venv
 COPY comparison/python-fastapi/requirements.txt /requirements.txt
 RUN /venv/bin/pip install --no-cache-dir -r /requirements.txt
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS optimised-opt
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS optimised-opt
 RUN useradd --system --no-create-home --uid 10001 appuser
 COPY --from=build-opt /venv /venv
 WORKDIR /code
