@@ -433,7 +433,12 @@ func TestHMACSecretsDoNotPrint(t *testing.T) {
 	cfg := web.HMACConfig{Secret: testSecret, Previous: [][]byte{previous}, Audience: "orders"}
 	v := verifier(t, cfg)
 	for _, format := range []string{"%v", "%+v", "%#v", "%s", "%d", "%t"} {
-		for name, x := range map[string]any{"HMACConfig": cfg, "*HMACVerifier": v} {
+		for name, x := range map[string]any{
+			"HMACConfig":                    cfg,
+			"*HMACVerifier":                 v,
+			"HMACVerifier":                  *v, // it holds no lock: copying it out of its pointer is allowed
+			"a struct with an HMACVerifier": struct{ V web.HMACVerifier }{*v},
+		} {
 			out := fmt.Sprintf(format, x)
 			if strings.Contains(out, string(testSecret)) || strings.Contains(out, string(previous)) ||
 				strings.Contains(out, strings.Trim(fmt.Sprintf("%d", testSecret[:4]), "[]")) {

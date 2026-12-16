@@ -226,8 +226,9 @@ type HMACVerifier struct {
 // by value in an unexported field of the caller's struct is printed field by
 // field, the keys among them; a config under %w is printed field by field
 // whether passed alone, by pointer or as an exported field of a struct, and
-// under %p whether passed alone or as an exported field; a *HMACVerifier is
-// printed so under %w (under %p it prints its address). A pointer to a config in an unexported field
+// under %p whether passed alone or as an exported field; an [HMACVerifier],
+// which holds its config in such a field, is printed so wherever a config is
+// (a *HMACVerifier under %p prints its address). A pointer to a config in an unexported field
 // prints as an address under %v, but %s, %q, %t and %e still print what it
 // points to. Keep the config out of the struct that is printed, or build it
 // where it is used.
@@ -252,18 +253,20 @@ func (c HMACConfig) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.Str
 func (c HMACConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // String prints the verifier's configuration, keys hidden (see
-// [HMACConfig.String]).
-func (v *HMACVerifier) String() string { return "web.HMACVerifier{" + v.cfg.String() + "}" }
+// [HMACConfig.String]). It takes the value, as GoString and Format do, so
+// that a verifier copied out of its pointer, or held by value in a struct's
+// exported field, hides its keys too.
+func (v HMACVerifier) String() string { return "web.HMACVerifier{" + v.cfg.String() + "}" }
 
 // GoString prints as String does, for the code that calls it directly: fmt
 // itself goes through Format.
-func (v *HMACVerifier) GoString() string { return v.String() }
+func (v HMACVerifier) GoString() string { return v.String() }
 
 // Format prints as String does under every verb fmt gives to a method:
 // String is called for v, s, x, X and q only, and %d or %t would print the
 // struct field by field. fmt gives none to %w on a value that is no error:
 // it prints the operand itself, keys included. See HMACConfig.String.
-func (v *HMACVerifier) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
+func (v HMACVerifier) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, v.String()) }
 
 // NewHMACVerifier builds a verifier, refusing a configuration that cannot be
 // safe rather than accepting it and being unsafe quietly.
