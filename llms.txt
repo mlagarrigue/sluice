@@ -34,6 +34,8 @@ Start with the index, which sorts every page by what the reader wants to do.
 - [QUIC settings](docs/reference/quic.md)
 - [Web settings](docs/reference/web.md)
 - [Troubleshooting](docs/reference/troubleshooting.md): every exported error.
+- [Protocol positions](docs/reference/protocol-positions.md): where the library departs from a specification, and why.
+- [Exit conditions](docs/reference/exit-conditions.md): what an experimental package or symbol must meet to leave the label.
 
 ## Optional
 

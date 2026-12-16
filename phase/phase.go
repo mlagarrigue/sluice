@@ -86,7 +86,8 @@ type Job struct {
 	// Store holds the job's lock and record.
 	Store Store
 
-	// Phases run in order, each after the previous one finished.
+	// Phases run in order, each after the previous one finished. Their names, in
+	// that order, are part of the fingerprint.
 	Phases []Phase
 
 	// Fresh discards the record and runs every phase, even with the same

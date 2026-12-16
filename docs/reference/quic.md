@@ -29,15 +29,15 @@ are only read from the peer, and `quic.Config`'s own fields, beside the
 
 | Field | Default | Unit, bound | What it bounds |
 |---|---|---|---|
-| `MaxIdleTimeout` | 30 s | duration; zero and negative refused (zero would announce no timeout) | a connection nobody is using |
+| `MaxIdleTimeout` | 30 s | duration; under 1 ms refused, zero and negative included (it would announce no timeout) | a connection nobody is using |
 | `MaxUDPPayloadSize` | 1452 | bytes; 1200 to 65527, otherwise refused | the largest datagram read, and what the peer probes for |
-| `InitialMaxData` | 1 MiB | bytes | everything the peer may send, all streams together |
-| `InitialMaxStreamDataBidiLocal` | 256 KiB | bytes | one bidirectional stream this end opened |
-| `InitialMaxStreamDataBidiRemote` | 256 KiB | bytes | one bidirectional stream the peer opened — an HTTP/3 request |
-| `InitialMaxStreamDataUni` | 64 KiB | bytes | one unidirectional stream of the peer |
+| `InitialMaxData` | 1 MiB | bytes, 2^62−1 at most | everything the peer may send, all streams together |
+| `InitialMaxStreamDataBidiLocal` | 256 KiB | bytes, 2^62−1 at most | one bidirectional stream this end opened |
+| `InitialMaxStreamDataBidiRemote` | 256 KiB | bytes, 2^62−1 at most | one bidirectional stream the peer opened — an HTTP/3 request |
+| `InitialMaxStreamDataUni` | 64 KiB | bytes, 2^62−1 at most | one unidirectional stream of the peer |
 | `InitialMaxStreamsBidi` | 100 | streams, 65,536 at most | how many bidirectional streams the peer may open (RFC 9114 §6.1 asks for 100); each is memory this end holds, `MaxConns` times |
 | `InitialMaxStreamsUni` | 8 | streams, 65,536 at most; 3 to 32 under `ServeH3Conn` | how many unidirectional streams; each stream the peer may open is memory this end holds, `MaxConns` times |
-| `ActiveConnIDLimit` | 4 | identifiers; 0 or 1 become 4 | the peer's connection IDs kept active, and the ones this end issues |
+| `ActiveConnIDLimit` | 4 | identifiers, 1024 at most; 0 or 1 become 4 | the peer's connection IDs kept active, and the ones this end issues |
 | `DisableActiveMigration` | false | boolean | announces that this end does not follow a peer that changes address |
 
 ### Read from the peer, never announced
@@ -67,7 +67,7 @@ the wire:
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|
 | `AlwaysRetry` | off | | a Retry round trip for every new attempt, on top of the amplification limit |
-| `MaxPendingConns` | 1024 | ≥ 0 | handshakes in progress, completed ones waiting for `Accept`, and those that ended before reaching its queue or failed their handshake after `Accept` returned them (0-RTT), until their closing period is over |
+| `MaxPendingConns` | 1024 | 0 to 1,048,576 | handshakes in progress, completed ones waiting for `Accept`, and those that ended before reaching its queue or failed their handshake after `Accept` returned them (0-RTT), until their closing period is over |
 | `HandshakeTimeout` | `DefaultHandshakeTimeout`, 10 s | ≥ 0 | how long one handshake may hold a pending slot, its closing period (10 s at most) coming on top when it fails |
 | `MaxConns` | no bound | ≥ 0 | every connection the listener carries, closing ones included |
 | `MaxConnsPerIP` | no bound | ≥ 0 | the same bound per source address |
@@ -99,10 +99,10 @@ writes nothing; the key itself shows nowhere.
 | `PreferredSocket` | nil: none announced | | a second socket clients move to once the handshake confirms |
 | `PreferredIPv4` | the socket's own address | IPv4 | the address announced for that socket when it listens on the unspecified address |
 | `PreferredIPv6` | the socket's own address | IPv6 | the same for IPv6 |
-| `ConnQueueLen` | 64 | ≥ 0 | datagrams queued for one connection before they are dropped |
+| `ConnQueueLen` | 64 | 0 to 65,536 | datagrams queued for one connection before they are dropped |
 | `RetryTokenTTL` | 10 s | ≥ 0 | how long a Retry token stays acceptable |
 | `MaxSpentRetryTokens` | 16 384 | ≥ 0 | the record of Retry tokens already used, against a replay |
-| `StatelessResetsPerSecond` | 16 | ≥ 0 | stateless resets sent per second |
+| `StatelessResetsPerSecond` | 16 | 0 to 1,048,576 | stateless resets sent per second |
 | `StatelessResetsPerAddress` | 4 | ≥ 0 | one source address's share of them |
 | `StatelessResetKey` | random per listener | a `SecretKey` | derives the reset tokens; set it to survive a restart |
 | `RetryTokenKey` | random per listener | a `SecretKey` | authenticates Retry tokens; share it across instances |

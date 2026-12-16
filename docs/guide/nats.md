@@ -59,9 +59,26 @@ for TLS before its INFO, is not supported.
 
 The stream and the durable consumer — with explicit acknowledgement — are
 created once, by your deployment: with the `nats` command-line tool, or
-with `Conn.Request` on the JetStream API
-(`$JS.API.STREAM.CREATE.<name>`, `$JS.API.CONSUMER.CREATE.<stream>.<name>`).
-Then:
+with `Conn.Request` on the JetStream API, whose requests and replies are
+JSON. Here the stream `ORDERS` keeps every message published under
+`ORDERS.`, and `billing` is its consumer:
+
+```go
+stream, err := conn.Request(ctx, "$JS.API.STREAM.CREATE.ORDERS",
+	[]byte(`{"name": "ORDERS", "subjects": ["ORDERS.>"]}`))
+if err != nil {
+	return err
+}
+consumer, err := conn.Request(ctx, "$JS.API.CONSUMER.CREATE.ORDERS.billing",
+	[]byte(`{"stream_name": "ORDERS", "config": {"durable_name": "billing", "ack_policy": "explicit"}}`))
+if err != nil {
+	return err
+}
+// A refusal by JetStream is not in err: it is the "error" field of a reply.
+fmt.Printf("%s\n%s\n", stream.Data, consumer.Data)
+```
+
+Then, to read it:
 
 ```go
 k, err := conn.Consume(nats.ConsumerConfig{Stream: "ORDERS", Consumer: "billing"})

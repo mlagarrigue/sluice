@@ -12,7 +12,9 @@ messages exchanged. In Go, one usually goes through `database/sql` and a
 shape Sluice.go is trying to avoid.
 
 `database/postgres` therefore speaks the protocol directly, on Go's
-standard library alone. What that buys:
+standard library and one module of the Go project's, `golang.org/x/text`,
+which puts a password in the form the server expects (*SASLprep*). What
+that buys:
 
 - querying a thousand identifiers in **one round trip** (a question to the
   server and its answer: one network journey, often the slowest thing in
@@ -415,7 +417,7 @@ in `database/postgres` puts the four together.
 |---|---|---|---|
 | `Isolation` | the server's default (`IsolationDefault`) | `IsolationReadCommitted`, `IsolationRepeatableRead`, `IsolationSerializable` | the isolation level |
 | `ReadOnly` | read-write | | opens the transaction READ ONLY |
-| `StatementTimeout` | no bound | > 0 to bound | statement_timeout for the transaction's lifetime |
+| `StatementTimeout` | the server's own | > 0 to bound; 0 or less sets none | statement_timeout for the transaction's lifetime |
 
 ## Types, one codec at a time
 
@@ -566,7 +568,7 @@ them with `::vector` in the query.
 
 ### The types not covered
 
-Every other built-in type of PostgreSQL 14 to 19, by family. A column of
+Every other built-in type of PostgreSQL 15 to 19, by family. A column of
 one of them still arrives: `Row.Value` gives its raw binary bytes, for
 you to decode, or the query casts it to `text`.
 
@@ -904,9 +906,10 @@ nothing of it before the server has committed it. The values are binary and
 decode with `pgtype`, like a query's; a `NULL` has `Status` `ValueNull`. The
 design is in [ADR 0023](../design/adr/0023-logical-replication.md).
 
-`ReplicationConfig`, the argument of `Replicate`, has six settings — the slot,
-the publications, where to start, the batch bounds and how often the position
-is reported: [reference](../reference/postgres.md#logical-replication-settings).
+`ReplicationConfig`, the argument of `Replicate`, sets the slot,
+the publications, where to start, the batch bounds, how often the position is
+reported and how many tables the stream keeps described (`MaxRelations`):
+[reference](../reference/postgres.md#logical-replication-settings).
 
 ### Signals: LISTEN and NOTIFY
 

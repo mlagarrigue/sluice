@@ -51,6 +51,9 @@ places is.
   for lack of another channel in an iterator, and `Try` converts them back.
 - **`defer`** — Go's statement that runs a call when the surrounding
   function returns, whichever way it returns.
+- **Zero value** — what a Go variable or field holds when nothing was put in
+  it: `0`, `""`, `false`, `nil`. The settings tables say, under "Zero", what
+  a setting left that way means, most often a default.
 - **Diagnostic** — what can be said about a value without stopping the
   stream: an error, a warning, where, for what reason.
 - **Affordance** — the remedy attached at the same place as a diagnostic:
@@ -119,6 +122,18 @@ places is.
   table as one query parameter.
 - **Advisory lock** — a lock the application names itself (a number),
   held by the PostgreSQL server for a session; it locks no row or table.
+
+## Redis and NATS
+
+- **RESP2** — version 2 of the protocol Redis speaks: commands and replies
+  written as short lines and strings preceded by their length.
+- **Valkey** — the open-source fork of Redis; it speaks the same protocol,
+  so `database/redis` connects to both.
+- **JetStream** — the part of the NATS messaging server that keeps messages
+  in *streams* and delivers one again until it is acknowledged.
+- **Consumer, pull consumer** — in JetStream, a named reader of a stream,
+  whose position the server keeps; a pull consumer receives messages only
+  when the program asks for a batch of them.
 
 ## Web and network
 

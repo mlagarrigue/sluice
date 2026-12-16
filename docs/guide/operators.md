@@ -270,8 +270,8 @@ a pane that lost nothing.
 
 ## `parallel` retains goroutines
 
-Everything above runs on a single thread of execution: when you read a
-batch, the source, `Filter` and `Map` take turns, on your goroutine. That
+Everything above, `CoalesceWithin` and its goroutine aside, runs on a
+single thread of execution: when you read a batch, the source, `Filter` and `Map` take turns, on your goroutine. That
 is simple and fast. But if a stage is slow because it computes a lot, or
 because it waits on disk or network, you want several running at once.
 

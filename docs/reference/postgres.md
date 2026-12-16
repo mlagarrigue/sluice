@@ -82,6 +82,7 @@ batches goes after the stage that decodes or hydrates the rows
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|
 | `RowsPerTx` | — (required) | > 0 | the rows one transaction carries at least before it commits; a floor, never splitting a batch |
+| `ChunkBytes` | 64 KiB | ≥ 0 | bytes gathered into one CopyData message before it is sent |
 
 `TxConfig`, the argument of `Conn.Begin`:
 
@@ -89,7 +90,7 @@ batches goes after the stage that decodes or hydrates the rows
 |---|---|---|---|
 | `Isolation` | `IsolationDefault`: the server's | a named level | the isolation the transaction opens at |
 | `ReadOnly` | off | | READ ONLY: the server refuses a write |
-| `StatementTimeout` | the server's own `statement_timeout` | ≥ 0 | each statement's bound on the server, for the transaction's lifetime |
+| `StatementTimeout` | the server's own `statement_timeout` | > 0 to bound; 0 or less sets none | each statement's bound on the server, for the transaction's lifetime |
 
 `ListenConfig`, the last argument of `Listen`:
 

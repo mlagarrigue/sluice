@@ -42,9 +42,13 @@ the requests going up. Nothing moves down until a request has come up.
 
 This guide describes the `main` branch, which carries the additions grouped
 for the next minor release; the last one published, v0.5.1, lacks some of
-the functions cited here. Until that release, install `main`:
+the functions cited here. Until that release, install `main`. `go get` adds a
+library to a *module* — a directory with a `go.mod` file, which
+`go mod init` creates — so a new program starts with one:
 
 ```sh
+mkdir orders && cd orders
+go mod init example.com/orders
 go get github.com/mlagarrigue/sluice@main
 ```
 
@@ -55,7 +59,8 @@ floor moves.
 ## A first program
 
 We have orders; we want the sum of their totals, ignoring the ones at zero
-and applying a 10% discount.
+and applying a 10% discount. In the directory created above, put this in
+`main.go`:
 
 ```go
 package main
@@ -91,6 +96,8 @@ func main() {
     fmt.Println(sum) // 135
 }
 ```
+
+Run it with `go run .`: it prints 135.
 
 Three things to see in this program.
 

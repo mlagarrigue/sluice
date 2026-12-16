@@ -14,7 +14,7 @@ flows.** Bytes arrive from the network, become a request, then a question
 asked of the database, then rows, then an answer that leaves. Sluice.go
 gives that whole journey one model — the `Stream`, a flow — and one set of
 tools to process it. It depends on nothing beyond Go's standard library
-and two of the Go project's own modules, explained below.
+and a few of the Go project's own modules, named below.
 
 > **v0 — not used in production yet.** Everything described here exists,
 > is tested and measured; but function names may still change before
@@ -78,7 +78,7 @@ library (`net`, `crypto/tls`, `io`, `iter`), never replaces it.
 **What it covers today**: serving HTTP (over `net/http`, and natively in
 HTTP/1.1, /2 and /3), reading and writing PostgreSQL (by speaking its
 protocol directly, with COPY — its bulk transfer command — for bulk loads), Redis,
-NATS JetStream's queues, CSV and JSON Lines files, grouping simultaneous calls
+the message queues of NATS JetStream, CSV and JSON Lines files, grouping simultaneous calls
 into one query, transforming, joining, windowing and deduplicating
 streams for ETL, and resuming a job of several hours where its process
 died — with the same operators everywhere.
@@ -126,8 +126,8 @@ is of another nature.
 
 ### The packages
 
-The terms below — source, pane, demand, principal, grant — are defined in
-the [glossary](docs/glossary.md). Every package is supported but the last
+The terms below — source, pane, demand, principal, grant, pull consumer —
+are defined in the [glossary](docs/glossary.md). Every package is supported but the last
 group's, which are experimental.
 
 #### The core and its operators
@@ -164,8 +164,8 @@ group's, which are experimental.
 |---|---|
 | `sluice/database/postgres` | PostgreSQL by speaking its protocol: `= ANY($1)` (one query for N keys), COPY |
 | `sluice/database/postgres/pgtype` | the binary codecs: a Go value to PostgreSQL's representation and back, no connection needed |
-| `sluice/database/redis` | Redis and Valkey over RESP2: a batch of commands in one round trip |
-| `sluice/messaging/nats` | NATS JetStream: a pull consumer read in batches, each message acknowledged by the code that handled it |
+| `sluice/database/redis` | Redis and Valkey, its open-source fork, over RESP2, the protocol both speak: a batch of commands in one round trip |
+| `sluice/messaging/nats` | JetStream, the part of the NATS messaging server that keeps messages: a pull consumer read in batches, each message acknowledged by the code that handled it |
 | `cmd/sluicegen` | generates the code that turns rows into structs |
 | `sluice/net/httpstream` | HTTP/1.1, /2, /3 as stream stages |
 | `sluice/web/stream` | the request path for the native transport |
@@ -281,7 +281,7 @@ The other rules follow:
 **Leaving.** What you would rewrite to stop using it is small, and named. A
 `Stream[T]` is an `iter.Seq[Batch[T]]`: an ordinary range-over-func, which
 a `for range` reads and a loop over `b.Items` flattens. A `Source` is a
-stream and the error to check after it (`NewSource(stream, err)`), the
+stream and the error to check after it (`NewSource(stream, errFn)`), the
 `(iter.Seq, func() error)` pair of any standard iterator. The PostgreSQL
 connector speaks the wire protocol without `database/sql`: the queries stay
 SQL that `database/sql` or pgx take as they are, and only the grouping into
@@ -324,8 +324,9 @@ apparatus that would produce one is in `comparison/`.
   written record ([the detail](docs/reference/protocol-positions.md#the-interop-runner-in-detail)),
   with no external cryptographic review; HTTP/3 runs over it.
 - **A long job resumes by phase, not by element**: `phase` restarts it at
-  the first phase not finished; a phase cut in its middle starts again
-  from its beginning ([long jobs](docs/guide/long-jobs.md)).
+  the first phase not finished, and skips a finished one only when its
+  `Verify`, the check you give it, passes; a phase cut in its middle starts
+  again from its beginning ([long jobs](docs/guide/long-jobs.md)).
 
 The detail: [limits](docs/guide/limits.md).
 
@@ -338,12 +339,15 @@ sluice/                 the core: Stream, Batch, Source, stateless operators
 ├── diagnostics/        diagnostics carried by the stream
 ├── web/                request path over net/http · web/stream: native
 ├── gateway/            simultaneous calls grouped
-├── database/postgres/  PostgreSQL connector
+├── phase/              long jobs resumed where their process died
+├── database/           connectors: postgres/ · redis/ (Redis and Valkey)
+├── messaging/nats/     NATS JetStream connector
+├── encoding/           files in batches: csvstream/ (CSV) · jsonl/ (JSON Lines)
 ├── net/httpstream/     native HTTP/1.1, /2, /3
 ├── net/quic/           QUIC v1 (experimental)
 ├── pushdown/ probe/    upstream demand · instrumentation
 ├── cmd/sluicegen/      generator of hydration code
-├── example/            orders (supported path) · vertical (native path) · settings
+├── example/            orders (supported path) · vertical (native path) · csvcopy · settings
 ├── internal/           shared machinery, measurement harness, wire protocol
 ├── interop/            confrontation with other implementations (own module)
 ├── benchmarks/         measurements against other libraries (own module)
@@ -361,16 +365,20 @@ contributing. If you are new, start with
 [Getting started](docs/guide/getting-started.md): twenty minutes, no
 prerequisite beyond Go. The API reference is the godoc, on
 [pkg.go.dev](https://pkg.go.dev/github.com/mlagarrigue/sluice), with a
-runnable example per operator. Two complete examples:
-[`example/orders`](example/orders), the supported vertical against a real
-PostgreSQL (`go test ./example/orders -run TestIntegration -v`), and
-[`example/vertical`](example/vertical), the same over the native transport
-(`go test ./example/vertical -run TestVerticalEndToEnd -v`); both take their
-PostgreSQL from the
+runnable example per operator. The complete examples:
+
+- [`example/orders`](example/orders): the supported vertical against a real
+  PostgreSQL (`go test ./example/orders -run TestIntegration -v`);
+- [`example/vertical`](example/vertical): the same over the native transport
+  (`go test ./example/vertical -run TestVerticalEndToEnd -v`);
+- [`example/csvcopy`](example/csvcopy): a CSV file loaded into PostgreSQL by
+  COPY, whole or not at all (`go test ./example/csvcopy -v`);
+- [`example/settings`](example/settings): a deployment's settings read from
+  its environment, a bad value refused before a socket is opened.
+
+The first three take their PostgreSQL from the
 [`SLUICE_PG` variables](docs/guide/postgres.md#running-the-examples-against-a-server)
-and skip without one. A third,
-[`example/settings`](example/settings), reads a deployment's settings from
-its environment and refuses a bad value before it opens a socket.
+and skip without one.
 
 Inspired by the Volcano model, MonetDB/X100, Akka Streams, Flink, and the
 FHIR and SARIF diagnostic models — sources cited in the architecture.

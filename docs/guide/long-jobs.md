@@ -8,7 +8,8 @@ An ETL job (extract, transform, load) that runs for hours and whose
 process dies — a machine restarted, a deployment, memory run out — starts
 over from the beginning. The package `phase` cuts the job into **phases**,
 records each one when it finishes, and on the next run skips the phases
-done and resumes at the first one that is not.
+done, once each has passed its check, and resumes at the first one that is
+not.
 
 > **In plain words: a phase is a unit of restart.** Nothing resumes in the
 > middle of a phase: it starts again from its beginning. So a phase must be
@@ -53,12 +54,13 @@ ones wrote.
 
 `Input` is what the output depends on — the day processed, the source;
 `LogicVersion` is a number you raise when the code changes what it produces. If
-either changed since the record was written, the job starts from zero and
-`report.RestartReason` says what changed: `day was "2026-11-14", is
-"2026-11-15"`, `LogicVersion 1 → 2`. The number of workers or the log level do
-not go in `Input`: they do not change the output, and a run that resumes
-applies its own to the phases that remain. `Job.Fresh` starts from zero
-with the same input.
+either changed since the record was written, or if a phase was added, removed,
+renamed or moved, the job starts from zero and `report.RestartReason` says
+what changed: `day was "2026-11-14", is "2026-11-15"`, `LogicVersion 1 → 2`,
+`phases were [extract load], are [extract check load]`. The number of workers
+or the log level do not go in `Input`: they do not change the output, and a
+run that resumes applies its own to the phases that remain. `Job.Fresh`
+starts from zero with the same input.
 
 ## One process at a time
 
@@ -97,6 +99,39 @@ nothing of its own either way; the decision is
 > hands that session to other clients between two transactions, and the
 > lock with it. For `PhaseStore`, `Dial` goes to the server, or to a pooler
 > in session mode.
+
+## Settings
+
+`phase.Job`, what `Run` refuses a job without:
+
+| Field | Zero | Bounds | What it sets |
+|---|---|---|---|
+| `Name` | — (required) | letters, digits, `.`, `_`, `-` | the job's name in its store; two runs of one name exclude each other |
+| `Store` | — (required) | | where the record and the lock live |
+| `Phases` | — (required) | one at least, each with a `Run` and a name of its own | the phases, in order; a phase added, removed, renamed or moved starts over |
+
+and what makes it start from zero:
+
+| Field | Zero | Bounds | What it sets |
+|---|---|---|---|
+| `Input` | no input | | what the output depends on; a change starts over |
+| `LogicVersion` | 0 | | the version of what the code produces; a change starts over |
+| `Fresh` | false | | starting from zero with the same input |
+
+`phase.DirStore`, the store `phase.Dir` returns:
+
+| Field | Zero | Bounds | What it sets |
+|---|---|---|---|
+| `Path` | the current directory | an existing directory | where the record and the lease are written |
+| `LeaseTTL` | 30 s | ≥ 3 ns; 0 or less is the default | how long a lease holds without being renewed, so how long a dead process keeps its job locked |
+
+`postgres.PhaseStore`:
+
+| Field | Zero | Bounds | What it sets |
+|---|---|---|---|
+| `Dial` | — (required) | | how to reach the server, as for `postgres.Connect` |
+| `Config` | — (its `User` is required) | | the connection's settings ([reference](../reference/postgres.md#connection-settings)); `CancelTimeout` also sets how soon a lost lock is seen |
+| `Table` | — (required) | `table` or `schema.table`, each a letter or `_`, then letters, digits and `_` | the table of the records |
 
 ## You can now
 

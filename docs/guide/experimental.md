@@ -83,9 +83,10 @@ addresses against amplification, follow a client whose NAT rebinds — is
 > module outside the standard library that QUIC uses.
 
 `net/quic/udp` is its helper, experimental with it: it opens the UDP socket
-with the options a QUIC endpoint needs (no IP fragmentation, one IPv6 flow
-label per path) and, on Linux, lets a server on a host with several
-addresses answer from the address a datagram reached.
+with the options a QUIC endpoint needs (no IP fragmentation and, on Linux,
+one IPv6 flow label per path) and, on Linux, macOS and Windows, lets a
+server on a host with several addresses answer from the address a datagram
+reached.
 
 **Key update** (RFC 9001 §6, changing the encryption keys mid-connection)
 is handled both ways: a peer's rotation is followed, and this end rotates
@@ -98,14 +99,14 @@ counts the rotations.
 `DefaultConfig()` fills in every default. The transport parameters it
 embeds are announced to the peer; `Congestion`, `HoldClosing` and
 `MaxDatagramSize` are `quic.Config`'s own and never go on the wire. The
-fifteen settings, their defaults and bounds:
+settings, their defaults and bounds:
 [reference](../reference/quic.md#netquic-settings).
 
 ### Listener settings
 
 `ListenerConfig` holds the server side's own bounds and policies, none of
 them on the wire: pending and open connections, Retry, stateless resets,
-tickets and 0-RTT. Its seven settings, and the fourteen advanced ones under
+tickets and 0-RTT. Its settings, and the advanced ones under
 `ListenerConfig.Advanced`, with their zero values and bounds:
 [reference](../reference/quic.md#listener-settings).
 
@@ -135,11 +136,11 @@ p.Congestion = quic.CongestionConfig{Algorithm: quic.CongestionCubic} // or quic
   been measured against a real client.
 - **CUBIC** (RFC 9438, `CongestionCubic`): after a loss the window drops
   to seven tenths rather than half, and grows back along a cubic curve. It
-  wins on long paths that lose: 1.7 to 2.3 times faster than NewReno on the
-  emulated 80 ms path with a shallow buffer, 1.24 times with 1% loss, 1.59
-  times with burst loss; it is within 2.5% of NewReno on the clean and
-  bottleneck profiles, and it fills a deep buffer exactly as NewReno does,
-  because loss is all it reads. Two fine settings: `SlowStart` (HyStart++
+  wins on paths that lose: 1.24 times faster than NewReno with 1% loss, and
+  1.21 to 1.23 times on the emulated 80 ms path with a shallow buffer, the
+  two compared transfer by transfer; it is within 2.5% of NewReno on the
+  bottleneck profile, and it fills a deep buffer as NewReno does, because
+  loss is all it reads. Two fine settings: `SlowStart` (HyStart++
   by default for CUBIC, RFC 9406 — the initial slow start ends on the
   round trip rising, with fewer losses and a somewhat fuller queue on a
   deep buffer) and `DisableFastConvergence`, for a flow alone on its path.

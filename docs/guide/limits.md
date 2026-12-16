@@ -5,7 +5,7 @@ Three reasons come up, and the difference matters:
 
 - **On purpose**: a design choice, with its reason, that will not change
   without a new argument.
-- **Not yet**: a known gap, waiting for work, sometimes on the roadmap.
+- **Not yet**: a known gap, waiting for work.
 - **Experimental**: code that exists but leaves that status only under
   precise conditions, stated here.
 
@@ -38,7 +38,8 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   [ADR 0028](../design/adr/0028-distribution.md).
 - **Resumption by phase, not by element.** A job cut into phases by the
   package `phase` restarts, after its process died, at the first phase not
-  finished ([long jobs](long-jobs.md)); its state lives in a store you
+  finished, skipping a finished one only when its `Verify` passes
+  ([long jobs](long-jobs.md)); its state lives in a store you
   choose, never in the library: a directory, or a table of your own
   PostgreSQL schema ([ADR 0027](../design/adr/0027-phase-runner.md)). A
   phase cut in its middle starts again from its beginning, so it must be
@@ -82,10 +83,9 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
 
 - **Three servers.** PostgreSQL, Redis (or Valkey) and NATS JetStream have
   a connector; files are read as CSV and JSON Lines (`encoding/`). Other
-  systems (MySQL, SQLite, Kafka, S3, Parquet…) have none: the connector
-  inventory stays first on the roadmap, and will pick the next ones by
-  demand, by what the batch model brings to each, and by whether they can
-  be written without a dependency.
+  systems (MySQL, SQLite, Kafka, S3, Parquet…) have none: the
+  next ones will be picked by demand, by what the batch model brings to
+  each, and by whether they can be written without a dependency.
 - **A fixed pool, without settings** — on purpose. `postgres.Pool` holds
   at most N connections, replaces a broken one and looks at an idle one
   before lending it; there is no idle timeout or lifetime, which are a
@@ -407,9 +407,8 @@ names them.
 
 ## What comes next
 
-In the order the roadmap takes them: the connector inventory and
-prioritisation, the end-to-end bench, the
-comparative study, streaming compression, and the exit from experimental
+In this order: the connector inventory and prioritisation, the end-to-end
+bench, the comparative study, streaming compression, and the exit from experimental
 of what meets its conditions. The end-to-end bench and the comparative
 study have their apparatus in `comparison/` (the study's server, one flag
 per axis, and its load generator); what they lack is the campaign on the

@@ -2015,13 +2015,27 @@ func TestEveryErrorIsDocumented(t *testing.T) {
 	}
 }
 
+// settingsPages are the structs whose rows are looked for on one page alone:
+// those a user fills in whose name does not end in Config or Parameters,
+// where a field called Name or Config has its row on another page too, and
+// those tabulated both in a guide and in the reference, where the guide's
+// row would hide the one the reference lacks.
+var settingsPages = map[string]string{
+	"phase.Job":             "docs/guide/long-jobs.md",
+	"phase.DirStore":        "docs/guide/long-jobs.md",
+	"postgres.PhaseStore":   "docs/guide/long-jobs.md",
+	"postgres.CopyConfig":   "docs/reference/postgres.md",
+	"postgres.TxConfig":     "docs/reference/postgres.md",
+	"postgres.ListenConfig": "docs/reference/postgres.md",
+}
+
 // TestSettingsHaveATableRow keeps the settings tables of the guides in step
 // with the code: every exported field of a configuration type a guide
-// tabulates has a row whose first cell names it, so a field added without a
-// row fails here rather than at the next review.
+// tabulates, settingsPages included, has a row whose first cell names it, so
+// a field added without a row fails here rather than at the next review.
 func TestSettingsHaveATableRow(t *testing.T) {
 	guides := guidePages(t)
-	rows := map[string]bool{}
+	rows := map[string]bool{} // "Field", and "page Field"
 	firstCell := regexp.MustCompile("^\\| `([A-Za-z0-9]+)` \\|")
 	for _, g := range guides {
 		b, err := os.ReadFile(g) //nolint:gosec // G304: a repository path, not input
@@ -2031,14 +2045,15 @@ func TestSettingsHaveATableRow(t *testing.T) {
 		for line := range strings.SplitSeq(string(b), "\n") {
 			if m := firstCell.FindStringSubmatch(line); m != nil {
 				rows[m[1]] = true
+				rows[filepath.ToSlash(g)+" "+m[1]] = true
 			}
 		}
 	}
-	// Every configuration the library exports: a struct named Config, or
-	// ending in Config or Parameters, outside the examples, the internal
-	// packages and the nested modules.
+	// Every configuration the library exports: a struct named Config, ending
+	// in Config or Parameters, or listed in settingsPages, outside the
+	// examples, the internal packages and the nested modules.
 	skip := []string{"example", "internal", "cmd", "benchmarks", "comparison", "interop", "audit"}
-	configs := 0
+	configs, listed := 0, 0
 	err := filepath.WalkDir(".", func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -2058,7 +2073,11 @@ func TestSettingsHaveATableRow(t *testing.T) {
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			ts, ok := n.(*ast.TypeSpec)
-			if !ok || !ts.Name.IsExported() || !strings.HasSuffix(ts.Name.Name, "Config") && !strings.HasSuffix(ts.Name.Name, "Parameters") {
+			if !ok || !ts.Name.IsExported() {
+				return true
+			}
+			page, named := settingsPages[f.Name.Name+"."+ts.Name.Name]
+			if !named && !strings.HasSuffix(ts.Name.Name, "Config") && !strings.HasSuffix(ts.Name.Name, "Parameters") {
 				return true
 			}
 			st, ok := ts.Type.(*ast.StructType)
@@ -2066,10 +2085,15 @@ func TestSettingsHaveATableRow(t *testing.T) {
 				return true
 			}
 			configs++
+			prefix, where := "", "docs/guide or docs/reference"
+			if named {
+				listed++
+				prefix, where = page+" ", page
+			}
 			for _, field := range st.Fields.List {
 				for _, name := range field.Names {
-					if name.IsExported() && !rows[name.Name] {
-						t.Errorf("%s: %s.%s.%s has no row in a settings table of docs/guide", p, f.Name.Name, ts.Name.Name, name.Name)
+					if name.IsExported() && !rows[prefix+name.Name] {
+						t.Errorf("%s: %s.%s.%s has no row in a settings table of %s", p, f.Name.Name, ts.Name.Name, name.Name, where)
 					}
 				}
 			}
@@ -2082,6 +2106,9 @@ func TestSettingsHaveATableRow(t *testing.T) {
 	}
 	if configs < 10 {
 		t.Fatalf("found %d configuration types; the walk no longer sees them", configs)
+	}
+	if listed != len(settingsPages) {
+		t.Errorf("found %d of the %d structs of settingsPages; drop or rename the one that is gone", listed, len(settingsPages))
 	}
 }
 

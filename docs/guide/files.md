@@ -62,11 +62,21 @@ names the line. An empty line is an error in JSON Lines: it holds no
 value. A record can be kept after its batch; the batch's `Items` slice
 cannot, as everywhere in the library.
 
+A spreadsheet often starts the files it exports with a *byte order mark*
+(BOM), three invisible bytes, EF BB BF, that say "this is UTF-8".
+`csvstream` leaves it there, as `encoding/csv` does: it becomes the start of
+the first field, and a header compared with `"id"` does not match. If that
+field is written between quotes, the read fails on its first record, with a
+`*csv.ParseError` that says `bare "`. Skip those three bytes before handing
+the file to `Read`.
+
 ## Writing
 
-`csvstream.NewWriter` and `jsonl.NewWriter` take an `io.Writer`; `Write`
-writes one batch and flushes it before returning, so what is in the file is
-what the last successful `Write` returned.
+`jsonl.NewWriter` takes an `io.Writer`, and the type of the values between
+brackets. `csvstream.NewWriter(out, csvstream.WriteConfig{})` also takes
+settings, and returns an error beside the writer when one of them
+cannot be used. With either, `Write` writes one batch and flushes it before
+returning: once it succeeds, the whole batch has been handed to `out`.
 
 ```go
 w := jsonl.NewWriter[Event](out)
@@ -107,12 +117,16 @@ after them is the caller's
 | `BatchRecords` | 1024 | ≥ 0 | records per batch |
 | `MaxRecordBytes` | 1 MiB | ≥ 0 | bytes one record may take in the input, quotes and line ends included |
 
-and the parsing, `csv.Reader`'s own fields with its meanings:
+`MaxRecordBytes` counts bytes of the input, not of memory: each field is a Go
+string, which takes 16 bytes beside its text, so a record made of commas
+alone holds about sixteen times its size once read.
+
+Then the parsing, `csv.Reader`'s own fields with its meanings:
 
 | Field | Zero | Bounds | What it sets |
 |---|---|---|---|
-| `Comma` | `','` | not `"`, `\r`, `\n`, nor `Comment` | the field delimiter |
-| `Comment` | no comment lines | not `"`, `\r`, `\n` | the character that starts a skipped line |
+| `Comma` | `','` | not `"`, `\r`, `\n`, U+FFFD (the character that replaces unreadable text), nor `Comment` | the field delimiter |
+| `Comment` | no comment lines | not `"`, `\r`, `\n`, U+FFFD | the character that starts a skipped line |
 
 and what the parser tolerates:
 

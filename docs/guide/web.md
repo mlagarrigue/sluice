@@ -35,7 +35,7 @@ refused := diagnostics.NewDiagnostic(diagnostics.SeverityError, "Sales.Line.Inva
 correct := diagnostics.Affordance{
     Path: at, Action: "Sales.Line.CorrectQty", Method: "PATCH",
     Target: fmt.Sprintf("/orders/%d/lines/%d", order, i),
-    Inputs: []diagnostics.Input{{Name: "saleQty", Kind: "integer", Required: true}},
+    Inputs: []diagnostics.Input{{Name: "saleQty", Kind: "number", Required: true}},
 }
 ```
 
@@ -324,7 +324,7 @@ scopes.
 ### Verifier settings
 
 `NewHMACVerifier` refuses what cannot be safe: a secret under 32 bytes, a
-negative leeway. Its eight settings — the key and the keys being retired,
+negative leeway. Its settings — the key and the keys being retired,
 the audience, issuer and tenant required, the leeway, the largest token and
 the clock: [reference](../reference/web.md#verifier-settings).
 `NewPublicKeyVerifier` refuses an RSA key under 2048 bits, an ECDSA key on
@@ -350,8 +350,8 @@ same grace, then the database connection, passed as
 `web.CloseFunc(db.Close)` since it has a `Close` alone. A grace of zero means five seconds, as an `httpstream`
 `ShutdownGrace` left at zero does, and a negative grace means no bound.
 
-A server without `ReadHeaderTimeout` gets ten seconds by
-default: a client sending its headers one byte at a time cannot hold the
+A server with neither `ReadHeaderTimeout` nor `ReadTimeout` gets ten seconds
+to read the headers: a client sending them one byte at a time cannot hold the
 process hostage. Likewise, a server with neither `IdleTimeout` nor
 `ReadTimeout` gets two minutes: a *keep-alive* connection (kept open for
 the next request) that goes quiet after its response is closed instead of

@@ -50,19 +50,16 @@ func TestDocsIndexLinksEveryPage(t *testing.T) {
 }
 
 // llms.txt is what a code assistant reads when it has nothing else: every
-// guide and the glossary are linked from it, as docs/README.md links every
-// page. The guides to long jobs and to what "experimental" promises were
-// missing from it while every test passed.
-func TestLLMsTxtLinksEveryGuide(t *testing.T) {
+// guide, every reference page and the glossary are linked from it, as
+// docs/README.md links every page. The guides to long jobs and to what
+// "experimental" promises were missing from it while every test passed, and
+// so were two reference pages.
+func TestLLMsTxtLinksEveryGuideAndReference(t *testing.T) {
 	index, err := os.ReadFile("llms.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	guides, err := filepath.Glob("docs/guide/*.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range append(guides, "docs/glossary.md") {
+	for _, p := range append(guidePages(t), "docs/glossary.md") {
 		rel := filepath.ToSlash(p)
 		if !bytes.Contains(index, []byte("("+rel+")")) && !bytes.Contains(index, []byte("("+rel+"#")) {
 			t.Errorf("llms.txt does not link %s", rel)
@@ -351,7 +348,8 @@ func TestEveryStatusOfTheGuidesIsInTroubleshooting(t *testing.T) {
 var glossaryTerms = []string{
 	"Isolation level", "SCRAM", "SASLprep", "Realm", "Wildcard", "HPACK",
 	"GOAWAY", "RST_STREAM", "0-RTT", "NAT", "Congestion controller",
-	"Slow start", "Reno", "Fuzzing",
+	"Slow start", "Reno", "Fuzzing", "Zero value", "RESP2", "Valkey",
+	"JetStream", "Consumer",
 }
 
 // Every term of glossaryTerms has its entry, and is still used by a page of

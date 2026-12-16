@@ -33,7 +33,7 @@ place.
 - [Native HTTP](guide/httpstream.md) — `net/httpstream`, HTTP/1.1, 2 and 3
   read as batches of requests, the request stages of `web/stream`, and
   `pushdown`, a reader telling its source what it no longer needs. All
-  supported.
+  supported but HTTP/3, experimental like the QUIC it runs over.
 - [Experimental](guide/experimental.md) — QUIC: what is promised, and what
   is not.
 
@@ -59,7 +59,7 @@ place.
 | put TLS in front of the server | [Deployments: TLS in front](guide/deployments.md#tls-in-front) |
 | choose a QUIC congestion controller | [Experimental: congestion](guide/experimental.md#choosing-a-congestion-controller) |
 | serve HTTP/1.1, 2 or 3 without `net/http` | [Native HTTP: `net/httpstream`](guide/httpstream.md#nethttpstream--supported) |
-| find a setting, its default and its bounds | [Settings, one page per package](#i-am-looking-up-a-setting-or-an-api) |
+| find a setting, its default and its bounds | [Settings, by package](#i-am-looking-up-a-setting-or-an-api) |
 | understand an error | [Troubleshooting: By what you see](reference/troubleshooting.md#by-what-you-see) |
 | move to a newer version | [Migrating between versions](migration.md) |
 | watch a running pipeline | [Deployments: What to watch](guide/deployments.md#what-to-watch-in-production) |
@@ -86,12 +86,15 @@ place.
 - [CHANGELOG](../CHANGELOG.md) — each release: what it adds, fixes or
   breaks.
 - [Migrating between versions](migration.md) — what to change in code
-  written against v0.4.0, v0.3.0 or v0.2.2.
+  written against v0.5.1 or an earlier version, back to v0.2.2.
 
 ## I am looking up a setting or an API
 
-Every setting of a package, its zero value, its bounds and what it sets, on
-one page per package; the guides say when to reach for them.
+Every setting, what its zero value (the setting left unset) means, its bounds
+and what it sets. The packages with the most settings have a page here, and
+the guides say when to reach for them; the others — Redis, NATS, files, long
+jobs, the gateway — have their tables in the guide that presents them (the
+gateway's is in [Web](guide/web.md)).
 
 - [PostgreSQL settings](reference/postgres.md) — connection, query and
   replication settings, and the types the codec reads and writes.
