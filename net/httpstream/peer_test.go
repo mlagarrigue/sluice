@@ -241,3 +241,60 @@ func TestRequestCarriesThePeer(t *testing.T) {
 		s.check(t, addrPortOf(clientPC.LocalAddr()), "h3")
 	})
 }
+
+// A TLS connection given to ServeH2Conn before its handshake gives its
+// requests the session that carried them, the client's certificate included,
+// not the state of the connection as it was handed over. Several connections,
+// since which goroutine drives the handshake is the scheduler's choice.
+func TestServeH2ConnGivesRequestsTheSessionOfAHandshakeStillToCome(t *testing.T) {
+	srvCfg := h3ServerTLS(t)
+	srvCfg.NextProtos = []string{"h2"}
+	srvCfg.ClientAuth = tls.RequireAnyClientCert
+	cfg := h3ClientTLS()
+	cfg.NextProtos = []string{"h2"}
+	cfg.Certificates = srvCfg.Certificates
+	for range 10 {
+		got := h2RequestTLS(t, srvCfg, cfg)
+		if got == nil {
+			t.Fatal("Request.TLS is nil over TLS")
+		}
+		if !got.HandshakeComplete || got.Version != tls.VersionTLS13 || got.NegotiatedProtocol != "h2" || len(got.PeerCertificates) != 1 {
+			t.Fatalf("Request.TLS: HandshakeComplete=%t, Version=%#x, NegotiatedProtocol=%q, %d client certificates; want true, %#x, \"h2\", 1",
+				got.HandshakeComplete, got.Version, got.NegotiatedProtocol, len(got.PeerCertificates), tls.VersionTLS13)
+		}
+	}
+}
+
+// h2RequestTLS sends one request to ServeH2Conn over a TLS connection whose
+// handshake is still to come, and returns the Request.TLS its handler saw.
+func h2RequestTLS(t *testing.T, srvCfg, clientCfg *tls.Config) *tls.ConnectionState {
+	t.Helper()
+	raw, server := net.Pipe()
+	seen := make(chan *tls.ConnectionState, 1)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = ServeH2Conn(t.Context(), tls.Server(server, srvCfg), Config{Logger: discardLogger()}, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+			seen <- b.Items[0].TLS
+			return answerTargets(b)
+		})
+	}()
+	defer func() { _ = raw.Close(); <-served }()
+	_ = raw.SetDeadline(time.Now().Add(20 * time.Second))
+	client := tls.Client(raw, clientCfg)
+	if err := client.Handshake(); err != nil {
+		t.Fatalf("the client's handshake: %v", err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, client) }()
+	// An empty SETTINGS, then GET https://x/ with END_STREAM.
+	if _, err := io.WriteString(client, Preface+"\x00\x00\x00\x04\x00\x00\x00\x00\x00"+"\x00\x00\x06\x01\x05\x00\x00\x00\x01\x82\x87\x84\x41\x01x"); err != nil {
+		t.Fatalf("the client's request: %v", err)
+	}
+	select {
+	case s := <-seen:
+		return s
+	case <-served:
+		t.Fatal("ServeH2Conn returned before its handler was called")
+		return nil
+	}
+}

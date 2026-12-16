@@ -35,6 +35,9 @@ type keyUpdater struct {
 	aead   cipher.AEAD
 	iv     []byte
 	seq    uint64
+	// sending counts the goroutines that send while the test reads. They end
+	// before the test does: an Errorf after it panics.
+	sending sync.WaitGroup
 }
 
 // dialKeyUpdater completes a handshake over net.Pipe, where a write of the
@@ -42,7 +45,6 @@ type keyUpdater struct {
 func dialKeyUpdater(t *testing.T) (*keyUpdater, net.Conn) {
 	t.Helper()
 	raw, server := net.Pipe()
-	t.Cleanup(func() { _ = raw.Close() })
 	srvCfg := h3ServerTLS(t)
 	srvCfg.SessionTicketsDisabled = true // nothing left to write once the handshake is done
 	srvCfg.NextProtos = nil
@@ -52,6 +54,7 @@ func dialKeyUpdater(t *testing.T) (*keyUpdater, net.Conn) {
 	cfg.NextProtos = nil
 	cfg.KeyLogWriter = &log
 	k := &keyUpdater{t: t, raw: raw, tls: tls.Client(raw, cfg)}
+	t.Cleanup(func() { _ = raw.Close(); k.sending.Wait() })
 	shaken := make(chan error, 1)
 	go func() { shaken <- srv.Handshake() }()
 	if err := k.tls.Handshake(); err != nil {
@@ -191,13 +194,17 @@ func servePipe(cfg Config, c net.Conn, h Handler) (srv *Server, stop func()) {
 // request or its body is the one being read, and at WriteTimeout past the
 // handler when the read was the watch for its leaving.
 func TestUnreadKeyUpdateDoesNotHoldTheConnection(t *testing.T) {
-	const timeout = 2 * time.Second
-	cfg := Config{ReadTimeout: timeout, WriteTimeout: timeout, IdleTimeout: timeout}
+	// WriteTimeout is past every wait below for ReadTimeout, so that the
+	// deadline of a write before the read, the 100 (Continue), is not what
+	// lets the peer go.
+	const timeout, writeTimeout = 2 * time.Second, 20 * time.Second
+	cfg := Config{ReadTimeout: timeout, WriteTimeout: writeTimeout, IdleTimeout: timeout}
 	for name, tc := range map[string]struct {
 		sent    string
 		handler Handler
 		body    BodyDelivery
-		wait    string // what the client reads before its update
+		wait    string        // what the client reads before its update
+		past    time.Duration // what its case adds to the wait for ReadTimeout
 	}{
 		"request head": {sent: "GET / HTTP/1.1\r\nHost: x\r\nX: ", handler: echoTarget},
 		"body asked for": {
@@ -208,7 +215,7 @@ func TestUnreadKeyUpdateDoesNotHoldTheConnection(t *testing.T) {
 			_, _ = b.Items[0].ReadAll(nil, 1000)
 			return echoTarget(ctx, b)
 		}},
-		"watch": {sent: "GET / HTTP/1.1\r\nHost: x\r\n\r\n", handler: func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
+		"watch": {sent: "GET / HTTP/1.1\r\nHost: x\r\n\r\n", past: writeTimeout, handler: func(ctx context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
 			select {
 			case <-ctx.Done():
 			case <-time.After(timeout):
@@ -228,7 +235,7 @@ func TestUnreadKeyUpdateDoesNotHoldTheConnection(t *testing.T) {
 				k.readUntil(tc.wait)
 				synctest.Wait()
 				k.updateUnread()
-				k.closedWithin(5 * timeout)
+				k.closedWithin(5*timeout + tc.past)
 			})
 		})
 	}
@@ -250,16 +257,16 @@ func TestKeyUpdateAfterARestIsAnswered(t *testing.T) {
 			k.data("GET /1 HTTP/1.1\r\nHost: x\r\n\r\n")
 			k.response(br, "the first response")
 			time.Sleep(3 * timeout)
-			go func() { k.update(); k.data("GET /2 HTTP/1.1\r\nHost: x\r\n\r\n") }()
+			k.sending.Go(func() { k.update(); k.data("GET /2 HTTP/1.1\r\nHost: x\r\n\r\n") })
 			k.response(br, "the response after a rest and a key update")
 		}},
 		"HTTP/2": {echoTarget, func(k *keyUpdater) {
-			go func() {
+			k.sending.Go(func() {
 				k.data(Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00")
 				time.Sleep(3 * timeout)
 				k.update()
 				k.data("\x00\x00\x08\x06\x00\x00\x00\x00\x00pingpong")
-			}()
+			})
 			k.readUntil("pingpong")
 		}},
 		"between two batches of a streamed response": {func(context.Context, sluice.Batch[Request]) sluice.Batch[Response] {
@@ -270,11 +277,11 @@ func TestKeyUpdateAfterARestIsAnswered(t *testing.T) {
 				}
 			}}}}
 		}, func(k *keyUpdater) {
-			go func() {
+			k.sending.Go(func() {
 				k.data("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
 				time.Sleep(2 * timeout)
 				k.update()
-			}()
+			})
 			if got := k.response(bufio.NewReader(k.tls), "the streamed response"); got != "one two" {
 				k.t.Errorf("the body is %q", got)
 			}
@@ -327,12 +334,14 @@ func TestAStreamPastReadTimeoutDoesNotCutAKeyUpdate(t *testing.T) {
 		defer stop()
 		defer func() { _ = k.raw.Close() }()
 		// HEADERS without END_STREAM: POST /, its body never sent.
-		go k.data(Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00" + "\x00\x00\x06\x01\x04\x00\x00\x00\x01\x83\x87\x84\x41\x01x")
+		k.sending.Go(func() {
+			k.data(Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00" + "\x00\x00\x06\x01\x04\x00\x00\x00\x01\x83\x87\x84\x41\x01x")
+		})
 		k.readUntil("\x00\x00\x00\x04\x01\x00\x00\x00\x00") // the acknowledgement of the client's SETTINGS
 		synctest.Wait()
 		k.update()
 		time.Sleep(2 * timeout)
-		go k.data("\x00\x00\x08\x06\x00\x00\x00\x00\x00pingpong")
+		k.sending.Go(func() { k.data("\x00\x00\x08\x06\x00\x00\x00\x00\x00pingpong") })
 		k.readUntil("pingpong")
 	})
 }
@@ -385,8 +394,8 @@ func (c tardyConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// A write of the caller's, under way while the reader of Requests arms a
-// read and returns from it, keeps the deadline its caller gave it.
+// The write deadline the caller of Requests has set stays the one it set,
+// whether a read of the reader's is armed or has returned.
 func TestRequestsLeavesItsCallersWriteDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client, server := net.Pipe()
@@ -623,12 +632,12 @@ func TestKeyUpdateAfterAContinueOfRequestsIsAnswered(t *testing.T) {
 				return false
 			})
 		}()
-		go func() {
+		k.sending.Go(func() {
 			k.data("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n")
 			time.Sleep(3 * timeout)
 			k.update()
 			k.data("x")
-		}()
+		})
 		k.readUntil("204 No Content")
 	})
 }
@@ -709,10 +718,9 @@ func TestForcedStopIsNotHeldByAnUnreadKeyUpdate(t *testing.T) {
 		defer cancel()
 		done := make(chan struct{})
 		go func() { defer close(done); _ = ServeH2Conn(ctx, c, cfg, echoTarget) }()
-		greeted := make(chan struct{})
-		go func() { defer close(greeted); k.data(Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00") }()
+		k.sending.Go(func() { k.data(Preface + "\x00\x00\x00\x04\x00\x00\x00\x00\x00") })
 		k.readUntil("\x00\x00\x00\x04\x01\x00\x00\x00\x00") // the acknowledgement of the client's SETTINGS
-		<-greeted
+		k.sending.Wait()
 		cancel()
 		k.readUntil(drainPing) // past which the drain writes nothing more
 		k.updateUnread()
@@ -815,5 +823,57 @@ func TestAStreamsDeadlineDoesNotCutWhatTheReadWrites(t *testing.T) {
 	}
 	if sock.writeBy.Before(now.Add(time.Minute)) {
 		t.Errorf("a read due now gives its writes %v, want WriteTimeout, a minute", sock.writeBy.Sub(now))
+	}
+}
+
+// Of two writes that overlap, the first to end leaves the other its deadline:
+// the read has the write side once both are over.
+func TestAReadWaitsForEveryWriteUnderWay(t *testing.T) {
+	var sock writeDeadlineConn
+	c := newPrefixConn(&sock, Config{}.mustResolve())
+	write := time.Now().Add(time.Minute)
+	read := write.Add(time.Minute)
+	for range 2 {
+		if err := c.SetWriteDeadline(write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.SetReadDeadline(read); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []time.Time{write, read} {
+		if _, err := c.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if !sock.writeBy.Equal(want) {
+			t.Errorf("a write over, the write side is due at %v, want %v", sock.writeBy, want)
+		}
+	}
+}
+
+// refusingConn refuses a write deadline, as a closed socket does.
+type refusingConn struct{ writeDeadlineConn }
+
+func (c *refusingConn) SetWriteDeadline(time.Time) error { return net.ErrClosed }
+
+// A write deadline the socket refuses is reported, the write it was for
+// having no bound.
+func TestARefusedWriteDeadlineIsReported(t *testing.T) {
+	c := newPrefixConn(&refusingConn{}, Config{}.mustResolve())
+	if err := c.SetWriteDeadline(time.Now().Add(time.Minute)); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the socket refused the deadline with %v, the caller got %v", net.ErrClosed, err)
+	}
+}
+
+// A read with no deadline gives what it writes none, on HTTP/2 as elsewhere.
+func TestAReadWithNoDeadlineGivesItsWritesNone(t *testing.T) {
+	sock := writeDeadlineConn{writeBy: time.Now()}
+	c := newPrefixConn(&sock, Config{WriteTimeout: time.Minute}.mustResolve())
+	c.outlived = true
+	if err := c.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if !sock.writeBy.IsZero() {
+		t.Errorf("a read with no deadline gives its writes %v, want none", time.Until(sock.writeBy))
 	}
 }

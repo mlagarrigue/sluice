@@ -569,12 +569,14 @@ func (s *connSet) closeAll() {
 
 // closeCut closes a connection whose close-delimited body is incomplete. On
 // TLS the transport is closed under the record layer, so no close_notify goes
-// out and the client reads the cut as an incomplete close (crypto/tls returns
-// io.ErrUnexpectedEOF) rather than the valid closure alert that RFC 9112
-// §9.8 makes the body's end marker. On a plain socket a FIN is all there is:
-// cleartext HTTP/1.0 cannot tell a cut body from a complete one, which is the
-// weakness §9.8 names. Close on the TLS connection afterwards finds the
-// socket gone and sends nothing. A wrapper that hides the NetConn of the
+// out and the client does not get the valid closure alert that RFC 9112 §9.8
+// makes the body's end marker. Whether it tells the cut is up to it:
+// crypto/tls returns io.ErrUnexpectedEOF for one inside a record, but io.EOF
+// for one between two records, where stricter clients report the missing
+// alert. On a plain socket a FIN is all there is: cleartext HTTP/1.0 cannot
+// tell a cut body from a complete one, which is the weakness §9.8 names.
+// Close on the TLS connection afterwards finds the socket gone and sends
+// nothing. A wrapper that hides the NetConn of the
 // tls.Conn under it hides the transport too: its close sends the close_notify.
 func closeCut(c net.Conn) {
 	if tc, ok := c.(interface{ NetConn() net.Conn }); ok {
@@ -1520,11 +1522,12 @@ var errPeerGone = errors.New("httpstream: the client left during a streamed resp
 // clients do — still reads the answer, and RFC 9112 §9.6 says so in as many
 // words: a half-close neither delimits the request nor means the client lost
 // interest. So EOF ends the read and nothing else; gone is for a reset, the
-// socket closed by Serve's shutdown, and a TLS connection cut without its
-// close_notify, which [crypto/tls] reports as [io.ErrUnexpectedEOF]. Past
-// the half-close the peer has nothing more to say, so the producer's check
-// becomes one read per batch (see left), which returns at once: EOF again,
-// or the reset or close that ends the response.
+// socket closed by Serve's shutdown, and a TLS connection cut inside a record,
+// which [crypto/tls] reports as [io.ErrUnexpectedEOF]. Cut between two
+// records without its close_notify, it reads as [io.EOF], which nothing tells
+// from a half-close. Past the half-close the peer has nothing more to say, so
+// the producer's check becomes one read per batch (see left), which returns at
+// once: EOF again, or the reset or close that ends the response.
 //
 // What it reads is not lost. A client that pipelines its next request while
 // this one streams has those bytes kept and put back in front of the

@@ -23,7 +23,10 @@ type deadlines struct {
 	tracked bool
 	// outlived says a read's deadline may pass without ending the
 	// connection, as on HTTP/2, where it may be one stream's: what is
-	// written under the read then has writeTimeout at least.
+	// written under the read then may go on past it, until writeTimeout
+	// after the read was armed or, if later, the last write ended. The time
+	// is not counted from the read's own write, which nothing here sees
+	// begin: one that begins late has what is left of it.
 	outlived     bool
 	writeTimeout time.Duration
 

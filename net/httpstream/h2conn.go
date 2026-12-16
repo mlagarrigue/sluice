@@ -284,7 +284,8 @@ type h2Conn struct {
 	// ctx is the handler's context: cancelled when the connection is cut
 	// rather than drained (see [Handler]).
 	ctx context.Context
-	// peer is written into every request before the handler sees it.
+	// peer is written into every request before the handler sees it. The
+	// reader sets it at its first frames, before the first call starts.
 	peer peer
 	// calls maps each stream handed to a handler to its batch's context,
 	// until the batch is answered: a RST_STREAM takes the stream's request
@@ -622,26 +623,25 @@ func ServeH2Conn(ctx context.Context, c net.Conn, cfg Config, handle Handler) er
 // state is a test driving the connection directly, which nothing drains.
 //
 // serveH2Conn runs in this order: build the connection's state and start the
-// responder goroutine; read the preface and send SETTINGS (hello); register
-// with the drain; start the goroutine that runs one handler call per applied
-// request; read the frames until the connection ends — each batch consumed
-// (consume), the phase marked before a handler starts, the ready requests
-// handed to the calls, the drain's GOAWAY and PING sent when idle; then wake
-// the handlers waiting on a streamed body, leave the drain's count, wait for
-// the calls and the responder, send the last GOAWAY with the code the end
-// deserves, and linger after an error or a drain so that the last frames are
-// read.
+// writer; queue SETTINGS (hello); register with the drain; start the responder
+// goroutine, which answers what the handler calls return; read the preface,
+// then the frames until the connection ends or is drained with nothing left
+// to answer — the peer learnt with the first batch (peerOf), any TLS handshake
+// being done by then, each batch consumed (consume), the phase marked before
+// a handler starts, the ready requests handed to the calls; then fail the
+// streamed bodies still coming, tell a connection error (GOAWAY), cancel the
+// requests in flight, wait for the calls and the responder, send the last
+// GOAWAY unless one has said it, and linger after an error, an idle timeout
+// or a drain so that the last frames are read.
 func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, handler Handler) error {
 	c, sniffed := conn.(*prefixConn)
 	if !sniffed {
+		// No deadline is set here. A TLS handshake still to come is driven by
+		// the writer's SETTINGS or by the reader's first read, whichever runs
+		// first, and reads under ReadTimeout either way: the reader waits for
+		// nothing before it arms that (frameReader.fill), which bounds a read
+		// the writer has already begun too.
 		c = newPrefixConn(conn, cfg)
-		// A TLS handshake still to come is driven by the first write, the
-		// SETTINGS, and reads under whatever deadline is set by then: the
-		// reader's own may come after it, since it waits for the handshake
-		// to learn the peer (peerOf).
-		if err := c.SetReadDeadline(time.Now().Add(cfg.ReadTimeout)); err != nil {
-			return err
-		}
 	}
 	c.outlived = true
 	s := &h2Conn{
@@ -671,8 +671,6 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 		<-s.w.done
 		return err
 	}
-	// After the preface, so that a TLS handshake is done.
-	s.peer = peerOf(c)
 	if st != nil {
 		// Registered after hello has queued the SETTINGS: a drain already
 		// under way runs beginDrain at once, on its own goroutine, and its
@@ -766,6 +764,9 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 				return false
 			}
 			greeted = true
+			// Frames have been read, so a TLS handshake is done, and no
+			// request exists yet.
+			s.peer = peerOf(c)
 		}
 		ready, ids, err := s.consume(b.Items)
 		if err != nil {

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -68,40 +67,15 @@ func TestHandshakeWithAPeerThatReadsNothingEndsAtReadTimeout(t *testing.T) {
 	})
 }
 
-// readStartConn tells when a read of it has started.
-type readStartConn struct {
-	net.Conn
-	once    sync.Once
-	started chan struct{}
-}
-
-func (c *readStartConn) Read(p []byte) (int, error) {
-	c.once.Do(func() { close(c.started) })
-	return c.Conn.Read(p)
-}
-
-// handshakeFirstConn is a TLS connection that answers for its state only once
-// its handshake is under way, as it does when the goroutine that writes the
-// server's SETTINGS runs before the one that asks.
-type handshakeFirstConn struct {
-	*tls.Conn
-	started chan struct{}
-}
-
-func (c *handshakeFirstConn) ConnectionState() tls.ConnectionState {
-	<-c.started
-	return c.Conn.ConnectionState()
-}
-
 // ServeH2Conn given a TLS connection whose handshake is still to come holds
-// it no longer for a silent peer than Serve does: its first write drives the
-// handshake, whose reads are under ReadTimeout. On the real clock: part of
-// the wait is on a mutex of crypto/tls, which stops a synctest bubble's.
+// it no longer for a silent peer than Serve does: whichever of its first read
+// and its first write drives the handshake, that reads under ReadTimeout. On
+// the real clock: part of the wait is on a mutex of crypto/tls, which stops a
+// synctest bubble's.
 func TestServeH2ConnBoundsAHandshakeStillToCome(t *testing.T) {
 	client, server := net.Pipe()
 	defer func() { _ = client.Close() }()
-	raw := &readStartConn{Conn: server, started: make(chan struct{})}
-	conn := &handshakeFirstConn{Conn: tls.Server(raw, h3ServerTLS(t)), started: raw.started}
+	conn := tls.Server(server, h3ServerTLS(t))
 	served := make(chan error, 1)
 	go func() {
 		served <- ServeH2Conn(t.Context(), conn, Config{ReadTimeout: 100 * time.Millisecond}, echoTarget)
@@ -114,7 +88,7 @@ func TestServeH2ConnBoundsAHandshakeStillToCome(t *testing.T) {
 }
 
 // A peer that begins the handshake and reads nothing of it is under
-// WriteTimeout in ServeH2Conn, whose first write drives the handshake.
+// WriteTimeout in ServeH2Conn, whichever of its read and its write drives it.
 func TestServeH2ConnBoundsAHandshakeThePeerDoesNotRead(t *testing.T) {
 	client, server := net.Pipe()
 	defer func() { _ = client.Close() }()
