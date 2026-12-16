@@ -1879,7 +1879,12 @@ func (q *query) resync() error {
 			if cancel != nil {
 				if cerr := cancel.end(); cerr != nil {
 					// The watch closed the connection under this read: the
-					// error to report is why, not the read it cut short.
+					// error to report is why, not the read it cut short, unless
+					// the read had refused a message before the close: that
+					// reason is its own, and stays beside the cancellation's.
+					if refusedMessage(err) {
+						_ = c.breakConn(fmt.Errorf("resynchronising: %w", err))
+					}
 					c.cancelUnconfirmed(q.ctx, cerr, true)
 					return withoutOwnCancel(serverErr)
 				}
@@ -2228,6 +2233,13 @@ type serverClosed struct{ server *Error }
 func (e *serverClosed) Error() string { return "connection closed by the server: " + e.server.Error() }
 func (e *serverClosed) Unwrap() error { return e.server }
 
+// refusedMessage reports a read that failed on a message the client refused
+// (over the bound, malformed, out of place), which is a reason of its own, as
+// opposed to the end of the stream or a transport failure.
+func refusedMessage(err error) bool {
+	return errors.Is(err, ErrMessageTooLarge) || errors.Is(err, ErrProtocol) || errors.Is(err, ErrMalformedMessage)
+}
+
 // closedAfter breaks the connection on a read that failed after serverErr was
 // received, keeping the server's reason when it announced the close: a FATAL
 // or PANIC is never dropped. The read that follows it ended the stream, one
@@ -2241,7 +2253,7 @@ func (c *Conn) closedAfter(serverErr, readErr error) error {
 		return nil
 	}
 	told := &serverClosed{server: e}
-	if errors.Is(readErr, ErrMessageTooLarge) || errors.Is(readErr, ErrProtocol) || errors.Is(readErr, ErrMalformedMessage) {
+	if refusedMessage(readErr) {
 		return c.breakConn(fmt.Errorf("%w; the read after it failed too: %w", told, readErr))
 	}
 	return c.breakConn(told)
