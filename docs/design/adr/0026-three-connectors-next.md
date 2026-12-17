@@ -1,7 +1,7 @@
 # ADR 0026 — The three connectors after PostgreSQL: CSV and JSON Lines, Redis, NATS JetStream
 
 - **Created:** 2026-11-12
-- **Revised:** 2026-12-16 (NATS: a message the server refuses is reported in its place); 2 earlier, from 2026-11-12, in its `git log`
+- **Revised:** 2026-12-17 (two links to the NATS documentation follow the pages that moved); 3 earlier, from 2026-11-12, in its `git log`
 - **Theme:** core
 
 ## Problem
@@ -38,7 +38,7 @@ RESP2 and RESP3 and pipelines commands sent in one write
 in the group's list until the consumer's `XACK`
 ([Redis, XREADGROUP](https://redis.io/docs/latest/commands/xreadgroup/)).
 A JetStream fetch names a batch size and a timeout, and acknowledgement is
-explicit ([NATS, consumers](https://docs.nats.io/nats-concepts/jetstream/consumers));
+explicit ([NATS, consumers](https://docs.nats.io/learn/jetstream/pull-consumers));
 a batch published atomically, stored whole or not at all, needs a NATS
 server of version 2.12 or later
 ([nats-io ADR-50](https://github.com/nats-io/nats-architecture-and-design/blob/main/adr/ADR-50.md)).
@@ -79,7 +79,7 @@ the batch is the protocol's own unit, as the ADR expected.
 TLS is `Config.TLS`, not a dial recipe: the server's INFO comes in clear, says
 whether the client must perform the TLS handshake (`tls_required`), and the
 client upgrades the same connection after it
-([NATS protocol, INFO](https://docs.nats.io/reference/reference-protocols/nats-protocol));
+([NATS protocol, INFO](https://docs.nats.io/reference/protocols/client));
 a server that requires TLS meets a client without it with a refusal before
 CONNECT, and a client that asks for TLS refuses a server that does not
 offer it, rather than carrying on in clear.
