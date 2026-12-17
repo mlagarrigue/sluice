@@ -61,9 +61,20 @@ fail() {
   exit 1
 }
 
+# The runner's list at the pinned commit, read whole before anything is drawn
+# from it: in a pipe, curl's failure is lost and jq exits 0 on an empty input.
+read_list() {
+  url="https://raw.githubusercontent.com/quic-interop/quic-interop-runner/$RUNNER_REF/implementations_quic.json"
+  # An empty answer is tested apart: some releases of jq -e exit 0 on it.
+  list=$(curl -fsSL "$url") && [ -n "$list" ] &&
+    printf '%s' "$list" | jq -e 'type == "object" and length > 0' >/dev/null ||
+    fail "the runner's list cannot be read at $url"
+}
+
 if [ "${1:-}" = "--matrix" ]; then
   want=${2:-all}
-  curl -fsSL "https://raw.githubusercontent.com/quic-interop/quic-interop-runner/$RUNNER_REF/implementations_quic.json" |
+  read_list
+  printf '%s' "$list" |
     jq -c --arg want "$want" --arg unpullable "$UNPULLABLE" '
       ($unpullable | split(" ") | map(select(. != ""))) as $gone
       | [ to_entries[]
@@ -79,10 +90,10 @@ fi
 # The reader of UNPULLABLE's promise: without it a peer whose image is
 # served again would stay out of the matrix with nothing to say so.
 if [ "${1:-}" = "--unpullable" ]; then
-  list=$(curl -fsSL "https://raw.githubusercontent.com/quic-interop/quic-interop-runner/$RUNNER_REF/implementations_quic.json")
+  read_list
   served=''
   for peer in $UNPULLABLE; do
-    peer_image=$(echo "$list" | jq -r --arg p "$peer" '.[$p].image // empty')
+    peer_image=$(printf '%s' "$list" | jq -r --arg p "$peer" '.[$p].image // empty')
     [ -n "$peer_image" ] || fail "UNPULLABLE names $peer, which the runner list at $RUNNER_REF does not hold; take it out of the list"
     if docker pull -q "$peer_image" >/dev/null 2>&1; then
       echo "$peer: $peer_image is served again"
