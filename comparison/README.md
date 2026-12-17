@@ -1532,7 +1532,10 @@ comparison in it is judged together:
 
 - **paired by round**: the first round is dropped (it absorbs the
   machine's own ramp), and a comparison needs 21 rounds (§7.2: below that,
-  the sign test cannot pass Holm's first threshold in a family of 46);
+  the sign test cannot pass Holm's first threshold in a family of 46).
+  A declared pair with no round in common, or in no family, is an error.
+  A metric no contender of the family took (no p99 where no fixed point is
+  eligible) is not judged there.
 - **the gap**: for capacity, the difference in whole steps of the grid
   `100 × 1.05^k` per round (a rate off the grid is refused, no float
   decides a verdict), shown as a percentage; for p99, the median of the

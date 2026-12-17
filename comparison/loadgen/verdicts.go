@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,12 @@ import (
 // a family is a scenario × a protocol over both metrics: every declared
 // comparison of the family is judged together, Holm over all of them. A
 // round where either side is missing is not a round of that comparison.
+// Both metrics are judged where a contender of the family took them, and a
+// declared comparison with no round in common on one of them is an error,
+// never dropped: Holm's family is the declared pairs over the metrics taken.
+// A metric no contender of the family took (a family without an eligible
+// fixed point has no p99) is not judged there. A declared pair no family
+// holds is an error too, and nothing is written when any is refused.
 
 // observation is one contender's round.
 type observation struct {
@@ -49,6 +56,7 @@ func runVerdicts(in io.Reader, compare string, floors stats.Floors, out io.Write
 	}
 	type key struct{ family, contender string }
 	byRound := map[key]map[int]observation{}
+	took := map[string]map[stats.Metric]bool{} // per family, the metrics some round holds
 	var families []string
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -75,19 +83,46 @@ func runVerdicts(in io.Reader, compare string, floors stats.Floors, out io.Write
 			return fmt.Errorf("line %d: %s round %d twice in %s", line, o.Contender, o.Round, fam)
 		}
 		byRound[k][o.Round] = o
+		if took[fam] == nil {
+			took[fam] = map[stats.Metric]bool{}
+		}
+		for _, m := range []stats.Metric{stats.Capacity, stats.P99} {
+			if _, ok := metricOf(o, m); ok {
+				took[fam][m] = true
+			}
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return err
 	}
-	enc := json.NewEncoder(out)
+	for _, p := range pairs {
+		if !slices.ContainsFunc(families, func(fam string) bool {
+			return byRound[key{fam, p[0]}] != nil && byRound[key{fam, p[1]}] != nil
+		}) {
+			return fmt.Errorf("-compare %s:%s: no family holds both contenders", p[0], p[1])
+		}
+	}
+	// Nothing is written unless every family is judged.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	for _, fam := range families {
+		// A measure no contender of the family took is not judged there: a
+		// family without an eligible fixed point has its capacity alone.
+		var taken []stats.Metric
+		for _, m := range []stats.Metric{stats.Capacity, stats.P99} {
+			if took[fam][m] {
+				taken = append(taken, m)
+			}
+		}
 		var family []stats.Comparison
+		declared := 0
 		for _, p := range pairs {
 			ra, rb := byRound[key{fam, p[0]}], byRound[key{fam, p[1]}]
 			if ra == nil || rb == nil {
 				continue // the pair is not in this family
 			}
-			for _, m := range []stats.Metric{stats.Capacity, stats.P99} {
+			declared++
+			for _, m := range taken {
 				c := stats.Comparison{Name: p[0] + " vs " + p[1], Metric: m}
 				for _, r := range slices.Sorted(maps.Keys(ra)) {
 					a, okA := metricOf(ra[r], m)
@@ -96,10 +131,14 @@ func runVerdicts(in io.Reader, compare string, floors stats.Floors, out io.Write
 						c.A, c.B = append(c.A, a), append(c.B, b)
 					}
 				}
-				if len(c.A) > 0 {
-					family = append(family, c)
+				if len(c.A) == 0 {
+					return fmt.Errorf("%s: %s (%s): no round in common, and a declared comparison is not dropped", fam, c.Name, m)
 				}
+				family = append(family, c)
 			}
+		}
+		if declared > 0 && len(taken) == 0 {
+			return fmt.Errorf("%s: the declared comparisons have no metric in any round", fam)
 		}
 		if len(family) == 0 {
 			continue
@@ -114,7 +153,8 @@ func runVerdicts(in io.Reader, compare string, floors stats.Floors, out io.Write
 			}
 		}
 	}
-	return nil
+	_, err = out.Write(buf.Bytes())
+	return err
 }
 
 func metricOf(o observation, m stats.Metric) (float64, bool) {
@@ -135,6 +175,10 @@ func parsePairs(s string) ([][2]string, error) {
 		a, b, ok := strings.Cut(strings.TrimSpace(part), ":")
 		if !ok || a == "" || b == "" || a == b {
 			return nil, fmt.Errorf("-compare %q: want contender:contender, comma-separated", s)
+		}
+		// Once a pair counts twice in Holm's family, whichever way it is written.
+		if i := slices.IndexFunc(pairs, func(p [2]string) bool { return p == [2]string{a, b} || p == [2]string{b, a} }); i >= 0 {
+			return nil, fmt.Errorf("-compare: %s:%s is already declared as %s:%s", a, b, pairs[i][0], pairs[i][1])
 		}
 		pairs = append(pairs, [2]string{a, b})
 	}
