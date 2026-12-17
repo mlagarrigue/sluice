@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/mlagarrigue/sluice"
 	"github.com/mlagarrigue/sluice/encoding/jsonl"
@@ -30,11 +31,20 @@ func (c *counting) Read(p []byte) (int, error) {
 	return n, err
 }
 
-type endless byte
+// endless yields b without end for any reader that has a bound. One that lost
+// it meets errUnbounded after a few MiB, a failure, instead of filling the
+// memory.
+func endless(b byte) io.Reader {
+	return io.MultiReader(io.LimitReader(repeat(b), 4<<20), iotest.ErrReader(errUnbounded))
+}
 
-func (e endless) Read(p []byte) (int, error) {
+var errUnbounded = errors.New("the reader took 4 MiB of one record: it has no bound")
+
+type repeat byte
+
+func (r repeat) Read(p []byte) (int, error) {
 	for i := range p {
-		p[i] = byte(e)
+		p[i] = byte(r)
 	}
 	return len(p), nil
 }
