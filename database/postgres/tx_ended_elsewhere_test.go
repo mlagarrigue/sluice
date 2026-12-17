@@ -52,3 +52,47 @@ func TestATxWhoseBlockEndedElsewhereRefuses(t *testing.T) {
 		t.Error("set_config was sent outside any transaction: the setting holds for that one statement")
 	}
 }
+
+// A Tx whose block ended through Conn.Exec is finished: its Commit refuses
+// and its Rollback is the no-op the godoc promises, and neither reaches the
+// wire, where it would end whatever transaction the connection is in now.
+func TestAFinishedTxNeverSendsItsCommitOrRollback(t *testing.T) {
+	ctx := t.Context()
+	for _, verb := range []string{"Commit", "Rollback"} {
+		t.Run(verb, func(t *testing.T) {
+			srv := &fakeServer{responses: [][]byte{cmdCycle("BEGIN"), cmdCycle("COMMIT"), cmdCycle("BEGIN"), cmdCycle("ROLLBACK")}}
+			conn := NewConn(srv, Config{})
+			tx1, err := conn.Begin(ctx, TxConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Exec(ctx, "COMMIT"); err != nil {
+				t.Fatal(err)
+			}
+			tx2, err := conn.Begin(ctx, TxConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mark := srv.sent.Len()
+			switch verb {
+			case "Commit":
+				if err := tx1.Commit(ctx); !errors.Is(err, ErrTxDone) {
+					t.Errorf("Commit of a finished Tx = %v, want ErrTxDone", err)
+				}
+			default:
+				if err := tx1.Rollback(); err != nil {
+					t.Errorf("Rollback of a finished Tx = %v, want nil", err)
+				}
+			}
+			if srv.sent.Len() != mark {
+				t.Errorf("%s of a finished Tx wrote %q to the wire", verb, srv.sent.Bytes()[mark:])
+			}
+			if !conn.inTx {
+				t.Error("the next transaction was ended by the finished one")
+			}
+			if err := tx2.Rollback(); err != nil {
+				t.Errorf("the next transaction's own Rollback = %v", err)
+			}
+		})
+	}
+}

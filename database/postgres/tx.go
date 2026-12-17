@@ -462,7 +462,8 @@ func (tx *Tx) Commit(ctx context.Context) error {
 }
 
 // Rollback ends the transaction, discarding its effects. It is a no-op on a
-// transaction that has already finished, so `defer tx.Rollback()` is safe
+// transaction that has already finished, whether Commit, Rollback or a COMMIT or
+// ROLLBACK sent as SQL ended it, so `defer tx.Rollback()` is safe
 // beside a Commit on the success path — which is the point.
 //
 // It takes no context, deliberately: it runs from a defer, after the context
@@ -478,7 +479,7 @@ func (tx *Tx) Commit(ctx context.Context) error {
 // was handed, there is no second connection to cancel through, and Rollback
 // waits for the server as long as the stream does.
 func (tx *Tx) Rollback() error {
-	if tx.done {
+	if tx.finished() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), tx.conn.cancelBound())
@@ -488,7 +489,7 @@ func (tx *Tx) Rollback() error {
 
 // end sends COMMIT or ROLLBACK under ctx's cancellation watch.
 func (tx *Tx) end(ctx context.Context, verb string) error {
-	if tx.done {
+	if tx.finished() {
 		return ErrTxDone
 	}
 	// A broken connection has no position to send a COMMIT or ROLLBACK from;
@@ -622,11 +623,10 @@ func (tx *Tx) Query(ctx context.Context, sql string, params []Param, cfg QueryCo
 			*cfg.Tag = ""
 		}
 	}
-	if tx.done {
+	if tx.finished() {
 		clearTag()
 		return errSource(ErrTxDone)
 	}
-	gen := tx.gen
 	c := tx.conn
 	inner := c.Query(ctx, sql, params, cfg)
 
@@ -634,7 +634,7 @@ func (tx *Tx) Query(ctx context.Context, sql string, params []Param, cfg QueryCo
 	stream := sluice.Stream[Row](func(yield func(sluice.Batch[Row]) bool) {
 		// Checked at consumption, not at construction: that is the whole
 		// point — the gap between the two is where the transaction ends.
-		if tx.done || c.txGen != gen {
+		if tx.finished() {
 			clearTag()
 			err = ErrTxDone
 			return
@@ -853,8 +853,15 @@ func (tx *Tx) Release(ctx context.Context, name string) error {
 	return tx.conn.settleCancel(ctx, tx.conn.watchCancel(ctx), tx.conn.execBusy("RELEASE SAVEPOINT "+name))
 }
 
+// finished reports whether this Tx has ended, here or on the server: a COMMIT or
+// ROLLBACK sent through [Conn.Exec] bumps the connection's counter without
+// going through the Tx, and whatever block is open now is not this one.
+func (tx *Tx) finished() bool {
+	return tx.done || tx.gen != tx.conn.txGen
+}
+
 func (tx *Tx) check(ctx context.Context) error {
-	if tx.done || tx.gen != tx.conn.txGen {
+	if tx.finished() {
 		return ErrTxDone
 	}
 	if err := tx.conn.broken; err != nil {

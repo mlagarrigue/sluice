@@ -530,11 +530,12 @@ func TestBeginStatementTimeoutIsAppliedAndFailsClosed(t *testing.T) {
 
 func TestBeginRollsBackWhenTheTimeoutCannotBeSet(t *testing.T) {
 	// One chunk through ReadyForQuery: the Sync left with the query (FetchAll),
-	// so the error and the recovery arrive as one answer.
+	// so the error and the recovery arrive as one answer. The block is then
+	// aborted, as the server reports it ('E'), and the ROLLBACK is owed.
 	var refused []byte
 	refused = append(refused, beSimple(pgwire.BackendParseComplete)...)
 	refused = append(refused, beErrorResponse("42883", "function set_config does not exist")...)
-	refused = append(refused, beReadyForQuery()...)
+	refused = append(refused, frame(pgwire.BackendReadyForQuery, "E")...)
 
 	srv := &fakeServer{responses: [][]byte{
 		cmdCycle("BEGIN"),
@@ -737,7 +738,7 @@ func TestSetLocalSucceeds(t *testing.T) {
 func TestSavepointsSendsThemAllBeforeReadingAny(t *testing.T) {
 	responses := [][]byte{cmdCycle("BEGIN")}
 	for range 4 {
-		responses = append(responses, cmdCycle("SAVEPOINT"))
+		responses = append(responses, inBlockCycle("SAVEPOINT"))
 	}
 	responses = append(responses, cmdCycle("COMMIT"))
 
@@ -828,7 +829,7 @@ func TestSavepointsRejectHostileNamesBeforeSendingAnything(t *testing.T) {
 
 	// The connection must still work, which is the thing those stray bytes
 	// would break.
-	srv.responses = append(srv.responses, cmdCycle("SAVEPOINT"), cmdCycle("COMMIT"))
+	srv.responses = append(srv.responses, inBlockCycle("SAVEPOINT"), cmdCycle("COMMIT"))
 	if err := tx.Savepoints(t.Context(), "fine"); err != nil {
 		t.Fatalf("a good list after a refused one returned %v", err)
 	}
