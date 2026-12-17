@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+
+	"github.com/mlagarrigue/sluice/internal/logtext"
 )
 
 var (
@@ -32,22 +34,19 @@ var (
 // most of them (an authorization violation, a parser error, a stale
 // connection); after a permissions violation or an invalid subject it keeps
 // it, and so does this package. Message is the whole text; Error prints its
-// first 512 bytes.
+// first 512 bytes, control characters escaped.
 type Error struct {
 	Message string
 }
 
-func (e *Error) Error() string { return "nats: server error: " + clip(e.Message) }
+func (e *Error) Error() string { return "nats: server error: " + printed(e.Message) }
 
-// clip bounds what an error's text repeats of the server's bytes, whose length
+// clip bounds what an error's text quotes of the server's bytes, whose length
 // is the server's choice, up to MaxPayloadBytes.
-func clip(s string) string {
-	const most = 512
-	if len(s) <= most {
-		return s
-	}
-	return fmt.Sprintf("%s... (%d bytes)", s[:most], len(s))
-}
+func clip(s string) string { return logtext.Clip(s, 512) }
+
+// printed is clip for what the text repeats without quoting it.
+func printed(s string) string { return logtext.Escape(clip(s)) }
 
 // maxControlLine bounds a line of the server: an INFO, a MSG's subject,
 // reply and sizes. The server's own INFO lists its cluster's URLs and is

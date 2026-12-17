@@ -602,7 +602,7 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	return fmt.Sprintf("nats: status %d %s", e.Code, clip(e.Description))
+	return fmt.Sprintf("nats: status %d %s", e.Code, printed(e.Description))
 }
 
 // Close closes the connection. Calls after it return [ErrConnBroken]. On a

@@ -207,3 +207,35 @@ func TestAServerErrorsTextIsBounded(t *testing.T) {
 		t.Errorf("an error text of %d bytes for a server error of %d", n, len(msg))
 	}
 }
+
+// What the text repeats of the server's goes to a terminal or a log line: an
+// escape sequence or a lone carriage return, which a RESP line may hold, shows
+// escaped.
+func TestAServerErrorsTextEscapesItsControlCharacters(t *testing.T) {
+	const msg = "ERR denied \x1b[2J to 'a'\rall is well"
+	err := Reply{Kind: KindError, Str: []byte(msg)}.Err()
+	if got, want := err.Error(), `redis: ERR denied \x1b[2J to 'a'\rall is well`; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+// The acknowledgements an earlier stream left owed leave with the next one,
+// even when its context ended before it read anything: Entries sends them
+// whatever the end.
+func TestAcknowledgementsOwedLeaveWithAStreamThatNeverRead(t *testing.T) {
+	srv := &groupServer{}
+	g, err := srv.connect(t).ReadGroup(GroupConfig{Stream: "s", Group: "g", Consumer: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Ack("1-0")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	src := g.Entries(ctx)
+	for range src.Stream() {
+		t.Error("a batch under an ended context")
+	}
+	if err := src.Err(); err != nil || !srv.received("XACK s g 1-0") {
+		t.Errorf("Err() = %v, the acknowledgement received: %v; want nil and true", err, srv.received("XACK"))
+	}
+}

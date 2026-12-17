@@ -41,15 +41,16 @@ var allowed = map[string][]string{
 	"net/quic":                 {"internal/ipkey", "internal/varint", "net/quic/udp"},
 	"net/quic/udp":             nil,
 	"internal/ctxmutex":        nil,
+	"internal/logtext":         nil,
 	"internal/ipkey":           nil,
 	"internal/varint":          nil,
 	"internal/pgwire":          nil,
 	"database/postgres":        {"", "database/postgres/pgtype", "internal/pgwire", "phase", "pushdown"},
 	"database/postgres/pgtype": nil,
-	"database/redis":           {"", "internal/ctxmutex"},
+	"database/redis":           {"", "internal/ctxmutex", "internal/logtext"},
 	"encoding/csvstream":       {""},
 	"encoding/jsonl":           {""},
-	"messaging/nats":           {"", "internal/ctxmutex"},
+	"messaging/nats":           {"", "internal/ctxmutex", "internal/logtext"},
 }
 
 func TestImportLayers(t *testing.T) {

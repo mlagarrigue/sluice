@@ -17,10 +17,10 @@ import (
 	"time"
 )
 
-// outsideBatchServer opens with INFO, answers PING, and answers the SUB of a
-// PublishAcked with one message on an index of its inbox no message of the
-// batch has: "<inbox>5" for a batch of one.
-func outsideBatchServer(t *testing.T) DialFunc {
+// replyServer opens with INFO, answers PING, and answers the SUB of a
+// PublishAcked with one acknowledgement per index given, each on
+// "<inbox><index>", whatever the batch holds.
+func replyServer(t *testing.T, indexes ...string) DialFunc {
 	t.Helper()
 	return func(context.Context) (net.Conn, error) {
 		client, server := net.Pipe()
@@ -48,7 +48,10 @@ func outsideBatchServer(t *testing.T) DialFunc {
 					out <- "PONG\r\n"
 				case len(f) == 3 && f[0] == "SUB" && strings.HasSuffix(f[1], "*"):
 					// SUB <inbox>* <sid>
-					out <- "MSG " + strings.TrimSuffix(f[1], "*") + "5 " + f[2] + " 0\r\n\r\n"
+					for _, i := range indexes {
+						const ack = `{"stream":"ORDERS","seq":7}`
+						out <- fmt.Sprintf("MSG %s%s %s %d\r\n%s\r\n", strings.TrimSuffix(f[1], "*"), i, f[2], len(ack), ack)
+					}
 				}
 			}
 		}()
@@ -56,24 +59,48 @@ func outsideBatchServer(t *testing.T) DialFunc {
 	}
 }
 
-// A reply to a PublishAcked on an index outside the batch is ErrProtocol and a
-// broken connection, not an index out of range (the architecture's S2: no
-// panic crosses a public boundary while data flows). The index comes from the
-// reply's subject, which the server writes, or any client publishing on the
-// inbox; no test ran PublishAcked past its refusal of an oversized message,
-// and the guard could go without the suite noticing.
+// A reply to a PublishAcked that answers no message still waiting — an index
+// outside the batch, from its very edge on, or one already answered — is
+// ErrProtocol and a broken connection: neither an index out of range (the
+// architecture's S2: no panic crosses a public boundary while data flows), nor
+// counted in the place of a message left without an answer, which would read as
+// stored. The index comes from the reply's subject, which the server writes, or
+// any client publishing on the inbox.
 func TestAPublishReplyOutsideTheBatchIsRefused(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a guard, not a measure
-	defer cancel()
-	c, err := Connect(ctx, outsideBatchServer(t), Config{})
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
+	publish := func(t *testing.T, batch int, indexes ...string) ([]PubAck, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a guard, not a measure
+		defer cancel()
+		c, err := Connect(ctx, replyServer(t, indexes...), Config{})
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		msgs := make([]Outbound, batch)
+		for i := range msgs {
+			msgs[i] = Outbound{Subject: "orders.new", Data: []byte("x")}
+		}
+		return c.PublishAcked(ctx, msgs)
 	}
-	defer func() { _ = c.Close() }()
-
-	_, err = c.PublishAcked(ctx, []Outbound{{Subject: "orders.new", Data: []byte("x")}})
-	if !errors.Is(err, ErrProtocol) || !errors.Is(err, ErrConnBroken) {
-		t.Errorf("a reply on index 5 of a batch of one: %v, want ErrProtocol and ErrConnBroken", err)
+	if acks, err := publish(t, 2, "0", "1"); err != nil || len(acks) != 2 || acks[1].Sequence != 7 {
+		t.Fatalf("control, one reply per message: %+v, %v", acks, err)
+	}
+	for _, tc := range []struct {
+		name    string
+		batch   int
+		indexes []string
+	}{
+		{"far outside", 1, []string{"5"}},
+		{"the batch's length", 1, []string{"1"}},
+		{"negative", 1, []string{"-1"}},
+		{"given twice", 2, []string{"0", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			acks, err := publish(t, tc.batch, tc.indexes...)
+			if !errors.Is(err, ErrProtocol) || !errors.Is(err, ErrConnBroken) {
+				t.Errorf("replies on %v to a batch of %d: %+v, %v; want ErrProtocol and ErrConnBroken", tc.indexes, tc.batch, acks, err)
+			}
+		})
 	}
 }
 
@@ -305,5 +332,27 @@ func TestTheLargestExpiresDoesNotWrap(t *testing.T) {
 	}
 	if err := src.Err(); err != nil || pulls.Load() == 0 {
 		t.Errorf("Err() = %v after %d pulls, want nil and at least one", err, pulls.Load())
+	}
+}
+
+// What an error's text repeats of the server's goes to logs: a line of the
+// server ends at its line feed and holds anything else, an escape sequence a
+// terminal acts on, a lone carriage return. The text shows them escaped, once;
+// the typed errors keep the bytes.
+func TestAnErrorsTextEscapesTheServersControlCharacters(t *testing.T) {
+	const hostile = "denied \x1b[2J to \"a.b\"\rall is well"
+	const shown = `denied \x1b[2J to "a.b"\rall is well`
+	for name, err := range map[string]error{
+		"-ERR":      &Error{Message: hostile},
+		"status":    &StatusError{Code: 409, Description: hostile},
+		"API error": &APIError{Code: 400, Description: hostile},
+	} {
+		if got := err.Error(); !strings.HasSuffix(got, shown) {
+			t.Errorf("%s: %q, want it to end with %q", name, got, shown)
+		}
+	}
+	// A reply quoted in an error's text is escaped by its quoting, not twice.
+	if got := pubAck(op{data: []byte(`{"x":"é"}`)}).Err.Error(); !strings.HasSuffix(got, `"{\"x\":\"é\"}"`) {
+		t.Errorf("a quoted reply: %s", got)
 	}
 }

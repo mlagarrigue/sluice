@@ -33,7 +33,7 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("nats: JetStream error %d (%d): %s", e.Code, e.ErrCode, clip(e.Description))
+	return fmt.Sprintf("nats: JetStream error %d (%d): %s", e.Code, e.ErrCode, printed(e.Description))
 }
 
 // PublishAcked publishes msgs in one write, each with a reply subject, and
