@@ -9,7 +9,7 @@ import (
 	"github.com/mlagarrigue/sluice/database/postgres/pgtype"
 )
 
-// Rows.appendRow is where the connector spends most of its time and takes most of
+// RowBlock.appendRow is where the connector spends most of its time and takes most of
 // its input: one call per row, on bytes the far end chose.
 //
 // The framing layer bounds how long a DataRow may be and says nothing about

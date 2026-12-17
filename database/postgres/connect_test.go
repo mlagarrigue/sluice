@@ -381,6 +381,44 @@ func TestDialTLSRefusals(t *testing.T) {
 	}
 }
 
+// DialTLS checks the certificate: its authority against the caller's RootCAs,
+// and its name against the host dialled when the caller gave no ServerName.
+func TestDialTLSRefusesACertificateItCannotTrust(t *testing.T) {
+	cert, roots := testCert(t)
+	_, others := testCert(t)
+	for _, tc := range []struct {
+		name    string
+		cfg     *tls.Config
+		refused func(error) bool
+	}{
+		{"another authority", &tls.Config{RootCAs: others, ServerName: "db.test", MinVersion: tls.VersionTLS12}, func(err error) bool {
+			_, ok := errors.AsType[x509.UnknownAuthorityError](err)
+			return ok
+		}},
+		{"another name than the host dialled", &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, func(err error) bool {
+			name, ok := errors.AsType[x509.HostnameError](err)
+			return ok && name.Host == "127.0.0.1"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := sslServer(t, []byte{'S'}, func(nc net.Conn) {
+				srv := tls.Server(nc, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+				_ = srv.Handshake() // the client is expected to refuse
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			rw, err := DialTLS(addr, tc.cfg)(ctx)
+			if err == nil {
+				_ = rw.Close()
+				t.Fatal("DialTLS accepted the certificate")
+			}
+			if !tc.refused(err) {
+				t.Errorf("DialTLS = %v, want the certificate refused for %s", err, tc.name)
+			}
+		})
+	}
+}
+
 // Validate is Connect's own check, run without a connection: every
 // configuration Connect refuses before dialling, Validate refuses with the
 // same error, and one it accepts Validate accepts.

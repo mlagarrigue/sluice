@@ -70,7 +70,9 @@ type CopyConfig struct {
 const defaultChunkBytes = 64 << 10
 
 // AppendTupleHeader begins one row of a binary COPY stream by writing its
-// field count.
+// field count, the number of columns the COPY names: 1 to 1,600, the most a
+// table has. It is written on 16 bits and not checked: -1 and 65,535 are the
+// marker that ends the stream.
 //
 //	buf = AppendTupleHeader(buf, 2)
 //	scratch = pgtype.AppendInt8(scratch[:0], id)
@@ -622,7 +624,7 @@ func (cp *Copier) commitTx() error {
 //
 // It also brings a refused row back early: the server reports it as soon as
 // it meets it, ends the COPY with ReadyForQuery, and drops every CopyData
-// after that (§53.2.6), so the next WriteTuples returns the error instead of
+// after that (§54.2.6), so the next WriteTuples returns the error instead of
 // sending the rest of the transaction into the void.
 //
 // It shares nothing with the copier's goroutine but the Reader, handed over
@@ -874,7 +876,7 @@ const copyTextReason = "the client writes binary rows and the COPY statement doe
 // refuseCopyIn answers an unexpected CopyInResponse with CopyFail.
 //
 // Sending something is not optional: the backend is now waiting for CopyData
-// and *ignores Flush and Sync while it waits* (§53.2.6), so a drain that
+// and *ignores Flush and Sync while it waits* (§54.2.6), so a drain that
 // merely skips the message never sees another ReadyForQuery and the
 // connection hangs until its deadline. CopyFail is the one message that ends
 // copy-in from here; the ErrorResponse it draws is the acknowledgement.
@@ -1045,7 +1047,7 @@ func (c *Conn) drainToReadyRolledBack(told error) (rolledBack bool, err error) {
 				return rolledBack, c.pipelinedCopy(true)
 			}
 			// COPY ... TO STDOUT through Exec. The data that follows is
-			// unwanted and legally discardable (§53.2.6), and the loop's
+			// unwanted and legally discardable (§54.2.6), and the loop's
 			// default case does discard it — but the statement must fail
 			// rather than "succeed" with its entire output thrown away.
 			if serverErr == nil {

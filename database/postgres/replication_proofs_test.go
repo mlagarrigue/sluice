@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,6 +151,106 @@ func TestReplProofErrorResponseInCopyBothSendsNoCopyDone(t *testing.T) {
 			t.Errorf("the client sent CopyDone after the server's ErrorResponse")
 		}
 	}
+}
+
+// The same, once copy mode has ended on the server's side: the client answers
+// the server's CopyDone with its own, and an ErrorResponse read on the way to
+// ReadyForQuery draws nothing more, no second CopyDone and no Sync.
+//
+// Mutant (replicate.go drain, case BackendErrorResponse): a FrontendCopyDone
+// or a Sync is written and flushed before the return.
+func TestReplProofErrorResponseWhileLeavingCopyBothSendsNothing(t *testing.T) {
+	var script []byte
+	script = append(script, xlog(0x10, beginMsg(0x30, 1))...)
+	script = append(script, frame(pgwire.BackendCopyDone, "")...)
+	script = append(script, beErrorResponse("57P01", "terminating connection due to administrator command")...)
+	r, rw := scriptedReplication(script)
+	if err := drainChanges(t, r); err == nil {
+		t.Fatal("the stream ended without an error after an ErrorResponse")
+	}
+	if got := frontendTypes(rw.sent.Bytes()); got != "c" {
+		t.Errorf("the client sent %q, want the one CopyDone that answers the server's", got)
+	}
+}
+
+// 54.4: a keepalive whose last byte is 1 asks for a reply at once, and gets
+// one whatever the interval and although the acknowledged position has not
+// moved; one that does not ask gets none.
+//
+// Mutant (replicate.go copyData): `r.report(true)` → `r.report(false)`.
+func TestReplProofAKeepaliveThatAsksIsAnsweredAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		asks bool
+		want string // before the CopyDone that ends the stream
+	}{{true, "dc"}, {false, "c"}} {
+		script := append(keepalive(tc.asks), frame(pgwire.BackendCopyDone, "")...)
+		script = append(script, frame(pgwire.BackendReadyForQuery, "I")...)
+		r, rw := scriptedReplication(script)
+		if err := drainChanges(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := frontendTypes(rw.sent.Bytes()); got != tc.want {
+			t.Errorf("asks = %v: the client sent %q, want %q", tc.asks, got, tc.want)
+		}
+	}
+}
+
+// A ParameterStatus may come at any point of a session, and a client_encoding
+// nobody asked for ends the connection wherever it is read: LISTEN, the start
+// of a replication stream, the stream, its end.
+//
+// Mutants, one each: recordParameter's call removed from listen.go subscribe
+// and readBatch, and from replicate.go startReplication, readBatch and drain.
+func TestAnEncodingChangeEndsListenAndReplication(t *testing.T) {
+	latin1 := beParameterStatus("client_encoding", "LATIN1")
+	ready := frame(pgwire.BackendReadyForQuery, "I")
+	copyDone := frame(pgwire.BackendCopyDone, "")
+	listener := func(script []byte) *Listener {
+		return &Listener{c: NewConn(&scriptedRW{Reader: bytes.NewReader(script)}, Config{}), batch: 4}
+	}
+	for name, run := range map[string]func() (*Conn, error){
+		"answering LISTEN": func() (*Conn, error) {
+			l := listener(slices.Concat(latin1, ready))
+			return l.c, l.subscribe("LISTEN c;")
+		},
+		"while listening": func() (*Conn, error) {
+			l := listener(slices.Concat(latin1, beNotification("c", "p")))
+			_, err := l.readBatch()
+			return l.c, err
+		},
+		"starting replication": func() (*Conn, error) {
+			r, _ := scriptedReplication(slices.Concat(latin1, frame(pgwire.BackendCopyBothResponse, "\x00\x00\x00")))
+			return r.c, r.c.startReplication("START_REPLICATION")
+		},
+		"during replication": func() (*Conn, error) {
+			r, _ := scriptedReplication(slices.Concat(latin1, copyDone, ready))
+			return r.c, drainChanges(t, r)
+		},
+		"leaving replication": func() (*Conn, error) {
+			r, _ := scriptedReplication(slices.Concat(copyDone, latin1, ready))
+			return r.c, drainChanges(t, r)
+		},
+	} {
+		c, err := run()
+		if !errors.Is(err, ErrConnBroken) || !strings.Contains(err.Error(), "client_encoding") || c.Err() == nil {
+			t.Errorf("%s: %v, want ErrConnBroken naming client_encoding", name, err)
+		}
+	}
+}
+
+// scriptedReplication is a replication stream over a fixed server script, its
+// last status report just made.
+func scriptedReplication(script []byte) (*Replication, *scriptedRW) {
+	rw := &scriptedRW{Reader: bytes.NewReader(script)}
+	return &Replication{c: NewConn(rw, Config{}), batch: 100, batchBytes: defaultBatchBytes, interval: time.Hour, sentAt: time.Now()}, rw
+}
+
+// drainChanges reads a stream to its end and returns its error.
+func drainChanges(t *testing.T, r *Replication) error {
+	t.Helper()
+	src := r.Changes(t.Context())
+	src.Stream()(func(sluice.Batch[Change]) bool { return true })
+	return src.Err()
 }
 
 // 54.7 CopyFail: 'f', Int32, String error message. The CopyFail that

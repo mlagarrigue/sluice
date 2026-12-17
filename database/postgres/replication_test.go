@@ -131,7 +131,7 @@ func TestReplDecoderTransaction(t *testing.T) {
 			t.Errorf("change %d is %v, want %v", i, c.Kind, want[i])
 		}
 	}
-	if b := changes[0]; b.LSN != 0x10 || b.Xid != 7 {
+	if b := changes[0]; b.LSN != 0x10 || b.Xid != 7 || !b.Time.Equal(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("Begin = %+v", b)
 	}
 	ins := changes[1]
@@ -193,6 +193,8 @@ func TestReplDecoderRefuses(t *testing.T) {
 		"a Delete without its old row": {rel, rowMsg('D', 1, byte('N'), tupleData(i8(1)))},
 		"a value kind that is not one": {rel, rowMsg('I', 1, byte('N'), []byte{0, 1, 'x'})},
 		"a value longer than the body": {rel, rowMsg('I', 1, byte('N'), []byte{0, 1, 'b', 0, 0, 1, 0, 1})},
+		"a value of length -2":         {rel, rowMsg('I', 1, byte('N'), []byte{0, 1, 'b', 0xFF, 0xFF, 0xFF, 0xFE, 1})},
+		"the most negative length":     {rel, rowMsg('I', 1, byte('N'), []byte{0, 1, 'b', 0x80, 0, 0, 0, 1})},
 		"more columns than the body":   {{'R', 0, 0, 0, 1, 's', 0, 't', 0, 'd', 0xFF, 0xFF}},
 		"an empty message":             {{}},
 	} {
@@ -530,7 +532,7 @@ func TestReplicationBoundsPayloadThatCarriesNoChange(t *testing.T) {
 
 // A connection that once met a large batch kept its peak for good: readBatch
 // truncated arena[0] and left every other chunk allocated. It is the rule
-// Rows.reset keeps, and for the same reason — a pool of a hundred
+// RowBlock.reset keeps, and for the same reason — a pool of a hundred
 // connections that each met one large batch held that peak a hundred times.
 func TestReplicationGivesBackAnOversizedArena(t *testing.T) {
 	r := &Replication{batchBytes: defaultBatchBytes}

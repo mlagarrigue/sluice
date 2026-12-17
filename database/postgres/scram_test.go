@@ -309,7 +309,8 @@ func TestSCRAMProofRefusesAShortSalt(t *testing.T) {
 // A final message whose attributes are not attributes is not a success with a
 // field missing.
 func TestParseServerFinalRefusesMalformedAttributes(t *testing.T) {
-	for _, msg := range []string{"v", "v=!!!", "vv=x"} {
+	// The last one carries a signature and then what is no attribute.
+	for _, msg := range []string{"v", "v=!!!", "vv=x", "v=" + base64.StdEncoding.EncodeToString([]byte("sig")) + ",xx"} {
 		if _, err := parseServerFinal(msg); err == nil {
 			t.Errorf("parseServerFinal(%q) accepted it", msg)
 		}

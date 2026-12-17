@@ -158,7 +158,7 @@ func TestCopyRefusedRowFailsAWriteBeforeTheCommit(t *testing.T) {
 			}
 			switch m.Type {
 			case pgwire.FrontendCopyData, pgwire.FrontendCopyDone, pgwire.FrontendCopyFail:
-				continue // dropped, as §53.2.6 says
+				continue // dropped, as §54.2.6 says
 			}
 			if string(m.Body) != "ROLLBACK\x00" {
 				return fmt.Errorf("backend got %q %q after the refusal, want ROLLBACK", m.Type, m.Body)

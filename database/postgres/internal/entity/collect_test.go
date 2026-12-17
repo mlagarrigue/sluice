@@ -60,6 +60,7 @@ func TestCollectErrors(t *testing.T) {
 		{"a NULL the field cannot hold", orderFields(), [][][]byte{{orderRow(1, 1, at, nil, true, "a")}, {nullID}}, false, true},
 		{"a value that will not decode", orderFields(), [][][]byte{{shortID}}, false, true},
 		{"the server's failure", orderFields(), [][][]byte{{orderRow(1, 1, at, nil, true, "a")}}, true, false},
+		{"the server's failure after a batch", orderFields(), [][][]byte{{orderRow(1, 1, at, nil, true, "a")}, {orderRow(2, 2, at, nil, true, "b")}}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prior := make([]entity.Order, 1, 8)

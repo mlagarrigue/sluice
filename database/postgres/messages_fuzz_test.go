@@ -55,7 +55,7 @@ func FuzzParseRowDescription(f *testing.F) {
 	})
 }
 
-// Rows.appendRow is fed the one message whose contents a caller may not control:
+// RowBlock.appendRow is fed the one message whose contents a caller may not control:
 // whatever the server sends, it must fail cleanly or hold exactly what it was
 // given, never index past its own buffer.
 func FuzzRowsAppend(f *testing.F) {

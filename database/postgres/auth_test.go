@@ -409,6 +409,7 @@ func TestStartupRefusesAnUnusableMechanismList(t *testing.T) {
 			mechSCRAMSHA256Plus + "\x00\x00", "channel binding",
 		},
 		{"an unterminated list", mechSCRAMSHA256, "unterminated mechanism"},
+		{"a list without its final zero", mechSCRAMSHA256 + "\x00", "unterminated mechanism"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,11 +428,16 @@ func TestStartupRefusesAnUnusableMechanismList(t *testing.T) {
 	}
 }
 
+// Kerberos V5, GSSAPI and SSPI are refused by name, whichever code the server
+// opens with: the error tells the operator what the server asks for.
 func TestStartupRefusesGSSAPI(t *testing.T) {
-	srv := &fakeServer{responses: [][]byte{beAuth(authGSS, "")}}
-	_, err := startup(srv, Config{User: "orders"})
-	if !errors.Is(err, ErrAuthUnsupported) {
-		t.Errorf("error = %v, want ErrAuthUnsupported", err)
+	for _, code := range []uint32{authKerberosV5, authGSS, authGSSContinue, authSSPI} {
+		srv := &fakeServer{responses: [][]byte{beAuth(code, "")}}
+		_, err := startup(srv, Config{User: "orders"})
+		want := fmt.Sprintf("GSSAPI/SSPI (request %d)", code)
+		if !errors.Is(err, ErrAuthUnsupported) || !strings.Contains(err.Error(), want) {
+			t.Errorf("code %d: %v, want ErrAuthUnsupported saying %q", code, err, want)
+		}
 	}
 }
 
