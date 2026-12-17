@@ -101,7 +101,9 @@ if err := src.Err(); err != nil {
 for its acknowledgement. The acknowledgements leave with the next pull, in
 the same write, and when the stream stops. The stream runs until `ctx`
 ends, which it notices between two pulls — at most `Expires` later — and
-then ends cleanly: the connection stays usable and `Err` is nil. If another
+then ends cleanly: the connection stays usable and `Err` is nil, or the
+server's refusal of one of the last acknowledgements, which the stream waits
+for before it ends. If another
 call holds the connection for `Expires` past the end of `ctx`, the
 acknowledgements still owed are not sent: `Err` says so, and the next stream
 of the same `Consumer` sends them. A consumer

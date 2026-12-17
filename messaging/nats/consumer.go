@@ -138,8 +138,9 @@ func (k *Consumer) owed() int {
 //
 // The stream runs until ctx ends, which it notices between two pulls, at
 // most Expires later, and at once while it waits for its turn on the
-// connection; it then sends the acknowledgements still owed and ends, the
-// connection left usable, and [sluice.Source.Err] reports nil. When another
+// connection; it then sends the acknowledgements still owed, waits until the
+// server has handled them, and ends, the connection left usable, and
+// [sluice.Source.Err] reports nil, or the server's refusal of one. When another
 // call holds the connection for Expires past ctx's end, the acknowledgements
 // owed are not sent: Err says so, the connection stays usable, and they stay
 // owed to the next call of Messages on this Consumer.
@@ -152,7 +153,8 @@ func (k *Consumer) owed() int {
 // [*StatusError] for a message past what a pull may carry (the connection
 // kept, but every pull would draw it again: raise [Config.MaxPayloadBytes] or
 // remove the message on the server); or the connection's, which leaves it
-// broken. A caller that stops early ends the stream the same way.
+// broken. What becomes of the last acknowledgements is reported beside it. A
+// caller that stops early ends the stream the same way.
 func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 	var srcErr error
 	stream := func(yield func(sluice.Batch[Msg]) bool) {
@@ -164,8 +166,10 @@ func (k *Consumer) Messages(ctx context.Context) sluice.Source[Msg] {
 		// Set before err is looked at: acknowledgements may be owed from an
 		// earlier stream, whether or not this one got to subscribe.
 		defer func() {
-			if err := k.finish(ctx, sid); err != nil && srcErr == nil {
-				srcErr = err
+			// Beside the error the stream ended on, if any: what finish read or could
+			// not send is told nowhere else. A connection already broken says it all.
+			if err := k.finish(ctx, sid); err != nil && !errors.Is(srcErr, ErrConnBroken) {
+				srcErr = joined(srcErr, err)
 			}
 		}()
 		if err != nil {
@@ -223,12 +227,12 @@ func (k *Consumer) subscribe(ctx context.Context) (sid, inbox string, err error)
 
 // exchange is one round of the consumer on the connection, which the caller
 // has taken (begin) and exchange releases: it takes the acknowledgements
-// owed, writes them into the connection's buffer, and hands over to then,
-// which adds what the round sends and does the I/O. The I/O does not end with
-// ctx — ending the stream is noticed between pulls, and interrupting a read
-// would break the connection — but within Expires plus a margin, so a server
-// that stops answering still ends it.
-func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context.Context) error) error {
+// owed, writes them into the connection's buffer, and hands over to then, told
+// how many, which adds what the round sends and does the I/O. The I/O does not
+// end with ctx — ending the stream is noticed between pulls, and interrupting
+// a read would break the connection — but within Expires plus a margin, so a
+// server that stops answering still ends it.
+func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context.Context, acks int) error) error {
 	c := k.c
 	defer c.mu.Unlock()
 	k.mu.Lock()
@@ -244,7 +248,7 @@ func (k *Consumer) exchange(ctx context.Context, then func(c *Conn, rctx context
 	for _, a := range acks {
 		c.wb = appendPub(c.wb, a, "", []byte("+ACK"))
 	}
-	return then(c, rctx)
+	return then(c, rctx, len(acks))
 }
 
 // pullMinMaxBytes is the least a pull's max_bytes is: 64 MiB, so that a
@@ -301,7 +305,7 @@ func (k *Consumer) refusedMaxBytes(st *pullState, desc string) bool {
 // answer: the messages, up to BatchMessages and up to the bytes the request
 // bounds, until the server says the pull is over.
 func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (batch []Msg, err error) {
-	err = k.exchange(ctx, func(c *Conn, rctx context.Context) error {
+	err = k.exchange(ctx, func(c *Conn, rctx context.Context, _ int) error {
 		req, err := json.Marshal(struct {
 			Batch    int   `json:"batch"`
 			Expires  int64 `json:"expires"`
@@ -386,8 +390,9 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (
 	return batch, err
 }
 
-// finish, at the stream's end, sends the acknowledgements owed and closes
-// the inbox, sid, empty when the stream never subscribed. It waits for its
+// finish, at the stream's end, sends the acknowledgements owed, reads what the
+// server refuses of them, its first refusal being the error, and closes the
+// inbox, sid, empty when the stream never subscribed. It waits for its
 // turn until ctx ends, and Expires more from there: ctx has ended in the
 // ordinary case. Without its turn it leaves the inbox to the next call, and
 // reports the acknowledgements, when some are owed.
@@ -410,13 +415,36 @@ func (k *Consumer) finish(ctx context.Context, sid string) error {
 		}
 		return nil
 	}
-	return k.exchange(ctx, func(c *Conn, rctx context.Context) error {
+	return k.exchange(ctx, func(c *Conn, rctx context.Context, acks int) error {
 		if sid != "" {
 			c.wb = appendUnsub(c.wb, sid)
+		}
+		if acks > 0 {
+			c.wb = append(c.wb, "PING\r\n"...)
 		}
 		if _, err := c.nc.Write(c.wb); err != nil {
 			return c.fail(rctx, err)
 		}
-		return nil
+		if acks == 0 {
+			return nil
+		}
+		// The server handles what it reads in order: what it refuses of these
+		// acknowledgements comes before the PONG. The PONG is read whatever came
+		// before it, or the next call would take it for its own.
+		var refused error
+		for {
+			o, err := c.next()
+			var se *Error
+			switch {
+			case errors.As(err, &se) && recoverable(se.Message):
+				if refused == nil {
+					refused = err
+				}
+			case err != nil:
+				return joined(c.fail(rctx, err), refused)
+			case o.kind == opPong:
+				return refused
+			}
+		}
 	})
 }

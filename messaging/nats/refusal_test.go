@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -522,4 +523,109 @@ func TestARefusedCallWhoseContextEndsLastKeepsTheConnection(t *testing.T) {
 		t.Errorf("the next call: %+v, %v; want its message stored", acks, err)
 	}
 	srv.wantEnded(outer, t, c)
+}
+
+// The acknowledgements that leave with the stream's end are the stream's like
+// the others: the server's refusal of one is the stream's error, beside the
+// one that ended it if any, and not that of the next call on the connection,
+// which stays in step.
+func TestTheRefusalOfTheLastAcknowledgementsIsTheStreams(t *testing.T) {
+	const deleted = "NATS/1.0 409 Consumer Deleted\r\n\r\n"
+	for _, tc := range []struct {
+		name string
+		// pull is what the server does of a pull: reply is its inbox.
+		pull func(k *Consumer, out chan<- string, reply, sid string)
+		code int // the status the stream also ends on, 0 for none
+	}{
+		{"the caller stops", func(_ *Consumer, out chan<- string, _, sid string) {
+			out <- "MSG S.x " + sid + " $JS.ACK.S.C.1 2\r\nhi\r\n"
+			out <- "MSG S.x " + sid + " $JS.ACK.S.C.2 2\r\nhi\r\n"
+		}, 0},
+		{"the consumer is deleted", func(k *Consumer, out chan<- string, reply, sid string) {
+			k.Ack("$JS.ACK.S.C.1") // from another goroutine than the stream's
+			out <- fmt.Sprintf("HMSG %s %s %d %d\r\n%s\r\n", reply, sid, len(deleted), len(deleted), deleted)
+		}, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var consumer atomic.Pointer[Consumer]
+			dial := func(context.Context) (net.Conn, error) {
+				client, server := net.Pipe()
+				t.Cleanup(func() { _ = server.Close() })
+				out := make(chan string, 64)
+				go func() { // the writer, apart: net.Pipe has no buffer
+					for s := range out {
+						if _, err := server.Write([]byte(s)); err != nil {
+							return
+						}
+					}
+				}()
+				go func() {
+					defer close(out)
+					out <- "INFO {\"headers\":true,\"max_payload\":1048576}\r\n"
+					br := bufio.NewReader(server)
+					var sid string
+					for {
+						line, err := br.ReadString('\n')
+						if err != nil {
+							return
+						}
+						f := strings.Fields(line)
+						switch f[0] {
+						case "PING":
+							out <- "PONG\r\n"
+						case "SUB":
+							sid = f[2]
+						case "PUB":
+							n, _ := strconv.Atoi(f[len(f)-1])
+							if _, err := br.Discard(n + 2); err != nil {
+								return
+							}
+							switch {
+							case strings.HasPrefix(f[1], "$JS.ACK."):
+								out <- fmt.Sprintf("-ERR 'Permissions Violation for Publish to %q'\r\n", f[1])
+								// A message still under way: only the PONG ends the wait.
+								out <- "MSG S.x " + sid + " $JS.ACK.S.C.9 2\r\nhi\r\n"
+							case strings.HasPrefix(f[1], "$JS.API.CONSUMER.MSG.NEXT."):
+								tc.pull(consumer.Load(), out, f[2], sid)
+							default: // a request: its reply
+								out <- "MSG " + f[2] + " " + sid + " 2\r\nok\r\n"
+							}
+						}
+					}
+				}()
+				return client, nil
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a guard, not a measure
+			defer cancel()
+			c, err := Connect(ctx, dial, Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			k, err := c.Consume(ConsumerConfig{Stream: "S", Consumer: "C", BatchMessages: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer.Store(k)
+			src := k.Messages(ctx)
+			for b := range src.Stream() {
+				for _, m := range b.Items {
+					k.Ack(m.Reply)
+				}
+				break
+			}
+			err = src.Err()
+			var refused *Error
+			if !errors.As(err, &refused) || errors.Is(err, ErrConnBroken) || !strings.Contains(refused.Message, "$JS.ACK.S.C.1") {
+				t.Errorf("Err() = %v, want the refusal of the first acknowledgement, the connection kept", err)
+			}
+			var status *StatusError
+			if errors.As(err, &status) != (tc.code != 0) || status != nil && status.Code != tc.code {
+				t.Errorf("Err() = %v, want status %d", err, tc.code)
+			}
+			if m, err := c.Request(ctx, "a.b", nil); err != nil || string(m.Data) != "ok" {
+				t.Errorf("the next call: %q, %v; want its own reply and nothing of the stream's", m.Data, err)
+			}
+		})
+	}
 }
