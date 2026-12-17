@@ -256,24 +256,24 @@ func (s *h2Conn) countReset() error {
 
 // closedNow reports whether id, which is not open, is closed in RFC 9113
 // §5.1's state machine. The closed-stream ring answers for the streams it
-// holds; one whose request ended and whose answer reached END_STREAM is
-// closed where the ring still says half-closed, and the ring catches up so
-// the next question is answered without asking the writer. A stream the
-// ring no longer holds is closed too when its identifier is one the client
-// has passed and no answer of this end is still being written on it:
-// opened and finished, reset, or skipped, which §5.1.1 closes implicitly.
-// Reading the zero state for it instead made a stream error on a stream
-// gone from the ring draw the RST_STREAM a stream still in it does not.
+// holds closed. One whose request ended, half-closed in the ring, is closed
+// once its answer is no longer this end's to write, ended or given up, and the
+// ring catches up so the next question is answered without asking the
+// writer. A stream the ring no longer holds is closed too when its
+// identifier is one the client has passed and no answer is still being
+// written on it: opened and finished, reset, or skipped, which §5.1.1 closes
+// implicitly.
 func (s *h2Conn) closedNow(id uint32) bool {
 	state, known := s.closed[id]
 	switch {
-	case !known:
-		return !s.idle(id) && !s.w.answering(id)
-	case state == stateHalfClosed && s.w.responded(id):
-		s.closed[id] = stateClosed
+	case known && state == stateClosed:
 		return true
+	case !known && s.idle(id), s.w.answering(id):
+		return false
+	case known:
+		s.closed[id] = stateClosed
 	}
-	return state == stateClosed
+	return true
 }
 
 // idle reports a stream the client has not opened (RFC 9113 §5.1): an even
@@ -347,7 +347,6 @@ func (s *h2Conn) remember(id uint32, state h2State) {
 	s.closedRing = append(s.closedRing, id)
 	for len(s.closedRing) > s.cfg.MaxConcurrentStreams {
 		delete(s.closed, s.closedRing[0])
-		s.w.evict(s.closedRing[0])
 		s.closedRing = s.closedRing[1:]
 	}
 }
@@ -1189,12 +1188,20 @@ type tableSizes struct {
 	set       bool
 }
 
+// h2DiscardKept is how many fields s.discard keeps room for: a block at the
+// default [Config.MaxHeaders]. MaxHeaderBytes admits some 800.
+const h2DiscardKept = 64
+
 // keepDiscard keeps fields' storage for the next block decoded to nobody,
 // its contents let go: each Header points into the arena the decoder
 // allocated for the block's literals, and kept whole the slice held that
 // arena, and the fields, until the next discarded block or the end of the
-// connection.
+// connection. Storage past h2DiscardKept goes too.
 func (s *h2Conn) keepDiscard(fields []Header) {
+	if cap(fields) > h2DiscardKept {
+		s.discard = nil
+		return
+	}
 	clear(fields)
 	s.discard = fields[:0]
 }

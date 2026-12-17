@@ -139,20 +139,12 @@ func BenchmarkH2ConsumeLongConn(b *testing.B) {
 			b.Fatalf("consumed %d requests, want %d", len(ready), depth)
 		}
 		for _, f := range round {
-			benchAnswered(s.w, f.StreamID)
+			delete(s.w.windows, f.StreamID) // as fill does at END_STREAM, under a lock nothing contends here
 		}
 		s.inFlight.Store(0)
 		next++
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*depth), "ns/request")
-}
-
-// benchAnswered is the writer's own record of an answer that reached
-// END_STREAM, as fill makes it. Without the lock fill already holds for a
-// whole batch of jobs: one goroutine runs the benchmark.
-func benchAnswered(w *h2Writer, id uint32) {
-	delete(w.windows, id)
-	w.noteEndedLocked(id)
 }
 
 // countingConn wraps memConn to count the write syscalls a benchmark would

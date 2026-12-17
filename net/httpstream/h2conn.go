@@ -832,14 +832,16 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 		}
 	}
 
-	told := false
-	if fatal != nil {
+	// consume's error, or the frame reader's. What woke the reader
+	// (errReadWoken) is the connection's own end, not a failure; an error the
+	// peer caused while it drained is still reported.
+	err := errors.Join(fatal, ignoreEOF(src.Err()))
+	if err != nil {
 		// RFC 9113 §5.4.1: a connection error is told first, with GOAWAY,
 		// then the connection closes. Queued now, before the handlers in
 		// flight are waited for: a peer whose connection is condemned
 		// learns it at once, not when the slowest handler returns.
-		s.goAway(codeFor(fatal))
-		told = true
+		s.goAway(codeFor(err))
 	}
 	// The client is gone, or the connection failed: no request in flight
 	// has anyone left to answer to, and their handlers learn it before they
@@ -851,17 +853,10 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 	close(in)
 	<-answered
 
-	// What woke the reader (errReadWoken) is the connection's own end, not a
-	// failure; an error the peer caused while it drained is still reported.
-	err := errors.Join(fatal, ignoreEOF(src.Err()))
-	code := uint32(errNoError)
-	if err != nil {
-		code = codeFor(err)
-	}
-	if !told && (err != nil || s.drainStep.Load() < drainAnnounced) {
+	if err == nil && s.drainStep.Load() < drainAnnounced {
 		// A drained connection has already said its last GOAWAY, and a
-		// third one would only repeat it; a failure after it is still told.
-		s.goAway(code)
+		// third one would only repeat it.
+		s.goAway(errNoError)
 	}
 	s.w.stop()
 	<-s.w.done
@@ -971,6 +966,10 @@ func (s *h2Conn) hello() error {
 // state, which are not for the stranger who caused the failure. The code is
 // what a peer acts on; the text stays on this side, where the caller reads it
 // as ServeH2Conn's return value.
+//
+// The last stream named is the last the peer opened, one whose header block
+// is the failure included: §6.8 has the identifier cover what "might have"
+// been acted on, and a peer told too high retries less, never twice.
 func (s *h2Conn) goAway(code uint32) {
 	s.goAwayWith(s.lastID, code)
 }

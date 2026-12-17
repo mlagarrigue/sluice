@@ -193,6 +193,10 @@ type h2Writer struct {
 	// see goAway.
 	goAwayLast uint32
 
+	// progressed is set by what may answer a wait on cond, a job settled or
+	// room made in one a producer fills, and spent by run's next broadcast.
+	progressed bool
+
 	jobs     []*h2Job // queued response data
 	inflight []*h2Job // completed in this round, waiting on the socket write
 	turn     int      // round-robin cursor
@@ -212,27 +216,7 @@ type h2Writer struct {
 	// The read goroutine credits them through credit and creditConn.
 	connWind int32
 	windows  map[uint32]int32
-	// ended is the streams whose answer reached END_STREAM and that the
-	// reader still remembers; evicted is the streams the reader forgot
-	// while their answer was still being written. See responded and evict.
-	//
-	// The set costs 5% of consume on BenchmarkH2ConsumeLongConn (a
-	// connection past MaxConcurrentStreams requests, each answered; paired
-	// A/B, ab.sh, SLOWER +4.9% in 2 wins of 19) against a ring of the last
-	// 256 answers, which is cheaper because it forgets. The CPU profile
-	// says where: three hash operations per stream — the insert when its
-	// answer ends (1.7% of the run), the lookup and the delete when the
-	// reader forgets it (2.5%) — and evict's lock (under 1%). That is the price
-	// of an exact set, spread over pieces each under 2%, which is why no
-	// single one can be taken back measurably: one hash instead of two in
-	// evict, the evictions handed over once per frame batch instead of
-	// once per stream, and a sliding bitmap of the recent identifiers
-	// (h2Conn.opened's shape) all measure as noise. The map stays, the
-	// simplest exact set. BenchmarkH2Consume, whose rounds never fill the
-	// reader's memory, sees no difference.
-	ended   map[uint32]struct{}
-	evicted map[uint32]struct{}
-	initial int32
+	initial  int32
 	// maxFrame is the largest payload a frame leaves with: the peer's
 	// SETTINGS_MAX_FRAME_SIZE, capped by setMaxFrame.
 	maxFrame int
@@ -269,8 +253,6 @@ func newH2Writer(c net.Conn, cfg Config) *h2Writer {
 		cfg:        cfg,
 		done:       make(chan struct{}),
 		windows:    make(map[uint32]int32),
-		ended:      make(map[uint32]struct{}),
-		evicted:    make(map[uint32]struct{}),
 		connWind:   defaultInitialWindow,
 		initial:    defaultInitialWindow,
 		maxFrame:   defaultMaxFrameSize,
@@ -320,40 +302,45 @@ func (w *h2Writer) run() {
 			w.park()
 		}
 
-		ctrlFull := len(w.ctrl) >= w.cfg.Advanced.MaxPendingControlBytes
+		if len(w.ctrl) >= w.cfg.Advanced.MaxPendingControlBytes {
+			// About to have room again: a read goroutine blocked on its
+			// bound can carry on reading.
+			w.progressed = true
+		}
 		w.out = w.out[:0]
 		w.out = append(w.out, w.ctrl...)
 		w.ctrl = w.ctrl[:0]
-		framed := len(w.out)
 		w.inflight = w.fill()
 		buf := w.out
-		// The control queue has room again, so a read goroutine blocked on
-		// its bound can carry on reading; a job framed from has room, so its
-		// producer can add to it. A round of control frames alone — a PING's
-		// answer — leaves the producers parked: each wake-up would cost every
-		// one of them a turn for nothing.
-		if ctrlFull || len(buf) > framed {
-			w.cond.Broadcast()
-		}
+		w.tellProgress()
 		w.mu.Unlock()
 
 		err := w.writeAll(buf)
 
 		w.mu.Lock()
-		settled := len(w.inflight) > 0
 		if err != nil {
 			w.setErr(err)
-			settled = true
+			w.progressed = true
 		} else {
 			for _, j := range w.inflight {
 				w.settle(j, nil)
 			}
 			w.inflight = nil
 		}
-		if settled {
-			w.cond.Broadcast()
-		}
+		w.tellProgress()
 		w.mu.Unlock()
+	}
+}
+
+// tellProgress wakes everyone waiting on the writer's progress, if there has
+// been any. A round that makes none of them room — a PING's answer, or one
+// byte of a full job for the one byte of credit its peer gave — leaves the
+// producers parked: each wake-up costs every one of them a turn. Called with
+// mu held.
+func (w *h2Writer) tellProgress() {
+	if w.progressed {
+		w.progressed = false
+		w.cond.Broadcast()
 	}
 }
 
@@ -415,7 +402,6 @@ func (w *h2Writer) expire() {
 		}
 		w.settle(j, fmt.Errorf("%w: stream %d", errWriteStalled, j.id))
 		delete(w.windows, j.id)
-		delete(w.evicted, j.id)
 		// CANCEL rather than a code that blames the peer: it granted less
 		// than we wanted, which it is entitled to do, and we are the side
 		// that stopped waiting. A frame this end built cannot fail to frame,
@@ -487,7 +473,6 @@ func (w *h2Writer) fill() []*h2Job {
 				// The stream is over on this side; its window is nobody's to
 				// spend now.
 				delete(w.windows, j.id)
-				w.noteEndedLocked(j.id)
 			}
 			if j.closes && j.resetAfter {
 				// Behind the response's END_STREAM, in the same write. A
@@ -572,6 +557,9 @@ func (w *h2Writer) emit(j *h2Job) (int, error) {
 	}
 	spent := int32(n) //nolint:gosec // G115: n is the minimum of two int32 windows
 	w.out = out
+	if room := w.cfg.Advanced.MaxWriteBufferBytes; left >= room && left-n < room {
+		w.progressed = true // extend waits for this
+	}
 	j.off += n
 	j.endSent = j.endSent || flags&flagEndStream != 0
 	w.connWind -= spent
@@ -687,7 +675,7 @@ func (w *h2Writer) settle(j *h2Job, err error) {
 	if err != nil {
 		j.err = err
 	}
-	j.done, j.queued = true, false
+	j.done, j.queued, w.progressed = true, false, true
 	if n := j.notify; n != nil {
 		n.done, n.err = true, j.err
 		j.notify = nil
@@ -1192,17 +1180,6 @@ func (w *h2Writer) open(id uint32) {
 	}
 }
 
-// responded reports whether id's answer has been written to its END_STREAM.
-// For a stream whose request ended too, that is RFC 9113 §5.1's "closed": the
-// reader asks before it resets a late frame on a half-closed stream. Safe
-// from the read goroutine.
-func (w *h2Writer) responded(id uint32) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, ok := w.ended[id]
-	return ok
-}
-
 // answering reports whether id's answer is still this end's to write: its
 // send window is in the books from open until the answer ends, is given up,
 // or the stream is forgotten. Safe from the read goroutine.
@@ -1211,38 +1188,6 @@ func (w *h2Writer) answering(id uint32) bool {
 	defer w.mu.Unlock()
 	_, alive := w.windows[id]
 	return alive
-}
-
-// noteEndedLocked records that id's answer reached END_STREAM, unless the
-// reader has already forgotten the stream (evict). Callers hold w.mu.
-func (w *h2Writer) noteEndedLocked(id uint32) {
-	if _, gone := w.evicted[id]; gone {
-		delete(w.evicted, id)
-		return
-	}
-	w.ended[id] = struct{}{}
-}
-
-// evict is the reader forgetting a retired stream (h2Conn.remember): its
-// END_STREAM, written or to come, is no longer anyone's question. An
-// answer already ended is dropped from ended; one still being written is
-// marked, so that its END_STREAM is not recorded for nobody to clear. A
-// stream with neither — reset, or stalled — leaves nothing behind. So
-// ended holds only streams the reader still knows, open or remembered, and
-// responded is exact for every one of them: a set bounded by the reader's
-// own memory, where a ring of the last answers would make a stream answered
-// longer ago look half-closed and draw the RST_STREAM §5.1 forbids on a
-// closed stream. Safe from the read goroutine.
-func (w *h2Writer) evict(id uint32) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if _, ok := w.ended[id]; ok {
-		delete(w.ended, id)
-		return
-	}
-	if _, pending := w.windows[id]; pending {
-		w.evicted[id] = struct{}{}
-	}
 }
 
 // forget drops a stream: whatever was queued for it is answered errStreamGone,
@@ -1258,7 +1203,6 @@ func (w *h2Writer) forgetLocked(id uint32) {
 	// Out of the windows, a late failure on this stream sends no RST_STREAM
 	// to a stream the peer already closed (reset, RFC 9113 §5.1).
 	delete(w.windows, id)
-	delete(w.evicted, id)
 	kept := w.jobs[:0]
 	for _, j := range w.jobs {
 		if j.id != id {
