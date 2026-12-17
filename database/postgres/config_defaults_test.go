@@ -64,6 +64,7 @@ func TestZeroConfigResolvesToTheDefaultsItsCommentsName(t *testing.T) {
 		{"MinSCRAMSaltLen", `Zero means (\d+):`, 1, int64(bounds.minSalt)},
 		{"MaxMessageBytes", `Zero, the default, is (\d+) MiB`, 1 << 20, pgwire.DefaultMaxMessage},
 		{"StatementCacheSize", `Zero, the default, is (\d+) statements`, 1, int64(c.stmts.max)},
+		{"StatementCacheSize", `held to (\d+) MiB`, 1 << 20, maxStatementCacheBytes},
 		{"CancelTimeout", `Zero, the default, is (\d+) seconds`, int64(time.Second), int64(c.cancelBound())},
 	} {
 		m := regexp.MustCompile(tc.phrase).FindStringSubmatch(docs[tc.field])

@@ -27,6 +27,11 @@ type stmtKey struct {
 	oids string // the OIDs, packed — a slice cannot be a map key
 }
 
+// maxStatementCacheBytes bounds the SQL text one connection's cache keeps: the
+// text is the map's key, so a program that generates large statements would
+// otherwise hold five hundred of them for the life of each connection.
+const maxStatementCacheBytes = 16 << 20
+
 // stmtCache is a bounded LRU of statements prepared on the server.
 //
 // It is a map plus an intrusive list rather than a container/list, because the
@@ -36,7 +41,8 @@ type stmtKey struct {
 // indices an eviction left, so a statement reuses a slot rather than
 // allocating one; entries grows by append to the cache's bound and stays.
 type stmtCache struct {
-	max     int
+	max     int             // in statements; maxStatementCacheBytes is the other bound
+	bytes   int             // the SQL text kept: the sum of len(key.sql)
 	byKey   map[stmtKey]int // key → index into entries
 	entries []stmtEntry
 	head    int // most recently used, -1 when empty
@@ -127,11 +133,12 @@ func (c *stmtCache) lookup(key stmtKey) (int, bool) {
 	return i, true
 }
 
-// evictee names the statement that must be closed on the server to make room,
-// or "" when there is room already. It does not remove it: the caller decides
-// whether the Close is synchronous or pipelined.
-func (c *stmtCache) evictee() (stmtKey, string, bool) {
-	if len(c.byKey) < c.max || c.tail < 0 {
+// evictee names the statement that must be closed on the server to make room
+// for one of size bytes of SQL, or "" when there is room already. It does not
+// remove it: the caller decides whether the Close is synchronous or pipelined,
+// and asks again, since one large text may take the place of several.
+func (c *stmtCache) evictee(size int) (stmtKey, string, bool) {
+	if c.tail < 0 || len(c.byKey) < c.max && c.bytes+size <= maxStatementCacheBytes {
 		return stmtKey{}, "", false
 	}
 	e := c.entries[c.tail]
@@ -154,6 +161,7 @@ func (c *stmtCache) add(key stmtKey) int {
 		i = len(c.entries) - 1
 	}
 	c.byKey[key] = i
+	c.bytes += len(key.sql)
 	c.pushFront(i)
 	return i
 }
@@ -167,6 +175,7 @@ func (c *stmtCache) remove(key stmtKey) {
 	}
 	c.unlink(i)
 	delete(c.byKey, key)
+	c.bytes -= len(key.sql)
 	c.entries[i] = stmtEntry{prev: -1, next: -1}
 	c.free = append(c.free, i)
 }
@@ -253,13 +262,20 @@ func (c *Conn) prepareFor(sql string, oids []uint32) (name string, needsParse bo
 	if i, ok := c.stmts.lookup(key); ok {
 		return c.stmts.entries[i].name, false, i
 	}
+	if len(sql) > maxStatementCacheBytes {
+		return "", true, -1 // it would evict every other and still not fit
+	}
 	// Make room before adding. The Close is queued in front of the Parse and
 	// leaves in the same write, so a miss on a full cache costs no extra round
 	// trip: a synchronous Close would cost a whole one per miss, as much again
 	// as the query itself on a point read. The server answers CloseComplete
 	// before anything the query draws; until it does, the name stays in
 	// stmtCache.closing, so an eviction is not lost if it never does.
-	if evictKey, evictName, ok := c.stmts.evictee(); ok {
+	for {
+		evictKey, evictName, ok := c.stmts.evictee(len(sql))
+		if !ok {
+			break
+		}
 		c.stmts.remove(evictKey)
 		c.stmts.closing = append(c.stmts.closing, evictName)
 	}

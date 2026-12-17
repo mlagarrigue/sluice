@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -445,7 +446,7 @@ func TestStmtCacheLRUOrder(t *testing.T) {
 	if _, ok := c.lookup(keys[0]); !ok {
 		t.Fatal("a was not found")
 	}
-	_, name, ok := c.evictee()
+	_, name, ok := c.evictee(0)
 	if !ok {
 		t.Fatal("the cache is full but named no evictee")
 	}
@@ -709,7 +710,7 @@ func TestStmtCacheMatchesAModelList(t *testing.T) {
 			model = slices.DeleteFunc(model, func(m stmtKey) bool { return m == k })
 			model = slices.Insert(model, 0, k)
 		default:
-			if old, _, full := c.evictee(); full {
+			if old, _, full := c.evictee(0); full {
 				if want := model[len(model)-1]; old != want {
 					t.Fatalf("step %d: evictee %q, want the least recent %q", step, old.sql, want.sql)
 				}
@@ -735,5 +736,63 @@ func TestStmtCacheMatchesAModelList(t *testing.T) {
 		if !slices.Equal(forward, model) || !slices.Equal(backward, model) {
 			t.Fatalf("step %d: forward %v, backward %v, want %v", step, forward, backward, model)
 		}
+	}
+}
+
+// The cache keeps each statement's text, so its bound is also in bytes: large
+// texts evict the oldest before the count is reached, one larger than the
+// whole bound is not kept at all, and a statement dropped gives its bytes back.
+func TestStatementCacheBoundsTheTextItKeeps(t *testing.T) {
+	const size = 1 << 20
+	text := func(i, n int) string {
+		return "SELECT " + strconv.Itoa(i) + " --" + strings.Repeat("x", n)
+	}
+	conn := NewConn(&scriptedRW{Reader: bytes.NewReader(nil)}, Config{})
+	conn.stmts = newStmtCache(512)
+	kept := func() (n int) {
+		for k := range conn.stmts.byKey {
+			n += len(k.sql)
+		}
+		return n
+	}
+	prepare := func(sql string) (name string) {
+		name, _, _ = conn.prepareFor(sql, nil)
+		conn.parseCompleted()
+		for range conn.closesSent {
+			conn.closeCompleted()
+		}
+		if err := conn.settleParse(nil); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	const texts = 2 * maxStatementCacheBytes / size
+	for i := range texts {
+		prepare(text(i, size))
+	}
+	if n := kept(); n > maxStatementCacheBytes || n < maxStatementCacheBytes-2*size {
+		t.Errorf("%d texts of 1 MiB: %d bytes kept, want the bound of %d nearly full", texts, n, maxStatementCacheBytes)
+	}
+	if _, ok := conn.stmts.byKey[stmtKey{sql: text(texts-1, size)}]; !ok {
+		t.Error("the statement prepared last is not in the cache")
+	}
+	if name := prepare(text(0, maxStatementCacheBytes)); name != "" {
+		t.Errorf("a text over the whole bound was prepared as %q, want the unnamed statement", name)
+	}
+	if kept() == 0 {
+		t.Error("a text that cannot be kept emptied the cache")
+	}
+
+	// One text large enough to need most of the bound evicts several at once.
+	large := text(0, maxStatementCacheBytes-2*size)
+	if name := prepare(large); name == "" || kept() > maxStatementCacheBytes {
+		t.Errorf("a large text: prepared as %q, %d bytes kept", name, kept())
+	}
+	conn.forgetStatement(large, nil, false)
+	for k := range conn.stmts.byKey {
+		conn.forgetStatement(k.sql, nil, false)
+	}
+	if conn.stmts.bytes != 0 {
+		t.Errorf("an empty cache counts %d bytes", conn.stmts.bytes)
 	}
 }

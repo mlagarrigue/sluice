@@ -36,7 +36,7 @@ func BenchmarkStmtCacheChurn(b *testing.B) {
 		if _, ok := c.lookup(key); ok {
 			b.Fatal("a generated statement was found in the cache")
 		}
-		evictKey, _, ok := c.evictee()
+		evictKey, _, ok := c.evictee(0)
 		if !ok {
 			b.Fatal("the cache is full but named no evictee")
 		}

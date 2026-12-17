@@ -309,12 +309,12 @@ type Config struct {
 
 	// MaxProtocol is the protocol version the startup packet asks for. Zero,
 	// the default, asks for [Protocol32]. A server that speaks only an older
-	// one — every PostgreSQL before 18 — answers with
+	// one — PostgreSQL 17 and before, down to 9.3.21 — answers with
 	// NegotiateProtocolVersion and the connection continues under the version
 	// it names, 3.0; nothing breaks, and the cancellation key is the
-	// four-byte one. Setting [Protocol30] asks for 3.0 outright, for a pooler
-	// or proxy in between that refuses a newer version instead of
-	// negotiating it.
+	// four-byte one. Setting [Protocol30] asks for 3.0 outright, for what
+	// refuses a newer version instead of negotiating it: a server older than
+	// 9.3.21, or a pooler or proxy in between.
 	MaxProtocol ProtocolVersion
 
 	// MinProtocol is the oldest protocol version the connection accepts.
@@ -334,6 +334,11 @@ type Config struct {
 	// own, and what this bounds is real memory in a backend rather than a
 	// map in this process. [Conn.StatementCacheStats] reports how the cache
 	// has behaved.
+	//
+	// The cache also keeps each statement's SQL text, and the texts together
+	// are held to 16 MiB: past it the least recently used statements are
+	// closed as they are past the count, and a text longer than that is not
+	// cached.
 	//
 	// Zero, the default, is 512 statements — the bound pgx uses. A
 	// negative value turns the cache off: every query uses the unnamed
@@ -1083,7 +1088,7 @@ func (c *Conn) setParameter(name, val string) error {
 }
 
 // parseParameterStatus splits a ParameterStatus message into its two C
-// strings, which are all it holds (PostgreSQL 17, §53.7): bytes after the
+// strings, which are all it holds (PostgreSQL 18 §54.7): bytes after the
 // second are refused, as after a RowDescription's last column.
 func parseParameterStatus(body []byte) (name, val string, err error) {
 	name, rest, ok := cstring(body)

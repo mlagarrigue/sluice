@@ -33,7 +33,7 @@ Each field left at zero takes the value of the "Zero" column; what
 | `MaxMessageBytes` | 64 MiB | 64 KiB to 1 GiB | the largest message accepted from the server |
 | `MaxProtocol` | `Protocol32` | versions this package speaks | the version asked for |
 | `MinProtocol` | any known version | ≤ `MaxProtocol` | the version below which the connection is refused |
-| `StatementCacheSize` | 512 | negative: no cache | statements kept prepared on the server |
+| `StatementCacheSize` | 512 | negative: no cache | statements kept prepared on the server; their texts together are held to 16 MiB, and a longer text is not cached |
 | `CancelTimeout` | 5 s | 0 (the default) or ≥ 3 ns | how long a cancellation the connection sends may take, and the read of a response a batched read left owed (at a `Pool` lend, in `Parameter`); a `PhaseStore` also looks at its job's session every third of it |
 | `Logger` | `slog.Default` | | warnings with no error to return through |
 
