@@ -101,27 +101,41 @@ func (d *DirStore) Lock(_ context.Context, job string) (Lease, error) {
 		lost:       make(chan struct{}),
 	}
 	l.mine.Expires = time.Now().Add(d.lease())
-	f, err := os.OpenFile(l.leasePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	switch {
-	case err == nil:
-		werr := json.NewEncoder(f).Encode(l.mine)
-		if cerr := f.Close(); werr == nil {
-			werr = cerr
+	err := l.create()
+	if errors.Is(err, fs.ErrExist) {
+		err = l.takeOver()
+	}
+	if errors.Is(err, errReleased) { // free since: once more, by creating it
+		if err = l.create(); errors.Is(err, fs.ErrExist) {
+			err = errReleased
 		}
-		if werr != nil {
-			return nil, errors.Join(werr, os.Remove(l.leasePath))
-		}
-	case errors.Is(err, fs.ErrExist):
-		if err := l.takeOver(); err != nil {
-			return nil, err
-		}
-	default:
+	}
+	if err != nil {
 		return nil, err
 	}
 	l.done.Add(1)
 	go l.renew()
 	return l, nil
 }
+
+// create writes this lease in a file of its own making: fs.ErrExist when
+// there is one.
+func (l *dirLease) create() error {
+	f, err := os.OpenFile(l.leasePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(f).Encode(l.mine)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return errors.Join(err, os.Remove(l.leasePath))
+	}
+	return nil
+}
+
+// errReleased: the lease file was gone when the taker read it. A free lease
+// is taken by creating its file alone: a taker that renamed its own into
+// place could replace the lease of a process that had just created one.
+var errReleased = fmt.Errorf("%w: its lease was released a moment ago", ErrBusy)
 
 // takeOver replaces an expired lease with this one. The lease is read
 // under the guard, so that of two takers the second finds the first's.
@@ -148,12 +162,28 @@ func (l *dirLease) takeOver() error {
 }
 
 // refuseLive fails with ErrBusy when the lease file holds a live lease. A
-// file gone (its holder released it) or unreadable (half written by a
-// process that died) holds none.
+// file gone (its holder released it) is errReleased. One that does not parse is
+// a holder between creating the file and writing it, or a dead one's half
+// write: it is the dead one's only once older than a lease, as the guard of
+// takeOver is.
 func (l *dirLease) refuseLive() error {
 	var cur leaseFile
-	readable := readFile(l.leasePath, &cur) == nil
-	if !readable || !time.Now().Before(cur.Expires) {
+	if err := readFile(l.leasePath, &cur); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return errReleased
+		}
+		info, serr := os.Stat(l.leasePath)
+		switch {
+		case errors.Is(serr, fs.ErrNotExist):
+			return errReleased
+		case serr != nil:
+			return serr
+		case time.Since(info.ModTime()) > l.store.lease():
+			return nil
+		}
+		return fmt.Errorf("%w: %s is being written", ErrBusy, l.leasePath)
+	}
+	if !time.Now().Before(cur.Expires) {
 		return nil
 	}
 	return fmt.Errorf("%w: pid %d on %s holds %s until %s", ErrBusy, cur.PID, cur.Host, l.leasePath,

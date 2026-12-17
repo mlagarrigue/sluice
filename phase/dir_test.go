@@ -2,9 +2,12 @@ package phase
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -104,7 +107,8 @@ func TestALeaseLostStopsTheWrites(t *testing.T) {
 
 // TestTakingOverIsExclusive: a taker finds another's guard and is refused;
 // a guard older than a lease, left by a taker that died, is removed for
-// the next run; a lease file that does not parse is a dead writer's.
+// the next run; a lease file that does not parse is a dead writer's once it is older
+// than a lease.
 func TestTakingOverIsExclusive(t *testing.T) {
 	d := &DirStore{Path: t.TempDir(), LeaseTTL: time.Second}
 	path := filepath.Join(d.Path, "job.lease")
@@ -129,7 +133,15 @@ func TestTakingOverIsExclusive(t *testing.T) {
 		t.Errorf("the stale guard stayed: %v", err)
 	}
 
+	// Unreadable and younger than a lease, it may be a live holder between
+	// creating the file and writing it: refused. Older, nobody is writing it.
 	if err := os.WriteFile(path, []byte("{half"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Lock(t.Context(), "job"); !errors.Is(err, ErrBusy) {
+		t.Errorf("a fresh unreadable lease: %v, want ErrBusy", err)
+	}
+	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
 	l := lockDir(t, d)
@@ -220,5 +232,56 @@ func TestLockRefusesALeaseTTLTooShortToRenew(t *testing.T) {
 	}
 	if err := l.Release(t.Context()); err != nil {
 		t.Errorf("Release: %v", err)
+	}
+}
+
+// TestATakeoverLeavesAReleasedLeaseAlone: a lease file gone by the time the
+// taker reads it is free to whoever creates it. The taker that renamed its
+// own into place would replace the lease of a process that just did.
+func TestATakeoverLeavesAReleasedLeaseAlone(t *testing.T) {
+	d := Dir(t.TempDir())
+	late := &dirLease{store: d, leasePath: filepath.Join(d.Path, "job.lease"), mine: leaseFile{Token: "late"}}
+	if err := late.takeOver(); !errors.Is(err, ErrBusy) {
+		t.Errorf("a takeover of a released lease: %v, want ErrBusy", err)
+	}
+	if _, err := os.Stat(late.leasePath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the takeover wrote a lease nobody held: %v", err)
+	}
+}
+
+// TestLocksAndReleasesNeverOverlap: goroutines taking and releasing one job
+// in a loop never hold it two at a time, and a refusal is always ErrBusy.
+func TestLocksAndReleasesNeverOverlap(t *testing.T) {
+	d := &DirStore{Path: t.TempDir(), LeaseTTL: time.Minute}
+	var (
+		wg      sync.WaitGroup
+		holders atomic.Int32
+		held    atomic.Int32
+	)
+	for range 8 {
+		wg.Go(func() {
+			for range 200 {
+				l, err := d.Lock(t.Context(), "job")
+				if err != nil {
+					if !errors.Is(err, ErrBusy) {
+						t.Errorf("a refused Lock: %v, want ErrBusy", err)
+					}
+					continue
+				}
+				if n := holders.Add(1); n != 1 {
+					t.Errorf("%d holders of one job", n)
+				}
+				held.Add(1)
+				time.Sleep(10 * time.Microsecond)
+				holders.Add(-1)
+				if err := l.Release(t.Context()); err != nil {
+					t.Errorf("Release: %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if held.Load() == 0 {
+		t.Error("no Lock succeeded")
 	}
 }
