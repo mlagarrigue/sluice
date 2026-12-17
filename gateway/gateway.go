@@ -283,6 +283,11 @@ type Gateway[In, Out any] struct {
 	fatal error // set when the pipeline died; every later call fails with it
 }
 
+// maxPrealloc bounds the calls New and each batch make room for before any
+// comes: 65536, half a MiB of pointers. Past it a batch grows as its calls
+// arrive, so a Size of any magnitude costs what is submitted.
+const maxPrealloc = 1 << 16
+
 // New starts a gateway serving calls through pipeline.
 //
 // pipeline is a terminal consumer: it receives the stream of batched calls and
@@ -305,15 +310,16 @@ func New[In, Out any](cfg Config, pipeline func(sluice.Stream[*Call[In, Out]])) 
 	size := cfg.Size
 
 	g := &Gateway[In, Out]{
-		// Buffered to one batch: submission is the one place every caller
-		// meets, and an unbuffered channel makes each one a rendezvous with
-		// the single run loop — a goroutine switch per call, which measured
-		// as the gateway's throughput ceiling well before the backend was.
+		// Buffered to one batch, up to maxPrealloc: submission is the one place
+		// every caller meets, and an unbuffered channel makes each one a
+		// rendezvous with the single run loop — a goroutine switch per call,
+		// which measured as the gateway's throughput ceiling well before the
+		// backend was.
 		// The buffer lets callers hand over and leave, and the loop collect
 		// in bulk. It does not weaken the latency ceiling: a call waiting in
 		// the buffer is a call the loop has not started timing, and the loop
 		// drains it on its next turn.
-		in:      make(chan *Call[In, Out], size),
+		in:      make(chan *Call[In, Out], min(size, maxPrealloc)),
 		size:    size,
 		within:  cfg.Within,
 		eager:   cfg.Eager,
@@ -373,7 +379,7 @@ func (g *Gateway[In, Out]) run(pipeline func(sluice.Stream[*Call[In, Out]])) {
 		// and doing so costs it a goroutine and a channel hand-off. Here the
 		// channel and the goroutine already exist, so the same select does the
 		// job with neither.
-		b := &batcher[In, Out]{g: g, yield: yield, buf: make([]*Call[In, Out], 0, g.size)}
+		b := &batcher[In, Out]{g: g, yield: yield, buf: make([]*Call[In, Out], 0, min(g.size, maxPrealloc))}
 		// Created stopped, with no drain: since Go 1.23 (and this module
 		// requires 1.26) Stop guarantees no stale value is left in C, so the
 		// old `if !Stop() { <-C }` idiom has nothing to drain.
@@ -484,7 +490,7 @@ func (b *batcher[In, Out]) flush() bool {
 	// an asynchronous operator holds it while the loop moves on, and the
 	// batch contract says a retained batch must be copied — here the copy is
 	// simply not reusing the buffer.
-	b.buf = make([]*Call[In, Out], 0, b.g.size)
+	b.buf = make([]*Call[In, Out], 0, min(b.g.size, maxPrealloc))
 	return ok
 }
 

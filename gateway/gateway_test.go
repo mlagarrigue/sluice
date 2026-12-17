@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -535,5 +536,25 @@ func TestDrainClosingServesFullBatches(t *testing.T) {
 	b.drainClosing()
 	if !slices.Equal(sizes, []int{4, 4}) {
 		t.Errorf("batches of %v at close, want [4 4]", sizes)
+	}
+}
+
+// The queue holds a batch, so that callers hand over and leave while the loop
+// is in the pipeline. A Size past any batch that can form is accepted, and
+// costs the memory of the calls that come, not of Size.
+func TestTheQueueHoldsABatchAndNoMoreThanItsBound(t *testing.T) {
+	for _, tc := range []struct{ size, want int }{
+		{1, 1}, {7, 7}, {maxPrealloc, maxPrealloc}, {maxPrealloc + 1, maxPrealloc}, {math.MaxInt, maxPrealloc},
+	} {
+		g := New(Config{Size: tc.size, Eager: true}, echo)
+		if got := cap(g.in); got != tc.want {
+			t.Errorf("Size %d: a queue of %d calls, want %d", tc.size, got, tc.want)
+		}
+		if v, err := g.Do(t.Context(), 1); err != nil || v != "v1" {
+			t.Errorf("Size %d: Do = %q, %v", tc.size, v, err)
+		}
+		if err := g.Shutdown(t.Context()); err != nil {
+			t.Errorf("Size %d: Shutdown: %v", tc.size, err)
+		}
 	}
 }
