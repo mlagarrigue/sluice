@@ -1,7 +1,7 @@
 # ADR 0022 — The PostgreSQL connector's shape: one connection and a fixed pool, binary, the codec apart
 
 - **Created:** 2026-10-23
-- **Revised:** 2026-12-16 (the Rationale says what the pool is for, in the present); 5 earlier, from 2026-10-28, in its `git log`
+- **Revised:** 2026-12-17 (an owed ReadyForQuery is read before the idle look); 2026-12-16 (the Rationale says what the pool is for, in the present); 5 earlier, from 2026-10-28, in its `git log`
 - **Theme:** postgres
 
 ## Problem
@@ -23,6 +23,8 @@ request that drew it answered 503 until the process restarted.
 
 ## Decision
 
+### The connections
+
 **One connection, and a fixed pool beside it.** A `Conn` is one
 connection. Grouping calls stays `gateway`'s job, which does with one
 connection what a pool does with several for keyed reads. `Pool` holds at
@@ -32,7 +34,15 @@ process: it opens them when first needed, lends one per call (for `Query`,
 as long as its stream is read), closes a broken one when it comes back, so
 that the next call opens a new one, and looks at an idle one before lending
 it: one the server closed while it waited is replaced in the pool, not paid
-for by the call that finds it. A pool carries no transaction: a connection
+for by the call that finds it.
+
+The answer a batched read left owed to its Sync is not that end. When bytes
+wait, it is read first, within `Config.CancelTimeout` whatever the caller's
+context does, and what follows it is judged after. Only the server's end, no
+answer within that bound, or what follows the answer replaces the
+connection.
+
+A pool carries no transaction: a connection
 that comes back inside a transaction block, open or aborted — the server's
 word in its last ReadyForQuery — is closed, which rolls the block back,
 rather than lent to a caller whose writes would land in it. No idle
@@ -41,6 +51,8 @@ timeout, no lifetime, no setting.
 **The transport is the caller's.** `Connect` takes a recipe (`DialTCP`,
 `DialTLS`, `DialTLSDirect` or the caller's own); the `tls.Config` is the
 caller's. `NewConn` serves a transport already authenticated.
+
+### The protocol
 
 **Two protocol versions**, 3.0 and 3.2, bounded by `Config.MinProtocol` and
 `Config.MaxProtocol`.
@@ -58,6 +70,8 @@ one batch.
 
 **COPY is at-least-once**: one transaction every `CopyConfig.RowsPerTx`
 rows, and the idempotence is the caller's.
+
+### The codec
 
 **The codec moves to `database/postgres/pgtype`.** It takes the OIDs, the
 scalar, array and nullable `Append*` and `Decode*` functions, the value

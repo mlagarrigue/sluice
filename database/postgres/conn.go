@@ -484,8 +484,10 @@ func (c *Conn) emitRows(ctx context.Context, rows *RowBlock, items []Row, delive
 // than UTF8 breaks it.
 //
 // cfg is read for what still applies once the startup is past:
-// [Config.StatementCacheSize], [Config.MaxMessageBytes] and [Config.Logger], with
-// the defaults their zero values name, so a connection built here differs
+// [Config.StatementCacheSize], [Config.MaxMessageBytes],
+// [Config.CancelTimeout] and [Config.Logger], with the defaults their zero
+// values name (a negative CancelTimeout too: NewConn has no error to refuse
+// it with), so a connection built here differs
 // from one [Connect] builds by its defaults, never by what it can be set
 // to. The other fields are the startup's, already done, and are not read.
 // NewConn panics on a MaxMessageBytes [Config.Validate] refuses: a value written
@@ -510,6 +512,9 @@ func NewConn(rw io.ReadWriteCloser, cfg Config) *Conn {
 	}
 	if cfg.MaxMessageBytes != 0 {
 		c.r.SetMaxMessage(cfg.MaxMessageBytes)
+	}
+	if cfg.CancelTimeout > 0 {
+		c.cancelTimeout = cfg.CancelTimeout
 	}
 	return c
 }
@@ -575,19 +580,39 @@ func (c *Conn) Err() error { return c.broken }
 // statement, so a read that left that ReadyForQuery owed has it read here
 // first: a SELECT that calls set_config is seen as soon as it returns.
 //
-// That read is bounded as [Tx.Rollback] is, by [Config.CancelTimeout]: a
-// server that took the read's Sync and does not answer is sent a
-// cancellation, and one that still does not has the connection closed under
-// it, which [Conn.Err] then reports.
+// That read is bounded by [Config.CancelTimeout]: a server that took the
+// read's Sync and does not answer in that time has the connection closed
+// under it, which [Conn.Err] then reports. No cancellation is sent: there is
+// no statement of this call to cancel.
 func (c *Conn) Parameter(name string) string {
 	if c.readyOwed && c.broken == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), c.cancelBound())
-		w := c.watchCancel(ctx)
-		// A lost connection is reported by Err and every later call.
-		_ = c.settleCancel(ctx, w, c.settleReady())
-		cancel()
+		c.settleWithinBound()
 	}
 	return c.params.values[name]
+}
+
+// settleWithinBound reads the owed ReadyForQuery within [Config.CancelTimeout].
+// Nothing of this call is written, so there is no statement to cancel, and a
+// cancellation would only be spent on an idle backend: a timer closes the
+// transport instead, which ends the read whatever the connection has (no
+// recipe, no key) and whatever the server does. A connection the timer closed
+// is broken, even if the read finished in the same instant.
+func (c *Conn) settleWithinBound() {
+	bound := c.cancelBound()
+	t := time.AfterFunc(bound, func() { _ = c.closeRW() })
+	_ = c.settleReady()
+	if t.Stop() {
+		return
+	}
+	// The close is ours, whether the read met it or had just finished: what
+	// the read reports of it is not the cause. A break for another reason
+	// stands.
+	_ = c.closeRW()
+	cause := fmt.Errorf("the ReadyForQuery a batched read left owed did not come within %v of being waited for, so the connection was closed", bound)
+	if c.broken == nil || closedByReader(c.broken) {
+		c.broken = fmt.Errorf("%w: %w", ErrConnBroken, cause)
+	}
+	c.log().LogAttrs(context.Background(), slog.LevelWarn, "postgres: "+cause.Error())
 }
 
 // Protocol returns the protocol version the server settled on during

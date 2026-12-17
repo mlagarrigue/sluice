@@ -1423,7 +1423,8 @@ func TestABlockTheRollbackCannotEndBreaksTheConnection(t *testing.T) {
 // which takes no ctx, and the first Copier.WriteTuples after the read did not,
 // so a server that took the Sync and never answered held them for as long as
 // the socket lived. Each is now bounded: WriteTuples by its copy's ctx,
-// Parameter by CancelTimeout, as Rollback is.
+// Parameter by CancelTimeout, by closing the connection (no statement of its
+// own to cancel).
 func TestTheOwedReadyForQueryIsReadUnderWatch(t *testing.T) {
 	for _, tc := range []struct {
 		name string

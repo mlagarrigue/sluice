@@ -174,16 +174,48 @@ func (p *Pool) lend(ctx context.Context) (*Conn, error) {
 // what came is either its end or something no caller asked for, and a new
 // connection is cheaper to reason about than either. A transport the look
 // cannot reach is lent as it is.
+//
+// One thing is owed, though, and its arrival is not the server speaking: the
+// ReadyForQuery of a batched read ([query.oweReady]). When bytes are waiting
+// and one is owed, it is read first, within [Config.CancelTimeout] and not
+// within the caller's context, whose end must not cost a sound connection.
+// Anything the server announces before that ReadyForQuery, a ParameterStatus
+// or a NoticeResponse, is read with it and keeps the connection. What
+// replaces it is the server's end, no ReadyForQuery within the bound (the
+// connection is closed), or what follows the ReadyForQuery, judged as above.
+// Nothing waiting leaves the debt as it is, for the next statement to
+// settle, after one look.
+//
+// Over TLS, what follows the ReadyForQuery in another record may stay in the
+// TLS connection's buffer, out of sight of both looks, until the server closes
+// the socket: lent in between, the call that finds it fails.
 func (c *Conn) idleSound() bool {
-	if c.broken != nil || c.r.Pending() {
+	if c.broken != nil {
 		return false
 	}
-	quiet, looked := peekIdle(c.rw)
-	if !looked || quiet {
-		return true
+	if c.readyOwed {
+		if !c.r.Pending() && !c.socketHeard() {
+			return true
+		}
+		c.settleWithinBound()
+		if c.broken != nil {
+			return false
+		}
 	}
-	c.broken = errIdleEnded
-	return false
+	if c.r.Pending() {
+		return false
+	}
+	if c.socketHeard() {
+		c.broken = errIdleEnded
+		return false
+	}
+	return true
+}
+
+// socketHeard reports whether the socket has bytes waiting or has ended.
+func (c *Conn) socketHeard() bool {
+	quiet, looked := peekIdle(c.rw)
+	return looked && !quiet
 }
 
 // errIdleEnded breaks a connection whose socket the server closed or wrote

@@ -394,6 +394,12 @@ type Config struct {
 	// On the connection a [PhaseStore] opens, it also sets how the job's
 	// lease is watched: the session is looked at every third of it, and each
 	// look has that third to answer.
+	//
+	// It also bounds the read of a ReadyForQuery a batched read left owed,
+	// when [Pool] lends the connection and in [Conn.Parameter]: a server
+	// that does not answer in that time has the connection closed, with
+	// nothing to cancel. [NewConn] reads it too; there a zero or negative
+	// value is the default.
 	CancelTimeout time.Duration
 
 	// Logger receives the warnings the connection has no error to return
@@ -498,7 +504,6 @@ func startup(rw io.ReadWriteCloser, cfg Config) (*Conn, error) {
 
 	c := NewConn(rw, cfg)
 	_, c.encodingChosen = cfg.Params["client_encoding"]
-	c.cancelTimeout = cfg.CancelTimeout
 	c.r.SetMaxMessage(maxStartupMessage)
 	c.w.Startup(body)
 	if err := c.w.Flush(); err != nil {

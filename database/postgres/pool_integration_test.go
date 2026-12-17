@@ -94,3 +94,27 @@ func ExampleNewPool() {
 		[]postgres.Param{postgres.ParamOf(pgtype.Int8Codec(), int64(1000))}, postgres.QueryConfig{})
 	_ = page.Consume(func(sluice.Batch[postgres.Row]) bool { return true })
 }
+
+// Batched reads spaced out on a pool of one keep one connection: the
+// ReadyForQuery a read leaves owed is the server answering the read's Sync,
+// not the server ending the connection.
+func TestIntegrationPoolKeepsAConnectionBetweenBatchedReads(t *testing.T) {
+	addr, cfg := pgTarget(t)
+	opened := 0
+	p := postgres.NewPool(1, func(ctx context.Context) (*postgres.Conn, error) {
+		opened++
+		return postgres.Connect(ctx, postgres.DialTCP(addr), cfg)
+	})
+	defer func() { _ = p.Close() }()
+	for i := range 20 {
+		src := p.Query(t.Context(), "SELECT g FROM generate_series(1, 5) g", nil, postgres.QueryConfig{BatchRows: 2, Fetch: postgres.FetchBatches})
+		rows := 0
+		if err := src.Consume(func(b sluice.Batch[postgres.Row]) bool { rows += b.Len(); return true }); err != nil || rows != 5 {
+			t.Fatalf("read %d: %d rows, %v; want 5 rows and no error", i, rows, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if opened != 1 {
+		t.Errorf("%d connections opened for 20 reads in turn on a pool of 1, want 1", opened)
+	}
+}
