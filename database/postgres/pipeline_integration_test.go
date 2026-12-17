@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,5 +305,49 @@ func TestIntegrationPipelineSettingDoesNotOutliveItsTransaction(t *testing.T) {
 	if got := readIDs(t, next.Query(ctx, `SELECT id FROM `+table, nil,
 		postgres.QueryConfig{BatchRows: 16})); len(got) != 0 {
 		t.Fatalf("the pipeline's tenant leaked into the next transaction: %v", got)
+	}
+}
+
+// A COPY to a file whose query holds a string that reads "TO STDOUT" after a
+// backslash-escaped quote reaches the server as a pipeline's part, and draws
+// the answer Exec draws: the server's about the file, which names a directory
+// that does not exist, so that nothing is written.
+func TestIntegrationPipelineLetsACopyToAFileThrough(t *testing.T) {
+	aboutTheFile := func(err error) bool {
+		return err != nil && (strings.Contains(err.Error(), "COPY to a file") || strings.Contains(err.Error(), "/nonexistent-dir/x"))
+	}
+	for name, tc := range map[string]struct{ setup, sql string }{
+		"an E string continued on the next line": {
+			"", "COPY (SELECT E'a'\n'\\') TO STDOUT --') TO '/nonexistent-dir/x'",
+		},
+		"a string under standard_conforming_strings = off": {
+			"SET standard_conforming_strings = off", "COPY (SELECT 'a\\') TO STDOUT --') TO '/nonexistent-dir/x'",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := dial(t)
+			if tc.setup != "" {
+				var refused *postgres.Error
+				if err := conn.Exec(t.Context(), tc.setup); errors.As(err, &refused) && refused.Code == "0A000" {
+					t.Skipf("this server has no such setting left: %v", err) // PostgreSQL 19
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			execErr := conn.Exec(t.Context(), tc.sql)
+			if !aboutTheFile(execErr) {
+				t.Fatalf("control: Exec = %v, want the server's answer about the file", execErr)
+			}
+			tx, err := conn.Begin(t.Context(), postgres.TxConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			err = tx.Pipeline(t.Context(), []postgres.Part{{SQL: tc.sql}}, postgres.QueryConfig{},
+				func(int, sluice.Batch[postgres.Row]) bool { return true })
+			if !aboutTheFile(err) {
+				t.Errorf("Pipeline = %v, want the server's answer, as Exec had: %v", err, execErr)
+			}
+		})
 	}
 }

@@ -19,7 +19,7 @@ import (
 // A nil callback is the caller's mistake, not a reason to take the process
 // down over it: Pipeline is called once per batch of parts, a cold path
 // where nothing is saved by panicking instead of returning a loggable error
-// — unlike Row.Value/Rows.Value's panics, which are deliberate and
+// — unlike Row.Value/RowBlock.Value's panics, which are deliberate and
 // cost-justified on a hot path.
 func TestPipelineRefusesANilCallback(t *testing.T) {
 	tx := &Tx{}

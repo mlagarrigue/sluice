@@ -15,10 +15,13 @@ import "strings"
 // source, stepping over comments, a quoted name that happens to be spelt
 // stdin, and a parenthesised query. A statement it cannot read is reported as
 // neither: the pipeline's reader still refuses a COPY the server announces
-// (see [Conn.pipelinedCopy]). Two spellings are left to that fallback, not
-// followed here: a name written U&"..." and an E string continued on the
-// next line.
-func stdioCopy(sql string) (in, out bool) {
+// (see [Conn.pipelinedCopy]). One spelling is left to that fallback, not
+// followed here: a name written U&"...".
+//
+// escapes says that the session reads a backslash in an ordinary string as an
+// escape: standard_conforming_strings = off, which a server takes up to
+// PostgreSQL 18.
+func stdioCopy(sql string, escapes bool) (in, out bool) {
 	// Empty statements before it are no statement: ";COPY ..." is a COPY.
 	for {
 		i := skipSpaceAndComments(sql)
@@ -39,7 +42,7 @@ func stdioCopy(sql string) (in, out bool) {
 		return false, false
 	}
 	if s[pos] == '(' {
-		pos = skipParenthesised(s, pos)
+		pos = skipParenthesised(s, pos, escapes)
 	} else {
 		w, end := sqlWord(s, pos)
 		if strings.EqualFold(w, "binary") {
@@ -52,7 +55,7 @@ func stdioCopy(sql string) (in, out bool) {
 	}
 	next()
 	if pos < len(s) && s[pos] == '(' {
-		pos = skipParenthesised(s, pos)
+		pos = skipParenthesised(s, pos, escapes)
 		next()
 	}
 	direction, end := sqlWord(s, pos)
@@ -120,9 +123,10 @@ func skipQuoted(s string, pos int, quote byte) int {
 
 // skipParenthesised returns the offset just past the parenthesis that closes
 // the one opened at pos, stepping over what may hold a parenthesis that is
-// not one: strings (the E-prefixed ones with their backslash escapes), quoted names,
-// dollar-quoted bodies and comments.
-func skipParenthesised(s string, pos int) int {
+// not one: strings (the E-prefixed ones, and under escapes the ordinary ones,
+// with their backslash escapes), quoted names, dollar-quoted bodies and
+// comments.
+func skipParenthesised(s string, pos int, escapes bool) int {
 	depth := 0
 	for i := pos; i < len(s); {
 		switch c := s[i]; {
@@ -138,7 +142,7 @@ func skipParenthesised(s string, pos int) int {
 		case c == '"':
 			i = skipQuoted(s, i, '"')
 		case c == '\'':
-			if i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') && (i < 2 || !isIdentByte(s[i-2])) {
+			if escapes || i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') && (i < 2 || !isIdentByte(s[i-2])) {
 				i = skipEscapeString(s, i)
 			} else {
 				i = skipQuoted(s, i, '\'')
@@ -158,6 +162,8 @@ func skipParenthesised(s string, pos int) int {
 
 // skipEscapeString returns the offset past the E'...' string whose quote is
 // at pos: a backslash escapes the byte after it, a doubled quote is a quote.
+// A piece continued on the next line is of the same string, its escapes
+// included, where an ordinary one read alone would end elsewhere.
 func skipEscapeString(s string, pos int) int {
 	for i := pos + 1; i < len(s); i++ {
 		switch s[i] {
@@ -168,10 +174,40 @@ func skipEscapeString(s string, pos int) int {
 				i++
 				continue
 			}
-			return i + 1
+			next := continuation(s, i+1)
+			if next < 0 {
+				return i + 1
+			}
+			i = next
 		}
 	}
 	return len(s)
+}
+
+// continuation returns the offset of the quote that continues the string closed
+// just before pos, or -1: one separated from it by white space that holds a
+// line break, line comments allowed (quotecontinue in the server's scan.l).
+func continuation(s string, pos int) int {
+	line := false
+	for i := pos; i < len(s); i++ {
+		switch {
+		case s[i] == '\n' || s[i] == '\r':
+			line = true
+		case s[i] == ' ' || s[i] == '\t' || s[i] == '\f' || s[i] == '\v':
+		case s[i] == '\'' && line:
+			return i
+		case strings.HasPrefix(s[i:], "--"):
+			end := strings.IndexAny(s[i:], "\r\n")
+			if end < 0 {
+				return -1
+			}
+			i += end
+			line = true
+		default:
+			return -1
+		}
+	}
+	return -1
 }
 
 // skipDollar returns the offset past the dollar-quoted body that opens at

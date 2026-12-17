@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 
 	"github.com/mlagarrigue/sluice"
@@ -152,6 +153,9 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 		return errors.New("postgres: QueryConfig.Columns is one width for every part of a Tx.Pipeline — set each Part.Columns instead")
 	}
 
+	// Reported by the server, and off only when something set it so.
+	escapes := strings.EqualFold(c.params.values["standard_conforming_strings"], "off")
+
 	// Every part is validated before the first byte is buffered — the same
 	// order [Tx.Savepoints] uses, and not for style: a refusal discovered
 	// mid-loop would leave the parts already written sitting in the Writer's
@@ -190,7 +194,7 @@ func (tx *Tx) Pipeline(ctx context.Context, parts []Part, cfg QueryConfig, fn fu
 				return fmt.Errorf("pipeline part %d, its setting: %w", i, err)
 			}
 		}
-		if in, out := stdioCopy(p.SQL); in {
+		if in, out := stdioCopy(p.SQL, escapes); in {
 			return fmt.Errorf("pipeline part %d: %w", i, errCopyFromStdin)
 		} else if out {
 			return fmt.Errorf("pipeline part %d: %w", i, errCopyToStdout)
