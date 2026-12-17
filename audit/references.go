@@ -27,9 +27,10 @@ type Reference struct {
 func (r Reference) String() string { return r.Benchmark + " " + r.ID }
 
 // The benchmarks cited, one version each: the one the study deploys
-// (PostgreSQL 17) or the latest at the time of writing (Docker, the ANSSI
-// guides: its GNU/Linux configuration guide, its Docker technical sheet
-// and its TLS recommendations, all under the Licence Ouverte).
+// (PostgreSQL 17), or the one whose numbers were read, the latest then (Docker,
+// the ANSSI guides: its GNU/Linux configuration guide, its Docker technical sheet
+// and its TLS recommendations, all under the Licence Ouverte). A version is
+// raised once every number cited has been read in the new one.
 const (
 	cisDocker   = "CIS Docker Benchmark v1.9.0"
 	cisPostgres = "CIS PostgreSQL 17 Benchmark v1.1.0"
