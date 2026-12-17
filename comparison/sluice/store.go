@@ -64,41 +64,40 @@ func newStore(o options) (store, error) {
 
 // --- database/postgres: the reference configuration R ----------------------
 
-// sluiceStore is R: one connection for the gateway, a channel of dbConns
-// connections for lists and writes — rather than a postgres.Pool, since a
-// channel is all a program with a fixed number of connections needs.
+// sluiceStore is R: one connection for the gateway and a postgres.Pool of
+// dbConns connections for lists and writes, as the reference program has
+// them. The pool opens its connections when a call first needs one, looks
+// at an idle one before lending it, and replaces one that broke.
 type sluiceStore struct {
 	gwConn *postgres.Conn
-	pool   chan *postgres.Conn
+	pool   *postgres.Pool
 	size   int
 	buf    []byte // the gateway's array parameter, reused between batches
+}
+
+func connector(cfg dbConfig) func(context.Context) (*postgres.Conn, error) {
+	return func(ctx context.Context) (*postgres.Conn, error) {
+		conn, err := postgres.Connect(ctx, postgres.DialTCP(cfg.addr), postgres.Config{
+			User: cfg.user, Database: cfg.database, Password: cfg.password,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("postgres startup: %w", err)
+		}
+		return conn, nil
+	}
 }
 
 func dial(cfg dbConfig) (*postgres.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := postgres.Connect(ctx, postgres.DialTCP(cfg.addr), postgres.Config{
-		User: cfg.user, Database: cfg.database, Password: cfg.password,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("postgres startup: %w", err)
-	}
-	return conn, nil
+	return connector(cfg)(ctx)
 }
 
 func newSluiceStore(o options) (*sluiceStore, error) {
 	s := &sluiceStore{
-		pool: make(chan *postgres.Conn, o.dbConns),
+		pool: postgres.NewPool(o.dbConns, connector(o.db)),
 		size: o.gatewaySize,
 		buf:  make([]byte, 0, 4+o.gatewaySize*12),
-	}
-	for range o.dbConns {
-		c, err := dial(o.db)
-		if err != nil {
-			_ = s.Close()
-			return nil, err
-		}
-		s.pool <- c
 	}
 	var err error
 	if s.gwConn, err = dial(o.db); err != nil {
@@ -109,21 +108,16 @@ func newSluiceStore(o options) (*sluiceStore, error) {
 }
 
 func (s *sluiceStore) Close() error {
-	var errs []error
+	errs := []error{s.pool.Close()}
 	if s.gwConn != nil {
 		errs = append(errs, s.gwConn.Close())
-	}
-	for len(s.pool) > 0 {
-		errs = append(errs, (<-s.pool).Close())
 	}
 	return errors.Join(errs...)
 }
 
 func (s *sluiceStore) createWriteTable(ctx context.Context) error {
-	c := <-s.pool
-	defer func() { s.pool <- c }()
 	for _, ddl := range contract.WriteTable {
-		if err := c.Exec(ctx, ddl); err != nil {
+		if _, err := s.pool.ExecParams(ctx, ddl, nil); err != nil {
 			return err
 		}
 	}
@@ -154,15 +148,12 @@ func (s *sluiceStore) unit(ctx context.Context, ids []int64, found map[int64]ord
 // 1024, the batch the study's list fits in) and hands it over before asking
 // for the next; the connection goes back to the pool once the stream ends.
 func (s *sluiceStore) listBatches(ctx context.Context, from int64, limit int, yield func([]orderRow) bool) error {
-	conn := <-s.pool
-	defer func() { s.pool <- conn }()
-
 	params := []postgres.Param{
 		{OID: pgtype.OIDInt8, Value: pgtype.AppendInt8(nil, from)},
 		{OID: pgtype.OIDInt8, Value: pgtype.AppendInt8(nil, int64(limit))},
 	}
 	rows := make([]orderRow, 0, listBatchRows)
-	src := conn.Query(ctx, listQuery, params, postgres.QueryConfig{
+	src := s.pool.Query(ctx, listQuery, params, postgres.QueryConfig{
 		BatchRows: listBatchRows,
 		Columns:   orderColumns,
 	})
@@ -189,14 +180,11 @@ func (s *sluiceStore) listBatches(ctx context.Context, from int64, limit int, yi
 const listBatchRows = 1024
 
 func (s *sluiceStore) write(ctx context.Context, key, total int64) error {
-	conn := <-s.pool
-	defer func() { s.pool <- conn }()
-
 	params := []postgres.Param{
 		{OID: pgtype.OIDInt8, Value: pgtype.AppendInt8(nil, key)},
 		{OID: pgtype.OIDInt8, Value: pgtype.AppendInt8(nil, total)},
 	}
-	src := conn.Query(ctx, writeQuery, params, postgres.QueryConfig{
+	src := s.pool.Query(ctx, writeQuery, params, postgres.QueryConfig{
 		BatchRows: 2,
 	})
 	for range src.Stream() {
