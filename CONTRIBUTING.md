@@ -121,7 +121,7 @@ that passes.
 
 The Redis and NATS integration tests follow the same rule: they run when
 `SLUICE_REDIS` or `SLUICE_NATS` is set and skip otherwise. The devcontainer
-carries the two servers CI runs (Valkey 8.1, and NATS 2.12 with JetStream on)
+carries the two servers CI runs (Valkey 8.1, and NATS 2.15 with JetStream on)
 and sets both variables: `go test ./database/redis/ ./messaging/nats/` runs
 them.
 

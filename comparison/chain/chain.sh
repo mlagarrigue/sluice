@@ -47,6 +47,8 @@ CHAIN=${CHAIN:-sluice-tst-chain}
 WEB_IMAGE=${WEB_IMAGE:-sluice-study:opt}
 WEB_ARGS=${WEB_ARGS:-}
 TESTER_IMAGE=${TESTER_IMAGE:-sluice-loadgen:local}
+# Held, not followed: stages compare on one database image, which each line
+# records (db_image). A new minor is a deliberate bump, the series replayed.
 DB_IMAGE=${DB_IMAGE:-postgres:17.11@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe}
 PROTO=${PROTO:-h1}
 SCENARIO=${SCENARIO:-unit}

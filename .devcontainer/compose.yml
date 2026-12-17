@@ -35,7 +35,7 @@ services:
 
   # The same server CI runs, initialised by the same file.
   postgres:
-    image: postgres:17.11@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    image: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     # A test server: its data lives in memory and goes with the container,
     # and durability is off. The integration database weighs 39 MB after a
     # full run; the tmpfs counts against mem_limit.
@@ -71,7 +71,7 @@ services:
   # container opens. The TLS server the CI job also runs
   # is not here (CONTRIBUTING.md, "Integration tests").
   nats:
-    image: nats:2.12@sha256:0764f1952d72e92e35ad8b152da0f9652a49cb1186b6445fdd45131d81ad6d7e
+    image: nats:2.15@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     command: ["-js"]
 
 # Named, because a script reaches the services through it
