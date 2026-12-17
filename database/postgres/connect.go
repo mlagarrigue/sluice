@@ -210,10 +210,17 @@ func ctxOr(ctx context.Context, err error) error {
 // next statement instead. The server aborts the statement with SQLSTATE
 // 57014, the call ends with ctx.Err() wrapped, and the connection stays
 // usable. A cancellation not confirmed within [Config.CancelTimeout] — the
-// recipe failing, the server not closing — closes the connection instead:
-// the call ends with ctx.Err() and [ErrConnBroken], and [Config.Logger]
-// receives a warning, the one trace left when the statement had completed
-// anyway.
+// recipe failing, the server not closing, or having sent no key to cancel with
+// ([CancelKey.Known]), which ends the wait at once — closes the connection
+// instead: the call ends with ctx.Err() and [ErrConnBroken], and
+// [Config.Logger] receives a warning, the one trace left when the statement
+// had completed anyway.
+//
+// After [ErrConnBroken] the fate of the statement under way is unknown. The
+// server may finish it before it notices the connection is gone, and commit it
+// when it ran outside a transaction block (PostgreSQL 18 §54.2.9): before
+// running a write again, read whether it took place. In a [Tx], nothing is
+// committed until [Tx.Commit] is sent.
 //
 // # ctx bounds the connection, not the session
 //

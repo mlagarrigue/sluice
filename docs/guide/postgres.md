@@ -768,6 +768,17 @@ the context's error with `ErrConnBroken`: the connection is no longer good,
 open another. `Config.Logger` (`slog.Default()` if nil) receives a warning
 that says why.
 
+That error does not say what became of the statement. Outside a
+transaction, an `INSERT` may have been committed before the connection
+closed: read the data back before you send it again, or write it so that
+running it twice changes nothing (`ON CONFLICT DO NOTHING`). Inside a
+transaction whose `COMMIT` was not sent, the server rolls it back.
+
+Some servers and proxies give no cancellation key when the connection
+opens. There is then no request to send, so the package closes the main
+connection as soon as the context ends, with the same error and the same
+warning.
+
 #### When the confirmation is not enough
 
 The close of the second

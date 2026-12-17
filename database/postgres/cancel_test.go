@@ -604,7 +604,8 @@ func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
 }
 
 // warning returns the one warning logged, failing the test on any other
-// count, and checks the secret is nowhere in it.
+// count, and checks the secret is nowhere in its text: neither its bytes nor
+// a form a verb gives them.
 func (h *recordHandler) warning(t *testing.T, secret string) map[string]slog.Value {
 	t.Helper()
 	h.mu.Lock()
@@ -612,11 +613,17 @@ func (h *recordHandler) warning(t *testing.T, secret string) map[string]slog.Val
 	if len(h.recs) != 1 || h.recs[0].Level != slog.LevelWarn {
 		t.Fatalf("logged %d records, want one warning: %v", len(h.recs), h.recs)
 	}
+	leaks := []string{
+		secret, fmt.Sprintf("%x", secret), fmt.Sprintf("%X", secret), fmt.Sprintf("% x", secret),
+		strings.Trim(fmt.Sprintf("%q", secret), `"`), strings.Trim(fmt.Sprintf("%d", []byte(secret)), "[]"),
+	}
 	attrs := map[string]slog.Value{}
 	h.recs[0].Attrs(func(a slog.Attr) bool {
 		attrs[a.Key] = a.Value
-		if strings.Contains(a.Value.String(), secret) {
-			t.Errorf("the warning's %s carries the cancellation secret", a.Key)
+		for _, leak := range leaks {
+			if strings.Contains(a.Value.String(), leak) {
+				t.Errorf("the warning's %s carries the cancellation secret, as %q", a.Key, leak)
+			}
 		}
 		return true
 	})
@@ -857,9 +864,10 @@ func TestARecipeReturningTheMainConnectionIsRefused(t *testing.T) {
 	}
 }
 
-// Nothing is armed without a key, a dialer or a context that can end: no
-// goroutine, no dial.
-func TestCancelWatchIsNotArmedWithoutItsThreeInputs(t *testing.T) {
+// Nothing is armed without a recipe or a context that can end: no goroutine,
+// no dial. A missing key is not one of them: see
+// TestAContextEndingClosesAConnectionWithoutAKey.
+func TestCancelWatchIsNotArmedWithoutItsInputs(t *testing.T) {
 	conn := NewConn(&fakeServer{}, Config{})
 	dial := func(context.Context) (io.ReadWriteCloser, error) {
 		t.Error("the recipe was called")
@@ -872,16 +880,13 @@ func TestCancelWatchIsNotArmedWithoutItsThreeInputs(t *testing.T) {
 		t.Error("armed without a dialer")
 	}
 	conn.cancelDial = dial
-	if w := conn.watchCancel(ctx); w != nil {
-		t.Error("armed without a key")
-	}
 	conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
 	if w := conn.watchCancel(context.Background()); w != nil {
 		t.Error("armed on a context that can never end")
 	}
 	w := conn.watchCancel(ctx)
 	if w == nil {
-		t.Fatal("not armed with all three inputs")
+		t.Fatal("not armed with its inputs")
 	}
 	if err := w.end(); err != nil {
 		t.Errorf("ending an unfired watch: %v", err)
@@ -1565,58 +1570,71 @@ func TestNothingIsWrittenAfterTheCtxEndedOnTheOwedReady(t *testing.T) {
 // aborted, as the COMMIT of Copier.Close or Tx.Commit does: WriteTuples ends
 // it with a ROLLBACK as they do. The copy had already given its transaction
 // up (commitTx), so neither Abort nor Close would roll back, and the next
-// Begin answered ErrTxOpen on a connection that looked healthy.
+// Begin answered ErrTxOpen on a connection that looked healthy. A ROLLBACK
+// that leaves the server in a block breaks the connection, and WriteTuples
+// says so.
 func TestARowsPerTxCommitCancelledBeforeItRanLeavesNoBlockOpen(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		srv, conn := newScriptedPipe(t)
-		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
-		packets := make(chan []byte, 1)
-		conn.cancelDial = cancelHolding(0, packets) // confirms at once
-		conn.cancelTimeout = time.Second
-		sawRollback := make(chan bool, 1)
-		go func() {
-			srv.read() // BEGIN
-			srv.write(beCommandComplete("BEGIN"), frame(pgwire.BackendReadyForQuery, "T"))
-			srv.read() // COPY
-			srv.write(beCopyInResponse())
-			for got := ""; !strings.Contains(got, "c"); {
-				got += srv.read() // the rows, then CopyDone
-			}
-			srv.write(beCommandComplete("COPY 1"), frame(pgwire.BackendReadyForQuery, "T"))
-			srv.read() // the COMMIT RowsPerTx sends
-			<-packets  // the cancellation, which wins the race to the backend
-			srv.write(beErrorResponse("57014", "canceling statement due to user request"),
-				frame(pgwire.BackendReadyForQuery, "E"))
-			n, err := srv.conn.Read(srv.buf)
-			if err != nil || !strings.HasPrefix(frontendTypes(srv.buf[:n]), "Q") {
-				sawRollback <- false
-				return
-			}
-			sawRollback <- true
-			srv.write(beCommandComplete("ROLLBACK"), frame(pgwire.BackendReadyForQuery, "I"))
-		}()
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		defer cancel()
-		cp, err := conn.CopyFrom(ctx, "COPY t FROM STDIN WITH (FORMAT BINARY)", CopyConfig{RowsPerTx: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = cp.WriteTuples(tuple(new(int64(1)), nil), 1)
-		inTx, broken := conn.inTx, conn.Err()
-		_ = conn.rw.Close() // releases the script if nothing more was written
-		if !<-sawRollback {
-			t.Error("no ROLLBACK was sent to end the aborted block")
-		}
-		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrConnBroken) {
-			t.Errorf("WriteTuples = %v, want ctx's error and not ErrConnBroken", err)
-		}
-		if inTx {
-			t.Error("the connection still believes a transaction is open")
-		}
-		if broken != nil {
-			t.Errorf("the connection is broken: %v", broken)
-		}
-	})
+	for _, tc := range []struct {
+		name   string
+		reply  string // the transaction status after the ROLLBACK
+		broken bool
+	}{
+		{"the ROLLBACK ends the block", "I", false},
+		{"still in a block", "T", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, conn := newScriptedPipe(t)
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
+				packets := make(chan []byte, 1)
+				conn.cancelDial = cancelHolding(0, packets) // confirms at once
+				conn.cancelTimeout = time.Second
+				sawRollback := make(chan bool, 1)
+				go func() {
+					srv.read() // BEGIN
+					srv.write(beCommandComplete("BEGIN"), frame(pgwire.BackendReadyForQuery, "T"))
+					srv.read() // COPY
+					srv.write(beCopyInResponse())
+					for got := ""; !strings.Contains(got, "c"); {
+						got += srv.read() // the rows, then CopyDone
+					}
+					srv.write(beCommandComplete("COPY 1"), frame(pgwire.BackendReadyForQuery, "T"))
+					srv.read() // the COMMIT RowsPerTx sends
+					<-packets  // the cancellation, which wins the race to the backend
+					srv.write(beErrorResponse("57014", "canceling statement due to user request"),
+						frame(pgwire.BackendReadyForQuery, "E"))
+					n, err := srv.conn.Read(srv.buf)
+					if err != nil || !strings.HasPrefix(frontendTypes(srv.buf[:n]), "Q") {
+						sawRollback <- false
+						return
+					}
+					sawRollback <- true
+					srv.write(beCommandComplete("ROLLBACK"), frame(pgwire.BackendReadyForQuery, tc.reply))
+				}()
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+				cp, err := conn.CopyFrom(ctx, "COPY t FROM STDIN WITH (FORMAT BINARY)", CopyConfig{RowsPerTx: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = cp.WriteTuples(tuple(new(int64(1)), nil), 1)
+				inTx, broken := conn.inTx, conn.Err()
+				_ = conn.rw.Close() // releases the script if nothing more was written
+				if !<-sawRollback {
+					t.Error("no ROLLBACK was sent to end the aborted block")
+				}
+				if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrConnBroken) != tc.broken {
+					t.Errorf("WriteTuples = %v, want ctx's error and ErrConnBroken %v", err, tc.broken)
+				}
+				if !tc.broken && inTx {
+					t.Error("the connection still believes a transaction is open")
+				}
+				if (broken != nil) != tc.broken {
+					t.Errorf("conn.Err() = %v, want it broken: %v", broken, tc.broken)
+				}
+			})
+		})
+	}
 }
 
 // Copier.Close cancelled after the backend read its COMMIT and before it ran
@@ -1735,50 +1753,124 @@ func TestAnEarlyStopCancelsPastTheByteBudget(t *testing.T) {
 // Abort's ROLLBACK, cancelled by Abort's bound after the server read it and
 // before it ran it, leaves the block open and aborted (57014, then
 // ReadyForQuery 'E'): Abort ends it with a second ROLLBACK, as Close and
-// Tx.Rollback do, rather than leave a block nothing owns.
+// Tx.Rollback do, rather than leave a block nothing owns. Where that one leaves
+// the server in a block too, the connection is broken and Abort says so.
 func TestCopyAbortEndsTheBlockItsCancelledRollbackLeft(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		srv, conn := newPipeServer(t)
-		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
-		packets := make(chan []byte, 1)
-		dials := 0
-		conn.cancelDial = cancelPipe(&dials, packets)
+	for _, tc := range []struct {
+		name   string
+		status string // the transaction status after the second ROLLBACK
+		broken bool
+	}{
+		{"the ROLLBACK ends the block", "I", false},
+		{"still in a block", "T", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, conn := newPipeServer(t)
+				conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
+				packets := make(chan []byte, 1)
+				dials := 0
+				conn.cancelDial = cancelPipe(&dials, packets)
 
-		go func() {
-			<-srv.read // BEGIN
-			srv.write(t, beCommandComplete("BEGIN"), frame(pgwire.BackendReadyForQuery, "T"))
-			<-srv.read // COPY
-			srv.write(t, beCopyInResponse())
-		}()
-		cp, err := conn.CopyFrom(t.Context(), "COPY t FROM STDIN WITH (FORMAT BINARY)", CopyConfig{RowsPerTx: 10})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cp.WriteTuples(tuple(new(int64(1)), nil), 1); err != nil {
-			t.Fatal(err)
-		}
-		rollbacks := make(chan int, 1)
-		go func() {
-			<-srv.read // CopyFail, acknowledged at once
-			srv.write(t, beErrorResponse("57014", "COPY from stdin failed: x"), frame(pgwire.BackendReadyForQuery, "E"))
-			<-srv.read // ROLLBACK read, not yet run
-			<-packets  // the bound ended; the cancellation lands before it runs
-			srv.write(t, beErrorResponse("57014", "canceling statement due to user request"),
-				frame(pgwire.BackendReadyForQuery, "E"))
-			select {
-			case <-srv.read:
-				srv.write(t, beCommandComplete("ROLLBACK"), beReadyForQuery())
-				rollbacks <- 2
-			case <-time.After(time.Minute):
-				rollbacks <- 1
-			}
-		}()
-		abortErr := cp.Abort("x")
-		if n := <-rollbacks; n != 2 {
-			t.Fatalf("Abort = %v after %d ROLLBACK; want a second one to end the block", abortErr, n)
-		}
-		if conn.Err() != nil || conn.inTx {
-			t.Fatalf("after Abort: connection error %v, in a block %v; want a healthy connection out of the block", conn.Err(), conn.inTx)
-		}
-	})
+				go func() {
+					<-srv.read // BEGIN
+					srv.write(t, beCommandComplete("BEGIN"), frame(pgwire.BackendReadyForQuery, "T"))
+					<-srv.read // COPY
+					srv.write(t, beCopyInResponse())
+				}()
+				cp, err := conn.CopyFrom(t.Context(), "COPY t FROM STDIN WITH (FORMAT BINARY)", CopyConfig{RowsPerTx: 10})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cp.WriteTuples(tuple(new(int64(1)), nil), 1); err != nil {
+					t.Fatal(err)
+				}
+				rollbacks := make(chan int, 1)
+				go func() {
+					<-srv.read // CopyFail, acknowledged at once
+					srv.write(t, beErrorResponse("57014", "COPY from stdin failed: x"), frame(pgwire.BackendReadyForQuery, "E"))
+					<-srv.read // ROLLBACK read, not yet run
+					<-packets  // the bound ended; the cancellation lands before it runs
+					srv.write(t, beErrorResponse("57014", "canceling statement due to user request"),
+						frame(pgwire.BackendReadyForQuery, "E"))
+					select {
+					case <-srv.read:
+						srv.write(t, beCommandComplete("ROLLBACK"), frame(pgwire.BackendReadyForQuery, tc.status))
+						rollbacks <- 2
+					case <-time.After(time.Minute):
+						rollbacks <- 1
+					}
+				}()
+				abortErr := cp.Abort("x")
+				if n := <-rollbacks; n != 2 {
+					t.Fatalf("Abort = %v after %d ROLLBACK; want a second one to end the block", abortErr, n)
+				}
+				if tc.broken {
+					if !errors.Is(abortErr, ErrConnBroken) {
+						t.Fatalf("Abort = %v, want ErrConnBroken: the block is still open", abortErr)
+					}
+					return
+				}
+				if conn.Err() != nil || conn.inTx {
+					t.Fatalf("after Abort: connection error %v, in a block %v; want a healthy connection out of the block", conn.Err(), conn.inTx)
+				}
+			})
+		})
+	}
+}
+
+// A server may send no BackendKeyData (a proxy that keeps it, for one), and
+// there is then no request to send when a context ends: the connection
+// Connect opened is closed, which releases the call blocked on it, in a read
+// or in a write the server does not take. The recipe is not called.
+func TestAContextEndingClosesAConnectionWithoutAKey(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reads bool // the server takes the statement and never answers it
+		run   func(ctx context.Context, conn *Conn) error
+	}{
+		{"a query waiting for its answer", true, func(ctx context.Context, conn *Conn) error {
+			src := conn.Query(ctx, "SELECT pg_sleep(60)", nil, QueryConfig{})
+			src.Stream()(func(sluice.Batch[Row]) bool { return true })
+			return src.Err()
+		}},
+		{"a statement the server does not read", false, func(ctx context.Context, conn *Conn) error {
+			return conn.Exec(ctx, "CALL slow()")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client, server := net.Pipe()
+				defer func() { _ = client.Close(); _ = server.Close() }()
+				if tc.reads {
+					go func() { _, _ = io.Copy(io.Discard, server) }()
+				}
+				conn := NewConn(client, Config{})
+				conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {
+					t.Error("the recipe was called with no key to send")
+					return nil, errors.New("called")
+				}
+				logs := &recordHandler{}
+				conn.logger = slog.New(logs)
+				// A guard for the unfixed code, where nothing ends the call.
+				guard := time.AfterFunc(time.Hour, func() { _ = client.Close() })
+				defer guard.Stop()
+
+				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				defer cancel()
+				start := time.Now()
+				err := tc.run(ctx, conn)
+				if took := time.Since(start); took >= time.Hour {
+					t.Fatalf("the call outlived its context by %v: %v", took, err)
+				}
+				if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrConnBroken) {
+					t.Errorf("the call ended with %v, want both context.DeadlineExceeded and ErrConnBroken", err)
+				}
+				if err := conn.Err(); err == nil || !strings.Contains(err.Error(), "no cancellation key") {
+					t.Errorf("conn.Err() = %v, want it to say the server sent no cancellation key", err)
+				}
+				_ = logs.warning(t, testSecret)
+			})
+		})
+	}
 }

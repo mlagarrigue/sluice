@@ -163,7 +163,7 @@ func TestAnErrorAfterAnOwedReadIsLogged(t *testing.T) {
 		readAll(t, conn, "SELECT 1")
 		readAll(t, conn, "SELECT 2")
 		_ = conn.settleReady()
-		if got := logs.warning(t, "\x00")["error"].String(); !strings.Contains(got, "23503") {
+		if got := logs.warning(t, testSecret)["error"].String(); !strings.Contains(got, "23503") {
 			t.Errorf("logged error %q, want the server's 23503", got)
 		}
 	})

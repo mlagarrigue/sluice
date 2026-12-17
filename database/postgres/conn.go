@@ -739,11 +739,12 @@ func batchBounds(cfg QueryConfig) (rows, size int, err error) {
 	if rows < 0 {
 		return 0, 0, fmt.Errorf("postgres: QueryConfig.BatchRows %d is negative — zero means the default, %d", rows, sluice.DefaultBatchSize)
 	}
-	if int64(rows) > math.MaxUint32 {
-		// Execute carries the row limit as a uint32; a larger value would be
-		// sent truncated — to a small number, or to 0, which means every
-		// row — and nothing in the behaviour would point back to it.
-		return 0, 0, fmt.Errorf("postgres: QueryConfig.BatchRows %d is over %d, the most one Execute can ask for", rows, uint32(math.MaxUint32))
+	if int64(rows) > math.MaxInt32 {
+		// Execute carries the row limit as an Int32, which the server reads
+		// signed and takes for "no limit" at zero and below: a larger value
+		// would ask for every row, and nothing in the behaviour would point
+		// back to it.
+		return 0, 0, fmt.Errorf("postgres: QueryConfig.BatchRows %d is over %d, the most one Execute can ask for", rows, math.MaxInt32)
 	}
 	if size < 0 || size > maxBatchBytes {
 		return 0, 0, fmt.Errorf("postgres: QueryConfig.BatchBytes %d is outside 1..%d bytes — zero means the default, %d", size, maxBatchBytes, defaultBatchBytes)
@@ -1061,7 +1062,9 @@ type QueryConfig struct {
 // read opens a second connection with the same recipe and sends
 // [CancelRequest], the server aborts the statement, and the stream ends with
 // ctx.Err() wrapped — a round trip later rather than when the statement
-// would have finished — on a connection that stays usable. A Conn built by
+// would have finished — on a connection that stays usable. When the server
+// sent no key to cancel with, or does not confirm, the connection is closed
+// and the stream ends with [ErrConnBroken] too: see [Connect]. A Conn built by
 // [NewConn] has no recipe, and two things bound its statement, neither of
 // them ctx: a server-side statement timeout, and a [CancelRequest] the
 // caller sends itself.
@@ -1823,10 +1826,10 @@ func (q *query) suspended(yield func(sluice.Batch[Row]) bool) (done bool, err er
 	// with no rows and a CommandComplete, which the resync discards:
 	// a portal that suspends is one the backend fetches from — a
 	// SELECT, or a statement whose RETURNING rows it holds in a store
-	// — and only the run-once kind, which never suspends, refuses a
-	// second Execute (PortalRun in the backend's pquery.c). So asking
-	// ahead is safe from the first PortalSuspended on, and never
-	// before it.
+	// — and stays ready at its end. Only a portal of several queries,
+	// which never suspends, is marked done and refuses a second Execute
+	// (PortalRun in the backend's pquery.c). So asking ahead is safe from
+	// the first PortalSuspended on, and never before it.
 	//
 	// A demand is timed the same way while it has no limit — a
 	// limit sizes the batch below BatchRows, and a depth timed on a
@@ -2113,7 +2116,7 @@ func withoutOwnCancel(err error) error {
 // The byte is the protocol's own answer to a question client bookkeeping can
 // only guess at — a guess that `Exec(ctx, "BEGIN")` or a SQL-level COMMIT
 // desynchronises silently, after which the next Begin either nests or is
-// refused for a transaction that no longer exists. §53.2.3 names this
+// refused for a transaction that no longer exists. §54.2.3 names this
 // byte as *the* way to detect an open or failed block, so every loop that
 // consumes a ReadyForQuery reads it. A body that is not the one status byte
 // is tolerated rather than fatal: the callers are drains and recovery paths,
@@ -2253,8 +2256,8 @@ func (s *sender) stopTimer() {
 // the connection first closes the socket under the sender: a server that
 // stopped reading leaves Flush blocked on a full send buffer — on any
 // transport, and at once on an unbuffered one — and nothing else would
-// release it, whatever ctx says, since a ctx that cannot end or a backend
-// with no cancel key arms no watch. Callers hold the busy guard.
+// release it, whatever ctx says, since a ctx that cannot end or a Conn with no
+// recipe arms no watch. Callers hold the busy guard.
 //
 // The two errors are not equals:
 //   - a write that failed on the close the read made stands for nothing: the

@@ -106,7 +106,9 @@ func (c *Conn) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()
 
 // CancelKey returns the cancellation key the server sent during startup, for
 // use with [CancelRequest]. It is zero — and [CancelKey.Known] is false — on a
-// connection built by [NewConn].
+// connection built by [NewConn], and on one whose server sent no key: there, a
+// context that ends mid-statement closes the connection [Connect] opened, for
+// want of a request to send.
 //
 // This is the only [Conn] method safe to call from another goroutine while a
 // query is running: it reads a field written once during startup and never
@@ -244,10 +246,12 @@ type cancelWatch struct {
 }
 
 // watchCancel arms the watch for one statement. It is nil, and costs
-// nothing, when there is no dialer to open the second connection with, no
-// key to name the backend by, or a context that can never end.
+// nothing, when there is no dialer to open the second connection with, or a
+// context that can never end. Without a key to name the backend by it is armed
+// all the same: there is no request to send, and the close that answers a
+// cancellation not confirmed is what releases the statement.
 func (c *Conn) watchCancel(ctx context.Context) *cancelWatch {
-	if c.cancelDial == nil || ctx.Done() == nil || !c.backendKey().Known() {
+	if c.cancelDial == nil || ctx.Done() == nil {
 		return nil
 	}
 	w := &cancelWatch{done: make(chan struct{}), over: make(chan struct{})}
@@ -354,6 +358,9 @@ func (w *cancelWatch) disarm() {
 // The context that fired is kept for its values and nothing else: its
 // deadline is past.
 func (c *Conn) sendCancel(ctx context.Context) error {
+	if !c.backendKey().Known() {
+		return errors.New("the server sent no cancellation key (BackendKeyData), so there is no request to send")
+	}
 	timeout := c.cancelBound()
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
