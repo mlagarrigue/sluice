@@ -80,8 +80,8 @@ func TestServeZeroGraceIsTheDefault(t *testing.T) {
 			close(release)
 			t.Fatalf("Serve still draining %v after its context ended: a zero grace is no bound", 2*DefaultShutdownGrace)
 		}
-		if took := time.Since(start); took != DefaultShutdownGrace {
-			t.Errorf("Serve returned %v after its context ended, want the %v default grace", took, DefaultShutdownGrace)
+		if took := time.Since(start); took != 5*time.Second { // the value the documentation gives
+			t.Errorf("Serve returned %v after its context ended, want the 5s default grace", took)
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("Serve = %v, want the drain's deadline", err)

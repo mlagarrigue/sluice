@@ -46,3 +46,23 @@ func TestDecodeJSONCallsBlanksPastTheLimitTooLarge(t *testing.T) {
 		t.Errorf("a body past the limit by blanks alone is refused as %s / %s, want %s: nothing follows the value but the limit", code, messageID, web.CodeBodyTooLarge)
 	}
 }
+
+// The limit is the largest body accepted: exactly maxBytes decodes, one byte
+// more is too large.
+func TestDecodeJSONAcceptsABodyOfExactlyTheLimit(t *testing.T) {
+	const body = `{"qty":12345}`
+	for _, tc := range []struct {
+		limit int64
+		ok    bool
+	}{{int64(len(body)), true}, {int64(len(body)) - 1, false}} {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		var dst struct {
+			Qty int `json:"qty"`
+		}
+		d, ok := web.DecodeJSON(r, tc.limit, &dst)
+		if ok != tc.ok || !ok && d.Code != web.CodeBodyTooLarge {
+			t.Errorf("a body of %d bytes under a limit of %d: decoded %v, code %q", len(body), tc.limit, ok, d.Code)
+		}
+	}
+}

@@ -225,6 +225,14 @@ func TestVerifyRefusesForgeries(t *testing.T) {
 		if _, err := verifier(t, web.HMACConfig{MaxTokenBytes: len(token)}).Verify(token); err != nil {
 			t.Errorf("a token of exactly MaxTokenBytes was refused: %v", err)
 		}
+		// Zero means 8 KiB, not no bound.
+		long := hs256(t, map[string]any{"sub": "u", "exp": valid["exp"], "pad": strings.Repeat("a", 12<<10)})
+		if _, err := verifier(t, web.HMACConfig{MaxTokenBytes: 32 << 10}).Verify(long); err != nil {
+			t.Fatalf("control: the token is refused for something else than its length: %v", err)
+		}
+		if _, err := verifier(t, web.HMACConfig{}).Verify(long); !errors.Is(err, web.ErrTokenMalformed) {
+			t.Errorf("a token of %d bytes under the default bound: %v, want ErrTokenMalformed", len(long), err)
+		}
 	})
 }
 
@@ -341,6 +349,23 @@ func TestVerifyValidityWindow(t *testing.T) {
 			t.Fatalf("err = %v, want ErrTokenClaims for an iat in the future", err)
 		}
 	})
+
+	// The leeway covers the two claims that look ahead as it covers exp: a
+	// signer whose clock runs ahead is absorbed, up to it and no further.
+	for claim, refused := range map[string]error{"nbf": web.ErrTokenExpired, "iat": web.ErrTokenClaims} {
+		t.Run(claim+" under the leeway", func(t *testing.T) {
+			v := verifier(t, web.HMACConfig{Leeway: time.Minute, Now: func() time.Time { return now }})
+			ahead := func(d time.Duration) string {
+				return hs256(t, map[string]any{"sub": "u", "exp": now.Add(time.Hour).Unix(), claim: now.Add(d).Unix()})
+			}
+			if _, err := v.Verify(ahead(time.Minute)); err != nil {
+				t.Errorf("%s a minute ahead under a minute of leeway: %v", claim, err)
+			}
+			if _, err := v.Verify(ahead(time.Minute + time.Second)); !errors.Is(err, refused) {
+				t.Errorf("%s past the leeway: %v, want %v", claim, err, refused)
+			}
+		})
+	}
 
 	// Seconds, not milliseconds. Reading a NumericDate as milliseconds makes
 	// every token look valid until the year 56000.

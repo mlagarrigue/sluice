@@ -317,6 +317,11 @@ func TestPublicKeyVerifierRefusals(t *testing.T) {
 			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
 		}
 	}
+	// MaxTokenBytes at zero means 8 KiB, not no bound.
+	long := k.sign(t, "ES256", "ES256", map[string]any{"sub": "u1", "exp": now.Unix() + 60, "pad": strings.Repeat("a", 12<<10)})
+	if _, err := v.Verify(long); !errors.Is(err, ErrTokenMalformed) {
+		t.Errorf("a token of %d bytes under the default bound: %v, want ErrTokenMalformed", len(long), err)
+	}
 }
 
 // reKid re-signs nothing: it swaps the kid of a token's header, which breaks

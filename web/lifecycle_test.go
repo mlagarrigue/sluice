@@ -772,7 +772,8 @@ func TestServeBoundsHeaderReadsAndIdleConnectionsByDefault(t *testing.T) {
 		srv                                     *http.Server
 		wantHeader, wantRd, wantIdle, wantWrite time.Duration
 	}{
-		{"unbounded", &http.Server{}, web.DefaultReadHeaderTimeout, web.DefaultReadTimeout, web.DefaultIdleTimeout, web.DefaultWriteTimeout}, //nolint:gosec // the unbounded server is what is under test
+		// The values themselves, which the documentation gives.
+		{"unbounded", &http.Server{}, 10 * time.Second, 30 * time.Second, 2 * time.Minute, time.Minute}, //nolint:gosec // the unbounded server is what is under test
 		{"own header bound", &http.Server{ReadHeaderTimeout: time.Second}, time.Second, web.DefaultReadTimeout, web.DefaultIdleTimeout, web.DefaultWriteTimeout},
 		{"read bound only", &http.Server{ReadTimeout: 3 * time.Second}, 0, 3 * time.Second, 0, web.DefaultWriteTimeout},
 		{"explicit header opt-out", &http.Server{ReadHeaderTimeout: -1}, -1, web.DefaultReadTimeout, web.DefaultIdleTimeout, web.DefaultWriteTimeout},
