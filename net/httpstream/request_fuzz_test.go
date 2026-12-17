@@ -98,8 +98,8 @@ func FuzzParseRequest(f *testing.F) {
 // within reports whether view is a sub-slice of buf, or empty.
 //
 // It compares contents rather than addresses: this package holds no unsafe,
-// and a view whose bytes appear in the input at the length it claims is what
-// the property is actually about — that nothing was invented or copied.
+// and bytes that appear in the input at the length claimed were not invented.
+// A copy passes here; TestParseAllocatesNothing is what refuses one.
 func within(buf, view []byte) bool {
 	if len(view) == 0 {
 		return true

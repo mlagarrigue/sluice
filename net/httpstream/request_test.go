@@ -231,20 +231,30 @@ func TestKeepAliveDefaultsPerVersion(t *testing.T) {
 
 // Parsing hands out views into the read buffer, which is what makes it free.
 func TestParseAllocatesNothing(t *testing.T) {
-	raw := req("POST /x HTTP/1.1", "Host: h", "Content-Length: 2")
-	raw = append(raw, "{}"...)
 	cfg := Config{}.mustResolve()
-
-	var sink Request
-	arena := make([]Header, 0, 16) // the reader's, reused across batches
-	allocs := testing.AllocsPerRun(200, func() {
-		sink, _, arena, _ = parseRequest(raw, cfg, arena[:0], nil)
-	})
-	if allocs != 0 {
-		t.Errorf("parsing allocated %.1f times per request; every field is a view into the buffer", allocs)
-	}
-	if string(sink.Body) != "{}" {
-		t.Errorf("body = %q", sink.Body)
+	for _, tt := range []struct {
+		name string
+		raw  []byte
+		body string
+	}{
+		{"Content-Length", append(req("POST /x HTTP/1.1", "Host: h", "Content-Length: 2"), "{}"...), "{}"},
+		{"chunked", chunkedReq("5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n"), "hello world"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sink Request
+			buf := make([]byte, len(tt.raw))
+			arena := make([]Header, 0, 16) // the reader's, reused across batches
+			allocs := testing.AllocsPerRun(200, func() {
+				copy(buf, tt.raw) // a chunked body is decoded in place
+				sink, _, arena, _ = parseRequest(buf, cfg, arena[:0], nil)
+			})
+			if allocs != 0 {
+				t.Errorf("parsing allocated %.1f times per request; every field is a view into the buffer", allocs)
+			}
+			if string(sink.Body) != tt.body {
+				t.Errorf("body = %q, want %q", sink.Body, tt.body)
+			}
+		})
 	}
 }
 
