@@ -49,17 +49,23 @@ func render(in *inputs) files {
 		out.charts[name] = schema(in, family)
 		fmt.Fprintf(&b, "### What is measured\n\n![The three roles and the latency between them](%s)\n\n", name)
 
-		// §5.2 — two curves.
-		lat, mem := curves(in, family)
-		latName, memName := chartName(family, "latency"), chartName(family, "memory")
-		out.charts[latName] = chart(family+" — latency against the rate", "TTLB, ms", lat)
-		out.charts[memName] = chart(family+" — memory against the rate", "server RSS, MiB", mem)
-		fmt.Fprintf(&b, "### Latency and memory against the rate\n\n"+
-			"![p50 dashed, p99 solid, one colour per contender](%s)\n\n"+
-			"![the server's resident memory at rest under each rate](%s)\n\n"+
-			"Each point is the median of the repetitions at that rate; the rates are\n"+
+		// §5.2 — two curves, per measure.
+		sets := curves(in, family)
+		fmt.Fprint(&b, "### Latency and memory against the rate\n\n")
+		for _, set := range sets {
+			what, title, alt := "", family, ""
+			if len(sets) > 1 {
+				what, title, alt = "-"+set.measure, family+", "+set.measure, ", "+set.measure+" measure"
+			}
+			latName, memName := chartName(family, "latency"+what), chartName(family, "memory"+what)
+			out.charts[latName] = chart(title+" — latency against the rate", "TTLB, ms", set.latency)
+			out.charts[memName] = chart(title+" — memory against the rate", "server RSS, MiB", set.memory)
+			fmt.Fprintf(&b, "![p50 dashed, p99 solid, one colour per contender%s](%s)\n\n"+
+				"![the server's resident memory at rest under each rate%s](%s)\n\n", alt, latName, alt, memName)
+		}
+		fmt.Fprint(&b, "Each point is the median of the repetitions at that rate; the rates are\n"+
 			"the absolute grid (§3.2) and the scale is logarithmic, so one step of the\n"+
-			"grid is one distance everywhere.\n\n", latName, memName)
+			"grid is one distance everywhere.\n\n")
 
 		// §5.3 — the short table.
 		fmt.Fprint(&b, "### The short table\n\n")
@@ -105,14 +111,39 @@ func render(in *inputs) files {
 // between them, and the scenario's own numbers.
 func schema(in *inputs, family string) string {
 	scenario, proto, _ := strings.Cut(family, "/")
-	var rtt, slo, conns string
+	var slo string
+	var conns []int
+	var measures, rtts []string // each measure's round trip, in order of appearance
 	for i := range in.stages {
 		s := &in.stages[i]
-		if s.family == family {
-			rtt = fmt.Sprintf("%g ms", s.line.RTT)
+		if s.family != family {
+			continue
+		}
+		if slo == "" {
 			slo = fmt.Sprintf("%g ms", s.line.SLO)
-			conns = strconv.Itoa(s.line.Conns)
-			break
+		}
+		conns = append(conns, s.line.Conns)
+		if !slices.Contains(measures, s.measure) {
+			measures = append(measures, s.measure)
+			rtts = append(rtts, fmt.Sprintf("%g ms", s.line.RTT))
+		}
+	}
+	// The connections follow the rate and the round trip of each stage.
+	var connected string
+	if len(conns) > 0 {
+		connected = strconv.Itoa(slices.Min(conns))
+		if most := slices.Max(conns); most > slices.Min(conns) {
+			connected += fmt.Sprintf(" to %d", most)
+		}
+	}
+	// One round trip for every measure is said once; capacity and points
+	// play under different ones (matrix.Network), so each is said.
+	rttAbove, rttBelow := "client round trip", []string(nil)
+	if len(rtts) > 0 && slices.Max(rtts) == slices.Min(rtts) {
+		rttAbove += " " + rtts[0]
+	} else {
+		for i, m := range measures {
+			rttBelow = append(rttBelow, m+" "+rtts[i])
 		}
 	}
 	box := func(x int, label, under string) string {
@@ -121,9 +152,14 @@ func schema(in *inputs, family string) string {
 			`<text x="%d" y="118" text-anchor="middle" font-size="11">%s</text>`,
 			x, x+75, escape(label), x+75, escape(under))
 	}
-	arrow := func(x1, x2 int, label string) string {
-		return fmt.Sprintf(`<path d="M %d 102 L %d 102" stroke="#333333" marker-end="url(#a)"/>`+
+	arrow := func(x1, x2 int, label string, below ...string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, `<path d="M %d 102 L %d 102" stroke="#333333" marker-end="url(#a)"/>`+
 			`<text x="%d" y="94" text-anchor="middle" font-size="11">%s</text>`, x1, x2, (x1+x2)/2, escape(label))
+		for i, l := range below {
+			fmt.Fprintf(&b, `<text x="%d" y="%d" text-anchor="middle" font-size="11">%s</text>`, (x1+x2)/2, 116+14*i, escape(l))
+		}
+		return b.String()
 	}
 	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="720" height="200" viewBox="0 0 720 200" font-family="sans-serif" font-size="12">`+
 		`<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">`+
@@ -133,40 +169,67 @@ func schema(in *inputs, family string) string {
 		`<text x="20" y="52" font-size="11">scenario %s, SLO %s, %s client connections, one role per machine</text>`+
 		`%s%s%s%s%s`+
 		`</svg>`,
-		escape(scenario), escape(proto), escape(scenario), slo, conns,
+		escape(scenario), escape(proto), escape(scenario), slo, connected,
 		box(20, "tester", "the generator"),
-		arrow(170, 280, "client round trip "+rtt),
+		arrow(170, 280, rttAbove, rttBelow...),
 		box(285, "web", "the contender"),
 		arrow(435, 545, "web ↔ db"),
 		box(550, "db", "PostgreSQL"))
 }
 
-// curves builds the two charts' series: per contender, the median of the
-// valid repetitions at each rate.
-func curves(in *inputs, family string) (latency, memory []series) {
-	for _, c := range in.contenders(family) {
-		p50, p99, rss := map[int][]float64{}, map[int][]float64{}, map[int][]float64{}
-		for i := range in.stages {
-			s := &in.stages[i]
-			if s.family != family || s.contender != c {
-				continue
-			}
-			if !s.line.Valid {
-				// The apparatus invalidated the attempt and the campaign
-				// replayed it (campaign.repeat): the replay is the stage, and
-				// the rejected attempt left in raw.jsonl is not one more value.
-				continue
-			}
-			p50[s.line.Rate] = append(p50[s.line.Rate], s.line.TTLB.P50)
-			p99[s.line.Rate] = append(p99[s.line.Rate], s.line.TTLB.P99)
-			rss[s.line.Rate] = append(rss[s.line.Rate], s.line.Roles.Web.RSSMax/1024)
+// curveSet is the two charts' series of one measure.
+type curveSet struct {
+	measure         string
+	latency, memory []series
+}
+
+// curves builds the two charts' series, per measure: for each contender,
+// the median of the valid repetitions at each rate. The measures play under
+// different client round trips (capacity and points, matrix.Network), so a
+// rate is never the median of two of them, and each has its own charts. A
+// contender has one colour, its place in the family, in every chart.
+func curves(in *inputs, family string) []curveSet {
+	var measures []string
+	for i := range in.stages {
+		if s := &in.stages[i]; s.family == family && !slices.Contains(measures, s.measure) {
+			measures = append(measures, s.measure)
 		}
-		latency = append(latency,
-			series{name: c + " p50", dashed: true, points: medianPoints(p50)},
-			series{name: c + " p99", points: medianPoints(p99)})
-		memory = append(memory, series{name: c, points: medianPoints(rss)})
 	}
-	return latency, memory
+	slices.Sort(measures)
+	if len(measures) == 0 {
+		measures = []string{""}
+	}
+	var sets []curveSet
+	for _, m := range measures {
+		set := curveSet{measure: m}
+		for colour, c := range in.contenders(family) {
+			p50, p99, rss := map[int][]float64{}, map[int][]float64{}, map[int][]float64{}
+			for i := range in.stages {
+				s := &in.stages[i]
+				if s.family != family || s.contender != c || s.measure != m {
+					continue
+				}
+				if !s.line.Valid {
+					// The apparatus invalidated the attempt and the campaign
+					// replayed it (campaign.repeat): the replay is the stage, and
+					// the rejected attempt left in raw.jsonl is not one more value.
+					continue
+				}
+				rss[s.line.Rate] = append(rss[s.line.Rate], s.line.Roles.Web.RSSMax/1024)
+				if s.line.OK == 0 {
+					continue // nothing answered: the quantiles are zeros, not latencies
+				}
+				p50[s.line.Rate] = append(p50[s.line.Rate], s.line.TTLB.P50)
+				p99[s.line.Rate] = append(p99[s.line.Rate], s.line.TTLB.P99)
+			}
+			set.latency = append(set.latency,
+				series{name: c + " p50", colour: colour, dashed: true, points: medianPoints(p50)},
+				series{name: c + " p99", colour: colour, points: medianPoints(p99)})
+			set.memory = append(set.memory, series{name: c, colour: colour, points: medianPoints(rss)})
+		}
+		sets = append(sets, set)
+	}
+	return sets
 }
 
 func medianPoints(byRate map[int][]float64) []point {

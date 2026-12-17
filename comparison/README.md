@@ -435,7 +435,9 @@ and its document opens on "Not publishable"; any other campaign without
 one is refused.
 Everything else is rendered: the diagram of the three
 roles, the two curves (latency p50 and p99, then the server's memory,
-both against the rate on a logarithmic scale, because the grid is
+one chart of each per measure, capacity and fixed point, and one colour
+per contender in all of them; both against the rate on a logarithmic
+scale, because the grid is
 geometric), the short table with each capacity and its interval, the
 verdicts of the two primary metrics with the scope of Holm beside them,
 the batch sizes the contract's counters report, and the four counters §5

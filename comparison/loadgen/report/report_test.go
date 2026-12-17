@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -395,16 +396,238 @@ func TestAMissingCounterIsRefusedNotPublishedAsZero(t *testing.T) {
 func TestCurvesLeaveOutAnInvalidatedAttempt(t *testing.T) {
 	mk := func(valid bool, p50 float64) stage {
 		var l stageLine
-		l.Rate, l.Valid = 1000, valid
+		l.Rate, l.Valid, l.OK = 1000, valid, 1000
 		l.TTLB.P50, l.TTLB.P99 = p50, p50*2
 		return stage{family: "unit/h2", contender: "c", measure: "capacity", kind: "ramp", round: 1, line: l}
 	}
 	in := &inputs{stages: []stage{mk(true, 2)}}
-	if lat, _ := curves(in, "unit/h2"); lat[0].points[0].y != 2 {
+	if lat := curves(in, "unit/h2")[0].latency; lat[0].points[0].y != 2 {
 		t.Fatalf("witness: p50 = %v, want 2", lat[0].points[0].y)
 	}
 	in = &inputs{stages: []stage{mk(false, 100), mk(true, 2)}}
-	if lat, _ := curves(in, "unit/h2"); lat[0].points[0].y != 2 {
+	if lat := curves(in, "unit/h2")[0].latency; lat[0].points[0].y != 2 {
 		t.Errorf("an invalidated attempt moves the curve: p50 = %v, want the replay's 2", lat[0].points[0].y)
+	}
+}
+
+// stageOf is one valid stage of a hand-written campaign.
+func stageOf(contender, measure string, rate, ok int, p50, rtt float64) stage {
+	var l stageLine
+	l.Rate, l.Valid, l.Sent, l.OK, l.RTT = rate, true, 1000, ok, rtt
+	l.TTLB.P50, l.TTLB.P99 = p50, p50*2
+	return stage{family: "unit/h2", contender: contender, measure: measure, kind: "ramp", round: 1, line: l}
+}
+
+// A contender's p50 and p99 are drawn in its colour, and the next
+// contender's in another: the legend is the only other key to a line.
+func TestLatencyChartGivesEachContenderOneColour(t *testing.T) {
+	in := &inputs{stages: []stage{
+		stageOf("c0", "capacity", 100, 1000, 1, 0), stageOf("c0", "capacity", 200, 1000, 2, 0),
+		stageOf("c1", "capacity", 100, 1000, 1, 0), stageOf("c1", "capacity", 200, 1000, 2, 0),
+	}}
+	lat := curves(in, "unit/h2")[0].latency
+	m := regexp.MustCompile(`l 22 0" stroke="(#[0-9a-f]{6})"`).FindAllStringSubmatch(chart("t", "ms", lat), -1)
+	if len(m) != 4 {
+		t.Fatalf("legend lines = %d, want 4", len(m))
+	}
+	if m[0][1] != m[1][1] {
+		t.Errorf("c0 p50 is %s and c0 p99 is %s", m[0][1], m[1][1])
+	}
+	if m[1][1] == m[2][1] {
+		t.Errorf("c0 p99 and c1 p50 share %s", m[1][1])
+	}
+}
+
+// A stage the server never answered has no latency: the generator leaves
+// its quantiles at zero, and a zero is not a measurement.
+func TestCurvesLeaveOutAStageWithNoAnswer(t *testing.T) {
+	in := &inputs{stages: []stage{stageOf("c", "capacity", 1000, 1000, 2, 0), stageOf("c", "capacity", 1050, 0, 0, 0)}}
+	lat := curves(in, "unit/h2")[0].latency
+	for _, s := range lat {
+		for _, p := range s.points {
+			if p.rate == 1050 {
+				t.Errorf("%s: a stage with no answer is drawn at %v ms", s.name, p.y)
+			}
+		}
+	}
+}
+
+// legendPxPerChar is the width the legend test allows a character of 12 px
+// sans-serif: DejaVu Sans averages about 6.3 on the contenders' names, and
+// the test does not render a font, it compares this estimate with the room
+// from the entry's text to the image's right edge.
+const legendPxPerChar = 7
+
+// The rehearsal's families have 4, 5 and 9 contenders, each played under
+// both measures. In every chart of a family a contender has one colour no
+// other shares, and each legend entry, at the estimated width of its text,
+// lies inside the image: its y above the bottom edge, its end before the
+// right edge.
+func TestChartsKeepOneColourPerContenderAndTheirLegendInside(t *testing.T) {
+	var m matrix
+	if err := readJSON(filepath.Join("..", "..", "chain", "rehearsal.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	entry := regexp.MustCompile(`<path d="M \d+ (\d+) l 22 0" stroke="(#[0-9a-f]{6})"[^>]*/><text x="(\d+)" y="\d+">([^<]*)</text>`)
+	viewBox := regexp.MustCompile(`viewBox="0 0 (\d+) (\d+)"`)
+	for i, f := range m.Families {
+		family := f.Scenario + "/" + f.Proto
+		in := &inputs{matrix: m}
+		in.matrix.Families = m.Families[i : i+1]
+		for _, c := range f.Contenders {
+			for _, measure := range []string{"capacity", "points"} {
+				for _, rate := range []int{1000, 2000} {
+					st := stageOf(c, measure, rate, 1000, float64(rate/200), 0)
+					st.family = family
+					in.stages = append(in.stages, st)
+				}
+			}
+		}
+		colourOf := map[string]string{} // contender → colour, over every chart
+		for name, svg := range render(in).charts {
+			if !strings.Contains(name, "latency") && !strings.Contains(name, "memory") {
+				continue
+			}
+			vb := viewBox.FindStringSubmatch(svg)
+			w, _ := strconv.Atoi(vb[1])
+			h, _ := strconv.Atoi(vb[2])
+			for _, e := range entry.FindAllStringSubmatch(svg, -1) {
+				y, _ := strconv.Atoi(e[1])
+				if y+6 > h {
+					t.Errorf("%s: %q is drawn at y=%d in an image %d high", name, e[4], y, h)
+				}
+				x, _ := strconv.Atoi(e[3])
+				if room := w - x; float64(room) < float64(len(e[4]))*legendPxPerChar {
+					t.Errorf("%s: %q has %d px to the right edge, wants %.0f", name, e[4], room, float64(len(e[4]))*legendPxPerChar)
+				}
+				c, _, _ := strings.Cut(e[4], " ")
+				if prev, ok := colourOf[c]; ok && prev != e[2] {
+					t.Errorf("%s: %s is %s here and %s elsewhere", name, c, e[2], prev)
+				}
+				colourOf[c] = e[2]
+			}
+		}
+		owner := map[string]string{}
+		for c, col := range colourOf {
+			if other, ok := owner[col]; ok {
+				t.Errorf("%s: %s and %s share %s", family, c, other, col)
+			}
+			owner[col] = c
+		}
+		if len(colourOf) != len(f.Contenders) {
+			t.Errorf("%s: %d contenders in the legends, want %d", family, len(colourOf), len(f.Contenders))
+		}
+	}
+}
+
+// The capacity stages are played without a client round trip and the fixed
+// points with one: a median across the two is a latency nobody measured,
+// so each measure keeps its own curve.
+func TestCurvesKeepEachMeasureApart(t *testing.T) {
+	in := &inputs{stages: []stage{
+		stageOf("c", "capacity", 1000, 1000, 10, 0),
+		stageOf("c", "points", 1000, 1000, 30, 20),
+	}}
+	got := map[string]float64{}
+	for _, set := range curves(in, "unit/h2") {
+		for _, s := range set.latency {
+			for _, p := range s.points {
+				got[set.measure+" "+s.name] = p.y
+			}
+		}
+	}
+	want := map[string]float64{
+		"capacity c p50": 10, "capacity c p99": 20, "points c p50": 30, "points c p99": 60,
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("curves %v, want %v", got, want)
+	}
+}
+
+// With two measures a family has four charts, each under its own name and
+// each cited by the document: one written under another's name would
+// overwrite it, and the reader would see a measure's curves as the other's.
+func TestRenderNamesAndCitesEachMeasuresCharts(t *testing.T) {
+	in := &inputs{stages: []stage{
+		stageOf("c", "capacity", 1000, 1000, 10, 0),
+		stageOf("c", "points", 1000, 1000, 30, 20),
+	}}
+	if err := json.Unmarshal([]byte(`{"families":[{"scenario":"unit","proto":"h2","contenders":["c"]}]}`), &in.matrix); err != nil {
+		t.Fatal(err)
+	}
+	out := render(in)
+	for _, name := range []string{
+		"unit-h2-latency-capacity.svg", "unit-h2-latency-points.svg",
+		"unit-h2-memory-capacity.svg", "unit-h2-memory-points.svg",
+	} {
+		if _, ok := out.charts[name]; !ok {
+			t.Errorf("no chart %s among %d", name, len(out.charts))
+		}
+		if !strings.Contains(out.markdown, "("+name+")") {
+			t.Errorf("the document does not cite %s", name)
+		}
+	}
+	// Their titles apart, the two latency charts differ: the p50 is 10 ms in
+	// one and 30 ms in the other.
+	drawn := func(measure string) string {
+		return strings.ReplaceAll(out.charts["unit-h2-latency-"+measure+".svg"], measure, "")
+	}
+	if drawn("capacity") == drawn("points") {
+		t.Error("the points chart draws the capacity curves")
+	}
+}
+
+// The legend grows the image, never leaves it: past 18 lines a frame fixed
+// at 360 high would cut the last entries off.
+func TestChartGrowsToHoldItsLegend(t *testing.T) {
+	var all []series
+	for i := range 24 {
+		all = append(all, series{name: fmt.Sprintf("c%d", i), colour: i, points: []point{{rate: 100, y: 1}, {rate: 200, y: 2}}})
+	}
+	svg := chart("t", "ms", all)
+	vb := regexp.MustCompile(`viewBox="0 0 \d+ (\d+)"`).FindStringSubmatch(svg)
+	h, _ := strconv.Atoi(vb[1])
+	if h <= 360 {
+		t.Fatalf("image %d high for 24 legend lines", h)
+	}
+	ys := regexp.MustCompile(`l 22 0" stroke="#[0-9a-f]{6}" stroke-width="2"/><text x="\d+" y="(\d+)"`).FindAllStringSubmatch(svg, -1)
+	if len(ys) != 24 {
+		t.Fatalf("legend lines = %d, want 24", len(ys))
+	}
+	if last, _ := strconv.Atoi(ys[23][1]); last > h {
+		t.Errorf("last legend line at y=%d in an image %d high", last, h)
+	}
+}
+
+// The capacity stages and the fixed points play under different client
+// round trips: the diagram of what is measured says each, not the first
+// stage's alone.
+func TestSchemaSaysTheRoundTripOfEachMeasure(t *testing.T) {
+	in := &inputs{stages: []stage{
+		stageOf("c", "capacity", 1000, 1000, 10, 0),
+		stageOf("c", "points", 1000, 1000, 30, 20),
+	}}
+	svg := schema(in, "unit/h2")
+	for _, want := range []string{"capacity 0 ms", "points 20 ms"} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("the diagram does not say %q", want)
+		}
+	}
+	in.stages[1].line.RTT = 0
+	if svg := schema(in, "unit/h2"); !strings.Contains(svg, "client round trip 0 ms") {
+		t.Error("with one round trip for every measure the diagram says it once")
+	}
+}
+
+// The connections follow the rate and the round trip, stage by stage: the
+// diagram says the range, not the first stage's count.
+func TestSchemaSaysTheRangeOfConnections(t *testing.T) {
+	a, b, c := stageOf("c", "capacity", 1000, 1000, 10, 0), stageOf("c", "capacity", 2000, 1000, 10, 0), stageOf("c", "points", 1000, 1000, 30, 20)
+	a.line.Conns, b.line.Conns, c.line.Conns = 64, 32, 512
+	if svg := schema(&inputs{stages: []stage{a, b, c}}, "unit/h2"); !strings.Contains(svg, "32 to 512 client connections") {
+		t.Errorf("the diagram does not say %q", "32 to 512 client connections")
+	}
+	if svg := schema(&inputs{stages: []stage{a, a}}, "unit/h2"); !strings.Contains(svg, " 64 client connections") {
+		t.Errorf("the diagram does not say %q", "64 client connections")
 	}
 }

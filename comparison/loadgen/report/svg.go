@@ -21,7 +21,8 @@ import (
 // the contender never reached).
 type series struct {
 	name   string
-	dashed bool // the p50 of a latency chart, so one colour carries one contender
+	colour int  // index in the palette: the p50 and the p99 of one curve share it
+	dashed bool // the p50 of a latency chart
 	points []point
 }
 
@@ -30,21 +31,29 @@ type point struct {
 	y    float64
 }
 
-// palette is read in order; a contender keeps its colour across the two
-// charts of a family. Chosen for a white background and distinguishable in
-// grey print.
-var palette = []string{"#1f4e79", "#b4531f", "#2d6a2d", "#6a2d6a", "#8a6d1f", "#1f6a6a"}
+// palette is read in order by a contender's place in its family, which
+// keeps its colour across every chart of the family. Ten colours, so up to
+// ten contenders are told apart; the rest would repeat.
+// Chosen for a white background; the legend names every line all the same.
+var palette = []string{
+	"#1f4e79", "#b4531f", "#2d6a2d", "#6a2d6a", "#8a6d1f",
+	"#1f6a6a", "#c2185b", "#5a6a7a", "#7a9a1f", "#2f8fd0",
+}
 
-// chart renders one chart, 720×360, with its axes, its ticks, its legend
-// and one polyline per series.
+// chart renders one chart, 770 wide (the right margin holds the legend), with
+// its axes, its ticks, its legend and one polyline per series.
 func chart(title, yLabel string, all []series) string {
 	const (
-		w, h             = 720, 360
-		left, right      = 64, 180
+		w, legendRow     = 770, 18
+		left, right      = 64, 230
 		top, bottom      = 40, 48
-		plotW, plotH     = w - left - right, h - top - bottom
+		plotW            = w - left - right
 		tickLen, legendX = 5, w - right + 16
 	)
+
+	// 360 high, taller when the legend has more lines than the plot is high.
+	h := max(360, top+4+len(all)*legendRow+bottom)
+	plotH := h - top - bottom
 
 	minRate, maxRate := math.Inf(1), math.Inf(-1)
 	minY, maxY := math.Inf(1), math.Inf(-1)
@@ -73,7 +82,7 @@ func chart(title, yLabel string, all []series) string {
 		return left + plotW*(math.Log(float64(rate))-lo)/(hi-lo)
 	}
 	y := func(v float64) float64 {
-		return top + plotH*(1-(v-minY)/(maxY-minY))
+		return top + float64(plotH)*(1-(v-minY)/(maxY-minY))
 	}
 
 	var b strings.Builder
@@ -99,10 +108,7 @@ func chart(title, yLabel string, all []series) string {
 
 	// One polyline per series, and its legend entry.
 	for i, s := range all {
-		colour := palette[i%len(palette)]
-		if s.dashed { // p50 and p99 of one contender share its colour
-			colour = palette[(i/2)%len(palette)]
-		}
+		colour := palette[s.colour%len(palette)]
 		pts := slices.Clone(s.points)
 		slices.SortFunc(pts, func(a, b point) int { return a.rate - b.rate })
 		var d strings.Builder
@@ -123,7 +129,7 @@ func chart(title, yLabel string, all []series) string {
 		for _, p := range pts {
 			fmt.Fprintf(&b, `<circle cx="%g" cy="%g" r="2.5" fill="%s"/>`, x(p.rate), y(p.y), colour)
 		}
-		ly := top + 4 + i*18
+		ly := top + 4 + i*legendRow
 		fmt.Fprintf(&b, `<path d="M %d %d l 22 0" stroke="%s" stroke-width="2"%s/>`, legendX, ly, colour, dash)
 		fmt.Fprintf(&b, `<text x="%d" y="%d">%s</text>`, legendX+28, ly+4, escape(s.name))
 	}
