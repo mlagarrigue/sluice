@@ -354,10 +354,10 @@ func BenchmarkReaderNext(b *testing.B) {
 // a run of messages that fit in the retained size, the large buffer goes —
 // and not before, so alternating sizes do not reallocate per message.
 func TestReaderReleasesALargeBufferAfterSmallMessages(t *testing.T) {
-	big := strings.Repeat("x", 4*readerRetainBytes)
+	big := strings.Repeat("x", 4*bufferRetainBytes)
 	var stream []byte
 	stream = append(stream, frame(BackendDataRow, big)...)
-	for range readerShrinkAfter {
+	for range bufferShrinkAfter {
 		stream = append(stream, frame(BackendDataRow, "small")...)
 	}
 	rd := NewReader(bytes.NewReader(stream))
@@ -367,7 +367,7 @@ func TestReaderReleasesALargeBufferAfterSmallMessages(t *testing.T) {
 	if c := cap(rd.buf); c < len(big) {
 		t.Fatalf("cap = %d after a %d-byte message", c, len(big))
 	}
-	for i := range readerShrinkAfter {
+	for i := range bufferShrinkAfter {
 		m, err := rd.Next()
 		if err != nil {
 			t.Fatal(err)
@@ -375,12 +375,12 @@ func TestReaderReleasesALargeBufferAfterSmallMessages(t *testing.T) {
 		if string(m.Body) != "small" {
 			t.Fatalf("message %d = %q", i, m.Body)
 		}
-		if i < readerShrinkAfter-1 && cap(rd.buf) <= readerRetainBytes {
-			t.Fatalf("released after %d small messages, want %d", i+1, readerShrinkAfter)
+		if i < bufferShrinkAfter-1 && cap(rd.buf) <= bufferRetainBytes {
+			t.Fatalf("released after %d small messages, want %d", i+1, bufferShrinkAfter)
 		}
 	}
-	if c := cap(rd.buf); c > readerRetainBytes {
-		t.Errorf("cap = %d after %d small messages, want at most %d", c, readerShrinkAfter, readerRetainBytes)
+	if c := cap(rd.buf); c > bufferRetainBytes {
+		t.Errorf("cap = %d after %d small messages, want at most %d", c, bufferShrinkAfter, bufferRetainBytes)
 	}
 }
 
@@ -635,16 +635,16 @@ func TestWindowedReaderStopsAtExactlyWhatItNeeds(t *testing.T) {
 // passes the limit.
 func TestReaderBodyBufferBounds(t *testing.T) {
 	rd := &Reader{max: DefaultMaxMessage}
-	rd.bodyBuffer(4 * readerRetainBytes)
-	for range readerShrinkAfter {
-		rd.bodyBuffer(readerRetainBytes)
+	rd.bodyBuffer(4 * bufferRetainBytes)
+	for range bufferShrinkAfter {
+		rd.bodyBuffer(bufferRetainBytes)
 	}
-	if c := cap(rd.buf); c != readerRetainBytes {
+	if c := cap(rd.buf); c != bufferRetainBytes {
 		t.Fatalf("cap = %d after %d messages of exactly %d bytes, want the buffer released to that size",
-			c, readerShrinkAfter, readerRetainBytes)
+			c, bufferShrinkAfter, bufferRetainBytes)
 	}
 	kept := &rd.buf[:1][0]
-	for range 2 * readerShrinkAfter {
+	for range 2 * bufferShrinkAfter {
 		rd.bodyBuffer(16)
 	}
 	if &rd.buf[:1][0] != kept {

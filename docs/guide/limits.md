@@ -98,10 +98,12 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   or disabled by `Config.ChannelBinding`), cleartext password on explicit
   request, and `trust`. **`md5` is refused** — on purpose: the hash stored
   server-side is as good as the password, and PostgreSQL has deprecated it;
-  the error message says what to change on the server. SCRAM-SHA-1 is not
-  implemented (no PostgreSQL server offers it). The PBKDF2 iteration count
-  and the salt length are bounded, adjustable through
-  `Config.MinSCRAMIterations`, `MaxSCRAMIterations` and `MinSCRAMSaltLen`.
+  the error message says what to change on the server. **GSSAPI, SSPI and
+  Kerberos are not supported**: the connection closes with
+  `ErrAuthUnsupported`. SCRAM-SHA-1 is not implemented (no PostgreSQL server
+  offers it). The PBKDF2 iteration count and the salt length are bounded,
+  adjustable through `Config.MinSCRAMIterations`, `MaxSCRAMIterations` and
+  `MinSCRAMSaltLen`.
   Where this departs from RFC 5802 and RFC 4013, and why:
   [Authentication, in detail](../reference/protocol-positions.md#authentication-in-detail).
 - **Types**: the [PostgreSQL reference's tables](../reference/postgres.md#the-codecs)
@@ -169,7 +171,7 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   connection is broken (`ErrMessageTooLarge`, then `ErrConnBroken`).
   `Config.MaxMessageBytes` raises the bound, up to the 1 GiB PostgreSQL
   itself allows per field; the handshake keeps its own 64 KiB bound.
-- **An outgoing message is bounded at 1 GiB less one byte** — PostgreSQL's
+- **An outgoing message is bounded at 1 GiB less two bytes** — PostgreSQL's
   allocation limit, which nothing moves: in practice, a query parameter
   that large, or a SQL text. It is refused before a byte leaves
   (`ErrOutgoingTooLarge`), for a query, a `Tx.Pipeline` part or a

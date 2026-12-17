@@ -33,7 +33,7 @@ var (
 	ErrMalformedMessage = pgwire.ErrMalformedMessage
 
 	// ErrOutgoingTooLarge reports a message this end would send past what a
-	// server accepts — 1 GiB less one byte, its MaxAllocSize — typically a
+	// server accepts — 1 GiB less two bytes — typically a
 	// query parameter that large. It is refused before a byte leaves, the
 	// connection stays usable, and no setting moves the bound: split the
 	// value, which PostgreSQL could not store whole anyway.
@@ -88,6 +88,10 @@ type Error struct {
 // — a line break, a terminal's escape — is written as Go escapes it, and
 // Message and Detail are each cut to 1024 bytes, a cut marked by "…". The
 // fields keep the server's text whole.
+//
+// Anything more is the caller's: the fields hold the text as the server
+// wrote it, and a program that shows them to a person breaks their long lines,
+// and reads a line break in Detail or Where as the end of a paragraph.
 func (e *Error) Error() string {
 	s := fmt.Sprintf("postgres: %s %s: %s", logText(e.Severity, 32), logText(e.Code, 32), logText(e.Message, 1024))
 	if e.Detail != "" {

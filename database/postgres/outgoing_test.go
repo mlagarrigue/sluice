@@ -66,40 +66,48 @@ func TestAnOversizedBindLeavesTheConnectionUsable(t *testing.T) {
 // The same promise for a Tx.Pipeline part: its Bind is judged before
 // anything is buffered, as Query's is. Refused at Flush instead, the sender
 // closed the socket and the caller got a broken connection for a pipeline
-// that sent nothing.
+// that sent nothing. So is the value of a part's setting, which travels in a
+// Bind of its own.
 func TestAnOversizedPipelinePartLeavesTheConnectionUsable(t *testing.T) {
 	saved := maxOutgoing
 	maxOutgoing = 256
 	t.Cleanup(func() { maxOutgoing = saved })
 
-	synctest.Test(t, func(t *testing.T) {
-		srv, conn := newScriptedPipe(t)
-		conn.inTx = true
-		tx := &Tx{conn: conn, gen: conn.txGen}
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if got := srv.read(); got != "PBDEH" {
-				t.Errorf("the first write the server saw carried %q, want exactly the next query's PBDEH", got)
-			}
-			srv.answer()
-			srv.read() // its Sync
-			srv.write(beReadyForQuery())
-		}()
-		parts := []Part{{SQL: "SELECT 1"}, {SQL: "SELECT $1::bytea", Params: []Param{{Value: make([]byte, 300)}}}}
-		err := tx.Pipeline(t.Context(), parts, QueryConfig{}, func(int, sluice.Batch[Row]) bool { return true })
-		if !errors.Is(err, ErrOutgoingTooLarge) || errors.Is(err, ErrConnBroken) {
-			t.Fatalf("the oversized pipeline ended with %v, want ErrOutgoingTooLarge and not ErrConnBroken", err)
-		}
-		if err := conn.Err(); err != nil {
-			t.Fatalf("the connection is broken after a refusal that sent nothing: %v", err)
-		}
-		readAll(t, conn, "SELECT 1")
-		if err := conn.settleReady(); err != nil {
-			t.Errorf("reading the ReadyForQuery owed: %v", err)
-		}
-		<-done
-	})
+	for name, tooLong := range map[string]Part{
+		"a parameter": {SQL: "SELECT $1::bytea", Params: []Param{{Value: make([]byte, 300)}}},
+		"a setting":   {SQL: "SELECT 1", Setting: "app.tenant", Value: strings.Repeat("v", 300)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				srv, conn := newScriptedPipe(t)
+				conn.inTx = true
+				tx := &Tx{conn: conn, gen: conn.txGen}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if got := srv.read(); got != "PBDEH" {
+						t.Errorf("the first write the server saw carried %q, want exactly the next query's PBDEH", got)
+					}
+					srv.answer()
+					srv.read() // its Sync
+					srv.write(beReadyForQuery())
+				}()
+				parts := []Part{{SQL: "SELECT 1"}, tooLong}
+				err := tx.Pipeline(t.Context(), parts, QueryConfig{}, func(int, sluice.Batch[Row]) bool { return true })
+				if !errors.Is(err, ErrOutgoingTooLarge) || errors.Is(err, ErrConnBroken) {
+					t.Fatalf("the oversized pipeline ended with %v, want ErrOutgoingTooLarge and not ErrConnBroken", err)
+				}
+				if err := conn.Err(); err != nil {
+					t.Fatalf("the connection is broken after a refusal that sent nothing: %v", err)
+				}
+				readAll(t, conn, "SELECT 1")
+				if err := conn.settleReady(); err != nil {
+					t.Errorf("reading the ReadyForQuery owed: %v", err)
+				}
+				<-done
+			})
+		})
+	}
 }
 
 // A pipeline whose write fails ends the connection, and the write's error is

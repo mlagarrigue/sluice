@@ -12,12 +12,13 @@ import (
 	"io"
 )
 
-// MaxOutgoingMessage bounds one message this package writes: the server
-// refuses anything longer than its MaxAllocSize, a byte under 1 GiB, by
-// closing the connection, and past 4 GiB the length field itself would wrap
-// and corrupt the stream. The bound is checked when the message is framed
+// MaxOutgoingMessage bounds one message this package writes, its length field
+// included and its type byte not: the server closes the connection on
+// anything longer (PQ_LARGE_MESSAGE_LIMIT in libpq.h, its MaxAllocSize less
+// one, two bytes under 1 GiB), and past 4 GiB the length field itself would
+// wrap and corrupt the stream. The bound is checked when the message is framed
 // and reported by [Writer.Flush], before a byte of it is written.
-const MaxOutgoingMessage = 1<<30 - 1
+const MaxOutgoingMessage = 1<<30 - 2
 
 // ErrMessageTooLarge reports a message read whose declared length exceeds
 // the reader's limit, returned before anything is allocated for that
@@ -51,14 +52,15 @@ const DefaultMaxMessage = 64 << 20 // 64 MiB
 // LengthSize is the width of the length prefix, which counts itself.
 const LengthSize = 4
 
-// readerRetainBytes is the buffer a [Reader] keeps indefinitely, and
-// readerShrinkAfter is how many consecutive messages that fit in it make a
-// larger buffer go. One large row otherwise pins up to the message limit for
-// the rest of the connection's life — per connection, so a pool of a hundred
-// that each met one 64 MiB value holds 6 GiB to read rows of a hundred bytes.
+// bufferRetainBytes is the buffer a [Reader] or a [Writer] keeps indefinitely,
+// and bufferShrinkAfter is how many consecutive messages, or flushes, that fit
+// in it make a larger buffer go. One large row, or one large batch written,
+// otherwise pins its size for the rest of the connection's life — per
+// connection, so a pool of a hundred that each met one 64 MiB value holds
+// 6 GiB to read rows of a hundred bytes.
 const (
-	readerRetainBytes = 1 << 20
-	readerShrinkAfter = 256
+	bufferRetainBytes = 1 << 20
+	bufferShrinkAfter = 256
 )
 
 // Message is one protocol message.
@@ -98,7 +100,7 @@ type Reader struct {
 	err error
 
 	// small counts consecutive messages that would have fit in
-	// [readerRetainBytes] while the buffer is larger than that. See bodyBuffer
+	// [bufferRetainBytes] while the buffer is larger than that. See bodyBuffer
 	// for why the buffer gives memory back.
 	small int
 
@@ -327,16 +329,16 @@ func unexpected(err error) error {
 // bodyBuffer returns rd.buf sized to n, grown or given back as the messages
 // it holds grow and shrink.
 func (rd *Reader) bodyBuffer(n int) []byte {
-	if cap(rd.buf) > readerRetainBytes {
+	if cap(rd.buf) > bufferRetainBytes {
 		// Only a reader that once met a large message pays this branch's
 		// body; the steady state is one comparison. A run of messages that
 		// all fit in the retained size releases the large buffer — the next
 		// large one grows it again, which costs an allocation per run rather
 		// than per message.
-		if n <= readerRetainBytes {
+		if n <= bufferRetainBytes {
 			rd.small++
-			if rd.small >= readerShrinkAfter {
-				rd.buf, rd.small = make([]byte, readerRetainBytes), 0
+			if rd.small >= bufferShrinkAfter {
+				rd.buf, rd.small = make([]byte, bufferRetainBytes), 0
 			}
 		} else {
 			rd.small = 0
@@ -368,6 +370,10 @@ type Writer struct {
 	// err holds the first message that broke it, reported by Flush.
 	max int
 	err error
+
+	// small counts consecutive flushes that would have fit in
+	// bufferRetainBytes while the buffer is larger than that. See release.
+	small int
 }
 
 // NewWriter returns a Writer over w.
@@ -459,7 +465,8 @@ func (wr *Writer) AppendUint16(v uint16) { wr.buf = binary.BigEndian.AppendUint1
 func (wr *Writer) AppendUint32(v uint32) { wr.buf = binary.BigEndian.AppendUint32(wr.buf, v) }
 
 // Flush writes everything buffered and empties the buffer, keeping its
-// capacity for the next batch.
+// capacity for the next batch unless a run of small ones shows it is no longer
+// needed.
 //
 // A failed flush leaves the buffer cleared: the connection's position is no
 // longer known after a partial write, so retrying the same bytes would
@@ -470,13 +477,31 @@ func (wr *Writer) Flush() error {
 		// Nothing of the batch goes out: the message that broke the bound
 		// was part of it, and the caller's conversation is in error before
 		// a byte crossed. The writer is usable again for the next one.
-		wr.err, wr.buf = nil, wr.buf[:0]
+		wr.err = nil
+		wr.release()
 		return err
 	}
 	if len(wr.buf) == 0 {
 		return nil
 	}
 	_, err := wr.w.Write(wr.buf)
-	wr.buf = wr.buf[:0]
+	wr.release()
 	return err
+}
+
+// release empties the buffer, and gives it back when it is larger than
+// bufferRetainBytes and the last bufferShrinkAfter flushes did without: the
+// rule of the Reader's bodyBuffer.
+func (wr *Writer) release() {
+	switch {
+	case cap(wr.buf) <= bufferRetainBytes:
+	case len(wr.buf) > bufferRetainBytes:
+		wr.small = 0
+	default:
+		wr.small++
+		if wr.small >= bufferShrinkAfter {
+			wr.buf, wr.small = nil, 0
+		}
+	}
+	wr.buf = wr.buf[:0]
 }

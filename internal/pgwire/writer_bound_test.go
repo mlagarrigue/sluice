@@ -3,6 +3,7 @@ package pgwire
 import (
 	"bytes"
 	"errors"
+	"io"
 	"testing"
 )
 
@@ -73,5 +74,39 @@ func TestWriterBoundIsInclusive(t *testing.T) {
 	w.End(at)
 	if w.Buffered() != before {
 		t.Errorf("Buffered = %d after a refused in-place message, want the %d before it", w.Buffered(), before)
+	}
+}
+
+// One large batch does not stay allocated for the life of the connection:
+// after bufferShrinkAfter flushes that fit in bufferRetainBytes the Writer's
+// buffer goes back, as the Reader's does, and a batch over it starts the
+// count again.
+func TestWriterGivesALargeBufferBack(t *testing.T) {
+	w := NewWriter(io.Discard)
+	flush := func(n int) {
+		t.Helper()
+		w.Message(FrontendCopyData, make([]byte, n))
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const large = 4 * bufferRetainBytes
+	flush(large)
+	for range bufferShrinkAfter - 1 {
+		flush(1)
+	}
+	if cap(w.buf) < large {
+		t.Fatalf("given back after %d small batches, want %d", bufferShrinkAfter-1, bufferShrinkAfter)
+	}
+	flush(large)
+	for range bufferShrinkAfter - 1 {
+		flush(1)
+	}
+	if cap(w.buf) < large {
+		t.Fatal("a second large batch did not start the count again")
+	}
+	flush(1)
+	if held := cap(w.buf); held > bufferRetainBytes {
+		t.Errorf("the Writer holds %d bytes after %d small batches, want at most %d", held, bufferShrinkAfter, bufferRetainBytes)
 	}
 }

@@ -289,10 +289,12 @@ const (
 	FrontendCopyFail      = 'f'
 )
 
-// KnownBackendType reports whether typ is a message type the backend may
-// send in protocol 3.x (PostgreSQL 18 §54.7). A type outside this set means
-// the message boundary is probably lost, and §54.2.9 says closing the
-// connection is then advisable — which is what the frontend's read loops do.
+// KnownBackendType reports whether typ is a message type the backend may send
+// this client in protocol 3.x (PostgreSQL 18 §54.7): every one but
+// FunctionCallResponse, which answers a FunctionCall this package never sends.
+// A type outside this set means the message boundary is probably lost, and
+// §54.2.9 says closing the connection is then advisable — which is what the
+// frontend's read loops do.
 func KnownBackendType(typ byte) bool {
 	switch typ {
 	case BackendErrorResponse, BackendNoticeResponse, BackendRowDescription, BackendDataRow,
