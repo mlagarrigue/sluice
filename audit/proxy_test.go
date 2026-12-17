@@ -825,3 +825,98 @@ func TestABindOfManyAddressesIsReadOnce(t *testing.T) {
 		t.Errorf("%d bytes written for a line of %d", wrote, ports.Len())
 	}
 }
+
+const forwardforDefaults = "defaults\n    mode http\n    timeout connect 5s\n    timeout client 30s\n    timeout server 300s\n\n"
+
+// forwardedFor lists the backends reported for a missing X-Forwarded-For.
+func forwardedFor(t *testing.T, config string) string {
+	t.Helper()
+	var out []string
+	findings := proxyFindings(t, forwardforDefaults+config, "", Selection{Components: {"proxy"}, CVEs: {"no"}})
+	for i := range findings {
+		if findings[i].Rule == "proxy/forwarded-for" {
+			out = append(out, findings[i].Current)
+		}
+	}
+	return strings.Join(out, "|")
+}
+
+// TestForwardforInAFrontendCoversTheBackendsItServes: HAProxy adds the
+// header when the frontend or the backend asks for it.
+func TestForwardforInAFrontendCoversTheBackendsItServes(t *testing.T) {
+	const bind = "    bind :443 ssl crt /etc/ssl/site.pem ssl-min-ver TLSv1.2\n"
+	for name, config := range map[string]string{
+		"default_backend": "frontend web\n" + bind + "    option forwardfor\n    default_backend app\n\nbackend app\n    server a 127.0.0.1:8080\n",
+		"use_backend":     "frontend web\n" + bind + "    option forwardfor\n    use_backend app if { path /a }\n    default_backend app\n\nbackend app\n    server a 127.0.0.1:8080\n",
+	} {
+		if got := forwardedFor(t, config); got != "" {
+			t.Errorf("%s: reported: %s", name, got)
+		}
+	}
+	const bindTwo = "    bind :8443 ssl crt /etc/ssl/site.pem ssl-min-ver TLSv1.2\n"
+	const app = "\nbackend app\n    server a 127.0.0.1:8080\n"
+	one := "frontend one\n" + bind + "    option forwardfor\n    default_backend app\n\n"
+	for name, config := range map[string]string{
+		"a frontend without the option": one + "frontend two\n" + bindTwo + "    default_backend app\n" + app,
+		"a listen that routes to it":    one + "listen two\n" + bindTwo + "    use_backend app if { path /a }\n    server b 127.0.0.1:9090\n" + app,
+		"a route resolved at run time":  one + "frontend two\n" + bindTwo + "    use_backend %[req.hdr(host),lower]\n" + app,
+		"default_backend from defaults": "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n\nfrontend two\n" + bindTwo + app,
+		"a backend that is a listen":    one + "listen app\n" + bindTwo + "    server a 127.0.0.1:8080\n",
+	} {
+		if got := forwardedFor(t, config); !strings.Contains(got, "backend app") && !strings.Contains(got, "listen app") {
+			t.Errorf("%s: not reported: %q", name, got)
+		}
+	}
+	for name, config := range map[string]string{
+		"a listen with the option":                                 "listen one\n" + bind + "    option forwardfor\n    default_backend app\n" + app,
+		"a frontend that inherits its default_backend":             "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n" + app,
+		"a frontend whose own default_backend hides the defaults'": "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n\nfrontend two\n" + bindTwo + "    default_backend other\n\nbackend other\n    option forwardfor\n    server b 127.0.0.1:9090\n" + app,
+	} {
+		if got := forwardedFor(t, config); got != "" {
+			t.Errorf("%s: reported: %s", name, got)
+		}
+	}
+}
+
+// TestAFromKeywordNamesTheDefaultsASectionTakesItsSettingsFrom: a section
+// is not given the defaults before it when it says from, and a named
+// defaults section may itself take its settings from another one.
+func TestAFromKeywordNamesTheDefaultsASectionTakesItsSettingsFrom(t *testing.T) {
+	const bind = "    bind :443 ssl crt /etc/ssl/site.pem ssl-min-ver TLSv1.2\n"
+	const app = "\nbackend app from d1\n    server a 127.0.0.1:8080\n"
+	const d1 = "defaults d1\n    mode http\n    default_backend app\n\n"
+	for name, config := range map[string]string{
+		"a frontend from the first defaults": d1 + "defaults d2\n    mode http\n\nfrontend one from d2\n" + bind + "    option forwardfor\n    default_backend app\n\n" +
+			"frontend two from d1\n" + bind + app,
+		"a defaults that takes its settings from another": d1 + "defaults d3 from d1\n\nfrontend one from d3\n" + bind + "    option forwardfor\n\n" +
+			"frontend two from d3\n" + bind + app,
+	} {
+		if got := forwardedFor(t, config); !strings.Contains(got, "backend app") {
+			t.Errorf("%s: not reported: %q", name, got)
+		}
+	}
+	// the option comes from the defaults the section names, not the one before
+	covered := "defaults d1\n    mode http\n    option forwardfor\n    default_backend app\n\ndefaults d2\n    mode http\n\nfrontend one from d1\n" + bind + "\nbackend app from d2\n    server a 127.0.0.1:8080\n"
+	if got := forwardedFor(t, covered); got != "" {
+		t.Errorf("a frontend from the defaults that set the option: reported: %s", got)
+	}
+}
+
+// TestTheNearestModeDecides: a section in mode tcp, its own or its nearest
+// defaults', is not HTTP, whatever a defaults farther up says.
+func TestTheNearestModeDecides(t *testing.T) {
+	const web, db = "defaults web\n    mode http\n\n", "    server a 127.0.0.1:5432\n"
+	for name, config := range map[string]string{
+		"its own mode":           web + "backend db\n    mode tcp\n" + db,
+		"a derived defaults'":    web + "defaults raw from web\n    mode tcp\n\nbackend db from raw\n" + db,
+		"the last of two in one": web + "backend db\n    mode http\n    mode tcp\n" + db,
+	} {
+		if got := forwardedFor(t, config); got != "" {
+			t.Errorf("%s: reported: %s", name, got)
+		}
+	}
+	inherited := web + "defaults near from web\n\nbackend app from near\n    server a 127.0.0.1:8080\n"
+	if got := forwardedFor(t, inherited); !strings.Contains(got, "backend app") {
+		t.Errorf("mode http two defaults up: not reported: %q", got)
+	}
+}

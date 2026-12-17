@@ -65,6 +65,7 @@ type ngxBlock struct {
 type haSection struct {
 	Kind  string
 	Name  string
+	From  string // the defaults section it names with "from"
 	Line  int
 	Lines [][]string
 }
@@ -357,8 +358,11 @@ func parseHAProxy(text string) []haSection {
 		case "global", "defaults", "frontend", "backend", "listen":
 			if line[0] != ' ' && line[0] != '\t' {
 				s := haSection{Kind: f[0], Line: n + 1}
-				if len(f) > 1 {
+				if len(f) > 1 && f[1] != "from" {
 					s.Name = f[1]
+				}
+				if k := slices.Index(f, "from"); k > 0 && k+1 < len(f) {
+					s.From = f[k+1]
 				}
 				out = append(out, s)
 				continue
@@ -371,7 +375,7 @@ func parseHAProxy(text string) []haSection {
 	return out
 }
 
-// has says whether a section, or the defaults section before it, holds a
+// has says whether a section, or the defaults it takes its settings from, holds a
 // line starting with words. A "no option" line in the section itself
 // cancels the defaults'.
 func (p *Proxy) has(i int, words ...string) bool {
@@ -386,14 +390,95 @@ func (p *Proxy) has(i int, words ...string) bool {
 		}
 		return found, cancelled
 	}
-	found, cancelled := match(p.HAProxy[i])
-	if found || cancelled {
-		return found
+	for _, j := range p.lineage(i) {
+		if found, cancelled := match(p.HAProxy[j]); found || cancelled {
+			return found
+		}
+	}
+	return false
+}
+
+// lineage is section i and the defaults sections it takes its settings from,
+// nearest first.
+func (p *Proxy) lineage(i int) []int {
+	out := []int{i}
+	for j := p.defaultsOf(i); j >= 0 && !slices.Contains(out, j); j = p.defaultsOf(j) {
+		out = append(out, j)
+	}
+	return out
+}
+
+// defaultsOf is the defaults section that section i takes its settings from:
+// the one it names with from, else for a frontend, backend or listen the
+// nearest one before it; -1 for neither, and for a defaults section that names
+// none, which starts again from HAProxy's own settings
+// (https://docs.haproxy.org/3.2/configuration.html#4).
+func (p *Proxy) defaultsOf(i int) int {
+	s := p.HAProxy[i]
+	if s.From != "" {
+		return slices.IndexFunc(p.HAProxy, func(d haSection) bool { return d.Kind == "defaults" && d.Name == s.From })
+	}
+	if s.Kind == "defaults" {
+		return -1
 	}
 	for j := i - 1; j >= 0; j-- {
 		if p.HAProxy[j].Kind == "defaults" {
-			f, _ := match(p.HAProxy[j])
-			return f
+			return j
+		}
+	}
+	return -1
+}
+
+// forwardedByFrontends says whether the backend i is covered by the sections
+// that send requests to it: HAProxy adds the header when the frontend or the
+// backend asks for it. Every frontend or listen that may route there must ask,
+// by default_backend (its own, else the defaults'), by use_backend, or by a
+// use_backend resolved at run time, which may reach any backend. A listen is a
+// backend of its own, and a backend no section names is not covered.
+func (p *Proxy) forwardedByFrontends(i int) bool {
+	if p.HAProxy[i].Kind != "backend" {
+		return false
+	}
+	name := p.HAProxy[i].Name
+	served := false
+	for j, s := range p.HAProxy {
+		if (s.Kind != "frontend" && s.Kind != "listen") || !p.routesTo(j, name) {
+			continue
+		}
+		if !p.has(j, "option", "forwardfor") {
+			return false
+		}
+		served = true
+	}
+	return served
+}
+
+// routesTo says whether section j may send a request to the backend name.
+func (p *Proxy) routesTo(j int, name string) bool {
+	value := func(l []string, key string) (string, bool) {
+		if len(l) > 1 && l[0] == key {
+			return l[1], true
+		}
+		return "", false
+	}
+	for _, l := range p.HAProxy[j].Lines {
+		if v, ok := value(l, "use_backend"); ok && (v == name || strings.Contains(v, "%[")) {
+			return true
+		}
+	}
+	// the nearest section that sets a default_backend decides
+	for _, k := range p.lineage(j) {
+		set := false
+		for _, l := range p.HAProxy[k].Lines {
+			if v, ok := value(l, "default_backend"); ok {
+				set = true
+				if v == name {
+					return true
+				}
+			}
+		}
+		if set {
+			return false
 		}
 	}
 	return false
@@ -401,9 +486,19 @@ func (p *Proxy) has(i int, words ...string) bool {
 
 func (s haSection) label() string { return strings.TrimSpace(s.Kind + " " + s.Name) }
 
-// httpMode says whether a section proxies HTTP: mode http in it or in the
-// defaults before it.
-func (p *Proxy) httpMode(i int) bool { return p.has(i, "mode", "http") }
+// httpMode says whether a section proxies HTTP: the nearest mode line decides,
+// its own (the last, when it has several) or that of the defaults it takes its
+// settings from.
+func (p *Proxy) httpMode(i int) bool {
+	for _, j := range p.lineage(i) {
+		for _, l := range slices.Backward(p.HAProxy[j].Lines) {
+			if len(l) > 1 && l[0] == "mode" {
+				return l[1] == "http"
+			}
+		}
+	}
+	return false
+}
 
 const (
 	haproxyDoc = "https://docs.haproxy.org/3.2/configuration.html"
@@ -768,7 +863,7 @@ func init() {
 				return []Finding{f}
 			}
 			for i, s := range p.HAProxy {
-				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.has(i, "option", "forwardfor") {
+				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.has(i, "option", "forwardfor") && !p.forwardedByFrontends(i) {
 					bad.add(statement{fmt.Sprintf("%s (line %d)", s.label(), s.Line), i, s.label()})
 				}
 			}
