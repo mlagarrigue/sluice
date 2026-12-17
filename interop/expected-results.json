@@ -372,8 +372,8 @@
       "transfercorruption": "succeeded",
       "ipv6": "succeeded",
       "v2": "unsupported: QUIC version 2 is not implemented",
-      "rebind-port": "failed: quiche keeps loss recovery per path: the packets lost at the rebind stay on the old path, its PTO resends only the oldest, and the stream stalls on the hole",
-      "rebind-addr": "failed: quiche keeps loss recovery per path: the packets lost at the rebind stay on the old path, its PTO resends only the oldest, and the stream stalls on the hole",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
       "connectionmigration": "unsupported: quiche's image does not implement the case"
     }
   },
@@ -385,7 +385,7 @@
       "chacha20": "succeeded",
       "multiplexing": "succeeded",
       "retry": "succeeded",
-      "resumption": "failed: the runner reports a Certificate message in the second handshake, so the session xquic's client offered was not resumed and a full handshake ran instead; cause open",
+      "resumption": "succeeded",
       "zerortt": "succeeded",
       "http3": "succeeded",
       "blackhole": "succeeded",
@@ -498,8 +498,8 @@
       "transfercorruption": "succeeded",
       "ipv6": "succeeded",
       "v2": "unsupported: QUIC version 2 is not implemented",
-      "rebind-port": "succeeded",
-      "rebind-addr": "succeeded",
+      "rebind-port": "random: the runner wants the first PATH_CHALLENGE on a new path answered, and at the rebind the simulator, its 25-packet queue full with the transfer, sometimes drops it (2026-12-16: server packets 172 and 158 under rebind-addr and 190 under rebind-port never reached aioquic); sluice sends a fresh one within about a second, aioquic answers it, and the path is validated",
+      "rebind-addr": "random: the runner wants the first PATH_CHALLENGE on a new path answered, and at the rebind the simulator, its 25-packet queue full with the transfer, sometimes drops it (2026-12-16: server packets 172 and 158 under rebind-addr and 190 under rebind-port never reached aioquic); sluice sends a fresh one within about a second, aioquic answers it, and the path is validated",
       "connectionmigration": "succeeded"
     },
     "client": {
