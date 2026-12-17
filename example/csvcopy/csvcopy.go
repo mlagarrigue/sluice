@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -63,7 +64,7 @@ func Load(ctx context.Context, conn *postgres.Conn, r io.Reader) (int64, error) 
 	// RowsPerTx past any file this example loads: one transaction, so an
 	// abort leaves nothing behind. A loader of unbounded files would choose a
 	// size and resume after the last committed batch instead.
-	cp, err := conn.CopyFrom(ctx, Copy, postgres.CopyConfig{RowsPerTx: 1 << 40})
+	cp, err := conn.CopyFrom(ctx, Copy, postgres.CopyConfig{RowsPerTx: math.MaxInt})
 	if err != nil {
 		return 0, err
 	}

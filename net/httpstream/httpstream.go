@@ -839,7 +839,7 @@ func ceilings(c Config) error {
 	}{
 		{"Config.MaxHeaderBytes", c.MaxHeaderBytes},
 	} {
-		if f.v > math.MaxUint32 {
+		if int64(f.v) > math.MaxUint32 {
 			err = errors.Join(err, fmt.Errorf("httpstream: %s %d is over %d: HTTP/2 announces it in a 32-bit SETTINGS value (RFC 9113 §6.5.1)",
 				f.name, f.v, uint32(math.MaxUint32)))
 		}
