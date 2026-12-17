@@ -22,15 +22,14 @@ import (
 var licenseFile = regexp.MustCompile(`(?i)^(licen[cs]e|copying)([-._].*)?$`)
 
 // licenseSigns are the phrases each licence's text carries, all of them,
-// checked in this order, and BSD-3 before BSD-2, whose clauses it repeats. A
-// text that opens with the title of a licence that quotes others is that
-// licence: the GPL quotes the Affero and the Lesser licences, and the MPL the
-// Affero one, deep in their texts. Only when no such title opens the text are
-// the phrases looked for in all of it, which names a file that holds a notice,
-// or several licences.
+// checked in this order, and BSD-3 before BSD-2, whose clauses it repeats. The
+// licences that quote others come first. A text that holds the title of one, its
+// version right after it, is the licence whose title stands first: the GPL
+// quotes the Affero and the Lesser licences, and the MPL the Affero one, but not
+// as a title. Without one, for a notice, the phrases are looked for one by one.
 var licenseSigns = []struct {
 	id     string
-	quotes bool // its text quotes other licences, so its title is looked for at the head
+	quotes bool // its text quotes other licences: its signs, joined, are its title
 	signs  []string
 }{
 	{"AGPL-3.0", true, []string{"gnu affero general public license", "version 3"}},
@@ -47,24 +46,22 @@ var licenseSigns = []struct {
 	{"Unlicense", false, []string{"this is free and unencumbered software released into the public domain"}},
 }
 
-// titleSpan is how far into a text a licence's title may stand: a copyright
-// line or two come first.
-const titleSpan = 300
-
 // identifyLicense names a licence text by its SPDX identifier, "" when it
 // matches none: case and line breaks are not the licence's.
 func identifyLicense(text string) string {
 	t := strings.Join(strings.Fields(strings.ToLower(text)), " ")
-	head := t[:min(len(t), titleSpan)]
-	for _, whole := range []bool{false, true} {
-		in := head
-		if whole {
-			in = t
+	id, first := "", len(t)
+	for _, l := range licenseSigns {
+		if at := strings.Index(t, strings.Join(l.signs, " ")); l.quotes && at >= 0 && at < first {
+			id, first = l.id, at
 		}
-		for _, l := range licenseSigns {
-			if (whole || l.quotes) && !slices.ContainsFunc(l.signs, func(s string) bool { return !strings.Contains(in, s) }) {
-				return l.id
-			}
+	}
+	if id != "" {
+		return id
+	}
+	for _, l := range licenseSigns {
+		if !slices.ContainsFunc(l.signs, func(s string) bool { return !strings.Contains(t, s) }) {
+			return l.id
 		}
 	}
 	return ""

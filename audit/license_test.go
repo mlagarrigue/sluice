@@ -142,6 +142,7 @@ func TestALicenceFileNotReadIsUnknown(t *testing.T) {
 // MPL's definition of a secondary licence quote the Affero licence, and
 // the GPL's last page names the Lesser one. Each text is what its title says.
 func TestAFullLicenceTextIsNamedByItsTitle(t *testing.T) {
+	header := strings.Repeat("Project Name: a library for streams. Maintained by the Authors. ", 7) + "\n\n"
 	const gplBody = "\n Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n" +
 		" Everyone is permitted to copy and distribute verbatim copies\n of this license document, but changing it is not allowed.\n\n Preamble\n\n" +
 		"  The licenses for most software and other practical works are designed\nto take away your freedom to share and change the works.\n\n" +
@@ -162,6 +163,9 @@ func TestAFullLicenceTextIsNamedByItsTitle(t *testing.T) {
 		"AGPL-3.0": "                    GNU AFFERO GENERAL PUBLIC LICENSE\n                       Version 3, 19 November 2007\n" + gplBody,
 		"LGPL-3.0": "                   GNU LESSER GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007\n" + gplBody,
 	} {
+		if got := identifyLicense(header + text); got != want {
+			t.Errorf("a full %s text after a project header is named %q", want, got)
+		}
 		if got := identifyLicense(text); got != want {
 			t.Errorf("a full %s text is named %q", want, got)
 		}
@@ -177,15 +181,25 @@ func TestALicenceFarFromTheStartOfTheFileIsStillNamed(t *testing.T) {
 		"THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND [...]\n\n"
 	header := strings.Repeat("Project Name: a library for streams. Maintained by the Authors. ", 6) + "\n\n"
 	for name, c := range map[string]struct{ text, want string }{
-		"MIT then GPL-3":           {mit + gplText, "GPL-3.0"},
-		"MIT then Apache-2.0":      {mit + apacheText, "Apache-2.0"},
-		"header then GPL-3 notice": {header + "This program is free software: you can redistribute it under the terms of the GNU General Public License, version 3 of the License.\n", "GPL-3.0"},
-		"Apache-2.0 then GPL-2.0":  {apacheText + "\n" + strings.Repeat("Some text of the project. ", 20) + "\n GNU GENERAL PUBLIC LICENSE\n Version 2, June 1991\n", "GPL-2.0"},
-		"Apache-2.0 alone":         {apacheText, "Apache-2.0"},
-		"MIT alone":                {mit, "MIT"},
+		"MIT then GPL-3":                            {mit + gplText, "GPL-3.0"},
+		"MIT then Apache-2.0":                       {mit + apacheText, "Apache-2.0"},
+		"header then GPL-3 notice":                  {header + "This program is free software: you can redistribute it under the terms of the GNU General Public License, version 3 of the License.\n", "GPL-3.0"},
+		"Apache-2.0 then GPL-2.0":                   {apacheText + "\n" + strings.Repeat("Some text of the project. ", 20) + "\n GNU GENERAL PUBLIC LICENSE\n Version 2, June 1991\n", "GPL-2.0"},
+		"Apache-2.0 alone":                          {apacheText, "Apache-2.0"},
+		"MIT alone":                                 {mit, "MIT"},
+		"a GPL-3 text a notice of the MPL precedes": {"Contains files under the Mozilla Public License, version 2.0.\n\n" + gplTitle("3, 29 June 2007"), "GPL-3.0"},
+		"a GPL-2 text that names a version 3":       {gplTitle("2, June 1991") + "Uses Foo, version 3.\n", "GPL-2.0"},
+		"GPL-2 then GPL-3":                          {gplTitle("2, June 1991") + gplTitle("3, 29 June 2007"), "GPL-2.0"},
+		"GPL-3 then GPL-2":                          {gplTitle("3, 29 June 2007") + gplTitle("2, June 1991"), "GPL-3.0"},
+		"a notice of two licences, no title":        {"The client is under the Mozilla Public License, version 2.0; the server under the GNU Affero General Public License, version 3.\n", "AGPL-3.0"},
 	} {
 		if got := identifyLicense(c.text); got != c.want {
 			t.Errorf("%s: named %q, want %q", name, got, c.want)
 		}
 	}
+}
+
+// gplTitle is the head of a GPL text of a version, as the text sets it.
+func gplTitle(version string) string {
+	return "                    GNU GENERAL PUBLIC LICENSE\n                       Version " + version + "\n\n Preamble\n"
 }
