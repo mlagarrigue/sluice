@@ -27,6 +27,12 @@ import (
 // The check and the write are two steps: a process stopped between them,
 // for longer than the lease, can still write once — the limit of a lock
 // kept in files rather than by a server.
+//
+// The expiry is a time of the wall clock, which another process compares with
+// its own reading of it. A clock set forward by what the lease has left, two
+// thirds of it or more, makes a live lease look expired: a second process may
+// take it, and the first finds its lease lost at its next renewal or write. A
+// clock set back keeps a dead process's lease that much longer.
 type DirStore struct {
 	// Path is the directory; it must exist.
 	Path string

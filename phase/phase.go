@@ -43,11 +43,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Input is what a job's output depends on, as strings the application
 // formats itself (a date in ISO 8601), so that its canonical form is
-// unambiguous. It is fingerprinted.
+// unambiguous. It is fingerprinted. A key or a value that is not valid UTF-8
+// is refused by [Job.Run]: a file name of arbitrary bytes goes in quoted
+// ([strconv.Quote]).
 type Input map[string]string
 
 // Counts is what a phase produced, by name — rows loaded, files read —
@@ -145,8 +148,17 @@ func (j *Job) validate() error {
 			return fmt.Errorf("phase: job %q: two phases named %q", j.Name, p.Name)
 		case p.Run == nil:
 			return fmt.Errorf("phase: job %q: phase %q has no Run", j.Name, p.Name)
+		case !utf8.ValidString(p.Name):
+			return fmt.Errorf("phase: job %q: the name of phase %q is not valid UTF-8", j.Name, p.Name)
 		}
 		seen[p.Name] = true
+	}
+	// The record and its fingerprint are JSON, which writes every invalid byte
+	// as the same U+FFFD: two inputs would share one fingerprint.
+	for k, v := range j.Input {
+		if !utf8.ValidString(k) || !utf8.ValidString(v) {
+			return fmt.Errorf("phase: job %q: Input %q: %q is not valid UTF-8; quote or encode the value", j.Name, k, v)
+		}
 	}
 	return nil
 }

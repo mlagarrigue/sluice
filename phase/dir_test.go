@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -283,5 +284,23 @@ func TestLocksAndReleasesNeverOverlap(t *testing.T) {
 	wg.Wait()
 	if held.Load() == 0 {
 		t.Error("no Lock succeeded")
+	}
+}
+
+// A lease names its holder's process and host, and whoever may write it may
+// take the job: it is its owner's alone, as the record is.
+func TestALeaseFileIsItsOwnersAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits on windows")
+	}
+	d := Dir(t.TempDir())
+	l := lockDir(t, d)
+	defer func() { _ = l.Release(t.Context()) }()
+	info, err := os.Stat(filepath.Join(d.Path, "job.lease"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := info.Mode().Perm(); m != 0o600 {
+		t.Errorf("the lease file's mode is %o, want 600", m)
 	}
 }
