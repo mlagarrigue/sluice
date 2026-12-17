@@ -97,6 +97,12 @@ type Renderer struct {
 	// Refused answers e.Status and [Exchange.Report]. It runs once per
 	// refused exchange, in batch order, and must not modify e: the
 	// exchange's headers still go out on the answer.
+	//
+	// The 204 the router gives an OPTIONS request is an answer, not a
+	// refusal: a 204 without a diagnostic does not come here, and goes out
+	// with its Allow field and no body. A refusal made through
+	// [Exchange.Refuse] carries a diagnostic; one a stage of the caller's
+	// own made by writing Status may carry none.
 	Refused func(e *Exchange) (status int, body any)
 }
 
@@ -114,6 +120,8 @@ func (r Renderer) RenderOpen(exchanges []Exchange, serve func(o Open) (status in
 		var status int
 		var body any
 		switch {
+		case e.Status == 204 && len(e.Diagnostics) == 0: // the router's answer to OPTIONS
+			status = e.Status
 		case e.Refused() && r.Refused != nil:
 			status, body = r.Refused(e)
 		case e.Refused():

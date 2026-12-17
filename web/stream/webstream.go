@@ -159,8 +159,9 @@ func (e *Exchange) Refuse(status int, d diagnostics.Diagnostic) {
 	e.Diagnostics = append(e.Diagnostics, d)
 }
 
-// Refused reports whether a stage has refused the exchange. Stages skip a
-// refused element; they never remove it.
+// Refused reports whether a stage has refused the exchange, or the router has
+// already answered it (OPTIONS). Stages skip such an element; they never
+// remove it. [Renderer.Refused] is called only for a refusal.
 func (e *Exchange) Refused() bool { return e.Status != 0 }
 
 // Exchanges wraps a transport batch for the stages, appending to dst so a

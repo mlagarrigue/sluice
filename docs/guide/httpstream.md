@@ -230,6 +230,10 @@ place of the package's function: every refusal, from every stage, goes
 out in that document. `Exchange.Report` gives back the package's document
 for the refusals the framework does not rewrite.
 
+The router's own answer to an `OPTIONS` request, a 204 with its `Allow`
+field, is not a refusal: it does not reach `Refused` unless a stage
+recorded a diagnostic on it.
+
 ```go
 var render = stream.Renderer{Refused: func(e *stream.Exchange) (int, any) {
     return e.Status, apiError{Code: e.Diagnostics[0].Code}
