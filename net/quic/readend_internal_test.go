@@ -226,3 +226,30 @@ func TestOwnStreamClosedBetweenFINAndHandOffKeepsItsEnd(t *testing.T) {
 		})
 	}
 }
+
+// A Read parked when StopSending is called must still see the end of the
+// stream when the peer's last delta, bytes and FIN together, arrives: the
+// bytes are dropped, the end is not.
+func TestParkedReadSeesTheEndWhenTheLastDeltaFollowsStopSending(t *testing.T) {
+	c, _ := newBenchConn(t)
+	defer c.Close()
+	s := newStream(c, 0)
+
+	pending := readAsync(s, make([]byte, 16))
+	time.Sleep(50 * time.Millisecond) // let the Read park
+	if err := s.StopSending(0); err != nil {
+		t.Fatal(err)
+	}
+	delta, finished := deliverAs(t, s, 0, "late", true)
+	if dropped := s.keepForRead(delta, finished); dropped != 4 {
+		t.Fatalf("keepForRead dropped %d bytes, want 4", dropped)
+	}
+	select {
+	case r := <-pending:
+		if r.n != 0 || !errors.Is(r.err, io.EOF) {
+			t.Fatalf("Read = %d, %v, want 0, io.EOF", r.n, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a Read parked before StopSending never woke on the FIN that followed it")
+	}
+}

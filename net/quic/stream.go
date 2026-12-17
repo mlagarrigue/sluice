@@ -231,6 +231,8 @@ func (s *Stream) deliver(f Frame, dst []byte) (delta []byte, finished bool, high
 // nobody drains, they would stay uncredited for the life of the
 // connection: 24 streams abandoned with 16 KiB each in flight take 384 KiB
 // off a 1 MiB window for good (measured).
+// The end is signalled all the same: a Read parked before StopSending still
+// has to learn of it.
 func (s *Stream) keepForRead(delta []byte, finished bool) (dropped uint64) {
 	s.mu.Lock()
 	if s.endTaken {
@@ -243,7 +245,7 @@ func (s *Stream) keepForRead(delta []byte, finished bool) (dropped uint64) {
 		s.readEnded = true
 	}
 	s.mu.Unlock()
-	if dropped == 0 && (len(delta) > 0 || finished) {
+	if finished || (dropped == 0 && len(delta) > 0) {
 		s.signal()
 	}
 	return dropped
