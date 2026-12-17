@@ -22,34 +22,49 @@ import (
 var licenseFile = regexp.MustCompile(`(?i)^(licen[cs]e|copying)([-._].*)?$`)
 
 // licenseSigns are the phrases each licence's text carries, all of them,
-// checked in this order: the GNU family before the permissive ones, whose
-// phrases the GPL's own text does not contain, and BSD-3 before BSD-2,
-// whose clauses it repeats.
+// checked in this order, and BSD-3 before BSD-2, whose clauses it repeats. A
+// text that opens with the title of a licence that quotes others is that
+// licence: the GPL quotes the Affero and the Lesser licences, and the MPL the
+// Affero one, deep in their texts. Only when no such title opens the text are
+// the phrases looked for in all of it, which names a file that holds a notice,
+// or several licences.
 var licenseSigns = []struct {
-	id    string
-	signs []string
+	id     string
+	quotes bool // its text quotes other licences, so its title is looked for at the head
+	signs  []string
 }{
-	{"AGPL-3.0", []string{"gnu affero general public license", "version 3"}},
-	{"LGPL-3.0", []string{"gnu lesser general public license", "version 3"}},
-	{"LGPL-2.1", []string{"gnu lesser general public license", "version 2.1"}},
-	{"GPL-3.0", []string{"gnu general public license", "version 3"}},
-	{"GPL-2.0", []string{"gnu general public license", "version 2"}},
-	{"MPL-2.0", []string{"mozilla public license", "version 2.0"}},
-	{"Apache-2.0", []string{"apache license", "version 2.0"}},
-	{"MIT", []string{"permission is hereby granted, free of charge", `the software is provided "as is"`}},
-	{"ISC", []string{"permission to use, copy, modify, and/or distribute this software for any purpose"}},
-	{"BSD-3-Clause", []string{"redistribution and use in source and binary forms", "neither the name"}},
-	{"BSD-2-Clause", []string{"redistribution and use in source and binary forms"}},
-	{"Unlicense", []string{"this is free and unencumbered software released into the public domain"}},
+	{"AGPL-3.0", true, []string{"gnu affero general public license", "version 3"}},
+	{"LGPL-3.0", true, []string{"gnu lesser general public license", "version 3"}},
+	{"LGPL-2.1", true, []string{"gnu lesser general public license", "version 2.1"}},
+	{"GPL-3.0", true, []string{"gnu general public license", "version 3"}},
+	{"GPL-2.0", true, []string{"gnu general public license", "version 2"}},
+	{"MPL-2.0", true, []string{"mozilla public license", "version 2.0"}},
+	{"Apache-2.0", false, []string{"apache license", "version 2.0"}},
+	{"MIT", false, []string{"permission is hereby granted, free of charge", `the software is provided "as is"`}},
+	{"ISC", false, []string{"permission to use, copy, modify, and/or distribute this software for any purpose"}},
+	{"BSD-3-Clause", false, []string{"redistribution and use in source and binary forms", "neither the name"}},
+	{"BSD-2-Clause", false, []string{"redistribution and use in source and binary forms"}},
+	{"Unlicense", false, []string{"this is free and unencumbered software released into the public domain"}},
 }
+
+// titleSpan is how far into a text a licence's title may stand: a copyright
+// line or two come first.
+const titleSpan = 300
 
 // identifyLicense names a licence text by its SPDX identifier, "" when it
 // matches none: case and line breaks are not the licence's.
 func identifyLicense(text string) string {
 	t := strings.Join(strings.Fields(strings.ToLower(text)), " ")
-	for _, l := range licenseSigns {
-		if !slices.ContainsFunc(l.signs, func(s string) bool { return !strings.Contains(t, s) }) {
-			return l.id
+	head := t[:min(len(t), titleSpan)]
+	for _, whole := range []bool{false, true} {
+		in := head
+		if whole {
+			in = t
+		}
+		for _, l := range licenseSigns {
+			if (whole || l.quotes) && !slices.ContainsFunc(l.signs, func(s string) bool { return !strings.Contains(in, s) }) {
+				return l.id
+			}
 		}
 	}
 	return ""

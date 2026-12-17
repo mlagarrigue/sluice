@@ -137,3 +137,55 @@ func TestALicenceFileNotReadIsUnknown(t *testing.T) {
 		t.Errorf("licences %v, want MIT and unknown", got)
 	}
 }
+
+// TestAFullLicenceTextIsNamedByItsTitle: the GPL's article 13 and the
+// MPL's definition of a secondary licence quote the Affero licence, and
+// the GPL's last page names the Lesser one. Each text is what its title says.
+func TestAFullLicenceTextIsNamedByItsTitle(t *testing.T) {
+	const gplBody = "\n Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n" +
+		" Everyone is permitted to copy and distribute verbatim copies\n of this license document, but changing it is not allowed.\n\n Preamble\n\n" +
+		"  The licenses for most software and other practical works are designed\nto take away your freedom to share and change the works.\n\n" +
+		"  13. Use with the GNU Affero General Public License.\n\n" +
+		"permission to link or combine any covered work with a work licensed\n" +
+		"under version 3 of the GNU Affero General Public License into a single\n" +
+		"combined work, and to convey the resulting work.\n" +
+		"use the GNU Lesser General Public License instead of this License. But first, please read\n" +
+		"<https://www.gnu.org/licenses/why-not-lgpl.html>.\n"
+	const mplBody = "\n" +
+		"1.1. \"Contributor\"\n    means each individual or legal entity that creates, contributes to\n    the creation of, or owns Covered Software.\n\n" +
+		"1.2. \"Contributor Version\"\n    means the combination of the Contributions of others (if any) used\n    by a Contributor and that particular Contributor's Contribution.\n\n" +
+		"1.12. \"Secondary License\"\n    means either the GNU General Public License, Version 2.0, the GNU\n" +
+		"    Lesser General Public License, Version 2.1, the GNU Affero General\n    Public License, Version 3.0, or any later versions of those\n    licenses.\n"
+	for want, text := range map[string]string{
+		"GPL-3.0":  "                    GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007\n" + gplBody,
+		"MPL-2.0":  "Mozilla Public License Version 2.0\n==================================\n" + mplBody,
+		"AGPL-3.0": "                    GNU AFFERO GENERAL PUBLIC LICENSE\n                       Version 3, 19 November 2007\n" + gplBody,
+		"LGPL-3.0": "                   GNU LESSER GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007\n" + gplBody,
+	} {
+		if got := identifyLicense(text); got != want {
+			t.Errorf("a full %s text is named %q", want, got)
+		}
+	}
+}
+
+// TestALicenceFarFromTheStartOfTheFileIsStillNamed: a file that carries
+// several licences, or a project's header ahead of a short notice, is read
+// by the licence it quotes, not by the first one only.
+func TestALicenceFarFromTheStartOfTheFileIsStillNamed(t *testing.T) {
+	mit := strings.Repeat("Copyright (c) 2013 The Authors. All rights reserved. ", 8) + "\n" +
+		"Permission is hereby granted, free of charge, to any person obtaining a copy of this software [...]\n" +
+		"THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND [...]\n\n"
+	header := strings.Repeat("Project Name: a library for streams. Maintained by the Authors. ", 6) + "\n\n"
+	for name, c := range map[string]struct{ text, want string }{
+		"MIT then GPL-3":           {mit + gplText, "GPL-3.0"},
+		"MIT then Apache-2.0":      {mit + apacheText, "Apache-2.0"},
+		"header then GPL-3 notice": {header + "This program is free software: you can redistribute it under the terms of the GNU General Public License, version 3 of the License.\n", "GPL-3.0"},
+		"Apache-2.0 then GPL-2.0":  {apacheText + "\n" + strings.Repeat("Some text of the project. ", 20) + "\n GNU GENERAL PUBLIC LICENSE\n Version 2, June 1991\n", "GPL-2.0"},
+		"Apache-2.0 alone":         {apacheText, "Apache-2.0"},
+		"MIT alone":                {mit, "MIT"},
+	} {
+		if got := identifyLicense(c.text); got != c.want {
+			t.Errorf("%s: named %q, want %q", name, got, c.want)
+		}
+	}
+}
