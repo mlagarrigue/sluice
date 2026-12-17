@@ -53,10 +53,11 @@ import (
 //
 //   - A built-in type (OID below 16384, PostgreSQL's FirstNormalObjectId) that
 //     the scanner does not read is an error naming both types.
-//   - A user-defined type or a domain (OID 16384 and above) is accepted, and
-//     the per-value width checks are what stand guard. That is deliberate: a
-//     domain over int8 is sent as int8 and scans as int8, and its OID is
-//     assigned per database, so no fixed list could name it.
+//   - A type the database created (OID 16384 and above) is accepted, and the
+//     per-value width checks are what stand guard: its OID is assigned per
+//     database, so no fixed list could name it. A domain is not one of them:
+//     the server describes its column by the type it is over, so a domain
+//     over int8 scans as int8.
 //   - A [RowBlock] built with newRows carries no description, so there is
 //     nothing to compare and the scan goes ahead on width alone.
 
@@ -81,9 +82,14 @@ func checkColumn(rows *RowBlock, col int, scanner string, accepts ...uint32) err
 	if slices.Contains(accepts, got) {
 		return nil
 	}
-	return fmt.Errorf("%w: column %d (%q) has type %s, and %s reads %s",
-		pgtype.ErrCodec, col, rows.desc[col].Name, oidName(got), scanner, oidName(accepts[0]))
+	return fmt.Errorf("%w: column %d (%s) has type %s, and %s reads %s",
+		pgtype.ErrCodec, col, columnName(rows.desc[col]), oidName(got), scanner, oidName(accepts[0]))
 }
+
+// columnName quotes a column's name for an error, cut past the longest a
+// PostgreSQL identifier runs: the name is the server's, and a message may
+// carry one of megabytes.
+func columnName(f Field) string { return `"` + logText(f.Name, maxIdentifierBytes) + `"` }
 
 // oidName renders a type OID for an error message.
 func oidName(oid uint32) string {
@@ -223,9 +229,11 @@ func ScanBool(dst []bool, rows *RowBlock, col int) ([]bool, error) {
 // SELECT 'a'), xml and refcursor columns — the built-ins
 // whose binary form is the string's own bytes — and, like every scanner, a
 // column of a type the database created, such as an enum, whose binary form
-// is its label. A created type whose binary form is not a string — a
-// composite, an array of an enum — is refused at its first value: it starts
-// with a 4-byte count, so it holds a NUL byte, which no PostgreSQL text can.
+// is its label. What tells a created type that is no string apart is a NUL
+// byte, which no PostgreSQL text holds: a composite, or an array of an enum,
+// starts with a 4-byte count and is refused at its first value. A binary form
+// without one goes through as it came: an ltree is returned with the version
+// byte that opens it, and is read with [pgtype.LtreeCodec] instead.
 //
 // Each string is a copy: a string is immutable in Go and the batch's buffer is
 // not, so a borrowed one would change under its holder at the next batch.
@@ -247,8 +255,8 @@ func ScanText(dst []string, rows *RowBlock, col int) ([]string, error) {
 			return dst, fmt.Errorf("%w: row %d, column %d", ErrNullValue, i, col)
 		}
 		if created && bytes.IndexByte(b, 0) >= 0 {
-			return dst, fmt.Errorf("%w: row %d, column %d (%q) holds a NUL byte, which no text can: its type is not a label, such as a composite or an array — decode it with its codec",
-				pgtype.ErrCodec, i, col, rows.desc[col].Name)
+			return dst, fmt.Errorf("%w: row %d, column %d (%s) holds a NUL byte, which no text can: its type is not a label, such as a composite or an array — decode it with its codec",
+				pgtype.ErrCodec, i, col, columnName(rows.desc[col]))
 		}
 		dst = append(dst, string(b))
 	}

@@ -268,7 +268,7 @@ type replReader struct {
 
 func (r *replReader) fail(what string) {
 	if r.err == nil {
-		r.err = fmt.Errorf("%w: pgoutput message truncated in %s", ErrProtocol, what)
+		r.err = fmt.Errorf("%w: message truncated in %s", ErrProtocol, what)
 	}
 }
 

@@ -67,8 +67,9 @@ func TestListenRefuses(t *testing.T) {
 		"trailing":   append(beNotification("c", "p")[5:], 0),
 		"no channel": {0, 0},
 	} {
-		if _, err := parseNotification(body); !errors.Is(err, ErrProtocol) {
-			t.Errorf("%s: %v, want ErrProtocol", name, err)
+		// The reader is the one pgoutput messages use, and this is not one.
+		if _, err := parseNotification(body); !errors.Is(err, ErrProtocol) || strings.Contains(err.Error(), "pgoutput") {
+			t.Errorf("%s: %v, want ErrProtocol and no mention of pgoutput", name, err)
 		}
 	}
 }

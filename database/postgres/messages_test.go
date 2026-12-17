@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,6 +64,13 @@ func TestParseErrorAllFields(t *testing.T) {
 		"P", "10",
 		"p", "3",
 		"q", "SELECT 1 FORM t",
+		"D", "a detail",
+		"H", "a hint",
+		"W", "a context",
+		"s", "public",
+		"t", "orders",
+		"c", "id",
+		"n", "orders_pkey",
 		"d", "int8",
 		"F", "scan.l",
 		"L", "1176",
@@ -77,6 +83,8 @@ func TestParseErrorAllFields(t *testing.T) {
 	want := Error{
 		Severity: "ERROR", Code: "42601", Message: "syntax error at or near \"FORM\"",
 		Position: 10, InternalPosition: 3, InternalQuery: "SELECT 1 FORM t",
+		Detail: "a detail", Hint: "a hint", Where: "a context",
+		Schema: "public", Table: "orders", Column: "id", Constraint: "orders_pkey",
 		DataType: "int8", File: "scan.l", Line: "1176", Routine: "scanner_yyerror",
 	}
 	if *e != want {
@@ -167,7 +175,7 @@ func TestParseRowDescription(t *testing.T) {
 	if len(fields) != 2 {
 		t.Fatalf("got %d fields, want 2", len(fields))
 	}
-	if fields[0].Name != "id" || fields[0].TypeOID != 20 {
+	if fields[0].Name != "id" || fields[0].TypeOID != 20 || fields[0].TypeSize != 8 {
 		t.Errorf("field 0 = %+v", fields[0])
 	}
 	if fields[1].Name != "total" || fields[1].Format != pgwire.FormatBinary {
@@ -276,6 +284,8 @@ func TestRowsRejectsWrongWidth(t *testing.T) {
 	}
 }
 
+// A field length is signed, and -1 alone is NULL: any other negative one is a
+// row read at the wrong offset, never a bound to slice the body with.
 func TestRowsRejectsMalformed(t *testing.T) {
 	tests := []struct {
 		name string
@@ -288,6 +298,8 @@ func TestRowsRejectsMalformed(t *testing.T) {
 			b = binary.BigEndian.AppendUint32(b, 99)
 			return append(b, 'x')
 		}()},
+		{"a length of -2", []byte{0, 1, 0xFF, 0xFF, 0xFF, 0xFE, 'x'}},
+		{"the most negative length", []byte{0, 1, 0x80, 0, 0, 0, 'x'}},
 		{"trailing bytes", append(dataRow([]byte("a")), 'x')},
 	}
 	for _, tt := range tests {
@@ -372,24 +384,32 @@ func TestWriterExtendedQuerySequence(t *testing.T) {
 	wr.Parse("", "SELECT id FROM orders WHERE id = ANY($1)", []uint32{1016})
 	wr.BindBinary("", "", [][]byte{[]byte("\x00\x01"), nil})
 	wr.Describe('P', "")
-	wr.Execute("", 0)
+	wr.Execute("", 7)
 	wr.Sync()
 	if err := wr.Flush(); err != nil {
 		t.Fatal(err)
 	}
 
 	rd := pgwire.NewReader(bytes.NewReader(out.Bytes()))
-	var types []byte
+	var sent []string // each message, its type then its body
 	for {
 		m, err := rd.Next()
 		if err != nil {
 			break
 		}
-		types = append(types, m.Type)
+		sent = append(sent, string(m.Type)+string(m.Body))
 	}
-	want := []byte{pgwire.FrontendParse, pgwire.FrontendBind, pgwire.FrontendDescribe, pgwire.FrontendExecute, pgwire.FrontendSync}
-	if !slices.Equal(types, want) {
-		t.Errorf("message types = %q, want %q", types, want)
+	want := strings.Join([]string{
+		"P\x00SELECT id FROM orders WHERE id = ANY($1)\x00\x00\x01\x00\x00\x03\xf8",
+		// No portal or statement name, one format for the parameters (binary),
+		// two parameters, the second NULL, one format for the result (binary).
+		"B\x00\x00\x00\x01\x00\x01\x00\x02\x00\x00\x00\x02\x00\x01\xff\xff\xff\xff\x00\x01\x00\x01",
+		"DP\x00",
+		"E\x00\x00\x00\x00\x07", // no portal name, seven rows
+		"S",
+	}, "|")
+	if got := strings.Join(sent, "|"); got != want {
+		t.Errorf("sent %q\nwant %q", got, want)
 	}
 }
 
@@ -582,7 +602,7 @@ func TestRowsRefuseABatchPastTheOffsetRange(t *testing.T) {
 
 // A RowDescription with bytes after its last column is being read at the
 // wrong offset, and every field above it is then plausible nonsense —
-// the same refusal Rows.appendRow makes for a DataRow.
+// the same refusal RowBlock.appendRow makes for a DataRow.
 func TestParseRowDescriptionRefusesTrailingBytes(t *testing.T) {
 	body := append(rowDesc([]string{"id"}, []uint32{pgtype.OIDInt8}), 0xff)
 	if _, err := parseRowDescription(nil, body); !errors.Is(err, ErrProtocol) {
@@ -850,5 +870,32 @@ func TestAnUnreadablePositionIsCutInItsError(t *testing.T) {
 	}
 	if len(err.Error()) > 256 {
 		t.Errorf("the error is %d bytes long: the position is quoted whole", len(err.Error()))
+	}
+}
+
+// A column name is the server's, up to MaxMessageBytes of it: a scan error
+// quotes its start, not the whole.
+func TestAScanErrorCutsTheColumnName(t *testing.T) {
+	name := strings.Repeat("n", 1<<20)
+	for _, tc := range []struct {
+		name string
+		oid  uint32
+		scan func(*RowBlock) error
+	}{
+		{"a type the scanner does not read", pgtype.OIDText, func(r *RowBlock) error { _, err := ScanInt8(nil, r, 0); return err }},
+		{"a NUL in a created type", firstNormalObjectID, func(r *RowBlock) error { _, err := ScanText(nil, r, 0); return err }},
+	} {
+		r := newRows(1, 4, 0)
+		r.start([]Field{{Name: name, TypeOID: tc.oid}}, 4, 0)
+		if err := r.appendRow(dataRow([]byte("a\x00b"))); err != nil {
+			t.Fatal(err)
+		}
+		err := tc.scan(r)
+		if err == nil || !strings.Contains(err.Error(), "nnn") {
+			t.Fatalf("%s: %v, want an error naming the column", tc.name, err)
+		}
+		if n := len(err.Error()); n > 4<<10 {
+			t.Errorf("%s: the error is %d bytes long, the column's name quoted whole", tc.name, n)
+		}
 	}
 }
