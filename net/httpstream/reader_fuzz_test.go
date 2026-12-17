@@ -1,8 +1,13 @@
 package httpstream
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,19 +55,70 @@ func FuzzReaderChunkedAcrossReads(f *testing.F) {
 	})
 }
 
-// readThrough drains c's requests into "method target body" strings, since
-// every field borrows the read buffer.
+// FuzzReaderStreamedBody: BodyDelivery chooses how a body is handed over, not
+// what it is. The same bytes, read whole under BodyWhole and cut into reads of
+// fuzzer-chosen sizes under BodyStreamed, must yield the same requests — head,
+// body, trailers — and end with the same status. The two decode a chunked
+// body with two state machines, walkChunks and bodyStream.step; the bounds
+// are small so that the fuzzer reaches them.
+func FuzzReaderStreamedBody(f *testing.F) {
+	const chunked = "POST /u HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n"
+	const length = "POST /l HTTP/1.1\r\nHost: h\r\nContent-Length: "
+	const next = "GET /next HTTP/1.1\r\nHost: h\r\n\r\n"
+	atHead := byte(len(chunked)) // the first read ends with the head
+	f.Add([]byte(chunked+"5\r\nhello\r\n6;e=1\r\n world\r\n0\r\nT: v\r\nU: w\r\n\r\n"+next), []byte{atHead, 7, 3})
+	f.Add([]byte(chunked+"5\r\nhello\r\n0\r\n\r\n"+next), []byte{1})
+	f.Add([]byte(length+"4\r\nExpect: 100-continue\r\n\r\nbody"+next), []byte{80, 2})
+	f.Add([]byte(length+"9\r\n\r\nbody"), []byte{60, 1})                                           // cut short
+	f.Add([]byte(chunked+"5\r\nhel"), []byte{atHead})                                              // cut short
+	f.Add([]byte(chunked+"5\r\nhelloXX0\r\n\r\n"), []byte{atHead, 4})                              // no CRLF after the data
+	f.Add([]byte(chunked+"zz\r\nhello\r\n0\r\n\r\n"), []byte{atHead})                              // a bad size line
+	f.Add([]byte(chunked+"0\r\nTransfer-Encoding: chunked\r\n\r\n"), []byte{atHead})               // a refused trailer
+	f.Add([]byte(chunked+"300\r\n"+strings.Repeat("x", 0x300)+"\r\n200\r\n"), []byte{atHead, 200}) // over the body bound
+	f.Add([]byte(chunked+"0\r\nT: "+strings.Repeat("x", 600)+"\r\n\r\n"), []byte{atHead, 100})     // over the trailer bound
+
+	whole := Config{
+		BodyDelivery: BodyWhole, MaxBodyBytes: 1 << 10, MaxHeaderBytes: 512, MaxHeaders: 8,
+		ReadTimeout: time.Minute,
+	}
+	streamed := whole
+	streamed.BodyDelivery = BodyStreamed
+	wholeCfg, streamedCfg := whole.mustResolve(), streamed.mustResolve()
+	f.Fuzz(func(t *testing.T, data, cuts []byte) {
+		if len(data) > 8<<10 {
+			return
+		}
+		want, wantErr := readThrough(&piecesConn{data: data}, wholeCfg)
+		got, gotErr := readThrough(&piecesConn{data: data, cuts: cuts}, streamedCfg)
+		if !slices.Equal(got, want) {
+			t.Fatalf("streamed across reads %v: %q\nwhole: %q", cuts, got, want)
+		}
+		if (gotErr == nil) != (wantErr == nil) || statusFor(gotErr) != statusFor(wantErr) {
+			t.Fatalf("streamed across reads %v ended with %v, whole with %v", cuts, gotErr, wantErr)
+		}
+	})
+}
+
+// readThrough drains c's requests into strings, since every field borrows the
+// read buffer: the head, written after the body was read, which must have left
+// it alone, then the body and the trailers. A body that fails ends it with the
+// body's error, and its request is not among those returned.
 func readThrough(c net.Conn, cfg Config) ([]string, error) {
 	var got []string
+	var bodyErr error
 	src := newRequestReader(c, nil, cfg)
 	src.Stream()(func(b sluice.Batch[Request]) bool {
 		for i := range b.Items {
 			r := &b.Items[i]
-			got = append(got, string(r.Method)+" "+string(r.Target)+" "+string(r.Body))
+			var body []byte
+			if body, bodyErr = r.ReadAll(nil, math.MaxInt); bodyErr != nil {
+				return false
+			}
+			got = append(got, fmt.Sprintf("%s %s %q %q %q", r.Method, r.Target, r.Headers, body, r.Trailers()))
 		}
 		return true
 	})
-	return got, src.Err()
+	return got, errors.Join(bodyErr, src.Err())
 }
 
 // piecesConn delivers data in reads of the sizes cuts names, in turn and
