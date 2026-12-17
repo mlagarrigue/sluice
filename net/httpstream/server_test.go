@@ -172,13 +172,16 @@ func (c *h3StopClient) answer(t *testing.T) string {
 	return body
 }
 
+// cut reads the stream after the connection has ended: what arrived before
+// the close is still there to read, and an answer would be.
 func (c *h3StopClient) cut(*testing.T) bool {
 	select {
 	case <-c.conn.Done():
-		return true
 	case <-time.After(5 * time.Second):
 		return false
 	}
+	got, _ := io.ReadAll(c.s)
+	return len(got) == 0
 }
 
 // Server.Shutdown is the normal stop, on every protocol: the request in
@@ -257,7 +260,7 @@ func TestServerCloseCancelsTheHandler(t *testing.T) {
 				t.Fatal("the handler's context was never cancelled")
 			}
 			if !c.cut(t) {
-				t.Error("the connection outlived Close")
+				t.Error("the connection outlived Close, or carried an answer")
 			}
 			select {
 			case err := <-served:

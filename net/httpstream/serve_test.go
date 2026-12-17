@@ -206,8 +206,8 @@ func TestConnectionCloseEndsTheStream(t *testing.T) {
 	br := bufio.NewReader(c)
 	readResponse(t, br)
 
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the connection stayed open after Connection: close")
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf("after Connection: close the read gave %v, want EOF", err)
 	}
 }
 
@@ -304,9 +304,16 @@ func TestMalformedRequestIsAnsweredAndClosed(t *testing.T) {
 			addr, _ := serveTest(t, Config{MaxBodyBytes: 1 << 10}, echoTarget)
 			c := dial(t, addr)
 			fmt.Fprint(c, tt.raw)
-			status, _ := readResponse(t, bufio.NewReader(c))
+			br := bufio.NewReader(c)
+			status, headers, _ := readResponseWithHeaders(t, br)
 			if !strings.Contains(status, tt.want) {
 				t.Errorf("status = %q, want %s", status, tt.want)
+			}
+			if got := headers["connection"]; got != "close" {
+				t.Errorf("Connection = %q, want close: the refusal ends the connection", got)
+			}
+			if rest, err := io.ReadAll(br); err != nil || len(rest) > 0 {
+				t.Errorf("after the refusal: %q, %v; want EOF", rest, err)
 			}
 		})
 	}
@@ -667,8 +674,12 @@ func TestResponseWithBothBodyAndStreamIsRefused(t *testing.T) {
 	// The connection is closed rather than answered with something that
 	// contradicts itself.
 	buf := make([]byte, 64)
-	if n, err := c.Read(buf); err == nil && n > 0 && !strings.Contains(string(buf[:n]), "500") {
+	n, err := c.Read(buf)
+	if n > 0 && !strings.Contains(string(buf[:n]), "500") {
 		t.Errorf("a self-contradicting response was written: %q", buf[:n])
+	}
+	if isTimeout(err) {
+		t.Errorf("the connection was left open after a response that contradicts itself")
 	}
 }
 
@@ -1296,8 +1307,8 @@ func TestServeRefusesConnectionsOverMaxConns(t *testing.T) {
 	third := dial(t, addr)
 	if _, err := third.Write([]byte("GET /x HTTP/1.1\r\nHost: h\r\n\r\n")); err == nil {
 		n, err := third.Read(make([]byte, 1))
-		if n != 0 || err == nil {
-			t.Fatalf("the third connection read %d bytes, err %v: it was served over MaxConns 2", n, err)
+		if n != 0 || err == nil || isTimeout(err) {
+			t.Fatalf("the third connection read %d bytes, err %v: want it closed, MaxConns is 2", n, err)
 		}
 	}
 
@@ -1340,8 +1351,8 @@ func TestServeRefusesConnectionsOverMaxConnsPerIP(t *testing.T) {
 	third := dial(t, addr)
 	if _, err := third.Write([]byte("GET /x HTTP/1.1\r\nHost: h\r\n\r\n")); err == nil {
 		n, err := third.Read(make([]byte, 1))
-		if n != 0 || err == nil {
-			t.Fatalf("the third connection read %d bytes, err %v: it was served over MaxConnsPerIP 2", n, err)
+		if n != 0 || err == nil || isTimeout(err) {
+			t.Fatalf("the third connection read %d bytes, err %v: want it closed, MaxConnsPerIP is 2", n, err)
 		}
 	}
 }

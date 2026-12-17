@@ -134,8 +134,10 @@ func TestShutdownClosesIdleConnectionsAtOnce(t *testing.T) {
 		t.Fatalf("body %q", body)
 	}
 	cancel()
-	if _, err := br.ReadByte(); err == nil {
-		t.Fatal("the idle connection stayed open")
+	// Under the grace, so that a connection closed only at its end is seen.
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("the idle connection, 2 s into a 5 s grace: %v, want EOF", err)
 	}
 	select {
 	case <-done:
@@ -175,8 +177,8 @@ func TestShutdownGivesUpAfterTheGrace(t *testing.T) {
 	if took := time.Since(start); took < 150*time.Millisecond {
 		t.Fatalf("Serve returned after %v, before the grace", took)
 	}
-	if _, err := bufio.NewReader(c).ReadByte(); err == nil {
-		t.Fatal("the connection was left open past the grace")
+	if _, err := bufio.NewReader(c).ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("past the grace the read gave %v, want EOF", err)
 	}
 }
 

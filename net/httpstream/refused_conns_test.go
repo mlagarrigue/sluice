@@ -43,8 +43,8 @@ func TestServerCountsRefusedConnections(t *testing.T) {
 			}
 			third := dial(t, ln.Addr().String())
 			_ = third.SetReadDeadline(time.Now().Add(5 * time.Second))
-			if n, err := third.Read(make([]byte, 1)); n != 0 || err == nil {
-				t.Fatalf("the third connection read %d bytes, err %v: it was served past the bound", n, err)
+			if n, err := third.Read(make([]byte, 1)); n != 0 || err == nil || isTimeout(err) {
+				t.Fatalf("the third connection read %d bytes, err %v: want it closed, the bound is reached", n, err)
 			}
 			// The refusal is counted before the close the client just saw.
 			if gotMax, got := srv.RefusedConns(); gotMax != tc.wantMax || got != tc.want {

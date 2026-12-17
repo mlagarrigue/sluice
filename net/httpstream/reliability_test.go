@@ -320,8 +320,8 @@ func TestMaxRequestsPerConnCapsAWholeBatch(t *testing.T) {
 		t.Fatalf("response 1 body = %q, want /r1", body1)
 	}
 
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the connection stayed open past MaxRequestsPerConn")
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf("the connection stayed open past MaxRequestsPerConn: %v, want EOF", err)
 	}
 
 	served := 0
@@ -417,8 +417,8 @@ func TestMaxRequestsPerConnCapsAnExactMultipleOfBatches(t *testing.T) {
 		t.Fatalf("response %d body = %q, want %q", last, body, want)
 	}
 
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the connection stayed open past MaxRequestsPerConn")
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf("the connection stayed open past MaxRequestsPerConn: %v, want EOF", err)
 	}
 
 	served := 0
@@ -503,8 +503,8 @@ func TestPipelinedHeadNoContentNotModifiedFramingStaysSynced(t *testing.T) {
 		t.Fatalf("response 3 desynced: status=%q body=%q", status3, body3)
 	}
 
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the connection stayed open after Connection: close")
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf("the connection stayed open after Connection: close: %v, want EOF", err)
 	}
 }
 
@@ -571,8 +571,8 @@ func TestConnectionCloseInsideAListEndsTheConnection(t *testing.T) {
 	if !strings.HasPrefix(status, "HTTP/1.1 200") || body != "/a" {
 		t.Fatalf("status=%q body=%q", status, body)
 	}
-	if _, err := br.ReadByte(); err == nil {
-		t.Error("the connection stayed open after a close inside a Connection list")
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf("the connection stayed open after a close inside a Connection list: %v, want EOF", err)
 	}
 	got := sizes()
 	if len(got) != 1 || got[0] != 1 {
