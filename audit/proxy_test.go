@@ -857,11 +857,13 @@ func TestForwardforInAFrontendCoversTheBackendsItServes(t *testing.T) {
 	const app = "\nbackend app\n    server a 127.0.0.1:8080\n"
 	one := "frontend one\n" + bind + "    option forwardfor\n    default_backend app\n\n"
 	for name, config := range map[string]string{
-		"a frontend without the option": one + "frontend two\n" + bindTwo + "    default_backend app\n" + app,
-		"a listen that routes to it":    one + "listen two\n" + bindTwo + "    use_backend app if { path /a }\n    server b 127.0.0.1:9090\n" + app,
-		"a route resolved at run time":  one + "frontend two\n" + bindTwo + "    use_backend %[req.hdr(host),lower]\n" + app,
-		"default_backend from defaults": "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n\nfrontend two\n" + bindTwo + app,
-		"a backend that is a listen":    one + "listen app\n" + bindTwo + "    server a 127.0.0.1:8080\n",
+		"a frontend without the option":     one + "frontend two\n" + bindTwo + "    default_backend app\n" + app,
+		"a listen that routes to it":        one + "listen two\n" + bindTwo + "    use_backend app if { path /a }\n    server b 127.0.0.1:9090\n" + app,
+		"a route resolved at run time":      one + "frontend two\n" + bindTwo + "    use_backend %[req.hdr(host),lower]\n" + app,
+		"a route whose name may be its own": one + "frontend two\n" + bindTwo + "    use_backend a%f\n" + app,
+		"a route of that kind, in quotes":   one + "frontend two\n" + bindTwo + "    use_backend \"a%f\"\n" + app,
+		"default_backend from defaults":     "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n\nfrontend two\n" + bindTwo + app,
+		"a backend that is a listen":        one + "listen app\n" + bindTwo + "    server a 127.0.0.1:8080\n",
 	} {
 		if got := forwardedFor(t, config); !strings.Contains(got, "backend app") && !strings.Contains(got, "listen app") {
 			t.Errorf("%s: not reported: %q", name, got)
@@ -871,9 +873,36 @@ func TestForwardforInAFrontendCoversTheBackendsItServes(t *testing.T) {
 		"a listen with the option":                                 "listen one\n" + bind + "    option forwardfor\n    default_backend app\n" + app,
 		"a frontend that inherits its default_backend":             "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n" + app,
 		"a frontend whose own default_backend hides the defaults'": "defaults\n    mode http\n    default_backend app\n\nfrontend one\n" + bind + "    option forwardfor\n\nfrontend two\n" + bindTwo + "    default_backend other\n\nbackend other\n    option forwardfor\n    server b 127.0.0.1:9090\n" + app,
+		"a route whose names all start otherwise":                  one + "frontend two\n" + bindTwo + "    use_backend bk_%[req.hdr(host),lower]\n    use_backend \"bk_%f\"\n" + app,
+		"a route to a name that starts this one":                   one + "frontend two\n" + bindTwo + "    use_backend ap\n\nbackend ap\n    option forwardfor\n    server b 127.0.0.1:9090\n" + app,
 	} {
 		if got := forwardedFor(t, config); got != "" {
 			t.Errorf("%s: reported: %s", name, got)
+		}
+	}
+}
+
+// TestAnHTTPRequestRuleSendsTheAddressOn: a section may write the header
+// itself rather than ask for the option, in the frontend or the backend.
+func TestAnHTTPRequestRuleSendsTheAddressOn(t *testing.T) {
+	const front = "frontend web\n    bind :443 ssl crt /etc/ssl/site.pem ssl-min-ver TLSv1.2\n    default_backend app\n"
+	const back = "\nbackend app\n    server a 127.0.0.1:8080\n"
+	for rule, sent := range map[string]bool{
+		"http-request set-header X-Forwarded-For %[src]":  true,
+		"http-request add-header x-forwarded-for %[src]":  true,
+		"http-request set-header X-Forwarded-Proto https": false,
+		"http-request del-header X-Forwarded-For":         false,
+		"http-response set-header X-Forwarded-For %[src]": false,
+		"http-request set-header":                         false,
+	} {
+		for where, config := range map[string]string{
+			"frontend": front + "    " + rule + "\n" + back,
+			"backend":  front + back + "    " + rule + "\n",
+			"defaults": "defaults d\n    mode http\n    " + rule + "\n\n" + strings.Replace(front, "web", "web from d", 1) + "\ndefaults\n    mode http\n" + back,
+		} {
+			if got := forwardedFor(t, config); (got == "") != sent {
+				t.Errorf("%q in the %s: reported %q, want the address sent on: %v", rule, where, got, sent)
+			}
 		}
 	}
 }

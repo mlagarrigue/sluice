@@ -429,12 +429,26 @@ func (p *Proxy) defaultsOf(i int) int {
 	return -1
 }
 
+// sendsAddress says whether a section asks for X-Forwarded-For, by option
+// forwardfor or by an http-request rule that writes the field, its own or that
+// of the defaults it takes its settings from. A condition on the rule, or a later
+// rule that deletes the field, is not read.
+func (p *Proxy) sendsAddress(i int) bool {
+	return p.has(i, "option", "forwardfor") || slices.ContainsFunc(p.lineage(i), func(j int) bool {
+		return slices.ContainsFunc(p.HAProxy[j].Lines, func(l []string) bool {
+			return len(l) > 2 && l[0] == "http-request" && (l[1] == "set-header" || l[1] == "add-header") &&
+				strings.EqualFold(l[2], "X-Forwarded-For")
+		})
+	})
+}
+
 // forwardedByFrontends says whether the backend i is covered by the sections
 // that send requests to it: HAProxy adds the header when the frontend or the
 // backend asks for it. Every frontend or listen that may route there must ask,
 // by default_backend (its own, else the defaults'), by use_backend, or by a
-// use_backend resolved at run time, which may reach any backend. A listen is a
-// backend of its own, and a backend no section names is not covered.
+// use_backend resolved at run time, which may reach any backend whose name
+// starts as it does. A listen is a backend of its own, and a backend no
+// section names is not covered.
 func (p *Proxy) forwardedByFrontends(i int) bool {
 	if p.HAProxy[i].Kind != "backend" {
 		return false
@@ -445,7 +459,7 @@ func (p *Proxy) forwardedByFrontends(i int) bool {
 		if (s.Kind != "frontend" && s.Kind != "listen") || !p.routesTo(j, name) {
 			continue
 		}
-		if !p.has(j, "option", "forwardfor") {
+		if !p.sendsAddress(j) {
 			return false
 		}
 		served = true
@@ -462,7 +476,9 @@ func (p *Proxy) routesTo(j int, name string) bool {
 		return "", false
 	}
 	for _, l := range p.HAProxy[j].Lines {
-		if v, ok := value(l, "use_backend"); ok && (v == name || strings.Contains(v, "%[")) {
+		v, ok := value(l, "use_backend")
+		prefix, _, dynamic := strings.Cut(strings.Trim(v, `"'`), "%")
+		if ok && (v == name || dynamic && strings.HasPrefix(name, prefix)) {
 			return true
 		}
 	}
@@ -863,7 +879,7 @@ func init() {
 				return []Finding{f}
 			}
 			for i, s := range p.HAProxy {
-				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.has(i, "option", "forwardfor") && !p.forwardedByFrontends(i) {
+				if (s.Kind == "backend" || s.Kind == "listen") && p.httpMode(i) && !p.sendsAddress(i) && !p.forwardedByFrontends(i) {
 					bad.add(statement{fmt.Sprintf("%s (line %d)", s.label(), s.Line), i, s.label()})
 				}
 			}
