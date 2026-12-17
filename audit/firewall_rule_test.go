@@ -337,3 +337,16 @@ func TestARouteBackIsThere(t *testing.T) {
 		{"iptables, --loose", "*raw\n:PREROUTING ACCEPT [0:0]\n-A PREROUTING -m rpfilter --loose -j DROP\nCOMMIT\n" + iptablesInput("ACCEPT"), "", false},
 	})
 }
+
+// TestOnlyAnAddressOfTheLoopbackIsTheLoopback: a host name that starts with
+// "127." resolves wherever its zone says.
+func TestOnlyAnAddressOfTheLoopbackIsTheLoopback(t *testing.T) {
+	for s, want := range map[string]bool{
+		"127.0.0.1": true, "127.1.2.3": true, "::1": true, "::1/128": true,
+		"127.foo.example": false, "127.0.0.1.nip.io": false, "db1": false, "10.0.0.5": false, "": false,
+	} {
+		if got := loopbackAddress(s); got != want {
+			t.Errorf("loopbackAddress(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

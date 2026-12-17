@@ -105,8 +105,7 @@ var pgAdvisories = []pgAdvisory{{
 			return "", "pg_hba.conf, which was not given"
 		}
 		lines := pg.hbaWhere(func(l *HBALine) bool {
-			clientcert := slices.ContainsFunc(l.Options, func(o string) bool { return strings.HasPrefix(o, "clientcert=") })
-			return l.reach&hbaTLS != 0 && (l.Method == "cert" || l.Method == "trust" && clientcert)
+			return l.reach&hbaTLS != 0 && (l.Method == "cert" || l.Method == "trust" && l.refused > 0)
 		})
 		switch {
 		case len(lines) > 0:

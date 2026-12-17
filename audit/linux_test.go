@@ -296,3 +296,18 @@ func TestAQuotaIsAskedOfCgroup2(t *testing.T) {
 		}
 	}
 }
+
+// TestAPreReleaseLanguageVersionIsRead: go.mod accepts "go 1.26rc1" and
+// "go 1.26beta1", which are language version 1.26, not a module without
+// the directive.
+func TestAPreReleaseLanguageVersionIsRead(t *testing.T) {
+	for _, directive := range []string{"go 1.26rc1", "go 1.26beta1", "go 1.26.0"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module probe\n\n"+directive+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := moduleLanguage(&Target{ModuleDir: dir}); !ok || got != 126 {
+			t.Errorf("%s: read as %d, want 126", directive, got)
+		}
+	}
+}

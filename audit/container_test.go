@@ -295,3 +295,18 @@ func TestWhatIsLackingIsToldFromWhatFollows(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUnlimitedNofileIsNotALowLimit: docker inspect gives -1 for a limit
+// that is not set, which is no ceiling at all.
+func TestAnUnlimitedNofileIsNotALowLimit(t *testing.T) {
+	for _, limits := range []string{`"Soft": -1, "Hard": -1`, `"Soft": -1, "Hard": 65536`} {
+		body := strings.Replace(setContainer, `"Soft": 65536, "Hard": 65536`, limits, 1)
+		if got := fired(t, Selection{Components: {"docker", "go"}}, Spec{ContainerJSON: seedFile(t, "web.json", body)}); slices.Contains(got, "container/nofile") {
+			t.Errorf("%s: container/nofile fired: %v", limits, got)
+		}
+	}
+	low := strings.Replace(setContainer, `"Soft": 65536, "Hard": 65536`, `"Soft": 1024, "Hard": -1`, 1)
+	if got := fired(t, Selection{Components: {"docker", "go"}}, Spec{ContainerJSON: seedFile(t, "web.json", low)}); !slices.Contains(got, "container/nofile") {
+		t.Errorf("a low soft limit under an unlimited hard one stayed silent: %v", got)
+	}
+}

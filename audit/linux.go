@@ -3,6 +3,7 @@ package audit
 import (
 	"cmp"
 	"fmt"
+	"go/version"
 	"os"
 	"path"
 	"path/filepath"
@@ -367,16 +368,14 @@ func moduleLanguage(t *Target) (int, bool) {
 		if !ok {
 			continue
 		}
-		parts := strings.Split(strings.TrimSpace(rest), ".")
-		if len(parts) < 2 {
+		// Lang drops what follows the minor: 1.26rc1 and 1.26.0 are both go1.26.
+		major, minor, ok := strings.Cut(strings.TrimPrefix(version.Lang("go"+strings.TrimSpace(rest)), "go"), ".")
+		majorN, err1 := strconv.Atoi(major)
+		minorN, err2 := strconv.Atoi(minor)
+		if !ok || err1 != nil || err2 != nil {
 			continue
 		}
-		major, err1 := strconv.Atoi(parts[0])
-		minor, err2 := strconv.Atoi(parts[1])
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		return major*100 + minor, true
+		return majorN*100 + minorN, true
 	}
 	return 116, true // what the go command takes a module without the directive for
 }

@@ -348,3 +348,25 @@ func TestAHugeRulesetIsAnswered(t *testing.T) {
 		}
 	}
 }
+
+// TestAHostSourceIsANetwork: nft prints a host without a mask length, and a
+// ruleset written by hand may give iptables a bare -s: that source is its /32 or /128.
+func TestAHostSourceIsANetwork(t *testing.T) {
+	for name, c := range map[string]struct {
+		ruleset string
+		want    string
+	}{
+		"nft":               {"table ip nat {\n\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip saddr 10.88.0.2 oifname != \"pod0\" masquerade\n\t}\n}\n", "10.88.0.2/32"},
+		"nft v6":            {"table ip6 nat {\n\tchain post {\n\t\ttype nat hook postrouting priority srcnat; policy accept;\n\t\tip6 saddr fd00::2 oifname != \"pod0\" masquerade\n\t}\n}\n", "fd00::2/128"},
+		"iptables, by hand": {"*nat\n:POSTROUTING ACCEPT [0:0]\n-A POSTROUTING -s 10.88.0.2 ! -o pod0 -j MASQUERADE\nCOMMIT\n", "10.88.0.2/32"},
+	} {
+		fw, err := parseFirewall(c.ruleset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := fw.networks()
+		if len(n) != 1 || n[0].String() != c.want {
+			t.Errorf("%s: networks %v, want %s", name, n, c.want)
+		}
+	}
+}

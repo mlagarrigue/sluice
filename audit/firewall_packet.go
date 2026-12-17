@@ -467,9 +467,10 @@ func commonBits(a, b netip.Addr) int {
 }
 
 // loopbackAddress says whether an address, written alone, is the host's own
-// loopback.
+// loopback; a name is not, whatever it starts with.
 func loopbackAddress(s string) bool {
-	return strings.HasPrefix(s, "127.") || s == "::1" || s == "::1/128"
+	a, err := netip.ParseAddr(strings.TrimSuffix(s, "/128"))
+	return err == nil && a.IsLoopback()
 }
 
 // hostPort reads the port of "172.17.0.2:5432", zero when there is none.

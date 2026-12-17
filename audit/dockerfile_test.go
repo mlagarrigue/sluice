@@ -491,3 +491,15 @@ func TestAStageStartsFromAnEarlierOne(t *testing.T) {
 		t.Errorf("no USER over scratch: %v", got)
 	}
 }
+
+// TestADockerignoreNamedForTheDockerfileCounts: build.Dockerfile.dockerignore
+// beside build.Dockerfile is the one the build reads, ahead of .dockerignore.
+func TestADockerignoreNamedForTheDockerfileCounts(t *testing.T) {
+	body := "FROM scratch@sha256:3333333333333333333333333333333333333333333333333333333333333333\nUSER 65532\n"
+	if fired := firedOn(t, "build.Dockerfile", body, "build.Dockerfile.dockerignore"); slices.Contains(fired, "docker/dockerignore") {
+		t.Errorf("reported with build.Dockerfile.dockerignore beside: %v", fired)
+	}
+	if fired := firedOn(t, "build.Dockerfile", body, "other.Dockerfile.dockerignore"); !slices.Contains(fired, "docker/dockerignore") {
+		t.Errorf("another Dockerfile's ignore file counted: %v", fired)
+	}
+}

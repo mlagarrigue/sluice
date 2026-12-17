@@ -125,3 +125,20 @@ func TestServerVersionNum(t *testing.T) {
 		t.Errorf("server_version_num out of range: %d, want server_version's 160004", got)
 	}
 }
+
+// TestAClientcertThatAsksForNothingIsNotInTheAdvisory: clientcert=0, or a
+// last value of 0, requires no certificate, so trust stays out of the flaw.
+func TestAClientcertThatAsksForNothingIsNotInTheAdvisory(t *testing.T) {
+	for _, hba := range []string{
+		"hostssl all all 10.0.0.0/8 trust clientcert=0\n",
+		"hostssl all all 10.0.0.0/8 trust clientcert=verify-full clientcert=0\n",
+	} {
+		got := cveFindings(t, "13.4", hba)
+		if len(got) != 1 || got[0].Verdict != VerdictAbsent {
+			t.Errorf("%q: %+v, want absent", hba, got)
+		}
+	}
+	if got := cveFindings(t, "13.4", "hostssl all all 10.0.0.0/8 trust clientcert=0 clientcert=verify-full\n"); len(got) != 1 || got[0].Verdict != VerdictApplies {
+		t.Errorf("a last clientcert that asks for a certificate: %+v, want applies", got)
+	}
+}

@@ -187,7 +187,7 @@ func init() {
 						"daemon's and moves with its version, so two hosts may differ unseen",
 				}}
 			}
-			if soft >= 65536 {
+			if soft < 0 || soft >= 65536 { // -1 is no limit
 				return nil
 			}
 			return []Finding{{

@@ -327,9 +327,15 @@ func init() {
 			// The context is where the build is run from, which this cannot
 			// know; the repository root above the file is the common case,
 			// and so is the file's own directory.
+			// <Dockerfile name>.dockerignore beside the Dockerfile takes the place
+			// of .dockerignore.
 			dir := filepath.Dir(t.DockerfilePath)
-			for _, candidate := range []string{dir, filepath.Join(dir, "..")} {
-				if _, err := os.Stat(filepath.Join(candidate, ".dockerignore")); !absent(err) {
+			for _, ignore := range []string{
+				filepath.Join(dir, filepath.Base(t.DockerfilePath)+".dockerignore"),
+				filepath.Join(dir, ".dockerignore"),
+				filepath.Join(dir, "..", ".dockerignore"),
+			} {
+				if _, err := os.Stat(ignore); !absent(err) {
 					t.noteUnreadable(err)
 					return nil
 				}

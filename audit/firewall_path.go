@@ -93,7 +93,7 @@ func (fw *Firewall) networks() []fwNetwork {
 			}
 			switch c := m.Any[0][0]; {
 			case c.Key == keySaddr && !m.Not:
-				n.Prefix, _ = netip.ParsePrefix(c.Value)
+				n.Prefix = sourcePrefix(c.Value)
 			case c.Key == keyOif && m.Not && c.Value != "lo": // "-s 172.17.0.0/16 ! -o docker0"
 				n.out = c.Value
 			}
@@ -756,4 +756,14 @@ func (fw *Firewall) exposed(port int) fwExposure {
 	}
 	out.how = strings.Join(hows, "; and ")
 	return out
+}
+
+// sourcePrefix reads a source as a network: an address written alone, as nft
+// prints a host, is its own /32 or /128. Invalid when it is neither.
+func sourcePrefix(v string) netip.Prefix {
+	if a, err := netip.ParseAddr(v); err == nil {
+		return netip.PrefixFrom(a, a.BitLen())
+	}
+	p, _ := netip.ParsePrefix(v)
+	return p
 }
