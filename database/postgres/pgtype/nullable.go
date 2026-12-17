@@ -20,7 +20,7 @@ import (
 //
 // Because a pointer per value is an allocation per value, and a batch of a
 // thousand rows would pay a thousand of them. A Null sits beside its value,
-// and the batch stays flat — which is the same reason the connector's Rows
+// and the batch stays flat — which is the same reason the connector's RowBlock
 // decodes into one buffer plus offsets rather than a slice per row.
 //
 // # Valid, not IsNull
@@ -36,22 +36,24 @@ type Null[T any] struct {
 
 // # NULL inside an array
 //
-// PostgreSQL's binary array format says NULL twice, and both have to agree:
-// the header's flags word is 1 when any element is NULL, and each NULL element
-// carries a length of -1 instead of its bytes. There is no bitmap — that
-// belongs to the on-disk representation, not to what travels on the wire.
-// [AppendArray] writes both from [Array.Nulls], and [DecodeArray] reads both
-// back into it.
+// PostgreSQL's binary array format says NULL twice: the header's flags word is
+// 1 when any element is NULL, and each NULL element carries a length of -1
+// instead of its bytes. There is no bitmap — that belongs to the on-disk
+// representation, not to what travels on the wire. [AppendArray] writes both
+// from [Array.Nulls]. [DecodeArray] fills Nulls from the lengths alone: it
+// refuses a flags word that is neither 0 nor 1, and does not compare it with
+// the elements.
 
 // nullElement is the length a NULL element carries: -1, as an unsigned word.
 const nullElement = ^uint32(0)
 
-// nextElement returns the bytes of the next array element and whether it is
+// nextElement returns the bytes of the next element i and whether it is
 // NULL, advancing the body. It is the one place the -1 convention is read, so
-// a decoder cannot forget it and mistake -1 for a very large length.
-func nextElement(body []byte, i int) (value, rest []byte, isNull bool, err error) {
+// a decoder cannot forget it and mistake -1 for a very large length. what names
+// the element in an error: an array's, an hstore's key or value.
+func nextElement(body []byte, what string, i int) (value, rest []byte, isNull bool, err error) {
 	if len(body) < 4 {
-		return nil, nil, false, fmt.Errorf("%w: array element %d has no length", ErrCodec, i)
+		return nil, nil, false, fmt.Errorf("%w: %s %d has no length", ErrCodec, what, i)
 	}
 	size := int(int32(binary.BigEndian.Uint32(body))) //nolint:gosec // G115: the protocol field is int32
 	body = body[4:]
@@ -59,17 +61,17 @@ func nextElement(body []byte, i int) (value, rest []byte, isNull bool, err error
 		return nil, body, true, nil
 	}
 	if size < 0 {
-		return nil, nil, false, fmt.Errorf("%w: array element %d declares a length of %d", ErrCodec, i, size)
+		return nil, nil, false, fmt.Errorf("%w: %s %d declares a length of %d", ErrCodec, what, i, size)
 	}
 	if size > len(body) {
-		return nil, nil, false, fmt.Errorf("%w: array element %d declares %d bytes, %d remain", ErrCodec, i, size, len(body))
+		return nil, nil, false, fmt.Errorf("%w: %s %d declares %d bytes, %d remain", ErrCodec, what, i, size, len(body))
 	}
 	return body[:size], body[size:], false, nil
 }
 
-func trailing(body []byte) error {
+func trailing(body []byte, what string) error {
 	if len(body) != 0 {
-		return fmt.Errorf("%w: %d bytes after the last array element", ErrCodec, len(body))
+		return fmt.Errorf("%w: %d bytes after the last %s", ErrCodec, len(body), what)
 	}
 	return nil
 }

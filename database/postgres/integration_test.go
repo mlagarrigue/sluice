@@ -275,6 +275,39 @@ func TestIntegrationNumericRoundTrip(t *testing.T) {
 	}
 }
 
+// The widest numeric the server holds, 131,072 digits before the point and
+// 16,383 after it, goes to the server and comes back.
+func TestIntegrationTheWidestNumericRoundTrips(t *testing.T) {
+	conn := dial(t)
+	want := strings.Repeat("9", 131072) + "." + strings.Repeat("9", 16383)
+	n, err := pgtype.ParseNumeric(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := conn.Query(t.Context(), "SELECT $1::numeric, $1::numeric::text",
+		[]postgres.Param{{OID: pgtype.OIDNumeric, Value: pgtype.AppendNumeric(nil, n)}}, postgres.QueryConfig{})
+	rows := 0
+	src.Stream()(func(b sluice.Batch[postgres.Row]) bool {
+		for _, row := range b.Items {
+			rows++
+			v, _ := row.Value(0)
+			text, _ := row.Value(1)
+			if string(text) != want {
+				t.Error("the server read another value")
+			}
+			if back, err := pgtype.DecodeNumeric(v); err != nil {
+				t.Errorf("DecodeNumeric: %v", err)
+			} else if back.String() != want {
+				t.Error("the value came back changed")
+			}
+		}
+		return true
+	})
+	if err := src.Err(); err != nil || rows != 1 {
+		t.Fatalf("%d rows, Err = %v", rows, err)
+	}
+}
+
 // A binary COPY the server actually accepts, which is where a wrong signature
 // or a miscounted field would show.
 func TestIntegrationCopy(t *testing.T) {
@@ -2263,7 +2296,7 @@ func TestIntegrationFetchAllEarlyStopCancelsTheRest(t *testing.T) {
 // A COPY ... FROM STDIN reached through ExecParams — or any FetchAll read,
 // which is the same wire sequence — is refused at once and leaves the
 // connection usable. The query's Sync left with the query and the backend
-// ignored it while it waited for CopyData (§53.2.6), so the CopyFail must
+// ignored it while it waited for CopyData (§54.2.6), so the CopyFail must
 // carry a Sync of its own: without it the server discards everything until a
 // Sync that never comes, and the call only returns when the context expires.
 func TestIntegrationCopyFromStdinThroughExecParamsReturnsAtOnce(t *testing.T) {

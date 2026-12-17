@@ -48,7 +48,8 @@ func AppendTSVector(dst []byte, lexemes []Lexeme) []byte {
 }
 
 // DecodeTSVector decodes a tsvector, its lexemes appended to dst. Every
-// count is checked against the bytes left before it is believed.
+// count is checked against the bytes left before it is believed, and an error
+// leaves dst as it was.
 func DecodeTSVector(dst []Lexeme, b []byte) ([]Lexeme, error) {
 	if len(b) < 4 {
 		return dst, fmt.Errorf("%w: tsvector is %d bytes, want at least 4", ErrCodec, len(b))
@@ -58,6 +59,7 @@ func DecodeTSVector(dst []Lexeme, b []byte) ([]Lexeme, error) {
 	if uint64(n) > uint64(len(b))/3 { // a lexeme is at least a NUL and a two-byte count, three bytes when its word is empty
 		return dst, fmt.Errorf("%w: tsvector declares %d lexemes in %d bytes", ErrCodec, n, len(b))
 	}
+	out := dst // dst goes back as it came on an error
 	for i := range n {
 		end := bytes.IndexByte(b, 0)
 		if end < 0 || len(b) < end+3 {
@@ -76,12 +78,12 @@ func DecodeTSVector(dst []Lexeme, b []byte) ([]Lexeme, error) {
 			}
 			b = b[2*npos:]
 		}
-		dst = append(dst, l)
+		out = append(out, l)
 	}
 	if len(b) != 0 {
 		return dst, fmt.Errorf("%w: %d bytes after the last tsvector lexeme", ErrCodec, len(b))
 	}
-	return dst, nil
+	return out, nil
 }
 
 // The operators of a tsquery, as the server numbers them.
@@ -130,7 +132,8 @@ func AppendTSQuery(dst []byte, items []TSQueryItem) []byte {
 	return dst
 }
 
-// DecodeTSQuery decodes a tsquery, its nodes appended to dst.
+// DecodeTSQuery decodes a tsquery, its nodes appended to dst, which an error
+// leaves as it was.
 func DecodeTSQuery(dst []TSQueryItem, b []byte) ([]TSQueryItem, error) {
 	if len(b) < 4 {
 		return dst, fmt.Errorf("%w: tsquery is %d bytes, want at least 4", ErrCodec, len(b))
@@ -140,6 +143,7 @@ func DecodeTSQuery(dst []TSQueryItem, b []byte) ([]TSQueryItem, error) {
 	if uint64(n) > uint64(len(b))/2 { // a node is at least two bytes
 		return dst, fmt.Errorf("%w: tsquery declares %d nodes in %d bytes", ErrCodec, n, len(b))
 	}
+	out := dst // dst goes back as it came on an error
 	for i := range n {
 		if len(b) < 2 {
 			return dst, fmt.Errorf("%w: tsquery node %d is cut short", ErrCodec, i)
@@ -153,7 +157,7 @@ func DecodeTSQuery(dst []TSQueryItem, b []byte) ([]TSQueryItem, error) {
 			if end < 0 {
 				return dst, fmt.Errorf("%w: tsquery operand %d has no end", ErrCodec, i)
 			}
-			dst = append(dst, TSQueryItem{Weight: b[1], Prefix: b[2] == 1, Word: string(b[3 : 3+end])})
+			out = append(out, TSQueryItem{Weight: b[1], Prefix: b[2] == 1, Word: string(b[3 : 3+end])})
 			b = b[4+end:]
 		case tsqOpr:
 			op := b[1]
@@ -164,10 +168,10 @@ func DecodeTSQuery(dst []TSQueryItem, b []byte) ([]TSQueryItem, error) {
 				if len(b) < 4 {
 					return dst, fmt.Errorf("%w: tsquery phrase %d is cut short", ErrCodec, i)
 				}
-				dst = append(dst, TSQueryItem{Operator: op, Distance: binary.BigEndian.Uint16(b[2:])})
+				out = append(out, TSQueryItem{Operator: op, Distance: binary.BigEndian.Uint16(b[2:])})
 				b = b[4:]
 			default:
-				dst = append(dst, TSQueryItem{Operator: op})
+				out = append(out, TSQueryItem{Operator: op})
 				b = b[2:]
 			}
 		default:
@@ -177,5 +181,5 @@ func DecodeTSQuery(dst []TSQueryItem, b []byte) ([]TSQueryItem, error) {
 	if len(b) != 0 {
 		return dst, fmt.Errorf("%w: %d bytes after the last tsquery node", ErrCodec, len(b))
 	}
-	return dst, nil
+	return out, nil
 }

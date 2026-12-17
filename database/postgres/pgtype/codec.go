@@ -236,13 +236,14 @@ func timestampMicros(t time.Time) int64 {
 	secs := t.Unix() - pgEpoch.Unix()
 	us := int64(t.Nanosecond()) / 1000
 	// Past int64 microseconds the product would wrap to a plausible value
-	// on the other side. It saturates instead, one short of the infinity
-	// sentinel: still far outside PostgreSQL's range, so the server refuses
-	// it as out of range rather than storing an infinity nobody wrote.
+	// on the other side, and exactly on its ends it would be the infinity
+	// sentinel. Both saturate instead, one short of the sentinel: still far
+	// outside PostgreSQL's range, so the server refuses the value as out of
+	// range rather than storing an infinity nobody wrote.
 	switch {
-	case secs > maxMicrosSec || secs == maxMicrosSec && us > maxMicrosRem:
+	case secs > maxMicrosSec || secs == maxMicrosSec && us >= maxMicrosRem:
 		return math.MaxInt64 - 1
-	case secs < minMicrosSec || secs == minMicrosSec && us < minMicrosRem:
+	case secs < minMicrosSec || secs == minMicrosSec && us <= minMicrosRem:
 		return math.MinInt64 + 1
 	}
 	// At the bottom edge secs*microsPerSecond alone is below MinInt64; the

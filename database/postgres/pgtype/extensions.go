@@ -85,16 +85,16 @@ func DecodeHstore(b []byte) (Hstore, error) {
 	// value refused at its second pair must not cost the table it announced.
 	h := make(Hstore, min(n, 16))
 	for i := range n {
-		key, rest, isNull, err := nextElement(body, i)
+		key, rest, isNull, err := nextElement(body, "hstore key", i)
 		switch {
 		case err != nil:
-			return nil, fmt.Errorf("hstore key: %w", err)
+			return nil, err
 		case isNull:
 			return nil, fmt.Errorf("%w: hstore key %d is NULL", ErrCodec, i)
 		}
-		val, rest, isNull, err := nextElement(rest, i)
+		val, rest, isNull, err := nextElement(rest, "hstore value", i)
 		if err != nil {
-			return nil, fmt.Errorf("hstore value: %w", err)
+			return nil, err
 		}
 		body = rest
 		k := string(key)
@@ -107,7 +107,7 @@ func DecodeHstore(b []byte) (Hstore, error) {
 			h[k] = Null[string]{Value: string(val), Valid: true}
 		}
 	}
-	if err := trailing(body); err != nil {
+	if err := trailing(body, "hstore pair"); err != nil {
 		return nil, err
 	}
 	return h, nil

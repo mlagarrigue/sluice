@@ -31,8 +31,7 @@ func FuzzDecodeTime(f *testing.F) {
 			}
 			return
 		}
-		// String must not panic on anything that decoded, including the
-		// negative and out-of-range readings the wire can carry.
+		// String must not panic on anything that decoded, past 24:00:00 included.
 		_ = v.String()
 		_ = v.InRange()
 
@@ -103,6 +102,8 @@ func FuzzDecodeBits(f *testing.F) {
 	f.Add(AppendBits(nil, Bits{Len: 1, Bytes: []byte{0x80}}))
 	f.Add(AppendBits(nil, Bits{Len: 10, Bytes: []byte{0xb1, 0x40}}))
 	f.Add(AppendBits(nil, Bits{Len: 0}))
+	// Padding bits set, as a table an old server wrote can hold them.
+	f.Add(AppendBits(nil, Bits{Len: 9, Bytes: []byte{0xff, 0xff}}))
 	// A count claiming far more bits than the body can hold.
 	f.Add(append(binary.BigEndian.AppendUint32(nil, 1<<20), 0x80))
 	// A negative count.
@@ -130,7 +131,12 @@ func FuzzDecodeBits(f *testing.F) {
 		if got := len(v.String()); got != v.Len {
 			t.Fatalf("DecodeBits(%x): String() is %d characters for %d bits", b, got, v.Len)
 		}
-		if got := AppendBits(nil, v); !bytes.Equal(got, b) {
+		// The value encodes as it came, but for the padding, which is cleared.
+		want := bytes.Clone(b)
+		if used := v.Len % 8; used != 0 {
+			want[len(want)-1] &= 0xff << (8 - used)
+		}
+		if got := AppendBits(nil, v); !bytes.Equal(got, want) {
 			t.Fatalf("DecodeBits(%x) -> %+v -> %x", b, v, got)
 		}
 	})

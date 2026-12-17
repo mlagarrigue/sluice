@@ -141,23 +141,25 @@ func AppendInt2Vector(dst []byte, values []int16) []byte {
 	return dst
 }
 
-// DecodeInt2Vector decodes an int2vector, appending to dst.
+// DecodeInt2Vector decodes an int2vector, appending to dst, which an error
+// leaves as it was.
 func DecodeInt2Vector(dst []int16, b []byte) ([]int16, error) {
 	body, n, err := vectorBody(b, OIDInt2)
 	if err != nil {
 		return dst, err
 	}
+	out := dst // dst goes back as it came on an error
 	for i := range n {
 		if len(body) < 6 || binary.BigEndian.Uint32(body) != 2 {
 			return dst, arrayElementError(body, i, 2)
 		}
-		dst = append(dst, int16(binary.BigEndian.Uint16(body[4:]))) //nolint:gosec // G115: the protocol field is int16
+		out = append(out, int16(binary.BigEndian.Uint16(body[4:]))) //nolint:gosec // G115: the protocol field is int16
 		body = body[6:]
 	}
 	if len(body) != 0 {
 		return dst, fmt.Errorf("%w: %d bytes after the last int2vector element", ErrCodec, len(body))
 	}
-	return dst, nil
+	return out, nil
 }
 
 // AppendOIDVector appends an oidvector: an oid[] of one dimension numbered
@@ -171,23 +173,25 @@ func AppendOIDVector(dst []byte, values []uint32) []byte {
 	return dst
 }
 
-// DecodeOIDVector decodes an oidvector, appending to dst.
+// DecodeOIDVector decodes an oidvector, appending to dst, which an error leaves
+// as it was.
 func DecodeOIDVector(dst []uint32, b []byte) ([]uint32, error) {
 	body, n, err := vectorBody(b, OIDOID)
 	if err != nil {
 		return dst, err
 	}
+	out := dst // dst goes back as it came on an error
 	for i := range n {
 		if len(body) < 8 || binary.BigEndian.Uint32(body) != 4 {
 			return dst, arrayElementError(body, i, 4)
 		}
-		dst = append(dst, binary.BigEndian.Uint32(body[4:]))
+		out = append(out, binary.BigEndian.Uint32(body[4:]))
 		body = body[8:]
 	}
 	if len(body) != 0 {
 		return dst, fmt.Errorf("%w: %d bytes after the last oidvector element", ErrCodec, len(body))
 	}
-	return dst, nil
+	return out, nil
 }
 
 // appendVectorHeader is the array header of a vector: one dimension, no
@@ -213,8 +217,10 @@ func vectorBody(b []byte, elem uint32) (body []byte, n int, err error) {
 		return nil, 0, fmt.Errorf("%w: vector header (dimensions %d, flags %d, element OID %d, lower bound %d), want (1, 0, %d, 0)",
 			ErrCodec, ndim, flags, got, lbound, elem)
 	case uint64(count) > uint64(len(b)):
-		// Each element takes at least four bytes; a count past the bytes
-		// is refused before the loop believes it.
+		// No more elements than the value has bytes: a coarse bound, since an
+		// element takes six at least, that keeps the count within an int. The
+		// loop checks each element against what is left, and sizes nothing
+		// from the count.
 		return nil, 0, fmt.Errorf("%w: vector declares %d elements in %d bytes", ErrCodec, count, len(b))
 	}
 	return b[arrayHeaderSize:], int(count), nil

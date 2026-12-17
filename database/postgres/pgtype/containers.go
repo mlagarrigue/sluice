@@ -227,7 +227,7 @@ func DecodeArray[T any](dst Array[T], b []byte, c Codec[T]) (Array[T], error) {
 	if dst, body, err = otherElements(dst, body, len(dst.Elems), n, c.decodeFn); err != nil {
 		return dst.reset(), err
 	}
-	if err := trailing(body); err != nil {
+	if err := trailing(body, "array element"); err != nil {
 		return dst.reset(), err
 	}
 	return dst, nil

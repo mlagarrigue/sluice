@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -94,6 +95,62 @@ func TestIntegrationTimeTZVectors(t *testing.T) {
 				t.Errorf("the server says our encoding of %s is a different value — most likely the offset sign", tc.literal)
 			}
 		})
+	}
+}
+
+// An offset of 16 hours or more is one the server computes and sends, though
+// it takes none as input: it decodes as sent, and the server refuses it when
+// it is sent back.
+func TestIntegrationATimeTZOffsetPastTheInputLimitDecodes(t *testing.T) {
+	conn := dial(t)
+	for _, tc := range []struct {
+		expr string
+		want pgtype.TimeTZ
+	}{
+		{"'12:00+00'::timetz AT TIME ZONE INTERVAL '20 hours'", pgtype.TimeTZ{Micros: 8 * 3600 * 1_000_000, SecondsWest: -20 * 3600}},
+		{"'12:00+00'::timetz AT TIME ZONE 'FOO+20'", pgtype.TimeTZ{Micros: 16 * 3600 * 1_000_000, SecondsWest: 20 * 3600}},
+	} {
+		src := conn.Query(t.Context(), "SELECT "+tc.expr, nil, postgres.QueryConfig{})
+		rows := 0
+		src.Stream()(func(b sluice.Batch[postgres.Row]) bool {
+			for _, row := range b.Items {
+				rows++
+				v, _ := row.Value(0)
+				if got, err := pgtype.DecodeTimeTZ(v); err != nil || got != tc.want {
+					t.Errorf("%s = %+v, %v; want %+v", tc.expr, got, err, tc.want)
+				}
+			}
+			return true
+		})
+		if err := src.Err(); err != nil || rows != 1 {
+			t.Fatalf("%s: %d rows, Err = %v", tc.expr, rows, err)
+		}
+
+		back := conn.Query(t.Context(), "SELECT $1::timetz",
+			[]postgres.Param{{OID: pgtype.OIDTimeTZ, Value: pgtype.AppendTimeTZ(nil, tc.want)}}, postgres.QueryConfig{})
+		back.Stream()(func(sluice.Batch[postgres.Row]) bool { return true })
+		if pgErr, ok := errors.AsType[*postgres.Error](back.Err()); !ok || pgErr.Code != "22009" {
+			t.Errorf("%s sent back: %v, want the server's 22009", tc.expr, back.Err())
+		}
+	}
+}
+
+// The server takes no time past 24:00:00 as a parameter, in either type.
+func TestIntegrationATimePastMidnightIsRefusedAsInput(t *testing.T) {
+	conn := dial(t)
+	const micros = 24*3_600_000_000 + 999_999
+	for _, tc := range []struct {
+		sql   string
+		param postgres.Param
+	}{
+		{"SELECT $1::time", postgres.Param{OID: pgtype.OIDTime, Value: pgtype.AppendTime(nil, pgtype.TimeOfDay{Micros: micros})}},
+		{"SELECT $1::timetz", postgres.Param{OID: pgtype.OIDTimeTZ, Value: pgtype.AppendTimeTZ(nil, pgtype.TimeTZ{Micros: micros})}},
+	} {
+		src := conn.Query(t.Context(), tc.sql, []postgres.Param{tc.param}, postgres.QueryConfig{})
+		src.Stream()(func(sluice.Batch[postgres.Row]) bool { return true })
+		if pgErr, ok := errors.AsType[*postgres.Error](src.Err()); !ok || pgErr.Code != "22008" {
+			t.Errorf("%s: %v, want the server's 22008", tc.sql, src.Err())
+		}
 	}
 }
 

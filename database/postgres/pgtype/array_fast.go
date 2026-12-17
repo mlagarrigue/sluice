@@ -362,7 +362,7 @@ func appendNumericElems(dst []byte, elems []Numeric) []byte {
 // it marked not NULL; from there each element is marked.
 func otherElements[T any](a Array[T], body []byte, i, n int, dec func([]byte) (T, error)) (Array[T], []byte, error) {
 	for ; i < n; i++ {
-		val, rest, isNull, err := nextElement(body, i)
+		val, rest, isNull, err := nextElement(body, "array element", i)
 		if err != nil {
 			return a, body, err
 		}

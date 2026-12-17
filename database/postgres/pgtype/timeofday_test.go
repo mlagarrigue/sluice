@@ -1,6 +1,7 @@
 package pgtype
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -24,6 +25,10 @@ func TestTimeRoundTrip(t *testing.T) {
 		{"noon", TimeOfDay{Micros: 12 * 3_600_000_000}, "12:00:00"},
 		{"with microseconds", TimeOfDay{Micros: 3_723_000_456}, "01:02:03.000456"},
 		{"end of day", TimeOfDay{Micros: microsPerDay}, "24:00:00"},
+		{"half a second", TimeOfDay{Micros: 13*3_600_000_000 + 45*60_000_000 + 30_500_000}, "13:45:30.5"},
+		{"one microsecond", TimeOfDay{Micros: 1}, "00:00:00.000001"},
+		{"the last microsecond", TimeOfDay{Micros: microsPerDay - 1}, "23:59:59.999999"},
+		{"a whole second", TimeOfDay{Micros: 59_000_000}, "00:00:59"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := DecodeTime(AppendTime(nil, tc.clock))
@@ -232,6 +237,27 @@ func TestBitsAtCountsFromTheMostSignificantBit(t *testing.T) {
 	}
 }
 
+// The bits past the count are no part of the value: a server sends them as its
+// table holds them, set ones included, and they come back zero, so that two
+// equal bit strings hold the same bytes. The wire buffer is left as it was.
+func TestDecodeBitsClearsThePadding(t *testing.T) {
+	for _, tc := range []struct{ sent, want []byte }{
+		{[]byte{0, 0, 0, 9, 0xff, 0xff}, []byte{0xff, 0x80}},
+		{[]byte{0, 0, 0, 7, 0x03}, []byte{0x02}},
+		{[]byte{0, 0, 0, 8, 0xff}, []byte{0xff}},
+		{[]byte{0, 0, 0, 0}, nil},
+	} {
+		sent := bytes.Clone(tc.sent)
+		b, err := DecodeBits(sent)
+		if err != nil || !bytes.Equal(b.Bytes, tc.want) {
+			t.Errorf("DecodeBits(%x) = %x, %v; want %x", tc.sent, b.Bytes, err, tc.want)
+		}
+		if !bytes.Equal(sent, tc.sent) {
+			t.Errorf("DecodeBits changed its input: %x is now %x", tc.sent, sent)
+		}
+	}
+}
+
 // The declared count is checked against what arrived. Trusting it would let
 // At read past the slice, or silently drop the tail.
 func TestBitsRejectsACountThatDisagreesWithTheBytes(t *testing.T) {
@@ -300,10 +326,10 @@ func TestBitsEmpty(t *testing.T) {
 	}
 }
 
-// A reading outside the day is not one the server sends, but String is what a
-// failing test prints, so it must stay legible at the extremes. Negating
-// math.MinInt64 overflows to itself, and the old form printed every field
-// with its own sign: "--2562047788:00:-54.-775808".
+// A negative reading, or one far past 24:00:00, is not one the server sends,
+// but String is what a failing test prints, so it must stay legible at the
+// extremes: negating math.MinInt64 overflows to itself, and every field must
+// not carry its own sign.
 func TestTimeOfDayStringAtTheExtremes(t *testing.T) {
 	for _, tc := range []struct {
 		micros int64

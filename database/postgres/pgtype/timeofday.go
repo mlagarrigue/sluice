@@ -3,6 +3,7 @@ package pgtype
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -14,9 +15,10 @@ import (
 // type is that there is not one. This is microseconds since midnight, which is
 // exactly what the wire holds.
 type TimeOfDay struct {
-	// Micros is microseconds since midnight, in [0, 86_400_000_000).
+	// Micros is microseconds since midnight, 0 to 86_400_000_000; past it only
+	// in a value an old server stored ([DecodeTime]).
 	//
-	// The upper bound is not quite closed on the server: PostgreSQL accepts
+	// The upper end is in the range: PostgreSQL accepts
 	// '24:00:00' as an end-of-day marker. That value round-trips through here
 	// unchanged rather than being normalised to zero, because normalising it
 	// would turn "the end of Monday" into "the start of Monday".
@@ -30,10 +32,13 @@ const microsPerDay = 24 * 60 * 60 * 1_000_000
 //
 // The upper end is inclusive because PostgreSQL's `time` accepts '24:00:00' as
 // an end-of-day marker, and it is a value a column can genuinely hold. A
-// checker that rejected it would refuse data the server produced.
+// checker that rejected it would refuse data the server produced. It is false
+// past 24:00:00, a reading that a server without the fix of 12.4, 11.9 and
+// 10.14 (August 2020) could store, and that [DecodeTime] returns.
 func (t TimeOfDay) InRange() bool { return t.Micros >= 0 && t.Micros <= microsPerDay }
 
-// String renders the clock reading as PostgreSQL prints it.
+// String renders the clock reading as PostgreSQL's time_out prints it: the
+// fraction without its trailing zeros, and no point when there is none.
 func (t TimeOfDay) String() string {
 	// The magnitude is taken unsigned: -math.MinInt64 is itself, and a
 	// negative remainder would print every field with its own minus sign.
@@ -48,7 +53,7 @@ func (t TimeOfDay) String() string {
 	if frac == 0 {
 		return fmt.Sprintf("%s%02d:%02d:%02d", neg, h, m, s)
 	}
-	return fmt.Sprintf("%s%02d:%02d:%02d.%06d", neg, h, m, s, frac)
+	return strings.TrimRight(fmt.Sprintf("%s%02d:%02d:%02d.%06d", neg, h, m, s, frac), "0")
 }
 
 // TimeOfDayFrom builds a clock reading from a wall time, discarding the date
@@ -66,13 +71,21 @@ func AppendTime(dst []byte, t TimeOfDay) []byte {
 	return AppendInt8(dst, t.Micros)
 }
 
-// DecodeTime decodes a `time`.
+// DecodeTime decodes a `time`, refusing a negative reading, which the server
+// never holds. One past 24:00:00 is returned as sent: a server without the fix
+// of 12.4, 11.9 and 10.14 (August 2020) stored '23:59:60.5' as 24:00:00.5, and
+// its tables may still hold it. [TimeOfDay.InRange] is false for it, and the
+// server refuses it as a parameter, with code 22008.
 func DecodeTime(b []byte) (TimeOfDay, error) {
 	us, err := DecodeInt8(b)
 	if err != nil {
 		return TimeOfDay{}, fmt.Errorf("%w: time is %d bytes, want 8", ErrCodec, len(b))
 	}
-	return TimeOfDay{Micros: us}, nil
+	t := TimeOfDay{Micros: us}
+	if t.Micros < 0 {
+		return TimeOfDay{}, fmt.Errorf("%w: time is %v, before 00:00:00", ErrCodec, t)
+	}
+	return t, nil
 }
 
 // TimeTZ is a clock reading with a UTC offset and still no date: PostgreSQL's
@@ -127,15 +140,23 @@ func AppendTimeTZ(dst []byte, t TimeTZ) []byte {
 	return AppendInt4(dst, t.SecondsWest)
 }
 
-// DecodeTimeTZ decodes a `timetz`.
+// DecodeTimeTZ decodes a `timetz`, refusing a negative reading. One past 24:00:00
+// is returned as sent, as [DecodeTime] does, and so is the offset: the server
+// takes none of 16 hours or more as input, but computes them (AT TIME ZONE
+// INTERVAL '20 hours'). Sent back as a parameter, the first is refused by the
+// server with code 22008, the second with 22009.
 func DecodeTimeTZ(b []byte) (TimeTZ, error) {
 	if len(b) != 12 {
 		return TimeTZ{}, fmt.Errorf("%w: timetz is %d bytes, want 12", ErrCodec, len(b))
 	}
-	return TimeTZ{
+	t := TimeTZ{
 		Micros:      int64(binary.BigEndian.Uint64(b[0:8])),  //nolint:gosec // G115: the protocol field is int64
 		SecondsWest: int32(binary.BigEndian.Uint32(b[8:12])), //nolint:gosec // G115: the protocol field is int32
-	}, nil
+	}
+	if t.Micros < 0 {
+		return TimeTZ{}, fmt.Errorf("%w: timetz is %v, before 00:00:00", ErrCodec, TimeOfDay{Micros: t.Micros})
+	}
+	return t, nil
 }
 
 // AppendMacaddr appends a `macaddr`: six bytes, in order.
@@ -184,8 +205,8 @@ type Bits struct {
 	// bit of Bytes[0].
 	Len int
 
-	// Bytes holds them, padded to a whole byte. The padding bits are zero on
-	// anything the server sends.
+	// Bytes holds them, padded to a whole byte. The padding bits are zero in
+	// what [DecodeBits] returns.
 	Bytes []byte
 }
 
@@ -233,6 +254,9 @@ func AppendBits(dst []byte, b Bits) []byte {
 // The declared bit count is checked against the bytes that follow rather than
 // trusted: a count that claims more bits than arrived would make [Bits.At] read
 // past the slice, and a count that claims fewer would silently drop the tail.
+// The bits that pad the last byte are cleared in the value returned: a table can
+// hold set ones, left by bitshiftright() on a server without the fix of 12.1,
+// 11.6, 10.11 and 9.6.16 (November 2019), and they are sent as stored.
 func DecodeBits(b []byte) (Bits, error) {
 	if len(b) < 4 {
 		return Bits{}, fmt.Errorf("%w: bit string is %d bytes, want at least 4", ErrCodec, len(b))
@@ -249,5 +273,8 @@ func DecodeBits(b []byte) (Bits, error) {
 	// Bits handed back pointing into it would change under its owner.
 	out := make([]byte, len(body))
 	copy(out, body)
+	if pad := 8*len(out) - n; pad > 0 {
+		out[len(out)-1] &^= 1<<pad - 1
+	}
 	return Bits{Len: n, Bytes: out}, nil
 }

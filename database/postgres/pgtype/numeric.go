@@ -85,7 +85,7 @@ func (n Numeric) IsInf() (inf, positive bool) {
 }
 
 // numericHeaderSize is the digit count, weight, sign and display scale — four
-// int16s, and the entire value when the sign is NaN or an infinity.
+// 16-bit words, and the entire value when the sign is NaN or an infinity.
 const numericHeaderSize = 8
 
 // numericMaxDscale is PostgreSQL's maximum display scale. A value claiming more
@@ -98,7 +98,7 @@ func DecodeNumeric(b []byte) (Numeric, error) {
 	if len(b) < numericHeaderSize {
 		return Numeric{}, fmt.Errorf("%w: numeric header is %d bytes, want at least %d", ErrCodec, len(b), numericHeaderSize)
 	}
-	ndigits := int(int16(binary.BigEndian.Uint16(b[0:2]))) //nolint:gosec // G115: the protocol field is int16
+	ndigits := int(binary.BigEndian.Uint16(b[0:2])) // unsigned: the widest numeric has 36,864 groups
 	n := Numeric{
 		Weight: int16(binary.BigEndian.Uint16(b[2:4])), //nolint:gosec // G115: the protocol field is int16
 		Sign:   NumericSign(binary.BigEndian.Uint16(b[4:6])),
@@ -133,9 +133,6 @@ func DecodeNumeric(b []byte) (Numeric, error) {
 		return Numeric{}, fmt.Errorf("%w: numeric sign %#04x is not one this package knows", ErrCodec, uint16(n.Sign))
 	}
 
-	if ndigits < 0 {
-		return Numeric{}, fmt.Errorf("%w: numeric declares %d digits", ErrCodec, ndigits)
-	}
 	// The display scale bounds how much [Numeric.String] renders after the
 	// point, so a scale nothing could have produced is both a wrong value and
 	// a rendering this process pays for. A negative one is not a value at all.
@@ -154,6 +151,9 @@ func DecodeNumeric(b []byte) (Numeric, error) {
 	// still render that many, and that bound is the type's, not a defect.
 	if ndigits == 0 && n.Weight != 0 {
 		return Numeric{}, fmt.Errorf("%w: numeric has no digits but a weight of %d, and zero has weight zero", ErrCodec, n.Weight)
+	}
+	if ndigits == 0 && n.Sign == NumericNegative {
+		return Numeric{}, fmt.Errorf("%w: numeric is a negative zero, which the server never holds", ErrCodec)
 	}
 	if want := numericHeaderSize + 2*ndigits; len(b) != want {
 		return Numeric{}, fmt.Errorf("%w: numeric is %d bytes for %d digits, want %d", ErrCodec, len(b), ndigits, want)
@@ -185,7 +185,9 @@ func DecodeNumeric(b []byte) (Numeric, error) {
 	return n, nil
 }
 
-// AppendNumeric appends a numeric.
+// AppendNumeric appends a numeric. The wire counts its digit groups on 16
+// bits: the server refuses a value with more than 65,535 of them, which no
+// numeric has.
 func AppendNumeric(dst []byte, n Numeric) []byte {
 	switch n.Sign {
 	case NumericNaN, NumericPosInf, NumericNegInf:
@@ -202,7 +204,7 @@ func AppendNumeric(dst []byte, n Numeric) []byte {
 		return binary.BigEndian.AppendUint16(dst, uint16(n.Dscale)) //nolint:gosec // G115: two's complement
 	}
 	// A count past the field is written as its largest: digits are then left
-	// over, and the server refuses the parameter.
+	// over, which is what the server refuses the parameter for.
 	dst = binary.BigEndian.AppendUint16(dst, uint16(min(len(n.Digits), math.MaxUint16))) //nolint:gosec // G115: capped by min
 	dst = binary.BigEndian.AppendUint16(dst, uint16(n.Weight))                           //nolint:gosec // G115: two's complement
 	dst = binary.BigEndian.AppendUint16(dst, uint16(n.Sign))
@@ -300,7 +302,7 @@ func ParseNumeric(s string) (Numeric, error) {
 		digits = digits[:len(digits)-1]
 	}
 	if len(digits) == 0 {
-		return Numeric{Sign: n.Sign, Dscale: n.Dscale}, nil
+		return Numeric{Dscale: n.Dscale}, nil // "-0" too: numeric has no negative zero
 	}
 	if weight < math.MinInt16 || weight > math.MaxInt16 {
 		return Numeric{}, fmt.Errorf("%w: %q is past the range numeric carries", ErrCodec, s)

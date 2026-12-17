@@ -44,8 +44,8 @@ func TestDecodeHstoreRefusesWhatHstoreSendNeverWrites(t *testing.T) {
 		{"negative count", words(-1), "declares -1 pairs"},
 		{"more pairs than bytes", words(2, 0, 0), "declares 2 pairs in 8 bytes"},
 		{"NULL key", words(1, -1, 0), "key 0 is NULL"},
-		{"key cut short", words(1, 9, 0), "hstore key: "},
-		{"value cut short", slices.Concat(words(1, 1), []byte("a"), words(5), []byte("x")), "hstore value: "},
+		{"key cut short", words(1, 9, 0), "hstore key 0 declares 9 bytes"},
+		{"value cut short", slices.Concat(words(1, 1), []byte("a"), words(5), []byte("x")), "hstore value 0 declares 5 bytes"},
 		{
 			"key twice", slices.Concat(words(2, 1), []byte("a"), words(-1, 1), []byte("a"), words(-1)),
 			`key "a" appears twice`,

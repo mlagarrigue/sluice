@@ -2,6 +2,7 @@ package pgtype
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -97,7 +98,7 @@ func TestNumericKeepsItsScale(t *testing.T) {
 		{"10.0", "10.0"},
 		{"10.00", "10.00"},
 		{"0.00", "0.00"},
-		{"-0.0", "-0.0"},
+		{"-0.0", "0.0"}, // numeric has no negative zero
 	}
 	for _, tt := range tests {
 		n, err := ParseNumeric(tt.in)
@@ -462,6 +463,24 @@ func TestNumericAtItsEdges(t *testing.T) {
 	n, err = ParseNumeric("123456789012")
 	if err != nil || !slices.Equal(n.Digits, []int16{1234, 5678, 9012}) || cap(n.Digits) != 3 {
 		t.Errorf("ParseNumeric(123456789012) = %v (cap %d), %v", n.Digits, cap(n.Digits), err)
+	}
+}
+
+// The group count is unsigned on the wire: the widest numeric, 131,072 digits
+// before the point and 16,383 after it, is 36,864 groups, past the largest
+// int16.
+func TestTheWidestNumericRoundTrips(t *testing.T) {
+	want := strings.Repeat("9", 131072) + "." + strings.Repeat("9", numericMaxDscale)
+	b := AppendNumeric(nil, mustParse(t, want))
+	if groups := binary.BigEndian.Uint16(b); groups != 36864 {
+		t.Fatalf("AppendNumeric declares %d groups, want 36864", groups)
+	}
+	n, err := DecodeNumeric(b)
+	if err != nil {
+		t.Fatalf("DecodeNumeric: %v", err)
+	}
+	if n.String() != want {
+		t.Error("the value came back changed")
 	}
 }
 
