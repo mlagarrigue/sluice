@@ -332,7 +332,9 @@ func (k *Consumer) pull(ctx context.Context, sid, inbox string, st *pullState) (
 			if o.kind != opMsg || o.sid != sid {
 				continue
 			}
-			if code, desc, ok := o.statusOnly(); ok {
+			// Only the pulls' reply subjects carry statuses: a stored message is
+			// delivered whatever its header says.
+			if code, desc, ok := o.statusOnly(); ok && strings.HasPrefix(o.subject, inbox+".") {
 				if o.subject != reply {
 					// An end the server announced for an earlier pull, whose
 					// batch the count had filled (409 Batch Completed, with
