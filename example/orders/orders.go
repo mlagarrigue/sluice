@@ -167,7 +167,12 @@ const DefaultStoreTimeout = 5 * time.Second
 // caller cancelling must not cancel the others riding with it — so this
 // timeout is the only thing that bounds them. What suits a local database
 // does not suit one across a region, which is why it is not fixed here.
+// It must be positive: NewWithStoreTimeout panics otherwise, as it does on a
+// batch or a within the gateway refuses.
 func NewWithStoreTimeout(store Store, batch int, within, storeTimeout time.Duration) *Service {
+	if storeTimeout <= 0 {
+		panic(fmt.Sprintf("orders: storeTimeout %v must be positive: it is all that bounds a batch's store calls", storeTimeout))
+	}
 	// The pipeline, built here rather than per request. Everything below runs
 	// on the gateway's goroutine, one batch at a time.
 	run := &batchRun{store: store, storeTimeout: storeTimeout}

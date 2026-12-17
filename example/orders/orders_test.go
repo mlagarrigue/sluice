@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -467,4 +468,20 @@ func TestStoreTimeoutIsTheCallers(t *testing.T) {
 			t.Errorf("Apply took %v: the chosen timeout was not the one applied", took)
 		}
 	})
+}
+
+// A store timeout that is not positive would have ended every batch's context
+// before its first store call, the store answering at once: refused where the
+// service is built, as the gateway refuses its Size and Within.
+func TestNewRefusesAStoreTimeoutThatIsNotPositive(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		func() {
+			defer func() {
+				if msg, _ := recover().(string); !strings.Contains(msg, "storeTimeout") {
+					t.Errorf("a store timeout of %v: panicked with %q, want a message naming storeTimeout", d, msg)
+				}
+			}()
+			_ = orders.NewWithStoreTimeout(stuckStore{}, 1, time.Millisecond, d).Shutdown(t.Context())
+		}()
+	}
 }
