@@ -7,19 +7,21 @@ import (
 	"testing"
 
 	"github.com/mlagarrigue/sluice"
+	"github.com/mlagarrigue/sluice/net/quic"
 )
 
 // A request an intermediary received in early data carries Early-Data
 // (RFC 8470 §5.1). Unless Config.EarlyData allows it, it is answered 425 in
 // its place and never reaches the handler, which answers the rest of the
 // batch in order; allowed, it is handled like the others. Any value of the
-// field counts, as §5.1 has an invalid one read as "1".
+// field counts, an empty one too, as §5.1 has an invalid one read as "1".
 func TestApplyAnswersEarlyDataWith425UnlessAllowed(t *testing.T) {
 	batch := func() sluice.Batch[Request] {
 		return sluice.Batch[Request]{Items: []Request{
 			{Method: []byte("GET"), Target: []byte("/a")},
 			{Method: []byte("POST"), Target: []byte("/b"), Headers: []Header{{Name: []byte("Early-Data"), Value: []byte("1")}}},
 			{Method: []byte("GET"), Target: []byte("/c"), Headers: []Header{{Name: []byte("early-data"), Value: []byte("yes")}}},
+			{Method: []byte("GET"), Target: []byte("/d"), Headers: []Header{{Name: []byte("early-data"), Value: []byte{}}}},
 		}}
 	}
 	var seen []string
@@ -39,9 +41,9 @@ func TestApplyAnswersEarlyDataWith425UnlessAllowed(t *testing.T) {
 		status []int
 		seen   []string
 	}{
-		{"nothing allowed", nil, []int{200, 425, 425}, []string{"/a"}},
-		{"GET allowed", getOnly, []int{200, 425, 200}, []string{"/a", "/c"}},
-		{"everything allowed", func(*Request) bool { return true }, []int{200, 200, 200}, []string{"/a", "/b", "/c"}},
+		{"nothing allowed", nil, []int{200, 425, 425, 425}, []string{"/a"}},
+		{"GET allowed", getOnly, []int{200, 425, 200, 200}, []string{"/a", "/c", "/d"}},
+		{"everything allowed", func(*Request) bool { return true }, []int{200, 200, 200, 200}, []string{"/a", "/b", "/c", "/d"}},
 	} {
 		seen = nil
 		res, err := apply(context.Background(), handle, batch(), tc.early)
@@ -81,6 +83,35 @@ func TestServeAnswersEarlyDataWith425(t *testing.T) {
 		if status != want.status || body != want.body {
 			t.Errorf("got %q %q, want %q %q", status, body, want.status, want.body)
 		}
+	}
+}
+
+// End to end on HTTP/2 and HTTP/3: each hands Config.EarlyData to apply by a
+// path of its own. The request without the field is the control.
+func TestH2AnswersEarlyDataWith425(t *testing.T) {
+	addr, _ := serveTest(t, Config{}, echoTarget)
+	c := dialH2(t, addr)
+	c.request(1, "GET", "/plain")
+	c.request(3, "GET", "/early", [2]string{"early-data", "1"})
+	c.flush()
+	c.pump(func() bool { return c.ended[1] && c.ended[3] || c.sawGoAway })
+	if got := h2Status(c.heads[1]); got != 200 {
+		t.Fatalf("without Early-Data: %d, want 200", got)
+	}
+	if got := h2Status(c.heads[3]); got != 425 {
+		t.Errorf("with Early-Data: %d, want 425", got)
+	}
+}
+
+func TestH3AnswersEarlyDataWith425(t *testing.T) {
+	conn, _, _ := startH3(t, quic.DefaultConfig(), echoTarget)
+	f, _ := readH3FieldsAndBody(t, askH3(t, conn, h3Request("GET", "/plain")))
+	if f[":status"] != "200" {
+		t.Fatalf("without Early-Data: %q, want 200", f[":status"])
+	}
+	f, _ = readH3FieldsAndBody(t, askH3(t, conn, h3Request("GET", "/early", [2]string{"early-data", "1"})))
+	if f[":status"] != "425" {
+		t.Errorf("with Early-Data: %q, want 425", f[":status"])
 	}
 }
 

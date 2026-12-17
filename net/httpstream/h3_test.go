@@ -344,6 +344,19 @@ func TestH3RefusesMalformedRequests(t *testing.T) {
 			{[]byte("x-note"), []byte("a\x0cb")},
 		}},
 	}
+	// A name is a token: no control octet, nothing from DEL up.
+	for _, c := range []string{"\x00", "\x1f", "\x7f", "\x80", "\xff"} {
+		tests = append(tests, struct {
+			name   string
+			fields []Header
+		}{fmt.Sprintf("a field name holding %q", c), []Header{
+			{[]byte(":method"), []byte("GET")},
+			{[]byte(":path"), []byte("/x")},
+			{[]byte(":scheme"), []byte("https")},
+			{[]byte(":authority"), []byte("h")},
+			{[]byte("x" + c + "y"), []byte("v")},
+		}})
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := testAssembler(Config{})
@@ -631,11 +644,12 @@ func TestQPACKPrefixIsPrefixedIntegersNotVarints(t *testing.T) {
 // always an invalid field block (RFC 9204 §4.5.1.2).
 func TestQPACKRefusesANegativeBase(t *testing.T) {
 	d := newQPACKDecoder(nil, 0)
-	// S=1, Delta Base 1, then an indexed field line. The old QUIC-varint
-	// reader took 0x81 as the first of four bytes and swallowed the three
-	// behind it as the "integer" — this block decoded cleanly instead of
-	// being the invalid field block §4.5.1.2 says it is.
-	if _, err := d.Decode(nil, []byte{0x00, 0x81, 0x00, 0x00, 0xc1}); !errors.Is(err, ErrH3Protocol) {
+	// Delta Base 0, then a static indexed field line: without the sign bit the
+	// section decodes, so only the sign can refuse it.
+	if got, err := d.Decode(nil, []byte{0x00, 0x00, 0xd1}); err != nil || len(got) != 1 {
+		t.Fatalf("control, S=0: %v, %v; want one field", got, err)
+	}
+	if _, err := d.Decode(nil, []byte{0x00, 0x80, 0xd1}); !errors.Is(err, ErrH3Protocol) {
 		t.Fatalf("Decode returned %v, want a refusal of S=1 with an insert count of zero", err)
 	}
 }
@@ -688,9 +702,18 @@ func TestQPACKRefusesOversizedLiteralsBeforeDecoding(t *testing.T) {
 }
 
 // A capacity of zero was advertised, so a dynamic-table reference is a peer
-// ignoring what it was told.
+// ignoring what it was told. The static table holds the indices
+// used here, so the T bit alone decides: set, both references decode.
 func TestQPACKRefusesDynamicReferences(t *testing.T) {
-	d := newQPACKDecoder([]Header{{Name: []byte("x")}}, 0)
+	d := newQPACKDecoder(nil, 0)
+	for _, block := range [][]byte{
+		{0x00, 0x00, 0xc1},       // indexed, T set: static
+		{0x00, 0x00, 0x51, 0x00}, // literal with a static name reference
+	} {
+		if got, err := d.Decode(nil, block); err != nil || len(got) != 1 || string(got[0].Name) != ":path" {
+			t.Fatalf("control: Decode(%x) returned %v, %v; want :path", block, got, err)
+		}
+	}
 	for _, block := range [][]byte{
 		{0x00, 0x00, 0x81},       // indexed, T clear: dynamic
 		{0x00, 0x00, 0x41, 0x00}, // literal with a dynamic name reference

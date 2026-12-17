@@ -157,6 +157,9 @@ func TestH2H3LengthsAreJudgedByTheBodyBound(t *testing.T) {
 	if got := h2(Config{}, "18446744073709551621"); got != 413 {
 		t.Errorf("h2 defaults, 2^64+5: %d, want 413", got)
 	}
+	if f := h3("18446744073709551621"); f.Status != 413 {
+		t.Errorf("h3 defaults, 2^64+5: status %d code %#x err %v, want 413", f.Status, f.Code, f.Err)
+	}
 }
 
 // Validate names a request-buffer field past which the buffer's size

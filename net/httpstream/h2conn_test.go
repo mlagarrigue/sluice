@@ -541,6 +541,13 @@ func TestH2RefusesMalformedRequests(t *testing.T) {
 		}},
 		{"a content-length that is not a number", func(b []byte) []byte { return literal(b, "content-length", "4x") }},
 	}
+	// §8.2.1 also excludes the control octets and everything from DEL up.
+	for _, c := range []string{"\x00", "\x1f", "\x7f", "\x80", "\xff"} {
+		tests = append(tests, struct {
+			name  string
+			block func([]byte) []byte
+		}{fmt.Sprintf("a header name holding %q", c), func(b []byte) []byte { return literal(b, "x"+c+"y", "v") }})
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			addr, sizes := serveTest(t, Config{}, echoTarget)
@@ -750,6 +757,41 @@ func TestH2SecondInitialWindowSizeAdjustsFromThePreviousValue(t *testing.T) {
 
 	if got := len(c.bodies(1)[1]); got != body {
 		t.Errorf("stream 1 carried %d bytes, want %d", got, body)
+	}
+}
+
+// RFC 9113 §6.9.2: a SETTINGS_INITIAL_WINDOW_SIZE that takes an open stream's
+// window past 2^31-1 is a connection error FLOW_CONTROL_ERROR. The setting
+// adds one to the stream's window: to the maximum, then past it.
+func TestH2InitialWindowSizeOverflowingAStreamIsAConnectionError(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		window   uint32 // the stream's, before the setting
+		overflow bool
+	}{
+		{"to the maximum", maxWindow - 1, false},
+		{"past the maximum", maxWindow, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			addr, _ := serveTest(t, Config{BodyDelivery: BodyWhole}, echoTarget)
+			c := dialH2(t, addr)
+			// A body that never ends holds the stream open.
+			c.frame(h2Frame{Type: frameHeaders, Flags: flagEndHeaders, StreamID: 1, Payload: headBlock("POST", "/a")})
+			c.frame(h2Frame{Type: frameWindowUpdate, StreamID: 1, Payload: windowUpdatePayload(tt.window - initialWindow)})
+			c.frame(h2Frame{Type: frameSettings, Payload: settingsPayload([2]uint32{settingInitialWindowSize, initialWindow + 1})})
+			c.frame(h2Frame{Type: framePing, Payload: []byte("liveness")})
+			c.flush()
+			if tt.overflow {
+				if code := goAwayCode(c.waitGoAway()); code != errFlowControlError {
+					t.Errorf("GOAWAY carried code %#x, want FLOW_CONTROL_ERROR (0x3)", code)
+				}
+				return
+			}
+			c.pump(func() bool { return c.pings > 0 || c.sawGoAway })
+			if c.pings == 0 || c.sawGoAway {
+				t.Errorf("the PING behind the setting was not answered: GOAWAY %x", c.goAway)
+			}
+		})
 	}
 }
 
@@ -1399,6 +1441,34 @@ func TestH2PaddedPriorityHeadersPadConsumesWholeBlock(t *testing.T) {
 
 	if code := goAwayCode(c.waitGoAway()); code != 0x1 {
 		t.Errorf("GOAWAY carried code %#x, want PROTOCOL_ERROR (0x1)", code)
+	}
+}
+
+// RFC 9113 §6.2: padding longer than what the HEADERS payload has left is a
+// connection error PROTOCOL_ERROR. Unchecked, the block would be cut at a
+// negative length, a panic one frame is enough to cause.
+func TestH2HeadersPaddingPastThePayloadIsAConnectionError(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		flags   uint8
+		payload []byte
+	}{
+		{"one byte past the fragment", 0, []byte{4, 'a', 'b', 'c'}},
+		{"the pad length alone", 0, []byte{255}},
+		{"one byte past the priority fields", flagPriority, []byte{6, 0, 0, 0, 0, 15}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			addr, _ := serveTest(t, Config{}, echoTarget)
+			c := dialH2(t, addr)
+			c.frame(h2Frame{
+				Type: frameHeaders, Flags: flagEndHeaders | flagEndStream | flagPadded | tt.flags,
+				StreamID: 1, Payload: tt.payload,
+			})
+			c.flush()
+			if code := goAwayCode(c.waitGoAway()); code != 0x1 {
+				t.Errorf("GOAWAY carried code %#x, want PROTOCOL_ERROR (0x1)", code)
+			}
+		})
 	}
 }
 
