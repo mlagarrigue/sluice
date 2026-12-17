@@ -426,7 +426,9 @@ func (c *httpCall) Write(p []byte) (int, error) {
 	case buffering:
 		c.buf = append(c.buf, p...)
 		if len(c.buf) >= streamAfter {
-			c.begin()
+			if err := c.begin(); err != nil {
+				return 0, err
+			}
 		}
 	case streaming:
 		if c.isGone() {
@@ -456,8 +458,7 @@ func (c *httpCall) FlushError() error {
 	}
 	switch c.state {
 	case buffering:
-		c.begin()
-		return nil
+		return c.begin()
 	case streaming:
 		return c.send()
 	}
@@ -515,7 +516,8 @@ func (c *httpCall) cut() httpstream.Response {
 
 // begin decides a buffered answer as a streamed one, or as one without a
 // body when its method or status has none, and hands over what was written.
-func (c *httpCall) begin() {
+// It returns the error of that hand-over.
+func (c *httpCall) begin() error {
 	if c.req.Method == http.MethodHead || !bodyAllowed(c.status) {
 		c.state = discarding
 		// The head is taken before the buffer goes: the Content-Type is
@@ -525,7 +527,7 @@ func (c *httpCall) begin() {
 		c.answerWhole()
 		c.resp.Headers = fields
 		c.decide()
-		return
+		return nil
 	}
 	c.state = streaming
 	c.chunks, c.gone = make(chan []byte), make(chan struct{})
@@ -546,7 +548,7 @@ func (c *httpCall) begin() {
 		c.resp.Trailers = c.trailers
 	}
 	c.decide()
-	_ = c.send()
+	return c.send()
 }
 
 // send hands what was written since the last hand-over to the transport,
