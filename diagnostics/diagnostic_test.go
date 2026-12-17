@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -147,6 +148,15 @@ func TestDiagnosticCauseIsWrappedNotExported(t *testing.T) {
 			t.Errorf("json.Marshal of a diagnostic carries its cause's %q: %s", secret, out)
 		}
 	}
+
+	// fmt walks unexported fields too, and prints a cause held by value: every
+	// verb that prints a Diagnostic as text goes through String.
+	byValue := d.WithCause(leakyValue(*inner))
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+		if got := fmt.Sprintf(verb, byValue); !strings.Contains(got, d.String()) || strings.Contains(got, inner.Query) {
+			t.Errorf("%s of a diagnostic = %s, want what String says and no cause", verb, got)
+		}
+	}
 }
 
 // leakyError is an internal error whose fields are exported, the kind a
@@ -156,6 +166,11 @@ type leakyError struct {
 }
 
 func (e *leakyError) Error() string { return e.Detail }
+
+// leakyValue is the same error, held by value.
+type leakyValue leakyError
+
+func (e leakyValue) Error() string { return e.Detail }
 
 func TestDiagnosticNoCause(t *testing.T) {
 	d := NewDiagnostic(SeverityInfo, "Sales.Order.Normalised", Path{})

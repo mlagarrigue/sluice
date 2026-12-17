@@ -287,3 +287,7 @@ func (d Diagnostic) String() string {
 	}
 	return fmt.Sprintf("%s %s at %s", d.Severity, d.Code, d.Path)
 }
+
+// GoString renders what String does: without it, %#v would walk the fields,
+// the unexported cause among them, and print one held by value.
+func (d Diagnostic) GoString() string { return d.String() }
