@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/mlagarrigue/sluice"
@@ -28,12 +31,21 @@ func caseHandler(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Respon
 // §8.2.1, RFC 9114 §4.2), as the response the handler meant, not a 500.
 func TestResponseHeaderCaseOnH1(t *testing.T) {
 	addr, _ := serveTest(t, Config{}, caseHandler)
-	res := readH1(t, addr, "GET / HTTP/1.1\r\nHost: h\r\n\r\n")
-	if res.StatusCode != 200 {
-		t.Fatalf("status %d, want 200", res.StatusCode)
+	c := dial(t, addr)
+	fmt.Fprint(c, "GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+	// The bytes as sent: http.ReadResponse would canonicalise the names.
+	raw, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := res.Header.Get("Content-Type"); got != "text/plain" {
-		t.Errorf("content-type %q, want text/plain", got)
+	head, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	if !strings.HasPrefix(head, "HTTP/1.1 200 ") {
+		t.Fatalf("the response opens %q, want a 200", head)
+	}
+	for _, want := range []string{"Content-Type: text/plain", "X-Request-ID: 7"} {
+		if !strings.Contains(head+"\r\n", "\r\n"+want+"\r\n") {
+			t.Errorf("the head does not carry %q as spelled:\n%s", want, head)
+		}
 	}
 }
 
