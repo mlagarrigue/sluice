@@ -155,9 +155,10 @@ func serveH3(drain, forced context.Context, c *quic.Conn, cfg Config, handle Han
 	// SETTINGS as its first frame. A peer is entitled to wait for it, so a
 	// server that never sends one is a server a conformant client hangs on.
 	// Stream 3 is the first server-initiated unidirectional identifier. A
-	// client that grants no unidirectional stream breaks §6.2's "MUST permit
-	// at least three": no control stream can open, and the connection is
-	// closed with the generic protocol error, §6.2 naming no specific one.
+	// client that grants no unidirectional stream breaks §6.2's "MUST allow
+	// the peer to create at least three unidirectional streams": no control
+	// stream can open, and the connection is closed with the generic protocol
+	// error, §6.2 naming no specific one.
 	control, err := c.OpenStreamsTo(3)
 	if err != nil {
 		_ = c.CloseWithError(h3GeneralProtocolError)

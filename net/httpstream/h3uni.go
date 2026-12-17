@@ -192,6 +192,8 @@ func (a *h3Assembler) controlFrames(u *h3Uni, in []byte) (rest []byte, err error
 				}
 			}
 		}
+		// Each Payload is a view of the delivery, as in drain.
+		clear(frames)
 	}
 	return rest, nil
 }

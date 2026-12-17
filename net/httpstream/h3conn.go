@@ -65,7 +65,8 @@ type h3Assembler struct {
 	// Both computing the identifier is safe — under mu, it only goes down —
 	// but both writing is not: the drain's first GOAWAY is 2^62−4, and after
 	// the idle close's smaller one it would raise the identifier, which
-	// RFC 9114 §5.2 forbids ("MUST NOT increase").
+	// RFC 9114 §5.2 forbids ("MUST NOT be greater than the identifier in any
+	// previous frame").
 	goAwayBy atomic.Uint32
 	// inFlight counts the request streams admitted and not yet retired:
 	// still assembling, queued for the handler, being handled or being
@@ -1364,10 +1365,12 @@ func (a *h3Assembler) drain(st *h3Stream) error {
 		// before the size of a frame that never arrived (RFC 9114 §7.1).
 		if err != nil {
 			typ, after, e := varint.Read(rest)
-			switch {
-			case e == nil && (typ == h3Settings || typ == h3GoAway || typ == h3MaxPushID || typ == h3CancelPush || typ == h3PushPromise):
-				return fmt.Errorf("%w: frame type %#x does not belong on a request stream", errH3FrameUnexpected, typ)
-			case e != nil || typ != h3Data:
+			if e == nil {
+				if fault := requestTypeFault(typ); fault != nil {
+					return fault
+				}
+			}
+			if e != nil || typ != h3Data {
 				// The frames parsed ahead of it are judged first, as they
 				// are under the bound and ahead of a DATA frame over it: a
 				// sequence RFC 9114 §4.1 makes a connection error (DATA
@@ -1382,7 +1385,13 @@ func (a *h3Assembler) drain(st *h3Stream) error {
 					}
 				}
 				clear(frames)
-				if length, payload, e2 := varint.Read(after); e == nil && e2 == nil && a.fin && uint64(len(payload)) < length {
+				if e != nil {
+					return err
+				}
+				if fault := st.frameFault(typ); fault != nil {
+					return fault
+				}
+				if length, payload, e := varint.Read(after); e == nil && a.fin && uint64(len(payload)) < length {
 					return a.truncated(st, length, payload)
 				}
 				return err
@@ -1408,8 +1417,13 @@ func (a *h3Assembler) drain(st *h3Stream) error {
 	// the server answer before the request has all arrived.
 	if typ, after, e := varint.Read(rest); e == nil {
 		if length, payload, e2 := varint.Read(after); e2 == nil {
+			// Refused on its type and its place before its payload is waited
+			// for: whole, it would park up to rawStreamBound first.
+			if fault := st.frameFault(typ); fault != nil {
+				return fault
+			}
 			switch {
-			case typ == h3Data && st.gotHead && !st.gotTrailers && a.streaming():
+			case typ == h3Data && a.streaming():
 				// A DATA frame whose payload has not all arrived, when
 				// bodies stream: what is here is queued now and the rest as
 				// it comes, whatever the frame's length — a stream window
@@ -1430,15 +1444,6 @@ func (a *h3Assembler) drain(st *h3Stream) error {
 				}
 				return fmt.Errorf("%w: a HEADERS frame of %d bytes, over the %d header bound",
 					ErrTooLarge, length, a.cfg.MaxHeaderBytes)
-			case requestTypeFault(typ) != nil:
-				// A frame no request stream may carry, refused on its
-				// type before its payload is waited for: whole, it would
-				// park up to rawStreamBound first.
-				return requestTypeFault(typ)
-			case typ == h3Data && !st.gotHead:
-				return fmt.Errorf("%w: DATA before HEADERS", errH3FrameUnexpected)
-			case typ == h3Data && st.gotTrailers:
-				return fmt.Errorf("%w: DATA after the trailers", errH3FrameUnexpected)
 			case typ == h3Data && uint64(len(st.req.Body))+length > uint64(a.cfg.MaxBodyBytes): //nolint:gosec // G115: positive config, set by Config.resolve
 				if a.fin && uint64(len(payload)) < length {
 					return a.truncated(st, length, payload)
@@ -1459,6 +1464,9 @@ func (a *h3Assembler) drain(st *h3Stream) error {
 // DATA (into the body), and the types a request stream never carries,
 // refused.
 func (a *h3Assembler) requestFrame(st *h3Stream, f h3Frame) error {
+	if fault := st.frameFault(f.Type); fault != nil {
+		return fault
+	}
 	switch f.Type {
 	case h3Headers:
 		// A HEADERS frame answers to the header bound, not the body one
@@ -1475,9 +1483,6 @@ func (a *h3Assembler) requestFrame(st *h3Stream, f h3Frame) error {
 		if len(f.Payload) == 0 {
 			return h3ConnectionError{Code: h3FrameError, Err: fmt.Errorf(
 				"%w: a HEADERS frame with no field section", ErrH3Protocol)}
-		}
-		if st.gotTrailers {
-			return fmt.Errorf("%w: a HEADERS frame after the trailers", errH3FrameUnexpected)
 		}
 		if st.gotHead {
 			// Trailers: held to the head's bounds and delivered in
@@ -1573,12 +1578,6 @@ func (a *h3Assembler) requestFrame(st *h3Stream, f h3Frame) error {
 			a.pending = append(a.pending, st.id)
 		}
 	case h3Data:
-		if !st.gotHead {
-			return fmt.Errorf("%w: DATA before HEADERS", errH3FrameUnexpected)
-		}
-		if st.gotTrailers {
-			return fmt.Errorf("%w: DATA after the trailers", errH3FrameUnexpected)
-		}
 		// The unparsed buffer is bounded on arrival, but DATA moves out
 		// of it as it drains — without appendBody's bound a client
 		// streaming DATA frames would grow the body without limit,
@@ -1586,10 +1585,24 @@ func (a *h3Assembler) requestFrame(st *h3Stream, f h3Frame) error {
 		if err := a.appendBody(st, f.Payload); err != nil {
 			return err
 		}
-	default:
-		if err := requestTypeFault(f.Type); err != nil {
-			return err
-		}
+	}
+	return nil
+}
+
+// frameFault is the error a frame of type typ earns on st before its length
+// or payload is looked at, nil where it may stand: requestTypeFault's, and
+// the sequences RFC 9114 §4.1 makes a connection error of type
+// H3_FRAME_UNEXPECTED — DATA before HEADERS, HEADERS or DATA after the
+// trailers. Judged first, a size over a bound cannot buy the frame the lesser
+// error of its stream alone.
+func (st *h3Stream) frameFault(typ uint64) error {
+	switch {
+	case typ != h3Headers && typ != h3Data:
+		return requestTypeFault(typ)
+	case typ == h3Data && !st.gotHead:
+		return fmt.Errorf("%w: DATA before HEADERS", errH3FrameUnexpected)
+	case st.gotTrailers:
+		return fmt.Errorf("%w: frame type %#x after the trailers", errH3FrameUnexpected, typ)
 	}
 	return nil
 }

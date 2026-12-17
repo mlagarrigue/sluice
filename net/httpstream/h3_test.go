@@ -836,13 +836,13 @@ func readH3ControlFrames(t *testing.T, control *quic.Stream, enough func(body []
 	}
 }
 
-func TestParseH3SettingsRefusesReservedH2Identifiers(t *testing.T) {
+func TestH3SettingsRefusesReservedH2Identifiers(t *testing.T) {
 	// RFC 9114 §7.2.4.1: HTTP/2's setting identifiers with no HTTP/3 meaning
 	// MUST NOT appear, and receiving one is H3_SETTINGS_ERROR, not a skip.
 	for _, id := range []uint64{0x00, 0x02, 0x03, 0x04, 0x05} {
 		payload := varint.Append(nil, id)
 		payload = varint.Append(payload, 1)
-		if _, err := parseH3Settings(payload); !errors.Is(err, ErrH3Protocol) {
+		if err := testAssembler(Config{}).settings(payload); !errors.Is(err, ErrH3Protocol) {
 			t.Errorf("reserved setting %#x was accepted: %v", id, err)
 		}
 	}
@@ -936,13 +936,13 @@ func TestH3GracefulCodeIsNoErrorOrReserved(t *testing.T) {
 	}
 }
 
-func TestParseH3SettingsRefusesARepeatedIdentifier(t *testing.T) {
+func TestH3SettingsRefusesARepeatedIdentifier(t *testing.T) {
 	var payload []byte
 	payload = varint.Append(payload, h3SettingMaxFieldSection)
 	payload = varint.Append(payload, 1)
 	payload = varint.Append(payload, h3SettingMaxFieldSection)
 	payload = varint.Append(payload, 2)
-	if _, err := parseH3Settings(payload); !errors.Is(err, ErrH3Protocol) {
+	if err := testAssembler(Config{}).settings(payload); !errors.Is(err, ErrH3Protocol) {
 		t.Fatalf("a repeated setting was accepted: %v", err)
 	}
 }
@@ -1671,7 +1671,7 @@ func TestResponseFieldNamesMustBeTokens(t *testing.T) {
 func TestTrailerWithoutTrailersRefusedOnEveryVersion(t *testing.T) {
 	trailer := []Header{{Name: []byte("trailer"), Value: []byte("x-sum")}}
 	bare := Response{Status: 200, Body: []byte("b"), Headers: trailer}
-	if _, err := appendStatusAndHeaders(nil, bare, testDate); !errors.Is(err, ErrMalformed) {
+	if _, err := appendStatusAndHeaders(nil, bare, false, testDate); !errors.Is(err, ErrMalformed) {
 		t.Errorf("h1: got %v, want ErrMalformed", err)
 	}
 	s := newBenchH2Server(Config{})
@@ -1684,7 +1684,7 @@ func TestTrailerWithoutTrailersRefusedOnEveryVersion(t *testing.T) {
 
 	with := bare
 	with.Trailers = func() []Header { return []Header{{Name: []byte("x-sum"), Value: []byte("1")}} }
-	if _, err := appendStatusAndHeaders(nil, with, testDate); err != nil {
+	if _, err := appendStatusAndHeaders(nil, with, false, testDate); err != nil {
 		t.Errorf("h1 refused a Trailer beside Trailers: %v", err)
 	}
 	if _, err := s.appendHead(nil, 1, []byte("GET"), with, defaultMaxFrameSize); err != nil {

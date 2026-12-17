@@ -513,35 +513,6 @@ func appendH3Control(dst []byte, maxFieldSection uint64) []byte {
 	return appendH3Frame(dst, h3Settings, settings)
 }
 
-// parseH3Settings reads a SETTINGS frame's payload into pairs.
-//
-// Every identifier is returned, known or not: this is a parser, and acting on
-// a setting is the caller's business. §7.2.4.1 requires an unknown identifier
-// to be ignored, not refused — the space is extensible, and a receiver that
-// refuses the unknown is how a protocol stops being able to change. A
-// repeated identifier is refused, because the two values would disagree and
-// nothing says which wins. HTTP/2's setting identifiers with no HTTP/3
-// meaning (0x00 and 0x02–0x05) are refused too: §7.2.4.1 reserves them and
-// makes their receipt H3_SETTINGS_ERROR rather than something to pass over.
-//
-// [h3Assembler] does not keep this map: it holds the one value a server acts
-// on for the connection's life, rather than every identifier a peer chose to
-// send.
-func parseH3Settings(payload []byte) (map[uint64]uint64, error) {
-	out := map[uint64]uint64{}
-	err := walkH3Settings(payload, func(id, v uint64) error {
-		if _, seen := out[id]; seen {
-			return fmt.Errorf("%w: setting %#x appears twice", ErrH3Protocol, id)
-		}
-		out[id] = v
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // errH3FrameLayout marks a frame payload that ends inside one of its fields —
 // RFC 9114 §7.1's H3_FRAME_ERROR, distinct from what the fields say once they
 // are whole. walkH3Settings raises it so the control stream can tell a
@@ -549,7 +520,9 @@ func parseH3Settings(payload []byte) (map[uint64]uint64, error) {
 var errH3FrameLayout = fmt.Errorf("%w: a frame payload that ends inside a field", ErrH3Protocol)
 
 // walkH3Settings calls each for every pair of a SETTINGS payload, refusing a
-// truncated pair and the reserved HTTP/2 identifiers on the way.
+// truncated pair and, on the way, the HTTP/2 identifiers RFC 9114 §7.2.4.1
+// reserves. An unknown one is passed on like any other: the section has it
+// ignored, not refused.
 func walkH3Settings(payload []byte, each func(id, v uint64) error) error {
 	for len(payload) > 0 {
 		id, rest, err := varint.Read(payload)

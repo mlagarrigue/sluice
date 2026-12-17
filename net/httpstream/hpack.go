@@ -76,8 +76,16 @@ type hpackDecoder struct {
 	// that are large.
 	maxListSize int
 
+	// scratch is where literalBytes decodes a literal before copying it out,
+	// kept from one to the next up to hpackScratchKept.
 	scratch []byte
 }
+
+// hpackScratchKept is the largest scratch kept between two literals: the
+// initial table size, past which an entry only empties the table (RFC 7541
+// §4.4). A larger one, as long as MaxHeaderBytes lets the peer make it, would
+// stay for the connection's life.
+const hpackScratchKept = 4 << 10
 
 // hpackEntry is one dynamic-table field. Its bytes are written once, when the
 // entry is decoded, and never again: eviction drops the reference rather than
@@ -417,7 +425,9 @@ func (d *hpackDecoder) literalBytes(block []byte, n uint8, arena *[]byte, budget
 	if buf, rest, err = d.appendStr(buf, rest); err != nil {
 		return nil, nil, nil, err
 	}
-	d.scratch = buf
+	if d.scratch = buf; cap(buf) > hpackScratchKept {
+		d.scratch = nil
+	}
 	owned := bytes.Clone(buf)
 	if owned == nil {
 		// An empty name and value with no scratch yet: present-but-empty
