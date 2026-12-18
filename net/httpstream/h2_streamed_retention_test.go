@@ -79,13 +79,13 @@ func TestH2QueuedStreamedJobKeepsNoFramedBytes(t *testing.T) {
 // ordinary batch needs, as shed keeps the writer's: a burst of large
 // streamed bodies does not stay on an idle connection.
 func TestH2KeptStreamerShedsLargeBuffers(t *testing.T) {
-	st := &h2Streamer{buf: make([]byte, 1<<20), tail: make([]byte, 1<<20)}
+	st := &h2Streamer{tail: make([]byte, 1<<20)}
 	st.jobs[0].data = make([]byte, 0, 1<<20)
 	st.jobs[1].data = make([]byte, 0, 512)
 	st.scratch.block = make([]byte, 1<<20)
 	st.shed()
 	for name, c := range map[string]int{
-		"buf": cap(st.buf), "tail": cap(st.tail), "job 0": cap(st.jobs[0].data),
+		"tail": cap(st.tail), "job 0": cap(st.jobs[0].data),
 		"scratch": cap(st.scratch.block),
 	} {
 		if c > h2KeptOut {
@@ -95,4 +95,44 @@ func TestH2KeptStreamerShedsLargeBuffers(t *testing.T) {
 	if cap(st.jobs[1].data) != 512 {
 		t.Errorf("a small buffer is let go too: job 1 keeps %d bytes", cap(st.jobs[1].data))
 	}
+}
+
+// A streamer back on the free list after its answer keeps no buffer larger
+// than a round's budget, however large the producer's batches were: the
+// connection may not go idle for a long time — another streamed answer
+// keeps it busy — and the jobs and scratch a 1 MiB batch grew would stay
+// with it until then.
+func TestH2StreamerLetsGoOfLargeBuffersAtItsAnswersEnd(t *testing.T) {
+	cfg := Config{}.mustResolve()
+	w := newH2Writer(&countingConn{}, cfg)
+	w.connWind = 1 << 30
+	go w.run()
+	s := &h2Conn{cfg: cfg, w: w, settled: make(chan struct{}, 1)}
+	chunks := make([][]byte, 16)
+	for i := range chunks {
+		chunks[i] = make([]byte, 64<<10)
+	}
+	w.mu.Lock()
+	w.windows[1] = 1 << 30
+	w.mu.Unlock()
+	st := s.streamer()
+	st.id, st.stream = 1, chunkStream(chunks)
+	st.head.done = true
+	s.inFlight.Add(1)
+	st.start()
+	<-s.settled
+	s.pulling.Wait()
+	bound := max(h2KeptOut, cfg.Advanced.MaxWriteBufferBytes)
+	s.streamersMu.Lock()
+	for name, c := range map[string]int{
+		"job 0": cap(st.jobs[0].data), "job 1": cap(st.jobs[1].data), "tail": cap(st.tail),
+	} {
+		if c > bound {
+			t.Errorf("after a 1 MiB batch, the idle streamer's %s keeps %d bytes, over %d", name, c, bound)
+		}
+	}
+	s.streamersMu.Unlock()
+	s.stopStreamers()
+	w.stop()
+	<-w.done
 }

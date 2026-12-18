@@ -56,7 +56,7 @@ the default below.
 | `IPv6PrefixBits` | 64 | bits; 1 to 128 | 1.1, 2 | the same for IPv6 |
 | `LingerTimeout` | 1 s, or `ReadTimeout` if shorter | duration | 1.1, 2 | the read of a closing connection's tail |
 | `MaxFrameSize` | 16384 | bytes; 16384 to 2^24−1 | 2 | one frame received or sent |
-| `MaxFramesPerBatch` | 64 | frames | 2 | the frames of one batch |
+| `MaxFramesPerBatch` | 64 | frames; at most 2^20 | 2 | the frames of one batch |
 | `MaxContinuationFrames` | 16 | frames | 2 | the CONTINUATION frames of one header block |
 | `InitialWindowSize` | 65535 | bytes; at most 2^31−1 | 2 | the window of one request stream |
 | `MaxPendingControlBytes` | 16 KiB | bytes | 2 | the control frames waiting to be written |

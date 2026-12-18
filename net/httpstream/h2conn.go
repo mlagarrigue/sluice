@@ -436,11 +436,19 @@ type h2Conn struct {
 	// to stop (see frameReader.woken).
 	woken atomic.Bool
 
-	// readEnded is set by the reader once it has stopped reading — the peer
-	// closed, the connection was cancelled, or a connection error ended it.
-	// A streamed producer is still being pulled then, and this is how it
-	// learns there is nobody left to read its answer.
-	readEnded atomic.Bool
+	// readCut is set by the reader once it has stopped reading for a reason
+	// other than the peer's FIN — a connection error, or the connection's own
+	// end — and a streamed producer still being pulled learns from it that
+	// nobody is left to read its answer. A peer that sent its FIN may still be
+	// reading: its streams that have window are written to the end while they
+	// write (see peerFIN), and one that runs out is given up
+	// (h2Writer.endCredit).
+	readCut atomic.Bool
+	// peerFIN is set instead when the reader stopped at the peer's FIN. A
+	// streamed answer goes on while it writes, since a write to a peer that
+	// is gone fails; an empty batch writes nothing, so it cannot tell a peer
+	// that still reads from one that left, and it ends the stream (body).
+	peerFIN atomic.Bool
 
 	// The responder's own scratch, reused across batches. Nothing here is
 	// touched by the reader: the responder is the only goroutine in answer.
@@ -818,7 +826,15 @@ func serveH2Conn(ctx context.Context, conn net.Conn, st *connState, cfg Config, 
 		// stream).
 		return true
 	})
-	s.readEnded.Store(true)
+	if fatal != nil || !errors.Is(src.Err(), io.EOF) {
+		// Not the peer's FIN: a connection error, the connection's own end
+		// or its idle close. Nobody is left to read a streamed answer.
+		s.readCut.Store(true)
+	} else {
+		s.peerFIN.Store(true)
+	}
+	// No WINDOW_UPDATE can follow: what waits for window is given up now.
+	s.w.endCredit()
 	if t := s.greetWait.Load(); t != nil && !t.Stop() {
 		// refuseSilent has begun: it stops the writer and wakes this reader,
 		// and its wake must not land on the deadline linger sets below.

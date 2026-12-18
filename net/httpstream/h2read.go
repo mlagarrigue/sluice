@@ -247,7 +247,8 @@ func (s *h2Conn) reset(se streamError) error {
 // states what "completed" has to mean for the bound to hold.
 func (s *h2Conn) countReset() error {
 	s.resets++
-	if s.resets > s.cfg.Advanced.MaxFramesPerBatch*4+2*s.served {
+	// In int64: on a 32-bit word the sum overflows once served nears 2^30.
+	if int64(s.resets) > 4*int64(s.cfg.Advanced.MaxFramesPerBatch)+2*int64(s.served) {
 		return fmt.Errorf("%w: %w: %d stream resets against %d completed requests",
 			ErrH2Protocol, errCalm, s.resets, s.served)
 	}
@@ -668,7 +669,14 @@ func (s *h2Conn) headers(f h2Frame) (*h2Stream, error) {
 	// enforces is not this bound: a block of near-empty fields fits the
 	// bytes while making every [Request.Get] walk hundreds of entries. A
 	// stream error, not a connection error — the table is already consistent.
-	if fieldCount(fields) > s.cfg.MaxHeaders {
+	// A head is counted as buildRequest will see it, its cookie crumbs as
+	// the one field §8.2.3 joins them into; a trailer section is not joined,
+	// so every field of it counts.
+	count := len(fields)
+	if !st.gotHead {
+		count = fieldCount(fields)
+	}
+	if count > s.cfg.MaxHeaders {
 		return nil, statusFail(st.id, 431, nil, "%w: over %d header fields", ErrTooLarge, s.cfg.MaxHeaders)
 	}
 

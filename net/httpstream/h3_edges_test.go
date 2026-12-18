@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -259,6 +260,22 @@ func TestH3CreditAtTheWindowsEdges(t *testing.T) {
 		c := serverConnWith(t, params)
 		if got := h3Credit(c, tt.cfg, newH3Assembler(tt.cfg)); got != tt.want {
 			t.Errorf("%s: credit %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// The windows QUICConfig gives are the ones h3Credit asks for, at the
+// largest MaxBodyBytes Config admits too, where the connection window stops
+// at 2^62-1: a check that still wanted four bodies' worth would read the
+// window QUICConfig announced as short and fall back to delivery-time
+// credit without a word.
+func TestH3CreditTakesTheWindowsQUICConfigGives(t *testing.T) {
+	for _, body := range []int{1 << 16, math.MaxInt / 4} {
+		cfg := Config{BodyDelivery: BodyWhole, MaxBodyBytes: body}
+		c := serverConnWith(t, mustQUICConfig(cfg))
+		resolved := cfg.mustResolve()
+		if got := h3Credit(c, resolved, newH3Assembler(resolved)); got != quic.CreditOnRelease {
+			t.Errorf("MaxBodyBytes %d: credit %v on QUICConfig's windows, want %v", body, got, quic.CreditOnRelease)
 		}
 	}
 }

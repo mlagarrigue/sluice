@@ -88,8 +88,9 @@ type h3Assembler struct {
 	// the RESET_STREAM and STOP_SENDING of one cancellation (§4.1.1), in
 	// either order, and a refusal of this end's that crosses them. It also
 	// tells ServeH3Conn which requests of a batch were given up before the
-	// batch left, so nothing is forgotten within a delivery: Frames trims it
-	// to its bound (maxRefusedRemembered) as the next one begins.
+	// batch left, so nothing is forgotten within a delivery: only as the next
+	// one begins does Frames trim it, to the larger of maxRefusedRemembered
+	// and MaxConcurrentStreams.
 	charged      map[quic.StreamID]struct{}
 	chargedOrder []quic.StreamID
 	// Finish, when set, is called by retire when the last in-flight stream
@@ -1503,7 +1504,9 @@ func (a *h3Assembler) requestFrame(st *h3Stream, f h3Frame) error {
 			if err != nil {
 				return sectionRefused(err)
 			}
-			// Same field-count bound as the request block below.
+			// The field-count bound of the request block below, counted
+			// by len: a trailer section's cookie fields are not joined
+			// (RFC 9114 §4.2.1 joins a header section's), so each counts.
 			if len(trailers) > a.cfg.MaxHeaders {
 				return h3StatusFail(431, st.req.Method, "%w: over %d trailer fields",
 					ErrTooLarge, a.cfg.MaxHeaders)

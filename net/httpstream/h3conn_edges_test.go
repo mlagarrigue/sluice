@@ -256,7 +256,9 @@ func TestH3AssemblerStreamedDataFollowedByFrames(t *testing.T) {
 
 // The header bounds at their edges: a HEADERS frame of MaxHeaderBytes is
 // not refused for its size, MaxHeaders fields pass in the head and in the
-// trailers, one more is refused.
+// trailers, one more is refused. The head counts its cookie crumbs as the
+// one field RFC 9114 §4.2.1 joins them into; the trailers are not joined,
+// so every field of theirs counts, cookies included, as on HTTP/2.
 func TestH3AssemblerHeaderBoundsAtTheirEdges(t *testing.T) {
 	head := h3Request("GET", "/x")
 	frames, _, _, err := parseH3Frames(nil, head, 1<<20)
@@ -277,6 +279,21 @@ func TestH3AssemblerHeaderBoundsAtTheirEdges(t *testing.T) {
 		}
 		return appendH3Frame(nil, h3Headers, appendQPACK(nil, fields))
 	}
+	// crumbs is n+1 fields, two of them cookies.
+	crumbs := func(n int) []byte {
+		fields := []Header{{Name: []byte("cookie"), Value: []byte("a=1")}, {Name: []byte("cookie"), Value: []byte("b=2")}}
+		for i := range n - 1 {
+			fields = append(fields, Header{Name: []byte("x-t"), Value: []byte{'a' + byte(i)}})
+		}
+		return appendH3Frame(nil, h3Headers, appendQPACK(nil, fields))
+	}
+	cookies := func(n int) []byte {
+		fields := make([]Header, n)
+		for i := range fields {
+			fields[i] = Header{Name: []byte("cookie"), Value: []byte("a")}
+		}
+		return appendH3Frame(nil, h3Headers, appendQPACK(nil, fields))
+	}
 	cfg := Config{BodyDelivery: BodyWhole, MaxHeaders: 5}
 	for _, tt := range []struct {
 		name   string
@@ -287,6 +304,10 @@ func TestH3AssemblerHeaderBoundsAtTheirEdges(t *testing.T) {
 		{"a head of one more", h3Request("GET", "/x", [2]string{"x-a", "1"}, [2]string{"x-b", "2"}), false},
 		{"trailers of MaxHeaders fields", append(append(h3Request("POST", "/x"), data("ab")...), trailers(5)...), true},
 		{"trailers of one more", append(append(h3Request("POST", "/x"), data("ab")...), trailers(6)...), false},
+		{"a head of one more cookie crumb", h3Request("GET", "/x", [2]string{"cookie", "a=1"}, [2]string{"cookie", "b=2"}), true},
+		{"trailers of one more cookie crumb", append(append(h3Request("POST", "/x"), data("ab")...), crumbs(5)...), false},
+		{"trailers of MaxHeaders fields, two of them cookies", append(append(h3Request("POST", "/x"), data("ab")...), crumbs(4)...), true},
+		{"trailers of 300 cookie fields", append(append(h3Request("POST", "/x"), data("ab")...), cookies(300)...), false},
 	} {
 		batch, _, failed, err := testAssembler(cfg).Frames([]quic.Frame{streamFrame(0, tt.stream, true)})
 		if err != nil || tt.ok != (batch.Len() == 1 && len(failed) == 0) {

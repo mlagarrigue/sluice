@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -63,6 +64,11 @@ var errStreamGone = errors.New("httpstream: the stream ended before its response
 // bounded by [Config.WriteTimeout] rather than waited on forever, which is
 // what keeps a shutdown from hanging on a peer that stopped reading.
 var errWriteStalled = errors.New("httpstream: the peer granted no window before the write timeout")
+
+// errCreditEnded reports a stream that waited for window when the peer
+// stopped sending: no WINDOW_UPDATE can follow its FIN, so the wait could
+// only have ended at [Config.WriteTimeout].
+var errCreditEnded = errors.New("httpstream: the peer stopped sending with no window left for the response")
 
 // h2Job is one stream's contribution to the write queue: a framed head that
 // needs no credit, and a payload that does.
@@ -238,6 +244,10 @@ type h2Writer struct {
 	tableFinal  uint32
 	tableBlock  []byte // appendTableUpdated's scratch
 
+	// creditEnded is set once the reader has stopped: no grant can arrive
+	// any more, and a job that cannot write is given up at once (expire).
+	creditEnded bool
+
 	stopping bool
 	err      error
 }
@@ -295,6 +305,12 @@ func (w *h2Writer) run() {
 				}
 				break
 			}
+			if w.creditEnded && len(w.jobs) > 0 {
+				// Nothing can write and no grant is coming: what waits
+				// for window is given up now, not at its deadline.
+				w.expire()
+				continue
+			}
 			if w.stopping && len(w.jobs) == 0 {
 				w.mu.Unlock()
 				return
@@ -348,10 +364,11 @@ func (w *h2Writer) tellProgress() {
 // imposes.
 //
 // A job with data and no credit is a peer that granted nothing. Waiting for it
-// forever is what would deadlock a shutdown — the read goroutine has stopped,
-// so no WINDOW_UPDATE is ever coming — so the wait is bounded by the same
-// clock a blocked socket write is bounded by, and the stream is reset when it
-// runs out.
+// forever would hold the stream, and a shutdown, on a peer that never reads
+// again, so the wait is bounded by the same clock a blocked socket write is
+// bounded by, and the stream is reset when it runs out. Once the read
+// goroutine has stopped no WINDOW_UPDATE can come at all, and run gives such
+// a job up without waiting (endCredit).
 // The expiry timer is one per writer, re-armed per wakeup: an AfterFunc
 // allocated per wakeup costs 2 allocations (128 B) and about
 // 1.6x the time of Reset, which allocates nothing (BenchmarkPark, median of
@@ -396,11 +413,15 @@ func (w *h2Writer) expire() {
 		// a grant that lands just after the deadline, before this look,
 		// is served, and the round's fill weighs its progress. Only a run
 		// that does not park can see one here (run).
-		if now.Before(j.deadline) || w.canWrite(j) {
+		if w.canWrite(j) || now.Before(j.deadline) && !w.creditEnded {
 			kept = append(kept, j)
 			continue
 		}
-		w.settle(j, fmt.Errorf("%w: stream %d", errWriteStalled, j.id))
+		cause := errWriteStalled
+		if w.creditEnded {
+			cause = errCreditEnded
+		}
+		w.settle(j, fmt.Errorf("%w: stream %d", cause, j.id))
 		delete(w.windows, j.id)
 		// CANCEL rather than a code that blames the peer: it granted less
 		// than we wanted, which it is entitled to do, and we are the side
@@ -768,7 +789,7 @@ const (
 // from the job under the lock: the stream is gone and the pull should stop.
 // The caller does not read the job's own outcome, which settle writes, with
 // the lock held, when the connection fails.
-func (w *h2Writer) extend(id uint32, cur, spare *h2Job, data []byte) (*h2Job, error) {
+func (w *h2Writer) extend(id uint32, cur, spare *h2Job, chunks ...[]byte) (*h2Job, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for cur != nil && cur.queued {
@@ -786,7 +807,7 @@ func (w *h2Writer) extend(id uint32, cur, spare *h2Job, data []byte) (*h2Job, er
 				cur.data = cur.data[:copy(cur.data, cur.data[cur.off:])]
 				cur.off = 0
 			}
-			cur.data = append(cur.data, data...)
+			cur.data = appendChunks(cur.data, chunks)
 			w.work.Signal()
 			return cur, nil
 		}
@@ -802,7 +823,7 @@ func (w *h2Writer) extend(id uint32, cur, spare *h2Job, data []byte) (*h2Job, er
 	if err != nil {
 		return j, err
 	}
-	j.data = append(j.data[:0], data...)
+	j.data = appendChunks(j.data[:0], chunks)
 	w.jobs = append(w.jobs, j)
 	w.work.Signal()
 	return j, nil
@@ -1322,6 +1343,18 @@ func (w *h2Writer) stop() {
 	w.mu.Unlock()
 }
 
+// endCredit tells the writer that the reader has stopped — the peer sent its
+// FIN, or the connection is ending — so no WINDOW_UPDATE can arrive: a job
+// that waits for window now, or comes to, is given up at once and its stream
+// reset, rather than held to its WriteTimeout. A job that still has window
+// is written to the end; the peer closed its side, not the connection.
+func (w *h2Writer) endCredit() {
+	w.mu.Lock()
+	w.creditEnded = true
+	w.wakeAll()
+	w.mu.Unlock()
+}
+
 // failure reports what ended the write side, if anything did.
 func (w *h2Writer) failure() error {
 	w.mu.Lock()
@@ -1360,4 +1393,19 @@ func (w *h2Writer) writeAll(buf []byte) error {
 		return nil
 	}
 	return writeBoundOf(w.cfg).write(w.conn.SetWriteDeadline, w.conn.Write, buf)
+}
+
+// appendChunks appends the chunks of one producer batch to dst, growing it
+// once: the batch is copied into the job a single time, with no flattening
+// copy ahead of it.
+func appendChunks(dst []byte, chunks [][]byte) []byte {
+	n := 0
+	for _, c := range chunks {
+		n += len(c)
+	}
+	dst = slices.Grow(dst, n)
+	for _, c := range chunks {
+		dst = append(dst, c...)
+	}
+	return dst
 }

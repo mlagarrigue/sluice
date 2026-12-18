@@ -280,7 +280,7 @@ func refuseH3Conn(c *quic.Conn, cfg Config) error {
 // credit, and on windows too small for that it is off and bodies arrive
 // whole.
 func h3Credit(c *quic.Conn, cfg Config, a *h3Assembler) quic.CreditPolicy {
-	streamWindow, connWindow := uint64(cfg.MaxBodyBytes+cfg.MaxHeaderBytes)+h3FrameSlack, uint64(4*cfg.MaxBodyBytes+cfg.MaxHeaderBytes)+h3FrameSlack //nolint:gosec // G115: positive config, set by Config.resolve
+	streamWindow, connWindow := uint64(cfg.MaxBodyBytes+cfg.MaxHeaderBytes)+h3FrameSlack, h3ConnWindow(cfg) //nolint:gosec // G115: positive config, set by Config.resolve
 	if cfg.BodyDelivery == BodyStreamed {
 		streamWindow = uint64(cfg.MaxHeaderBytes) + h3FrameSlack //nolint:gosec // G115: positive config, set by Config.resolve
 		connWindow = streamWindow
@@ -1078,7 +1078,8 @@ type h3Batch struct {
 // room) — or, when bodies stream, the transport's default stream window,
 // which is then what bounds a streamed body (see
 // [Config.MaxStreamedBodyBytes]) — a connection window that fits the
-// 4×MaxBodyBytes aggregate assembly cap, the stream count ServeH3Conn
+// 4×MaxBodyBytes aggregate assembly cap (or 2^62-1, the most a transport
+// parameter carries, if that is less), the stream count ServeH3Conn
 // admits, and [Config.IdleTimeout]
 // as the connection's max_idle_timeout, so that a client which goes silent
 // is reclaimed by the transport at the same bound the HTTP/3 idle clock
@@ -1111,7 +1112,7 @@ func (c Config) QUICConfig() (quic.Config, error) {
 	}
 	p := quic.DefaultConfig()
 	p.MaxIdleTimeout = c.IdleTimeout
-	p.InitialMaxData = uint64(4*c.MaxBodyBytes+c.MaxHeaderBytes) + h3FrameSlack //nolint:gosec // G115: positive config
+	p.InitialMaxData = h3ConnWindow(c)
 	if c.BodyDelivery == BodyStreamed {
 		// A streamed body is held to the stream window, not to MaxBodyBytes:
 		// the transport's own window, or the room for a head if that is
@@ -1122,6 +1123,16 @@ func (c Config) QUICConfig() (quic.Config, error) {
 	}
 	p.InitialMaxStreamsBidi = uint64(c.MaxConcurrentStreams) //nolint:gosec // G115: positive config
 	return p, nil
+}
+
+// h3ConnWindow is the connection window that fits the 4×MaxBodyBytes
+// aggregate assembly cap with header room, stopped at 2^62-1: a transport
+// parameter carries no more (RFC 9000 §16), and four of the largest
+// MaxBodyBytes Config admits would pass it. Counted in uint64, where the
+// sum of the bounds resolve admits cannot overflow; a window of 2^62-1 bytes
+// is never exhausted, so the stop changes nothing a connection can reach.
+func h3ConnWindow(c Config) uint64 {
+	return min(4*uint64(c.MaxBodyBytes)+uint64(c.MaxHeaderBytes)+h3FrameSlack, varint.Max) //nolint:gosec // G115: positive config, set by Config.resolve
 }
 
 // h3MaxServeStreams caps the stream limit ServeH3Conn will serve. One connection

@@ -133,10 +133,11 @@ func (r Request) Get(name string) []byte {
 // fieldCount is how many fields a decoded block yields once its cookie
 // crumbs are joined (RFC 9113 §8.2.3, RFC 9114 §4.2.1): a crumb after the
 // first is part of one field, not a field. It is what [Config.MaxHeaders]
-// bounds, so a client that splits its cookie per pair — net/http's HTTP/2
-// transport does — stands where an HTTP/1.1 client sending the same cookie
-// in one field stands, instead of 70 cookies being refused on HTTP/2 and
-// HTTP/3 alone.
+// bounds in a head; a trailer section, whose cookies are not joined, is
+// counted field by field. In a head, a client that splits its cookie per
+// pair — net/http's HTTP/2 transport does — stands where an HTTP/1.1 client
+// sending the same cookie in one field stands, instead of 70 cookies being
+// refused on HTTP/2 and HTTP/3 alone.
 func fieldCount(fields []Header) int {
 	crumbs := 0
 	for _, h := range fields {

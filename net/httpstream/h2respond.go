@@ -489,10 +489,9 @@ type h2Streamer struct {
 	// Two jobs, alternating — one may be queued or in flight while the
 	// other, done, is ready to be reused with its buffer (see
 	// h2Writer.extend for why two and never more) — the one the last batch
-	// went to, and the scratch a multi-chunk batch is flattened into.
+	// went to.
 	jobs [2]h2Job
 	cur  *h2Job
-	buf  []byte
 	// tail is the framed trailer section, held until finish has seen it
 	// written; scratch is what framing it borrows.
 	tail    []byte
@@ -540,13 +539,19 @@ func (s *h2Conn) trimStreamers() {
 }
 
 // shed drops the buffers of a streamer on the free list that are larger than
-// an ordinary batch needs, as [h2Writer.shed] does for the writer's: a burst
-// of large streamed bodies would otherwise stay on an idle connection, up to
-// the largest batch it carried. Its jobs are done and no pull runs, so
-// nothing else holds them; the next large body allocates again, once.
-func (st *h2Streamer) shed() {
-	for _, b := range []*[]byte{&st.buf, &st.tail, &st.jobs[0].data, &st.jobs[1].data, &st.scratch.block, &st.scratch.names} {
-		if cap(*b) > h2KeptOut {
+// an ordinary batch needs, as [h2Writer.shed] does for the writer's, once the
+// connection is idle. Its jobs are done and no pull runs, so nothing else
+// holds them; the next large body allocates again, once.
+func (st *h2Streamer) shed() { st.trim(h2KeptOut) }
+
+// trim drops the buffers of a streamer whose answer is over that are larger
+// than bound. done trims to a round's budget at the end of every answer, so
+// that what a producer's large batches grew — each job up to twice
+// MaxWriteBufferBytes and a batch — is not kept for as long as the
+// connection stays busy; shed trims further once it is idle.
+func (st *h2Streamer) trim(bound int) {
+	for _, b := range []*[]byte{&st.tail, &st.jobs[0].data, &st.jobs[1].data, &st.scratch.block, &st.scratch.names} {
+		if cap(*b) > bound {
 			*b = nil
 		}
 	}
@@ -589,6 +594,8 @@ func (st *h2Streamer) loop() {
 func (st *h2Streamer) done() {
 	s := st.s
 	s.w.quiesce(&st.jobs)
+	// The writer holds neither job now, or has failed and reads them no more.
+	st.trim(max(h2KeptOut, s.cfg.Advanced.MaxWriteBufferBytes))
 	if st.ctx != nil && st.ctx.pulled.Add(-1) == 0 {
 		s.calls.release(st.ctx, st.ids)
 	}
@@ -620,9 +627,16 @@ func (st *h2Streamer) done() {
 // queued and leaves in the next write with it, and END_STREAM rides on the
 // last DATA frame when the end catches that job in time. The producer still
 // cannot run away: [h2Writer.extend] makes it wait once a queued job holds a
-// round's budget of unframed bytes, so what is held is bounded by
-// [AdvancedConfig.MaxWriteBufferBytes] per stream, and a stalled window stops
-// the pull after [Config.WriteTimeout].
+// round's budget of unframed bytes, and a stalled window stops the pull after
+// [Config.WriteTimeout]. The batch that crosses the budget is appended
+// whole, so a job holds under [AdvancedConfig.MaxWriteBufferBytes] plus one
+// batch unframed, and under the budget again of bytes already framed that
+// extend compacts away once there is a budget of them: under twice the
+// budget plus a batch. The stream has two jobs that alternate, so it holds
+// under twice that while its answer lasts; done trims each job back to the
+// budget or h2KeptOut, whichever is more, when the answer ends, and shed to
+// h2KeptOut when the connection idles. The batch is copied once, chunk by
+// chunk, into the job.
 //
 // A hand-off that waited for the bytes to be written would cost a streamed
 // response one write, two goroutine hand-offs and one TCP segment per batch
@@ -645,9 +659,19 @@ func (st *h2Streamer) body() {
 	perr := pull(st.stream, func(b sluice.Batch[[]byte]) bool {
 		// Asked on every batch, empty ones included: an empty batch is never
 		// handed to the writer, so neither a reset stream nor a dead
-		// connection would otherwise reach a producer of cadence ticks.
-		if s.readEnded.Load() || !s.w.alive(id) {
+		// connection would otherwise reach a producer of cadence ticks. After
+		// the peer's FIN alone the pull goes on while it writes: the peer may
+		// still read, and a write to a peer that left fails.
+		if s.readCut.Load() || !s.w.alive(id) {
 			stopped = true // cut short: no END_STREAM may claim the body whole
+			return false
+		}
+		if s.peerFIN.Load() && !hasBytes(b.Items) {
+			// A cadence tick after the peer's FIN writes nothing that could
+			// fail: the stream is given up, with CANCEL, rather than pulled
+			// for a peer that may have left for good.
+			_ = s.w.reset(id, errCancel)
+			stopped = true
 			return false
 		}
 		if overLength(&sent, length, b.Items) {
@@ -657,28 +681,12 @@ func (st *h2Streamer) body() {
 			wrong = true
 			return false
 		}
-		// A single chunk is handed over as it is; several are flattened
-		// first, so the writer appends once under its lock.
-		var data []byte
-		n := 0
-		for _, chunk := range b.Items {
-			if len(chunk) == 0 {
-				continue // an empty batch is cadence, not an end
-			}
-			n++
-			data = chunk
-		}
-		if n == 0 {
+		// Copied once, chunk by chunk, into the job under the writer's lock:
+		// a batch of empty chunks only is cadence, not an end.
+		if !hasBytes(b.Items) {
 			return true
 		}
-		if n > 1 {
-			st.buf = st.buf[:0]
-			for _, chunk := range b.Items {
-				st.buf = append(st.buf, chunk...)
-			}
-			data = st.buf
-		}
-		j, err := s.w.extend(id, st.cur, st.spare(), data)
+		j, err := s.w.extend(id, st.cur, st.spare(), b.Items...)
 		st.cur = j
 		if err != nil {
 			stopped = true
@@ -753,4 +761,14 @@ func (s *h2Conn) sendInterim(sid uint64, status int, fields []Header) error {
 		return fmt.Errorf("%w: an interim header list of %d bytes, over the peer's %d limit", ErrMalformed, listSize, limit)
 	}
 	return s.w.interim(uint32(sid), status, fields) //nolint:gosec // G115: an HTTP/2 stream id, stamped from a uint32
+}
+
+// hasBytes reports whether any chunk of a batch carries a byte.
+func hasBytes(chunks [][]byte) bool {
+	for _, c := range chunks {
+		if len(c) > 0 {
+			return true
+		}
+	}
+	return false
 }

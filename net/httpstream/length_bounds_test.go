@@ -99,12 +99,10 @@ func TestH1LengthsPastTheMachineWordAreTooLarge(t *testing.T) {
 	}
 }
 
-// HTTP/2 and HTTP/3 judge a content-length by the body bound, as HTTP/1.1
-// does: refused as malformed past 2^31 — a stream window's bound, unrelated
-// to lengths — a 3 GB upload under a 4 GiB bound was answered 400, and one
-// over the default bound 400 rather than 413. Below 2^31 the bound already
-// decided; those cases stay as witnesses.
-func TestH2H3LengthsAreJudgedByTheBodyBound(t *testing.T) {
+// h2LengthStatus serves cfg, sends one HTTP/2 POST announcing length as its
+// content-length and returns the status it is answered.
+func h2LengthStatus(t *testing.T, cfg Config, length string) int {
+	t.Helper()
 	ok := func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
 		out := make([]Response, b.Len())
 		for i := range out {
@@ -112,17 +110,25 @@ func TestH2H3LengthsAreJudgedByTheBodyBound(t *testing.T) {
 		}
 		return sluice.Batch[Response]{Items: out}
 	}
-	h2 := func(cfg Config, length string) int {
-		addr, _ := serveTest(t, cfg, ok)
-		c := dialH2(t, addr)
-		c.frame(h2Frame{
-			Type: frameHeaders, Flags: flagEndHeaders, StreamID: 1,
-			Payload: headBlock("POST", "/up", [2]string{"content-length", length}),
-		})
-		c.flush()
-		c.pump(func() bool { return c.heads[1] != nil })
-		return h2Status(c.heads[1])
-	}
+	addr, _ := serveTest(t, cfg, ok)
+	c := dialH2(t, addr)
+	c.frame(h2Frame{
+		Type: frameHeaders, Flags: flagEndHeaders, StreamID: 1,
+		Payload: headBlock("POST", "/up", [2]string{"content-length", length}),
+	})
+	c.flush()
+	c.pump(func() bool { return c.heads[1] != nil })
+	return h2Status(c.heads[1])
+}
+
+// HTTP/2 and HTTP/3 judge a content-length by the body bound, as HTTP/1.1
+// does: refused as malformed past 2^31 — a stream window's bound, unrelated
+// to lengths — a 3 GB upload under a 4 GiB bound was answered 400, and one
+// over the default bound 400 rather than 413. Below 2^31 the bound already
+// decided; those cases stay as witnesses. The 4 GiB bound, which a 32-bit
+// int cannot hold, is in word64_test.go.
+func TestH2H3LengthsAreJudgedByTheBodyBound(t *testing.T) {
+	h2 := func(cfg Config, length string) int { return h2LengthStatus(t, cfg, length) }
 	h3 := func(length string) h3StreamError {
 		a := testAssembler(Config{})
 		_, _, failed, err := a.Frames([]quic.Frame{
@@ -145,9 +151,6 @@ func TestH2H3LengthsAreJudgedByTheBodyBound(t *testing.T) {
 		t.Fatalf("witness h3 defaults 2e9: status %d code %#x, want 413", f.Status, f.Code)
 	}
 
-	if got := h2(Config{MaxStreamedBodyBytes: 1 << 32}, "3000000000"); got != 200 {
-		t.Errorf("h2 MaxStreamedBodyBytes 4 GiB, 3e9: %d, want 200", got)
-	}
 	if got := h2(Config{}, "3000000000"); got != 413 {
 		t.Errorf("h2 defaults, 3e9: %d, want 413", got)
 	}
@@ -164,7 +167,8 @@ func TestH2H3LengthsAreJudgedByTheBodyBound(t *testing.T) {
 
 // Validate names a request-buffer field past which the buffer's size
 // overflows, and a field HTTP/2 announces in a 32-bit SETTINGS value
-// (RFC 9113 §6.5.1) past what that value can say.
+// (RFC 9113 §6.5.1) past what that value can say (word64_test.go: a 32-bit
+// int cannot pass it).
 func TestValidateRefusesBoundsTheBufferOrTheWireCannotHold(t *testing.T) {
 	for _, tc := range []struct {
 		field string
@@ -172,8 +176,6 @@ func TestValidateRefusesBoundsTheBufferOrTheWireCannotHold(t *testing.T) {
 	}{
 		{"Config.MaxBodyBytes", Config{MaxBodyBytes: math.MaxInt}},
 		{"Config.MaxRequestLineBytes", Config{MaxRequestLineBytes: math.MaxInt}},
-		{"Config.MaxHeaderBytes", Config{MaxHeaderBytes: 1 << 33}},
-		{"Config.MaxConcurrentStreams", Config{MaxConcurrentStreams: 1 << 33}},
 	} {
 		err := tc.cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), tc.field) {
@@ -189,7 +191,7 @@ func TestValidateRefusesBoundsTheBufferOrTheWireCannotHold(t *testing.T) {
 // accepted HTTP/2 connection allocates. 4096 itself and the default are
 // announced as they are.
 func TestMaxConcurrentStreamsIsHeldToWhatAConnectionMayCost(t *testing.T) {
-	for _, v := range []int{maxConcurrentStreams + 1, 1 << 32, 1<<32 + 1} {
+	for _, v := range []int{maxConcurrentStreams + 1, math.MaxInt} {
 		if err := (Config{MaxConcurrentStreams: v}).Validate(); err == nil || !strings.Contains(err.Error(), "Config.MaxConcurrentStreams") {
 			t.Errorf("Validate(MaxConcurrentStreams %d) = %v, want it refused", v, err)
 		}

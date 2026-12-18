@@ -369,9 +369,18 @@ type Config struct {
 	// up ends the connection. Over HTTP/2 it is the stream's: the wait for the
 	// flow-control credit one stream needs, after which that stream alone is
 	// reset with CANCEL while the others carry on, and each write to the
-	// socket, which ends the connection. Over HTTP/3 it is each write of a
-	// response — its head, then each batch of a streamed body — on the
-	// stream's flow control, and the stream is reset with
+	// socket, which ends the connection. A client may close the sending side
+	// of its TCP connection — a FIN, which says "I will send nothing more" —
+	// and still read; one that closed the whole connection reads the same
+	// from this end. Either way it can grant no more credit: from then on a
+	// stream that waits for credit is reset with CANCEL at once, not at this
+	// timeout, a stream whose window is enough for what it has to send is
+	// written to the end, and the handlers' contexts are cancelled, as for
+	// any client gone. A streamed body that then yields an empty batch, which
+	// writes nothing that could show the client gone, is reset with CANCEL.
+	// Over HTTP/3 it is each write of a response — its head, then each batch
+	// of a streamed body — on the stream's flow control, and the stream is
+	// reset with
 	// H3_REQUEST_CANCELLED; it is also each write on the control stream
 	// (SETTINGS, the GOAWAYs of a drain) and the wait for the acknowledgement
 	// of the GOAWAY an idle close sends, and giving up there ends the
@@ -610,7 +619,7 @@ type AdvancedConfig struct {
 	MaxFrameSize int
 
 	// MaxFramesPerBatch bounds how many HTTP/2 frames are handed over at
-	// once. Zero means 64. HTTP/2 only.
+	// once. Zero means 64; at most 2^20. HTTP/2 only.
 	MaxFramesPerBatch int
 
 	// MaxContinuationFrames bounds how many CONTINUATION frames may follow
@@ -688,7 +697,14 @@ type AdvancedConfig struct {
 	//
 	// It also bounds how far a [Response.Stream] producer may run ahead of
 	// the socket, per stream: with that much yielded and not yet framed, its
-	// yield waits.
+	// yield waits. The batch that crosses the line is taken whole, so the
+	// bound depends on the producer's batches too: while its response
+	// lasts, a stream holds two buffers that take turns, each up to about
+	// twice this value plus one batch (bytes waiting to be framed, and
+	// bytes already framed that the buffer has not yet let go). When the
+	// response ends, a buffer larger than this value or 4 KiB, whichever is
+	// more, is let go; when the connection goes idle, one larger than 4 KiB
+	// is.
 	MaxWriteBufferBytes int
 
 	// QPACKStatic overrides RFC 9204 Appendix A's static table, which this
@@ -824,7 +840,8 @@ func (c Config) logger() *slog.Logger {
 // machine word, past which the sum overflows; MaxStreamedBodyBytes, which
 // no buffer holds, may be math.MaxInt. HTTP/2 announces MaxHeaderBytes and
 // MaxConcurrentStreams in SETTINGS values of 32 bits (RFC 9113 §6.5.1), so
-// neither may be larger.
+// neither may be larger; MaxFramesPerBatch is held to maxFramesPerBatch,
+// past which the rapid-reset allowance would overflow.
 func ceilings(c Config) error {
 	var err error
 	for _, f := range [...]struct {
@@ -850,6 +867,10 @@ func ceilings(c Config) error {
 			err = errors.Join(err, fmt.Errorf("httpstream: %s %d is over %d: HTTP/2 announces it in a 32-bit SETTINGS value (RFC 9113 §6.5.1)",
 				f.name, f.v, uint32(math.MaxUint32)))
 		}
+	}
+	if c.Advanced.MaxFramesPerBatch > maxFramesPerBatch {
+		err = errors.Join(err, fmt.Errorf("httpstream: Config.Advanced.MaxFramesPerBatch %d is over %d: the rapid-reset allowance is four batches of frames, which would overflow",
+			c.Advanced.MaxFramesPerBatch, maxFramesPerBatch))
 	}
 	return err
 }

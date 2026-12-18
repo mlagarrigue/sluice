@@ -105,7 +105,8 @@ rate pays one write per round of the writer and one wake-up of the reader on
 the client side per DATA frame. Size your batches accordingly — a bigger
 batch divides that cost by as much — and remember that
 `Config.Advanced.MaxWriteBufferBytes` bounds how far ahead of the socket a
-producer may be, per stream.
+producer may be, per stream, plus the one batch that crosses it, which is
+taken whole ([what that costs](limits.md#serving-and-authenticating)).
 
 ### What it is held to
 

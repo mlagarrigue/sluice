@@ -639,3 +639,12 @@ func appendH2Frame(dst []byte, f h2Frame) ([]byte, error) {
 // handler call and a writer goroutine per stream it admits, and serves no
 // more on one connection (h3MaxServeStreams).
 const maxConcurrentStreams = 4096
+
+// maxFramesPerBatch caps Config.Advanced.MaxFramesPerBatch. The rapid-reset
+// allowance is four batches of frames plus two per request served
+// (countReset): an allowance that overflowed would read as negative, and
+// the first reset would end the connection. countReset counts it in int64,
+// where at this cap neither the product nor the sum can overflow, and a
+// batch of a million frames is already far past any a reader gathers before
+// handing over.
+const maxFramesPerBatch = 1 << 20

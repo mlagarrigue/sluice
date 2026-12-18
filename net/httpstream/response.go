@@ -110,6 +110,14 @@ type Response struct {
 	// [Config.WriteTimeout] does not bound it either, since no write is under
 	// way. A time bound was weighed and refused: it would cut, after
 	// WriteTimeout of silence, the very client the RFC says is still there.
+	//
+	// Over HTTP/2 the same half-close (its TCP FIN) is treated otherwise: a
+	// client that sends nothing more can grant no more flow-control credit,
+	// nor reset a stream it no longer wants, so its streams end with what it
+	// already allowed. The handler's context is cancelled; a stream whose
+	// window covers what is yielded is still written, and the first empty
+	// batch, or the first batch that waits for credit, resets the stream
+	// with CANCEL ([Config.WriteTimeout]).
 	Stream sluice.Stream[[]byte]
 
 	// ContentLength, when positive, is the number of bytes Stream will

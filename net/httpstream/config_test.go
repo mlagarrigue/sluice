@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"net"
 	"reflect"
 	"regexp"
@@ -88,62 +89,71 @@ func TestConfigRefusesAnOutOfRangeValue(t *testing.T) {
 		{"Advanced.LingerTimeout", Config{Advanced: AdvancedConfig{LingerTimeout: -time.Second}}, "-1s"},
 		{"KeepAlive", Config{KeepAlive: -time.Second}, "-1s"},
 		// RFC 9113 §6.5.2 bounds what this end may advertise: a frame size
-		// below 2^14 or over 2^24-1, a window over 2^31-1.
+		// below 2^14 or over 2^24-1, a window over 2^31-1 (word64_test.go,
+		// since a 32-bit int cannot hold one).
 		{"Advanced.MaxFrameSize", Config{Advanced: AdvancedConfig{MaxFrameSize: -1}}, "-1"},
 		{"Advanced.MaxFrameSize", Config{Advanced: AdvancedConfig{MaxFrameSize: defaultMaxFrameSize - 1}}, "16383"},
 		{"Advanced.MaxFrameSize", Config{Advanced: AdvancedConfig{MaxFrameSize: maxFrameSize + 1}}, "16777216"},
 		{"Advanced.MaxFramesPerBatch", Config{Advanced: AdvancedConfig{MaxFramesPerBatch: -1}}, "-1"},
+		// The rapid-reset allowance is four batches of frames: past this
+		// many, the product overflows and the first reset ends the connection.
+		{"Advanced.MaxFramesPerBatch", Config{Advanced: AdvancedConfig{MaxFramesPerBatch: math.MaxInt}}, strconv.Itoa(math.MaxInt)},
+		{"Advanced.MaxFramesPerBatch", Config{Advanced: AdvancedConfig{MaxFramesPerBatch: maxFramesPerBatch + 1}}, "1048577"},
 		{"Advanced.MaxContinuationFrames", Config{Advanced: AdvancedConfig{MaxContinuationFrames: -1}}, "-1"},
 		{"Advanced.InitialWindowSize", Config{Advanced: AdvancedConfig{InitialWindowSize: -1}}, "-1"},
-		{"Advanced.InitialWindowSize", Config{Advanced: AdvancedConfig{InitialWindowSize: maxWindow + 1}}, "2147483648"},
 		{"Advanced.MaxPendingControlBytes", Config{Advanced: AdvancedConfig{MaxPendingControlBytes: -1}}, "-1"},
 		{"Advanced.MaxWriteBufferBytes", Config{Advanced: AdvancedConfig{MaxWriteBufferBytes: -1}}, "-1"},
 	} {
-		t.Run(tc.field+"="+tc.value, func(t *testing.T) {
-			want := fmt.Sprintf("Config.%s %s", tc.field, tc.value)
+		t.Run(tc.field+"="+tc.value, func(t *testing.T) { assertConfigRefused(t, tc.field, tc.value, tc.cfg) })
+	}
+}
 
-			// Validate says it first, with no socket at all: what a
-			// deployment checks a configuration it loaded with.
-			if err := tc.cfg.Validate(); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("Validate: %v, want an error naming %q", err, want)
-			}
+// assertConfigRefused checks that every entry point refuses cfg with an
+// error naming the field and its value, before it touches a socket.
+func assertConfigRefused(t *testing.T, field, value string, cfg Config) {
+	t.Helper()
+	want := fmt.Sprintf("Config.%s %s", field, value)
 
-			// Serve refuses before the listener is read: a closed one would
-			// otherwise fail on Accept, with an error that names no field.
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = ln.Close()
-			if err := Serve(t.Context(), ln, tc.cfg, nopHandler); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("Serve: %v, want an error naming %q", err, want)
-			}
+	// Validate says it first, with no socket at all: what a
+	// deployment checks a configuration it loaded with.
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Validate: %v, want an error naming %q", err, want)
+	}
 
-			client, server := net.Pipe()
-			defer func() { _ = client.Close() }()
-			defer func() { _ = server.Close() }()
-			src := Requests(server, tc.cfg)
-			src.Stream()(func(sluice.Batch[Request]) bool {
-				t.Error("Requests yielded a batch on a refused configuration")
-				return false
-			})
-			if err := src.Err(); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("Requests: %v, want an error naming %q", err, want)
-			}
+	// Serve refuses before the listener is read: a closed one would
+	// otherwise fail on Accept, with an error that names no field.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close()
+	if err := Serve(t.Context(), ln, cfg, nopHandler); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Serve: %v, want an error naming %q", err, want)
+	}
 
-			if _, err := tc.cfg.QUICConfig(); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("TransportParameters: %v, want an error naming %q", err, want)
-			}
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = server.Close() }()
+	src := Requests(server, cfg)
+	src.Stream()(func(sluice.Batch[Request]) bool {
+		t.Error("Requests yielded a batch on a refused configuration")
+		return false
+	})
+	if err := src.Err(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Requests: %v, want an error naming %q", err, want)
+	}
 
-			// A connection whose peer has gone: served, it would fail on the
-			// preface with an error that names no field.
-			h2c, h2s := net.Pipe()
-			_ = h2c.Close()
-			defer func() { _ = h2s.Close() }()
-			if err := ServeH2Conn(t.Context(), h2s, tc.cfg, nopHandler); err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("ServeH2Conn: %v, want an error naming %q", err, want)
-			}
-		})
+	if _, err := cfg.QUICConfig(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("TransportParameters: %v, want an error naming %q", err, want)
+	}
+
+	// A connection whose peer has gone: served, it would fail on the
+	// preface with an error that names no field.
+	h2c, h2s := net.Pipe()
+	_ = h2c.Close()
+	defer func() { _ = h2s.Close() }()
+	if err := ServeH2Conn(t.Context(), h2s, cfg, nopHandler); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ServeH2Conn: %v, want an error naming %q", err, want)
 	}
 }
 
@@ -223,6 +233,14 @@ func TestConfigKeepsTheEndsOfTheHTTP2Ranges(t *testing.T) {
 	}
 	if got := (Config{Advanced: AdvancedConfig{InitialWindowSize: maxWindow}}).mustResolve().Advanced.InitialWindowSize; got != maxWindow {
 		t.Errorf("InitialWindowSize %d became %d", maxWindow, got)
+	}
+	// The batch bound at its ceiling: kept, and the rapid-reset allowance it
+	// sets, four batches of frames, still admits the first reset.
+	if got := (Config{Advanced: AdvancedConfig{MaxFramesPerBatch: maxFramesPerBatch}}).mustResolve().Advanced.MaxFramesPerBatch; got != maxFramesPerBatch {
+		t.Errorf("MaxFramesPerBatch %d became %d", maxFramesPerBatch, got)
+	}
+	if err := newBenchH2Server(Config{Advanced: AdvancedConfig{MaxFramesPerBatch: maxFramesPerBatch}}).countReset(); err != nil {
+		t.Errorf("MaxFramesPerBatch %d: the first reset was refused: %v", maxFramesPerBatch, err)
 	}
 }
 

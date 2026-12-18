@@ -256,6 +256,16 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   `MaxConcurrentStreams` times `InitialWindowSize` on HTTP/2, times
   `InitialMaxStreamDataBidiRemote` on HTTP/3 — the figure to multiply by
   the connections a server accepts.
+- **A streamed HTTP/2 response is bounded by `MaxWriteBufferBytes` and by
+  the size of the producer's batches together.** The producer of a
+  `Response.Stream` waits once `Advanced.MaxWriteBufferBytes` (64 KiB) of
+  its bytes wait to be framed, cut into HTTP/2 frames, but the batch that
+  crosses that line is taken whole. While the response lasts, its stream
+  holds two buffers that take turns, each up to about twice the setting
+  plus one batch. When it ends, the buffers larger than the setting or
+  4 KiB, whichever is more, are let go; when the connection idles, those
+  over 4 KiB. A producer that yields 10 MiB in one batch makes its stream
+  hold about 20 MiB until its response ends: yield smaller batches.
 - **Oversized headers do not always get a 431.** `MaxHeaderBytes`
   (32 KiB) applies twice on HTTP/2 and HTTP/3, where headers travel
   compressed: to the block as it arrives, then to the list once decoded. A
