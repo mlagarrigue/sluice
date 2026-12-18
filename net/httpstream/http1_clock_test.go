@@ -118,3 +118,44 @@ func TestASilentConnectionIsClosedInTwoStages(t *testing.T) {
 		}
 	}
 }
+
+// A connection served once and then silent is closed when IdleTimeout has
+// passed since its last response, not at ReadTimeout and not never: the rest
+// between requests has a clock of its own, distinct from the request's.
+func TestASilentServedConnectionClosesAtIdleTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const idle, read = 10 * time.Second, time.Second
+		client, server := net.Pipe()
+		defer client.Close()
+		go func() {
+			_, _ = client.Write([]byte("GET / HTTP/1.1\r\nHost: h\r\n\r\n"))
+		}()
+		src := Requests(server, Config{IdleTimeout: idle, ReadTimeout: read})
+		var served time.Time
+		var rested time.Duration
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			for range src.Stream() {
+				served = time.Now()
+			}
+			rested = time.Since(served)
+		}()
+		// A connection with no clock on its rest would wait for ever; twice
+		// IdleTimeout of the bubble's time tells it apart without hanging.
+		select {
+		case <-ended:
+		case <-time.After(2 * idle):
+			_ = server.Close()
+			<-ended
+			t.Fatalf("the silent connection was still open %v after its request, want it closed at IdleTimeout, %v", 2*idle, idle)
+		}
+		_ = server.Close()
+		if served.IsZero() || !errors.Is(src.Err(), errIdleTimeout) {
+			t.Fatalf("witness: served %v, then %v; want the idle timeout", !served.IsZero(), src.Err())
+		}
+		if rested != idle {
+			t.Errorf("the silent connection rested %v, want IdleTimeout, %v", rested, idle)
+		}
+	})
+}
