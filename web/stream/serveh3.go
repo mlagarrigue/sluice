@@ -33,7 +33,9 @@ import (
 // ([web.DefaultReadTimeout], [web.DefaultWriteTimeout],
 // [web.DefaultIdleTimeout]) and MaxHeaderBytes when set; a negative
 // timeout, net/http's "no bound", takes the native transport's default,
-// since every bound there is mandatory. The rest of [httpstream.Config] is
+// since every bound there is mandatory. ReadHeaderTimeout has no counterpart
+// there and is not read: over HTTP/3 a request's headers have ReadTimeout to
+// arrive, with the rest of the request. The rest of [httpstream.Config] is
 // its default, and the transport logs to [slog.Default].
 //
 // grace is ServeTLS's: zero means [web.DefaultShutdownGrace], a negative

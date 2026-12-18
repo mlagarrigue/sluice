@@ -490,9 +490,11 @@ func (c *httpCall) answerWhole() {
 		snap := c.trailers()
 		c.resp.Trailers = func() []httpstream.Header { return snap }
 	}
-	if len(c.buf) > 0 {
+	switch {
+	case !bodyAllowed(c.status): // what was written is dropped, as begin drops it
+	case len(c.buf) > 0:
 		c.resp.Body = c.buf
-	} else {
+	default:
 		c.statesHeadLength()
 	}
 }
