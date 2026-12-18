@@ -71,7 +71,7 @@ func (b *probeBudget) checkTracked(t *testing.T) {
 	for space, n := range b.flights {
 		held := make([]bool, n)
 		sp := &b.c.spaces[space]
-		payloads := append([][]byte(nil), sp.retrans...)
+		payloads := append([][]byte(nil), sp.retrans.all()...)
 		for _, p := range sp.sent.packets {
 			payloads = append(payloads, p.payload)
 		}
@@ -104,10 +104,10 @@ func (b *probeBudget) checkQueued(t *testing.T, left int64) {
 	t.Helper()
 	for space := range b.flights {
 		sp := &b.c.spaces[space]
-		if len(sp.retrans) > 1 {
-			t.Fatalf("budget %d: space %d queues %d payloads, want the rest of a cut one at most", left, space, len(sp.retrans))
+		if sp.retrans.len() > 1 {
+			t.Fatalf("budget %d: space %d queues %d payloads, want the rest of a cut one at most", left, space, sp.retrans.len())
 		}
-		for _, p := range sp.retrans {
+		for _, p := range sp.retrans.all() {
 			f, _, err := parseFrame(p)
 			if err != nil {
 				t.Fatalf("budget %d: space %d queues a payload that does not parse: %v", left, space, err)
@@ -328,7 +328,7 @@ func TestAnEarlyResendWithoutRoomQueuesNothing(t *testing.T) {
 	b := newProbeBudget(t, 700, []int{1000}, nil, true)
 	b.c.mu.Lock()
 	b.c.resendEarlyLocked()
-	queued := len(b.c.spaces[spaceInitial].retrans)
+	queued := b.c.spaces[spaceInitial].retrans.len()
 	b.c.mu.Unlock()
 	if writes, _ := b.written(); len(writes) != 0 || queued != 0 {
 		t.Fatalf("%d datagrams left and %d payloads queued, want none of either", len(writes), queued)

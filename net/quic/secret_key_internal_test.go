@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/gob"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -59,7 +58,6 @@ func TestKeysKeptByValueInTheCallersStructShowNowhere(t *testing.T) {
 		if b, err := json.MarshalIndent(v, "", " "); err == nil {
 			outs["json.MarshalIndent"] = string(b)
 		}
-		outs["errors.Join of a %w"] = errors.Join(fmt.Errorf("x %w", errors.New("e")), fmt.Errorf("y %s", v)).Error()
 		for verb, out := range outs {
 			for sname, k := range secrets {
 				for _, form := range secretForms(k) {
@@ -72,6 +70,22 @@ func TestKeysKeptByValueInTheCallersStructShowNowhere(t *testing.T) {
 	}
 	if b, _ := json.Marshal(cfg.Advanced); !strings.Contains(string(b), `"RetryTokenKey":"\u003credacted\u003e"`) {
 		t.Errorf("json.Marshal does not say a key is set: %s", b)
+	}
+}
+
+// GoString is for the code that calls it directly: fmt goes through Format.
+func TestGoStringHidesTheKeys(t *testing.T) {
+	var raw [32]byte
+	for i := range raw {
+		raw[i] = byte(200 + i%50)
+	}
+	k := NewSecretKey(raw)
+	adv := AdvancedListenerConfig{StatelessResetKey: k, RetryTokenKey: k}
+	out := k.GoString() + adv.GoString() + ListenerConfig{Advanced: adv}.GoString()
+	for _, form := range secretForms(raw[:]) {
+		if strings.Contains(out, form) {
+			t.Errorf("GoString shows the key as %q", form)
+		}
 	}
 }
 

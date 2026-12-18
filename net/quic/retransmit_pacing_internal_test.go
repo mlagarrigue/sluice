@@ -26,7 +26,7 @@ func queueLostPayloads(t *testing.T, c *Conn) (sp *space, initial int) {
 	payload := make([]byte, 1100)
 	payload[0] = framePing // PING then PADDING: a payload one packet carries
 	for range 30 {
-		sp.retrans = append(sp.retrans, append([]byte(nil), payload...))
+		sp.retrans.pushLast(append([]byte(nil), payload...))
 	}
 	return sp, initial
 }
@@ -51,7 +51,7 @@ func TestRetransmitPassIsBoundedByTheInitialWindow(t *testing.T) {
 		sent++
 		bytes += sp.sent.packets[i].size
 	}
-	if left := len(sp.retrans); sent+left != 30 {
+	if left := sp.retrans.len(); sent+left != 30 {
 		t.Fatalf("sent %d packets, %d payloads still queued: the harness did not drive the queue as intended", sent, left)
 	}
 	if allowance := initial + int(rate*elapsed.Seconds()); bytes > allowance {
@@ -85,7 +85,7 @@ func TestRetransmitRestLeavesByTheTimerBeforeThePTO(t *testing.T) {
 		sp, _ := queueLostPayloads(t, c)
 		start := time.Now()
 		c.retransmitLocked()
-		left := len(sp.retrans)
+		left := sp.retrans.len()
 		pto := c.rtt.pto(c.peerMaxAckDelayLocked())
 		c.mu.Unlock()
 		if left == 0 {
@@ -93,7 +93,7 @@ func TestRetransmitRestLeavesByTheTimerBeforeThePTO(t *testing.T) {
 		}
 		for {
 			c.mu.Lock()
-			left = len(sp.retrans)
+			left = sp.retrans.len()
 			c.mu.Unlock()
 			if left == 0 {
 				break
@@ -109,8 +109,8 @@ func TestRetransmitRestLeavesByTheTimerBeforeThePTO(t *testing.T) {
 // A datagram the path has proven it carries leaves at the first
 // retransmission pass that finds the bucket full, however large: the bucket
 // is the initial window of the datagram size in use (RFC 9002 §7.2). Left
-// at the one of 1200 bytes, it never held a larger datagram whole, and a
-// lost one left only with a probe timeout.
+// at the one of 1200 bytes, 12,000, it never held a datagram larger than
+// that whole, and a lost one left only with a probe timeout.
 func TestALostPayloadOfTheProvenSizeLeavesOnAFullBucket(t *testing.T) {
 	for _, size := range []int{1452, 8952, 60000, pmtuMaxSize} {
 		c, cc := appConn(t)
@@ -119,7 +119,7 @@ func TestALostPayloadOfTheProvenSizeLeavesOnAFullBucket(t *testing.T) {
 		c.pmtuProbeAckedLocked(7)
 		cc.cwnd = 1 << 22
 		sp := &c.spaces[spaceApplication]
-		sp.retrans = [][]byte{slices.Repeat([]byte{framePing}, 2*size)}
+		sp.retrans = payloadQueue{slots: [][]byte{slices.Repeat([]byte{framePing}, 2*size)}}
 		c.pacer.tokens, c.pacer.last = c.pacer.burst, time.Now()
 		before := sp.nextPN
 		c.retransmitLocked()

@@ -54,7 +54,7 @@ func TestShutdownEndsWhenTheLossTimerEmptiesTheFlight(t *testing.T) {
 	c.mu.Unlock()
 	c.actOnDeadlines(at)
 	c.mu.Lock()
-	empty, queued := c.flightEmptyLocked(), len(sp.retrans)
+	empty, queued := c.flightEmptyLocked(), sp.retrans.len()
 	c.mu.Unlock()
 	if !empty || queued != 0 {
 		t.Fatalf("after the loss timer: flight empty %v, %d queued; want empty and nothing to resend", empty, queued)

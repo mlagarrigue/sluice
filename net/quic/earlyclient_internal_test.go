@@ -148,7 +148,7 @@ func TestZeroRTTPacketPendingAtTheKeyChangeLeaves(t *testing.T) {
 		recorded = recorded || bytes.Contains(r.payload, marker[:64])
 	}
 	queued := false
-	for _, r := range sp.retrans {
+	for _, r := range sp.retrans.all() {
 		queued = queued || bytes.Contains(r, marker[:64])
 	}
 	c.mu.Unlock()
@@ -201,7 +201,7 @@ func TestSealWithoutZeroRTTKeysRequeuesThePayload(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	sp := &c.spaces[spaceApplication]
-	sp.retrans = [][]byte{[]byte("already queued")}
+	sp.retrans = payloadQueue{slots: [][]byte{[]byte("already queued")}}
 	frames := []byte("stream frames under 0-RTT")
 	p := &pendingPacket{
 		sp: sp, space: spaceApplication, early: true,
@@ -212,8 +212,8 @@ func TestSealWithoutZeroRTTKeysRequeuesThePayload(t *testing.T) {
 	if err != nil || len(out) != 0 {
 		t.Fatalf("sealLocked without a sealer = %d bytes, %v; want nothing written and no error", len(out), err)
 	}
-	if len(sp.retrans) != 2 || !bytes.Equal(sp.retrans[0], frames) {
-		t.Fatalf("retransmission queue = %q; want the unsealed frames first", sp.retrans)
+	if sp.retrans.len() != 2 || !bytes.Equal(sp.retrans.first(), frames) {
+		t.Fatalf("retransmission queue = %q; want the unsealed frames first", sp.retrans.all())
 	}
 }
 

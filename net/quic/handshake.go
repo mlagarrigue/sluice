@@ -531,7 +531,7 @@ func (c *Conn) discardSpaceLocked(space int) {
 	sp.discarded = true
 	sp.sealer, sp.opener = nil, nil
 	_, inFlight := sp.sent.takeAll()
-	sp.retrans = nil
+	sp.retrans = payloadQueue{}
 	sp.crypto.release()
 	c.cc.onLifted(inFlight)
 	c.deferred[space] = nil

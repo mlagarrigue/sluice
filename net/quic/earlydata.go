@@ -46,7 +46,7 @@ type earlyGate struct {
 }
 
 func newEarlyGate(window time.Duration, maxTickets int) *earlyGate {
-	g := &earlyGate{window: window, spent: spentTokens{ttl: window, max: maxTickets, failClosed: true}}
+	g := &earlyGate{window: window, spent: spentTokens{max: maxTickets, failClosed: true}}
 	_, _ = rand.Read(g.instance[:]) // crypto/rand.Read never fails (Go 1.24+)
 	return g
 }
@@ -105,7 +105,7 @@ func (g *earlyGate) eligible(extra [][]byte, now time.Time) ([]byte, bool) {
 		}
 		id := e[16:32]
 		g.mu.Lock()
-		ok := g.spent.consumeUntil(id, wall, issued.Add(g.window))
+		ok := g.spent.consume(id, wall, issued.Add(g.window))
 		g.mu.Unlock()
 		if !ok {
 			// Refused, the identifier is not this connection's to give

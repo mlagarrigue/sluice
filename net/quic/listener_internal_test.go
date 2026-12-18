@@ -265,10 +265,7 @@ func TestForeignTokenIsAnsweredWithARetry(t *testing.T) {
 	dcid, scid := []byte("dst-cid1"), []byte("src-cid1")
 
 	// Genuinely encoded, same shape, same address — under another key.
-	other, err := newRetryTokenKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := [32]byte{1}
 	foreign := appendRetryToken(nil, other, from, []byte("orig-dst"), dcid)
 	l.dispatch(sealedClientInitialWithToken(t, dcid, scid, foreign), from, l.pc, 0)
 
@@ -306,10 +303,7 @@ func TestForeignTokenStartsAConnectionWithoutRetry(t *testing.T) {
 	from := fakeFuzzAddr("client:foreign")
 	dcid, scid := []byte("dst-cid2"), []byte("src-cid2")
 
-	other, err := newRetryTokenKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := [32]byte{1}
 	foreign := appendRetryToken(nil, other, from, []byte("orig-dst"), dcid)
 	l.dispatch(sealedClientInitialWithToken(t, dcid, scid, foreign), from, l.pc, 0)
 
@@ -1954,13 +1948,13 @@ func TestTheConnectionReportsItsPeersTokens(t *testing.T) {
 		return Frame{Type: frameNewConnectionID, value: seq, offset: retire, Data: append([]byte(cid), token[:]...)}
 	}
 	one, two := [16]byte{1, 15: 1}, [16]byte{2, 15: 2}
-	if err := c.handleNewConnectionID(newCID(1, 0, "peercid1", one)); err != nil {
+	if err := c.handleNewConnectionID(newCID(1, 0, "peercid1", one), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.handleNewConnectionID(newCID(2, 0, "peercid2", [16]byte{})); err != nil {
+	if err := c.handleNewConnectionID(newCID(2, 0, "peercid2", [16]byte{}), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.handleNewConnectionID(newCID(3, 2, "peercid3", two)); err != nil {
+	if err := c.handleNewConnectionID(newCID(3, 2, "peercid3", two), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if want := [][16]byte{one, two}; !slices.Equal(reg.added, want) {

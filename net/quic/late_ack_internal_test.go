@@ -53,7 +53,7 @@ func TestALateAcknowledgementTakesThePayloadOffTheResendQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	queued := len(sp.retrans)
+	queued := sp.retrans.len()
 	c.mu.Unlock()
 	if queued != 1 {
 		t.Fatalf("%d payloads queued after packet 3 was acknowledged alone, want packet 0's", queued)
@@ -65,7 +65,7 @@ func TestALateAcknowledgementTakesThePayloadOffTheResendQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	queued = len(sp.retrans)
+	queued = sp.retrans.len()
 	before := len(sp.sent.packets)
 	c.retransmitLocked()
 	after := len(sp.sent.packets)

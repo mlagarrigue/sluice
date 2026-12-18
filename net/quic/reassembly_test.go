@@ -470,3 +470,25 @@ func TestReassemblyRingIsLetGoWhenEmpty(t *testing.T) {
 		t.Errorf("a small reordering: delivered %q, ring %d bytes, %d parked; want the ring of %d kept", out, len(small.ring), small.held, cryptoRingMin)
 	}
 }
+
+// Frames that walk backwards from a parked run leave room in front of it,
+// and the room stays a fraction of what is parked: flow control counts the
+// bytes, not the arrays, so what a chunk holds beyond them is memory no bound
+// sees.
+func TestRoomInFrontOfAParkedRunIsBounded(t *testing.T) {
+	var r reassembly
+	const seg = 1000
+	for i := range uint64(50) {
+		if _, err := r.addThenTake(100_000-(i+1)*seg, make([]byte, seg), nil); err != nil {
+			t.Fatal(err)
+		}
+		kept := 0
+		for _, c := range r.chunks {
+			kept += cap(c.buf)
+		}
+		parked := int(i+1) * seg
+		if limit := parked + parked/2 + 2*seg; kept > limit { // the frame's own room, and the allocator's rounding
+			t.Fatalf("%d bytes parked hold arrays of %d, want at most %d", parked, kept, limit)
+		}
+	}
+}

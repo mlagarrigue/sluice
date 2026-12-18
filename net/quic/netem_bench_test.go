@@ -298,7 +298,7 @@ type heldPacket struct {
 type netemLink struct {
 	prof     netemProfile
 	up, down bottleneck
-	paths    uint64
+	paths    atomic.Uint64 // the flows of one link dial at once
 	// cc is the congestion controller both ends of a transfer on this
 	// link are built with; the zero value is the package's default.
 	cc quic.CongestionAlgorithm
@@ -379,8 +379,7 @@ func mustBench[T any](v T, err error) T {
 // only a socket carries the ECN field, and a marking profile over a
 // transport that drops it would measure a path that never marks.
 func (l *netemLink) path() (client, server net.PacketConn, dialTo net.Addr, stop func(), err error) {
-	seed := 4*l.paths + 1
-	l.paths++
+	seed := 4*l.paths.Add(1) - 3
 	var a1, a2, b1, b2 net.PacketConn // client <-> middlebox, middlebox <-> server
 	if l.prof.mark > 0 {
 		socks, err := loopbackSockets(4)

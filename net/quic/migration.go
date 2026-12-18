@@ -528,7 +528,7 @@ func (c *Conn) handleRetireConnectionID(seq uint64) (bool, error) {
 // retirements. The third case of the same MAY — a sequence number used for
 // another identifier — costs one lookup in the pool, and is taken: it is
 // refused as PROTOCOL_VIOLATION (§19.15).
-func (c *Conn) handleNewConnectionID(f Frame) error {
+func (c *Conn) handleNewConnectionID(f Frame, now time.Time) error {
 	cid := f.Data[:len(f.Data)-16]
 	var token [16]byte
 	copy(token[:], f.Data[len(f.Data)-16:])
@@ -557,7 +557,7 @@ func (c *Conn) handleNewConnectionID(f Frame) error {
 		}
 		// A retransmission; honouring its Retire Prior To again below is
 		// idempotent.
-		return c.retirePeerCIDsBeforeLocked(retire)
+		return c.retirePeerCIDsBeforeLocked(retire, now)
 	}
 	if seq < c.peerRetirePrior || c.retiredSelfLocked(seq) {
 		// §5.1.2: an identifier that arrives already ordered retired is
@@ -574,7 +574,7 @@ func (c *Conn) handleNewConnectionID(f Frame) error {
 	c.peerCIDs = append(c.peerCIDs, peerCID{seq: seq, cid: append([]byte(nil), cid...), token: token})
 	c.notePeerTokenLocked(token, true)
 	c.rxProgress = true
-	if err := c.retirePeerCIDsBeforeLocked(retire); err != nil {
+	if err := c.retirePeerCIDsBeforeLocked(retire, now); err != nil {
 		return err
 	}
 	// The limit this end advertised (§5.1.1, counted after retirement): more
@@ -595,7 +595,7 @@ func (c *Conn) handleNewConnectionID(f Frame) error {
 // the control queue rides retransmittable payloads) and dropped, and if the
 // identifier currently in use is among them, sending switches to a fresh one
 // immediately. Callers hold mu.
-func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64) error {
+func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64, now time.Time) error {
 	if retire <= c.peerRetirePrior {
 		return nil
 	}
@@ -618,7 +618,7 @@ func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64) error {
 		// identifier in the pool.
 		c.switchToFreshPeerCIDLocked()
 	}
-	c.reaimProbesLocked(time.Now())
+	c.reaimProbesLocked(now)
 	return nil
 }
 
@@ -1058,13 +1058,9 @@ func (c *Conn) movePreferredLocked() {
 func (c *Conn) resetPathStateLocked() {
 	c.rtt = rttEstimator{}
 	c.resetPMTULocked()
-	// A new socket — Rebind's, the preferred address's — is asked for
-	// Don't Fragment like the first one was (§14), whatever the caller
-	// opened it with.
-	c.fragmentable = !dfSocket(c.pc)
-	// ECN is validated per path (§13.4.2): the new one starts its test.
-	c.ecnRecv = ecnSocket(c.pc)
-	c.ecn.reset(c.ecnRecv)
+	// ECN is validated per path (§13.4.2): the new one starts its test, on
+	// what configuring its socket gave (socketOptionsLocked).
+	c.useSocketOptions(c.socketOptionsLocked())
 	c.cc = newController(c.params.Congestion, c.maxDatagram, &c.delivery)
 	// What the delivery estimator keeps of the path left is what runs over
 	// the connection's life, the delivered and lost counts, which a
@@ -1737,16 +1733,11 @@ func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 		if dcid, ok = c.newPathCIDLocked(); !ok {
 			// No identifier the path could take: nothing leaves for it
 			// (mayFollowLocked), and its validation fails until the peer
-			// issues one.
+			// issues one. §9.6.1 keeps a client probing the preferred
+			// address on the original one meanwhile: a stay, not a fault.
+			// Recorded in ADR 0015, against §19.17's MUST.
 			return
 		}
-	}
-	if offSocket && dcid == nil && len(c.dcid) > 0 {
-		// No identifier that path could take: nothing leaves that socket.
-		// The client's validation fails, and §9.6.1 keeps it on the
-		// original address — a stay, not a fault. Recorded in ADR 0015,
-		// against §19.17's MUST.
-		return
 	}
 	if !onPath && !offSocket && probe == nil {
 		probe = c.candidateChallengeLocked()
@@ -1839,29 +1830,33 @@ func (c *Conn) countOffPathAnswerLocked() bool {
 // identifier never used on another path (§9.5: a new local address needs
 // a new identifier). Returns the frame to append and the identifier to
 // send under, both nil when nothing is to be probed: a client, an
-// unconfirmed handshake, a challenge that arrived on the socket in use or
-// from a new address (the latter is a migration, §9.3's business), or no
-// pooled identifier for the path — the caller then sends nothing from that
+// unconfirmed handshake, a challenge that arrived on the socket in use, on
+// the handshake's once the server left it ("exclusively from its preferred IP
+// address", §9.6.2: the answer goes alone) or from a new address (a
+// migration, §9.3's business), or no pooled identifier for the path — the
+// caller then sends nothing from that
 // socket, unless the client uses zero-length identifiers, which every path
-// shares (§5.1.1). A probe from this socket already pending has its data
-// repeated, since the client's repeat means the first answer was lost. One
+// shares (§5.1.1). A probe from this socket already pending is sent again
+// with new data (§13.3), since the client's repeat means the first answer was
+// lost. One
 // answered already leaves nothing to probe: without an unused identifier for
 // another, the answer goes alone, under the one that path has. The probe is
 // cut short with the datagram it rides in (pathProbe.full), and takes the
 // place of the path in use's own, which stays owed (pathProbe.owed).
 // Callers hold mu.
 func (c *Conn) preferredPathChallengeLocked(now time.Time) (frame, dcid []byte) {
-	if c.isClient || !c.handshakeConfirmed || c.rxVia == nil || c.rxVia == c.pc ||
+	if c.isClient || !c.handshakeConfirmed || c.rxVia == nil || c.rxVia == c.pc || c.rxVia == c.handshakePC ||
 		(c.rxFrom != nil && !sameAddr(c.rxFrom, c.peer)) {
 		return nil, nil
-	}
-	if c.pathProbe.pending && c.pathProbe.via == c.rxVia {
-		c.pathProbe.full = c.pathProbe.full && c.fullProbeFitsLocked()
-		return append(varint.Append(nil, framePathChallenge), c.pathProbe.data[:]...), c.pathProbe.targetCID
 	}
 	data, err := randomID(8)
 	if err != nil {
 		return nil, nil
+	}
+	if c.pathProbe.pending && c.pathProbe.via == c.rxVia {
+		copy(c.pathProbe.data[:], data)
+		c.pathProbe.full = c.pathProbe.full && c.fullProbeFitsLocked()
+		return append(varint.Append(nil, framePathChallenge), data...), c.pathProbe.targetCID
 	}
 	cid, _, ok := c.pickFreshPeerCIDLocked()
 	if !ok && len(c.dcid) > 0 {
@@ -1967,9 +1962,10 @@ func (c *Conn) reclaimAnsweredLocked() {
 // its challenge in its answeredPath, sent only beside an answer — no
 // timer, no datagram of its own, nothing a peer probing from everywhere
 // can multiply past the answers it already draws, and bounded with them
-// by maxAnsweredPaths. The client's next challenge from there carries it
-// again, and the client's echo validates the address before it moves. Nil
-// for a client, before confirmation, and once the address is validated.
+// by maxAnsweredPaths. The client's next challenge from there draws another,
+// with data of its own ("a different payload each time they are sent",
+// §13.3), and the client's echo of the latest validates the address before
+// it moves. Nil for a client, before confirmation, and once the address is validated.
 // Callers hold mu.
 func (c *Conn) candidateChallengeLocked() []byte {
 	if c.isClient || !c.handshakeConfirmed || c.rxFrom == nil {
@@ -1986,14 +1982,12 @@ func (c *Conn) candidateChallengeLocked() []byte {
 	if a.validated {
 		return nil
 	}
-	if !a.challenged {
-		data, err := randomID(8)
-		if err != nil {
-			return nil
-		}
-		copy(a.challenge[:], data)
-		a.challenged = true
+	data, err := randomID(8)
+	if err != nil {
+		return nil
 	}
+	copy(a.challenge[:], data)
+	a.challenged = true
 	// The answer is expanded to 1200 bytes when the address's §8.1 budget
 	// allows (writePacketLocked), and the challenge rides in it.
 	if p := &c.offPath; p.addr != nil && sameAddr(p.addr, c.rxFrom) && 3*p.recv-p.sent >= 1200 {
@@ -2365,7 +2359,7 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 		case !c.pathProbe.full:
 			// The address is validated, the path MTU is not: §8.2.1's
 			// second validation, now that no budget stands in the way.
-			c.startPathChallengeLocked(time.Now())
+			c.startPathChallengeLocked(now)
 			c.kickTimer()
 		case c.preferredCandidate.pending:
 			c.promotePreferredCandidateLocked(now)

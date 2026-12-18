@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"crypto/tls"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -61,5 +62,30 @@ func TestABootstrapRefusalAtTheBoundIsTold(t *testing.T) {
 	l.bootstrapConn(dg, from, h, nil, &keys, boot, 0)
 	if n := boot.writes.Load(); n != 1 {
 		t.Errorf("bootstrapConn refused a direct attempt at the bound with %d datagrams, want one CONNECTION_REFUSED", n)
+	}
+}
+
+// A connection that cannot be built leaves nothing in the listener. With a
+// preferred address it is routed before its handshake starts; kept, each
+// failure would count against MaxConns for the listener's life.
+func TestAConnectionThatCannotBeBuiltIsForgotten(t *testing.T) {
+	for _, breaks := range []bool{false, true} {
+		cfg := ServerTLSForTest(t)
+		l, err := NewListener(loopbackSocket(t), cfg, DefaultConfig(), ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: loopbackSocket(t)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		if breaks {
+			cfg.MinVersion = tls.VersionTLS12 // crypto/tls refuses to start
+		}
+		dg := sealedClientInitial(t, []byte("dcid-unbuilt"), []byte("scid-1"))
+		l.dispatch(dg, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4000}, l.pc, 0)
+		l.mu.Lock()
+		conns, routes := len(l.keysOf), len(l.byDCID)
+		l.mu.Unlock()
+		if built := conns == 1; built == breaks {
+			t.Errorf("handshake refused by crypto/tls %v: %d connections under %d identifiers in the listener", breaks, conns, routes)
+		}
 	}
 }

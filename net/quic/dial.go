@@ -74,7 +74,7 @@ import (
 // [DefaultHandshakeTimeout]. Once Dial has returned, ctx no longer has any
 // hold on the connection.
 func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Config, quicCfg Config) (*Conn, error) {
-	c, err := newClientConn(ctx, pc, addr, tlsCfg, quicCfg)
+	c, err := newClientConn(ctx, pc, addr, tlsCfg, quicCfg, false)
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +87,8 @@ func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Con
 // newClientConn is what Dial and DialEarly share: the checks, the
 // identifiers, the Initial keys, and a crypto/tls client with session
 // events on, so that every ticket is stored with the server's parameters
-// and only DialEarly offers 0-RTT (handleTLSEvent).
-func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *tls.Config, params Config) (*Conn, error) {
+// and only DialEarly, which sets early, offers 0-RTT (handleTLSEvent).
+func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *tls.Config, params Config, early bool) (*Conn, error) {
 	if err := checkFIPSOnly(); err != nil {
 		return nil, err
 	}
@@ -124,6 +124,10 @@ func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *t
 	if err := c.installInitial(dcid); err != nil {
 		_ = c.Close() // newConn started the timer loop; an early failure must stop it
 		return nil, err
+	}
+	if early {
+		c.wantsEarly = true
+		cfg = earlyTLSConfig(cfg)
 	}
 	c.tls = tls.QUICClient(&tls.QUICConfig{TLSConfig: clientTLSConfig(cfg), EnableSessionEvents: true})
 	return c, nil
@@ -218,7 +222,7 @@ func accept(pc net.PacketConn, first datagram, cfg *tls.Config, params Config) (
 	if len(h.DCID) < 8 {
 		return nil, fmt.Errorf("%w: a client Initial with a %d-byte destination identifier; §7.2 requires 8", ErrQUIC, len(h.DCID))
 	}
-	c, err := newServerConn(pc, first.Peer, h, cfg, params, nil, nil, nil)
+	c, err := newServerConn(pc, configureSocket(pc), first.Peer, h, cfg, params, nil, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +250,8 @@ func accept(pc net.PacketConn, first datagram, cfg *tls.Config, params Config) (
 // its own exclusive socket, Listener feeds it datagrams from its shared
 // demux loop instead.
 //
-// rt is non-nil only on a [Listener]'s post-Retry path, and must be applied
+// opts is what configuring pc gave; a [Listener] configures its socket once,
+// not per connection. rt is non-nil only on its post-Retry path, and must be applied
 // here rather than by the caller afterwards: start() serialises the
 // transport parameters the moment it runs, so an OriginalDCID corrected any
 // later is an OriginalDCID the handshake never carried.
@@ -259,7 +264,7 @@ func accept(pc net.PacketConn, first datagram, cfg *tls.Config, params Config) (
 // accept passes nil: no token (which §10.3 permits), no preferred
 // address. keys, when non-nil, are the Initial keys a [Listener]'s decrypt
 // check already derived from h.DCID; nil derives them here.
-func newServerConn(pc net.PacketConn, peer net.Addr, h longHeader, cfg *tls.Config, params Config, rt *retryToken, keys *initialKeys, prepare func(*Conn) error) (*Conn, error) {
+func newServerConn(pc net.PacketConn, opts socketOptions, peer net.Addr, h longHeader, cfg *tls.Config, params Config, rt *retryToken, keys *initialKeys, prepare func(*Conn) error) (*Conn, error) {
 	scid, err := randomID(8)
 	if err != nil {
 		return nil, err
@@ -267,7 +272,8 @@ func newServerConn(pc net.PacketConn, peer net.Addr, h longHeader, cfg *tls.Conf
 	// The client's chosen destination identifier keys the Initial secrets and
 	// is echoed back in the transport parameters, which is what binds this
 	// handshake to the packets that carried it.
-	c := newConn(pc, peer, append([]byte(nil), h.SCID...), scid, false, params)
+	c := assembleConnOn(pc, opts, peer, append([]byte(nil), h.SCID...), scid, false, params)
+	go c.timerLoop()
 	c.odcid = append([]byte(nil), h.DCID...)
 	c.params.originalDCID = c.odcid
 	c.params.initialSourceCID = scid
@@ -331,6 +337,12 @@ func newConn(pc net.PacketConn, peer net.Addr, dcid, scid []byte, isClient bool,
 // actOnDeadlines themselves build on it: with the loop running, the scheduler
 // decides whether a deadline fires between two of their steps.
 func assembleConn(pc net.PacketConn, peer net.Addr, dcid, scid []byte, isClient bool, params Config) *Conn {
+	return assembleConnOn(pc, configureSocket(pc), peer, dcid, scid, isClient, params)
+}
+
+// assembleConnOn is assembleConn on a socket already configured, with what
+// that gave.
+func assembleConnOn(pc net.PacketConn, opts socketOptions, peer net.Addr, dcid, scid []byte, isClient bool, params Config) *Conn {
 	// This end always keeps at least one spare identifier slot for the peer
 	// to rotate into; below the protocol minimum of 2 the announcement would
 	// be refused by any conformant peer (§18.2), so the zero value and any
@@ -369,13 +381,7 @@ func assembleConn(pc net.PacketConn, peer net.Addr, dcid, scid []byte, isClient 
 	}
 	c.peerSeen.Store(&peer)
 	c.closing.hold = params.HoldClosing
-	// §14: the datagrams this end sends must not be fragmented, so the
-	// socket is asked to say no (DF) before the first one leaves.
-	c.fragmentable = !dfSocket(pc)
-	// ECN marks and counts need a socket that reports the field; one that
-	// cannot leaves the path on failed, which marks nothing (§13.4.2.2).
-	c.ecnRecv = ecnSocket(pc)
-	c.ecn.reset(c.ecnRecv)
+	c.useSocketOptions(opts)
 	c.cond.L = &c.mu
 	c.sendCond.L = &c.mu
 	c.openers.L = &c.mu

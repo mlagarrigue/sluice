@@ -103,3 +103,39 @@ func TestADeadlineSetWhileParkedIsSeen(t *testing.T) {
 		})
 	}
 }
+
+// A writer parked on the congestion window is woken by what ends its write
+// without waiting for an acknowledgement: its stream's reset, and its write
+// deadline maturing in the timer loop.
+func TestWhatEndsAWriteWakesAWriterParkedOnTheWindow(t *testing.T) {
+	for name, end := range map[string]func(*Conn, *Stream){
+		"its stream's reset": func(_ *Conn, s *Stream) { _ = s.Reset(0) },
+		"its deadline maturing": func(c *Conn, s *Stream) {
+			_ = s.SetWriteDeadline(time.Now().Add(time.Hour))
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.expireStreamDeadlinesLocked(time.Now().Add(2 * time.Hour))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, ss := deadlineConn(t, 1)
+			parking, woke := make(chan struct{}), make(chan struct{})
+			go func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				close(parking)
+				_ = c.waitOnLocked(&c.cond, time.Time{})
+				close(woke)
+			}()
+			<-parking
+			c.mu.Lock()
+			c.mu.Unlock() //nolint:staticcheck,gocritic // SA2001, badLock: the lock is the barrier — the writer is in Wait
+			end(c, ss[0])
+			select {
+			case <-woke:
+			case <-time.After(2 * time.Second):
+				t.Error("the writer parked on the window slept through it")
+			}
+		})
+	}
+}

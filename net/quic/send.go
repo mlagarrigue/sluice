@@ -195,7 +195,7 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 			// and would otherwise spend the window on new data while the
 			// queue waits. The pass takes what the window and the pacer
 			// allow; the check below then sees the window it left.
-			if len(c.spaces[space].retrans) > 0 {
+			if c.spaces[space].retrans.len() > 0 {
 				c.retransmitLocked()
 			}
 			ready := c.canSendLocked(len(payload) + 64)
@@ -239,6 +239,16 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 			if c.packetOverhead(space)+len(payload) > c.maxDatagram {
 				return errRefit
 			}
+		}
+	}
+
+	if space == spaceApplication && (len(payload) > 0 || len(c.grants) > 0) {
+		// Asked before a frame leaves its queue or an ACK is settled for
+		// this packet: writePacketLocked refuses it all the same, and what
+		// it would have carried is then nowhere. Control frames alone stop
+		// earlier, at canSendLocked's half of the bound.
+		if err := c.recordRoomLocked(); err != nil {
+			return err
 		}
 	}
 
@@ -386,6 +396,18 @@ var errRefit = errors.New("quic: the datagram size fell while the packet waited"
 // errRecordFull is writePacketLocked's refusal of an ack-eliciting packet
 // while the application space's sent record is at its bound.
 var errRecordFull = errors.New("quic: the sent record is at its bound")
+
+// recordRoomLocked is errRecordFull when the application space's sent record
+// is at its bound (maxTrackedPackets): a packet that would join it is not
+// sent, and the peer that let it fill is told at its next packet
+// (recordFullLocked). Callers hold mu.
+func (c *Conn) recordRoomLocked() error {
+	if c.trackedLocked() < c.spaces[spaceApplication].sent.bound() {
+		return nil
+	}
+	c.recordFull = true
+	return errRecordFull
+}
 
 // canSendLocked is the congestion window's answer for n more bytes, with
 // the sent record's half-bound behind it (maxTrackedPackets): every send
@@ -660,17 +682,19 @@ func (c *Conn) cryptoRoomLocked() int {
 
 // flushDatagramLocked seals the pending packet — with the §14.1 padding when
 // an Initial in the datagram requires it — and writes the datagram. A
-// connection that entered draining since the packets were gathered drops
-// them instead: §10.2.2, "an endpoint in the draining state MUST NOT send
-// any packets", and a peer's CONNECTION_CLOSE coalesced behind an
-// ack-eliciting packet arrives after that packet's acknowledgement was
-// gathered. The guards of writePacketLocked and sendPacketLocked cannot
-// see a packet already built. Callers hold mu.
+// connection whose sending was halted since the packets were gathered drops
+// them instead. It may have entered draining: §10.2.2, "an endpoint in the
+// draining state MUST NOT send any packets", and a peer's CONNECTION_CLOSE
+// coalesced behind an ack-eliciting packet arrives after that packet's
+// acknowledgement was gathered. Or it ended in silence on another goroutine
+// (suppressCloseLocked), the gathering being no single hold of mu. The guards
+// of writePacketLocked and sendPacketLocked cannot see a packet already
+// built. Callers hold mu.
 func (c *Conn) flushDatagramLocked() {
 	if c.dgramPend == nil && len(c.dgram) == 0 {
 		return
 	}
-	if c.draining {
+	if c.sendHalted.Load() {
 		c.dgramPend, c.dgram, c.dgramPad = nil, c.dgram[:0], false
 		return
 	}
@@ -726,12 +750,10 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	if c.draining || (c.closeSent && !opts.close) {
 		return errClosed
 	}
-	if space == spaceApplication && !opts.ackOnly && c.trackedLocked() >= sp.sent.bound() {
-		// The record is at its bound (maxTrackedPackets): a packet that
-		// would join it is not sent, and the peer that let it fill is
-		// told at its next packet (framesIn).
-		c.recordFull = true
-		return errRecordFull
+	if space == spaceApplication && !opts.ackOnly {
+		if err := c.recordRoomLocked(); err != nil {
+			return err
+		}
 	}
 	const pnLen = 4
 	// A DialEarly client before its 1-RTT keys sends application data in
@@ -856,21 +878,7 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	oldBudgeted := !onPath && !c.pathProbe.oldValidated &&
 		c.pathProbe.oldPeer != nil && sameAddr(dest, c.pathProbe.oldPeer)
 	if opts.padTo > 0 && space == spaceApplication {
-		target := opts.padTo
-		if c.amplActive && onPath {
-			target = min(target, int(3*c.amplRecv-c.amplSent))
-		}
-		if budgeted {
-			target = min(target, int(3*c.offPath.recv-c.offPath.sent))
-		}
-		if oldBudgeted {
-			// §8.2.1: the datagram is expanded to 1200 "unless the
-			// anti-amplification limit for the path does not permit
-			// sending a datagram of this size". It then validates the
-			// address and not the path MTU, which is what the section
-			// expects and what a later full-size validation settles.
-			target = min(target, int(3*c.pathProbe.oldRecv-c.pathProbe.oldSent))
-		}
+		target := c.padTargetLocked(opts.padTo, onPath, budgeted, oldBudgeted)
 		if pad := target - (len(header) + pnLen + len(payload) + 16); pad > 0 {
 			payload = append(payload, make([]byte, pad)...)
 		}
@@ -906,7 +914,8 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	// path's; an off-path PATH_RESPONSE answers a challenge inside an
 	// authenticated packet, which only the peer can produce — not an
 	// amplification primitive.
-	if c.amplActive && onPath && c.amplSent+int64(c.amplCostLocked(size, needPad, gathering)) > 3*c.amplRecv {
+	withheld := c.amplActive && onPath && c.amplSent+int64(c.amplCostLocked(size, needPad, gathering)) > 3*c.amplRecv
+	if withheld && !c.closing.capturing {
 		withholdLocked(sp, retransPart, opts)
 		return nil
 	}
@@ -995,11 +1004,20 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 		return c.batchLocked(&p, size)
 	}
 	c.flushBatchLocked()
+	spent := c.amplSent
 	pkt, err := c.sealLocked(c.pktScratch[:0], &p, 0, 0)
 	if err != nil {
 		return err
 	}
 	c.pktScratch = pkt
+	if withheld {
+		// The CONNECTION_CLOSE, sealed now or never: it stays with the
+		// closing state, which sends it once the peer's datagrams have paid
+		// for it (answerClosing).
+		c.amplSent = spent
+		c.keepClosingDatagramLocked(c.pc, pkt, dest)
+		return nil
+	}
 	pc := c.pc
 	if opts.via != nil {
 		pc = opts.via
@@ -1018,8 +1036,30 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 // resends and once by whatever takes it next.
 var errSentUnwritten = errors.New("quic: a recorded packet's datagram was not written")
 
+// padTargetLocked is padTo, the size a datagram is expanded to, within what
+// the address it goes to has earned: the path in use's budget (onPath), an
+// off-path address's (budgeted) or the unproven path left's (oldBudgeted).
+// §8.2.1: the datagram is expanded to 1200 "unless the anti-amplification
+// limit for the path does not permit sending a datagram of this size". It
+// then validates the address and not the path MTU, which is what the section
+// expects and what a later full-size validation settles. Callers hold mu.
+func (c *Conn) padTargetLocked(padTo int, onPath, budgeted, oldBudgeted bool) int {
+	if c.amplActive && onPath {
+		padTo = min(padTo, amplBudget(c.amplRecv, c.amplSent))
+	}
+	if budgeted {
+		padTo = min(padTo, amplBudget(c.offPath.recv, c.offPath.sent))
+	}
+	if oldBudgeted {
+		padTo = min(padTo, amplBudget(c.pathProbe.oldRecv, c.pathProbe.oldSent))
+	}
+	return padTo
+}
+
 // withholdLocked puts back a packet the amplification limit stops (RFC
-// 9000 §8.1): withheld, not dropped. Handshake bytes exist only here —
+// 9000 §8.1): withheld, not dropped. (The CONNECTION_CLOSE of a connection
+// that holds its closing state does not come here: see writePacketLocked.)
+// Handshake bytes exist only here —
 // crypto/tls does not re-emit them — so losing them would kill every
 // handshake whose first flight overflows the budget, which a real
 // certificate chain does. The payload goes back to the front of the
@@ -1039,13 +1079,10 @@ func withholdLocked(sp *space, retransPart []byte, opts sendOpts) {
 		sp.ack.rearm()
 	}
 	if !opts.ackOnly && !opts.noRetrans && len(retransPart) > 0 {
-		sp.retrans = append(sp.retrans, nil)
-		copy(sp.retrans[1:], sp.retrans)
-		if opts.own {
-			sp.retrans[0] = retransPart
-		} else {
-			sp.retrans[0] = append([]byte(nil), retransPart...)
+		if !opts.own {
+			retransPart = append([]byte(nil), retransPart...)
 		}
+		sp.retrans.pushFirst(retransPart)
 	}
 }
 
@@ -1275,8 +1312,8 @@ func (c *Conn) sendCrypto(l tls.QUICEncryptionLevel, data []byte) error {
 		// RFC 9000 §7.5 requires and no more, closes with
 		// CRYPTO_BUFFER_EXCEEDED on the first.
 		sp := &c.spaces[space]
-		if len(sp.retrans) > 0 || !c.canSendLocked(len(frame)+64) {
-			sp.retrans = append(sp.retrans, frame)
+		if sp.retrans.len() > 0 || !c.canSendLocked(len(frame)+64) {
+			sp.retrans.pushLast(frame)
 			continue
 		}
 		if err := sentOrRecorded(c.sendPacketLocked(space, frame, sendOpts{})); err != nil {
@@ -1441,7 +1478,7 @@ func (c *Conn) queueLostLocked(sp *space, out ackOutcome) {
 				continue
 			}
 		}
-		sp.retrans = append(sp.retrans, payload)
+		sp.retrans.pushLast(payload)
 		c.bytesRetransmitted += uint64(len(payload))
 	}
 }
@@ -1472,8 +1509,8 @@ func (c *Conn) retransmitLocked() {
 	// be paid per packet for nothing. Skipping the refill changes nothing
 	// either — it credits the time elapsed since the last one, capped at
 	// the burst, so the next refill credits the same total.
-	if len(c.spaces[spaceInitial].retrans) == 0 && len(c.spaces[spaceHandshake].retrans) == 0 &&
-		len(c.spaces[spaceApplication].retrans) == 0 {
+	if c.spaces[spaceInitial].retrans.len() == 0 && c.spaces[spaceHandshake].retrans.len() == 0 &&
+		c.spaces[spaceApplication].retrans.len() == 0 {
 		c.pruneResetIDsLocked()
 		return
 	}
@@ -1487,10 +1524,10 @@ func (c *Conn) retransmitLocked() {
 		if !c.canSealLocked(sp, space) {
 			continue
 		}
-		for len(sp.retrans) > 0 {
-			payload, rest := c.fitLocked(space, sp.retrans[0])
+		for sp.retrans.len() > 0 {
+			payload, rest := c.fitLocked(space, sp.retrans.first())
 			if len(payload) == 0 {
-				sp.retrans = sp.retrans[1:] // nothing of it is owed any more
+				sp.retrans.popFirst() // nothing of it is owed any more
 				continue
 			}
 			if !c.canSendLocked(len(payload) + 64) {
@@ -1501,15 +1538,15 @@ func (c *Conn) retransmitLocked() {
 				return
 			}
 			if rest != nil {
-				sp.retrans[0] = rest
+				sp.retrans.setFirst(rest)
 			} else {
-				sp.retrans = sp.retrans[1:]
+				sp.retrans.popFirst()
 			}
-			left := len(sp.retrans)
+			left := sp.retrans.len()
 			if err := c.sendPacketLocked(space, payload, sendOpts{own: true}); err != nil {
 				return
 			}
-			if len(sp.retrans) > left {
+			if sp.retrans.len() > left {
 				// The anti-amplification budget blocked the send and the
 				// payload is back at the head of the queue: nothing more
 				// can leave until the peer's next datagram raises it.
@@ -1566,7 +1603,7 @@ func (c *Conn) streamDataRecvdLocked(s *Stream) bool {
 			return false
 		}
 	}
-	for _, payload := range sp.retrans {
+	for _, payload := range sp.retrans.all() {
 		if carriesStream(payload, s.id) {
 			return false
 		}
@@ -1732,7 +1769,7 @@ func (c *Conn) staleLocked(f *Frame) bool {
 // (resetOrder).
 func (c *Conn) pruneResetIDsLocked() {
 	sp := &c.spaces[spaceApplication]
-	if len(c.resetIDs) == 0 || len(sp.retrans) > 0 {
+	if len(c.resetIDs) == 0 || sp.retrans.len() > 0 {
 		return
 	}
 	oldest := sp.nextPN
@@ -1926,18 +1963,11 @@ func (c *Conn) sendProbeLocked(space int) {
 			// copy refused leaves nothing to put back: the first is in the
 			// record.
 			if i < len(taken) {
-				c.requeueLocked(space, taken[i:])
+				sp.retrans.pushFirst(taken[i:]...)
 			}
 			return
 		}
 	}
-}
-
-// requeueLocked puts payloads a probe took and could not send back at the
-// head of space's queue, in their order. Callers hold mu.
-func (c *Conn) requeueLocked(space int, payloads [][]byte) {
-	sp := &c.spaces[space]
-	sp.retrans = append(append(make([][]byte, 0, len(payloads)+len(sp.retrans)), payloads...), sp.retrans...)
 }
 
 // probesPerSpace is how many payloads a probe takes from one space, and
@@ -1962,8 +1992,13 @@ func (c *Conn) amplLeftLocked() int {
 	if !c.amplActive {
 		return math.MaxInt
 	}
-	return max(int(3*c.amplRecv-c.amplSent)-c.owedOnPathLocked(), 0)
+	return max(amplBudget(c.amplRecv, c.amplSent)-c.owedOnPathLocked(), 0)
 }
+
+// amplBudget is what three times the bytes received from an address leaves to
+// send there (RFC 9000 §8.1), sent already spent. The counts are 64 bits
+// wide and an int may not be: past what it holds, the largest one.
+func amplBudget(recv, sent int64) int { return int(min(3*recv-sent, math.MaxInt)) }
 
 // probeCapacity is the size a datagram opened by a packet of space may have
 // with left bytes to send: none for an Initial that cannot be padded to
@@ -2015,10 +2050,10 @@ func (c *Conn) probeFitsLocked(space int) bool {
 // Callers hold mu.
 func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 	sp := &c.spaces[space]
-	queued := len(sp.retrans) > 0
+	queued := sp.retrans.len() > 0
 	next := sp.sent.oldestResendable()
 	if queued {
-		next = sp.retrans[0]
+		next = sp.retrans.first()
 	} else if next == nil {
 		return nil, false
 	}
@@ -2031,12 +2066,12 @@ func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 		rest = append(cut[:len(cut):len(cut)], rest...)
 	}
 	if queued {
-		sp.retrans = sp.retrans[1:]
+		sp.retrans.popFirst()
 	} else {
 		sp.sent.liftOldestResendable()
 	}
 	if len(rest) > 0 {
-		sp.retrans = append([][]byte{rest}, sp.retrans...)
+		sp.retrans.pushFirst(rest)
 	}
 	return now, true
 }
@@ -2138,7 +2173,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 			n++
 		}
 		// Nothing to resend but an answer owed: a ping, as sendProbeLocked.
-		if n == 0 && sp.sent.oldestResendable() == nil && len(sp.retrans) == 0 && place(space, over(space)+1) {
+		if n == 0 && sp.sent.oldestResendable() == nil && sp.retrans.len() == 0 && place(space, over(space)+1) {
 			plan = append(plan, probe{space: space, payload: []byte{framePing}, ping: true})
 		}
 	}
@@ -2153,7 +2188,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 	}
 	// refused marks the payloads the record at its bound turned away in the
 	// first round: they were taken off a queue or the record, and go back
-	// to the queue (requeueLocked) instead of nowhere; the second round
+	// to the queue's head instead of nowhere; the second round
 	// skips them.
 	var refused []bool
 	for round := range rounds {
@@ -2175,7 +2210,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 	}
 	for i := len(plan) - 1; i >= 0; i-- {
 		if len(refused) > i && refused[i] {
-			c.requeueLocked(plan[i].space, [][]byte{plan[i].payload})
+			c.spaces[plan[i].space].retrans.pushFirst(plan[i].payload)
 		}
 	}
 	c.gather = gather
@@ -2208,7 +2243,7 @@ func (c *Conn) resendEarlyLocked() {
 	if sp.discarded || sp.sealer == nil {
 		return
 	}
-	pending := len(sp.retrans) > 0
+	pending := sp.retrans.len() > 0
 	for i := range sp.sent.packets {
 		pending = pending || (sp.sent.packets[i].ackEliciting && len(sp.sent.packets[i].payload) > 0)
 	}
@@ -2715,7 +2750,7 @@ func (c *Conn) batchLocked(p *pendingPacket, size int) error {
 // The destination is the peer's current address: batching only takes
 // packets bound for it, and the peer cannot change while the batch is open
 // — that takes mu, which a batching writer releases only with the batch
-// empty (sendOutLocked, waitForCreditLocked). A datagram of the batch that
+// empty (sendOutLocked, waitOnLocked). A datagram of the batch that
 // the socket then refuses is no error of the write that built it, as for any
 // recorded packet (sentOrRecorded): settleLocked counts it in
 // Stats.WriteFailures, and loss recovery resends its frames. Callers hold

@@ -16,8 +16,7 @@ import (
 // any verb or either slog handler, they are hidden, as the connection
 // configs of postgres, redis and nats hide their passwords. The rest of the
 // configuration still prints, the advanced settings printed alone hide them
-// too, and a zero key — a random one per listener —
-// shows as zero.
+// too, and a zero key — a random one per listener — shows as <unset>.
 func TestListenerConfigHidesItsKeys(t *testing.T) {
 	var k [32]byte
 	for i := range k {

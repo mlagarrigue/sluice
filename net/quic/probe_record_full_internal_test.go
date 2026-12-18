@@ -6,7 +6,7 @@ import "testing"
 // for retransmission, or carried by a packet of the record.
 func charges(c *Conn) (queued, inRecord int) {
 	sp := &c.spaces[spaceApplication]
-	queued = len(sp.retrans)
+	queued = sp.retrans.len()
 	for i := range sp.sent.packets {
 		if len(sp.sent.packets[i].payload) > 0 {
 			inRecord++
@@ -39,7 +39,7 @@ func TestARefusedProbeKeepsEveryPayload(t *testing.T) {
 			sp.sent.record(sentPacket{pn: 0, ackEliciting: true, payload: []byte{framePing}})
 			sp.sent.record(sentPacket{pn: 1, ackEliciting: true, payload: []byte{framePing}})
 			sp.nextPN = 2
-			sp.retrans = [][]byte{{framePing}, {framePing}}
+			sp.retrans = payloadQueue{slots: [][]byte{{framePing}, {framePing}}}
 			sp.sent.limit = tc.bound
 			q0, r0 := charges(c)
 			if q0+r0 != 4 {

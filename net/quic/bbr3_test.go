@@ -178,7 +178,16 @@ func TestBBR3InflightLongtermSlopeFloor(t *testing.T) {
 // round's volume and full_bw_reached, and Drain follows. Five events, or a
 // lower rate, do not.
 func TestBBR3StartupExitsOnLoss(t *testing.T) {
+	t.Run("the path limits the flow", func(t *testing.T) { testBBR3StartupLossExit(t, false) })
+	t.Run("the application limits the flow", func(t *testing.T) { testBBR3StartupLossExit(t, true) })
+}
+
+func testBBR3StartupLossExit(t *testing.T, appLimited bool) {
+	t.Helper()
 	p, b := bbr3AtLink(t)
+	if appLimited {
+		p.est.appLimited = 1 << 40 // more than the test delivers: the mark stays
+	}
 	// A flight of n datagrams: lead acknowledged, then the first loss opens
 	// the loss round, and one datagram sent right after it will close the
 	// round; the other events follow, between acknowledgements apart or in
@@ -651,6 +660,9 @@ func TestBBR3ProbeRTT(t *testing.T) {
 	if b.state != bbr3ProbeBWCruise {
 		t.Fatalf("state %d after the 200 ms and a round, want CRUISE", b.state)
 	}
+	if b.cwndGain != 2 {
+		t.Errorf("cwnd gain %v after ProbeRTT, want 2 again", b.cwndGain)
+	}
 	if b.window() < before {
 		t.Fatalf("window %d after ProbeRTT, want at least the %d it had", b.window(), before)
 	}
@@ -1035,5 +1047,24 @@ func TestBBRMarksDoNotEndStartup(t *testing.T) {
 	}
 	if b.state == bbr3Startup || !b.fullBwReached {
 		t.Errorf("state %d, full pipe %v after flat rounds, want Startup ended on the plateau", b.state, b.fullBwReached)
+	}
+}
+
+// Persistent congestion saves the window, then leaves room for one datagram
+// past the flight (draft-ietf-ccwg-bbr §5.6.4.4), above the floor of four.
+func TestBBR3PersistentCongestionLeavesRoomForOneDatagram(t *testing.T) {
+	b := newBBR3(1200, &deliveryEstimator{})
+	now := time.Now()
+	for range 10 {
+		b.onSent(now, 1200)
+	}
+	b.cwnd = 50_000
+	b.onLost(lossEvent{now: now.Add(time.Second), latestSent: now, bytes: 2400, packets: 2})
+	b.onPersistentCongestion()
+	if want := b.inFlight + b.maxDatagram; b.window() != want {
+		t.Errorf("window %d after persistent congestion, want the flight plus one datagram, %d", b.window(), want)
+	}
+	if b.priorCwnd != 50_000 {
+		t.Errorf("saved window %d, want the 50000 the collapse interrupted", b.priorCwnd)
 	}
 }

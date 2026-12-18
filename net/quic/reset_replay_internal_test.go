@@ -92,7 +92,7 @@ func TestResetStreamReplaysNoStreamFrames(t *testing.T) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			sp := &c.spaces[spaceApplication]
-			sp.retrans = append(sp.retrans, append([]byte(nil), lostPayload...))
+			sp.retrans.pushLast(append([]byte(nil), lostPayload...))
 			// The record starts empty: the probe would otherwise lift the
 			// RESET_STREAM packet too, and shift what is inspected.
 			sp.sent.packets = nil
@@ -111,8 +111,8 @@ func TestResetStreamReplaysNoStreamFrames(t *testing.T) {
 			if !rest {
 				t.Fatal("the rest of the payload, a PING, did not go as it was")
 			}
-			if len(sp.retrans) != 0 {
-				t.Fatalf("%d payloads still queued after the replay", len(sp.retrans))
+			if sp.retrans.len() != 0 {
+				t.Fatalf("%d payloads still queued after the replay", sp.retrans.len())
 			}
 		})
 	}
@@ -133,7 +133,7 @@ func TestResetStreamReplaysItsOwnReset(t *testing.T) {
 	defer c.mu.Unlock()
 	sp := &c.spaces[spaceApplication]
 	reset := sp.sent.packets[len(sp.sent.packets)-1].payload
-	sp.retrans = append(sp.retrans, append([]byte(nil), reset...))
+	sp.retrans.pushLast(append([]byte(nil), reset...))
 	from := len(sp.sent.packets)
 	c.retransmitLocked()
 	if _, _, resets := framesOfStream(t, sp, from, 0); resets != 1 {
@@ -337,7 +337,7 @@ func TestALostControlFrameGoesAgainOnlyWhileItHolds(t *testing.T) {
 		c.mu.Lock()
 		tc.set(c, s)
 		sp := &c.spaces[spaceApplication]
-		sp.retrans = append(sp.retrans, tc.frame)
+		sp.retrans.pushLast(tc.frame)
 		from := len(sp.sent.packets)
 		c.retransmitLocked()
 		sent := 0

@@ -113,7 +113,7 @@ func TestStreamFrameBufferReturnsOnAcknowledgementAlone(t *testing.T) {
 		t.Error("the record kept the mark of a payload a probe lifted")
 	}
 	for i := range s.packets {
-		s.packets[i].acked = true
+		s.packets[i].fate = fateAcked
 	}
 	out := ackOutcome{newlyAckedCount: 3}
 	s.release(time.Now(), &rttEstimator{}, nil, nil, &out)

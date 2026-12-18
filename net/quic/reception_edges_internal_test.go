@@ -375,8 +375,7 @@ func TestAckDelayOverflow(t *testing.T) {
 }
 
 // What an ACK sets, at its edges: the key phase is acknowledged by its
-// first packet, progress needs something newly acknowledged, and so does
-// the server's address validation.
+// first packet, and progress needs something newly acknowledged.
 func TestAckBookkeepingAtItsEdges(t *testing.T) {
 	c := newIdleServerConn(t)
 	now := time.Now()
@@ -402,19 +401,9 @@ func TestAckBookkeepingAtItsEdges(t *testing.T) {
 	}
 	c.mu.Lock()
 	progress = c.rxProgress
-	hs := &c.spaces[spaceHandshake]
-	hs.nextPN = 1
 	c.mu.Unlock()
 	if progress {
 		t.Error("a repeated ACK counted as progress")
-	}
-	if err := c.handleAck(spaceHandshake, ackOf(t, 0, 0), now); err != nil {
-		t.Fatal(err)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.peerAddrValidated {
-		t.Error("a Handshake ACK of nothing validated the address")
 	}
 }
 

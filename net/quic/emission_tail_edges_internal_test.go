@@ -107,7 +107,7 @@ func TestGatheredInitialAtItsEdges(t *testing.T) {
 	c.amplActive, c.amplRecv, c.amplSent = true, 400, 0
 	c.dgram = make([]byte, 100)
 	writeInitial(t, c, []byte{framePing})
-	if len(c.spaces[spaceInitial].retrans) != 0 {
+	if c.spaces[spaceInitial].retrans.len() != 0 {
 		t.Error("an Initial padding to 1200 beside 100 gathered bytes was withheld under a 1200-byte budget")
 	}
 	c.mu.Unlock()
@@ -130,8 +130,8 @@ func TestGatheredInitialAtItsEdges(t *testing.T) {
 func TestWithholdNothing(t *testing.T) {
 	var sp space
 	withholdLocked(&sp, nil, sendOpts{})
-	if len(sp.retrans) != 0 {
-		t.Errorf("%d entries queued for an empty payload", len(sp.retrans))
+	if sp.retrans.len() != 0 {
+		t.Errorf("%d entries queued for an empty payload", sp.retrans.len())
 	}
 }
 
@@ -180,7 +180,7 @@ func TestCryptoChunksAtTheirEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	f, _, err := parseFrame(c.spaces[spaceInitial].retrans[0])
+	f, _, err := parseFrame(c.spaces[spaceInitial].retrans.first())
 	c.mu.Unlock()
 	if err != nil || len(f.Data) != chunk {
 		t.Errorf("first chunk beside a 100-byte token: %d bytes, %v; want %d", len(f.Data), err, chunk)
@@ -197,7 +197,7 @@ func TestCryptoChunksAtTheirEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	f, _, err = parseFrame(c.spaces[spaceInitial].retrans[0])
+	f, _, err = parseFrame(c.spaces[spaceInitial].retrans.first())
 	c.mu.Unlock()
 	if err != nil || len(f.Data) != chunk {
 		t.Errorf("first chunk without a token: %d bytes, %v; want %d", len(f.Data), err, chunk)
@@ -229,7 +229,7 @@ func TestCryptoChunksAtTheirEdges(t *testing.T) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.spaces[spaceInitial].retrans) != 1 {
+	if c.spaces[spaceInitial].retrans.len() != 1 {
 		t.Error("a 6-byte CRYPTO frame went out with 63 bytes of window beyond it")
 	}
 }
@@ -240,10 +240,10 @@ func TestRetransmissionGates(t *testing.T) {
 	payload := bytes.Repeat([]byte{framePing}, 10)
 	c, cc := appConn(t)
 	c.mu.Lock()
-	c.spaces[spaceApplication].retrans = [][]byte{payload}
+	c.spaces[spaceApplication].retrans = payloadQueue{slots: [][]byte{payload}}
 	cc.inFlight = cc.cwnd - (len(payload) + 63)
 	c.retransmitLocked()
-	if len(c.spaces[spaceApplication].retrans) != 1 {
+	if c.spaces[spaceApplication].retrans.len() != 1 {
 		t.Error("a payload went out with 63 bytes of window beyond it")
 	}
 	c.mu.Unlock()
@@ -252,10 +252,10 @@ func TestRetransmissionGates(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cc.cwnd = 2400
-	c.spaces[spaceApplication].retrans = [][]byte{payload}
+	c.spaces[spaceApplication].retrans = payloadQueue{slots: [][]byte{payload}}
 	c.pacer = pacer{burst: 1 << 20, tokens: int64(len(payload)), last: time.Now()}
 	c.retransmitLocked()
-	if len(c.spaces[spaceApplication].retrans) != 1 {
+	if c.spaces[spaceApplication].retrans.len() != 1 {
 		t.Error("a payload went out with the pacer holding its frames but not its header")
 	}
 }
@@ -309,7 +309,7 @@ func TestProbeSkipsEmptiedPayloads(t *testing.T) {
 			sp.sent.record(sentPacket{pn: 1, ackEliciting: true, payload: []byte{framePing}})
 			sp.nextPN = 2
 		} else {
-			sp.retrans = [][]byte{staleBlocked(), {framePing}}
+			sp.retrans = payloadQueue{slots: [][]byte{staleBlocked(), {framePing}}}
 		}
 		before := sp.nextPN
 		c.sendProbeLocked(spaceApplication)
@@ -333,7 +333,7 @@ func TestEarlyResendNeedsAPayload(t *testing.T) {
 	if c.earlyResends != 0 {
 		t.Errorf("%d early resends with nothing to resend", c.earlyResends)
 	}
-	sp.retrans = [][]byte{{framePing}}
+	sp.retrans = payloadQueue{slots: [][]byte{{framePing}}}
 	c.resendEarlyLocked()
 	if c.earlyResends != 1 {
 		t.Errorf("%d early resends with a payload queued, want 1", c.earlyResends)

@@ -27,7 +27,7 @@ func TestAFullyAcknowledgedFlightLeavesNoPayloadReachable(t *testing.T) {
 	now := time.Now()
 	for i := range 8 {
 		s.record(sentPacket{pn: uint64(i), sentAt: now, size: 100, ackEliciting: true, payload: []byte{byte(i), 1, 2, 3}})
-		s.packets[i].acked = true
+		s.packets[i].fate = fateAcked
 	}
 	if n := reachablePayloads(&s); n != 8 {
 		t.Fatalf("the flight holds %d payloads before the ACK, want 8", n)

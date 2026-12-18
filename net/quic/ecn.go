@@ -139,8 +139,7 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 // ecnSocket asks pc's kernel to report the ECN field of every datagram
 // read from it, and reports whether the socket can carry marks at all —
 // one answer for both directions, since a platform that offers one offers
-// the other. Idempotent: a Listener's shared socket is asked once per
-// connection.
+// the other.
 func ecnSocket(pc net.PacketConn) bool {
 	switch pc := pc.(type) {
 	case *net.UDPConn:
@@ -157,8 +156,8 @@ func ecnSocket(pc net.PacketConn) bool {
 // socket ecnSocket already configures. Best effort, like ecnSocket: a
 // platform without the option, or a socket of another type, leaves the
 // datagrams fragmentable and the transport's search (pmtu.go) the only
-// guard. Idempotent: a socket udp.Listen already configured, or a
-// Listener's shared one, takes the option again without change.
+// guard. Idempotent: a socket udp.Listen already configured takes the
+// option again without change.
 //
 // It reports false when pc is a socket it configures and the option could
 // not be set — a platform without it, a socket that refused it: the path
@@ -172,6 +171,41 @@ func dfSocket(pc net.PacketConn) bool {
 		return udp.Configure(pc.UDPConn) == nil
 	}
 	return true
+}
+
+// socketOptions is what configuring a socket gave.
+type socketOptions struct {
+	fragmentable bool // Don't Fragment could not be set (dfSocket)
+	ecn          bool // the socket reports and sets the ECN field (ecnSocket)
+}
+
+// configureSocket sets on pc the options this package sends and reads with:
+// several system calls. A [Listener] makes them once per socket, when it
+// opens, and never for a connection it manages, on admission or on a path
+// change; a connection that owns its socket makes them on each new path
+// (socketOptionsLocked), since [Conn.Rebind] hands it a socket the caller
+// opened.
+func configureSocket(pc net.PacketConn) socketOptions {
+	return socketOptions{fragmentable: !dfSocket(pc), ecn: ecnSocket(pc)}
+}
+
+// socketOptionsLocked returns what configuring c.pc gave: the [Listener]'s
+// record of its shared socket, or, on a socket the connection owns, what
+// configuring it now gives. Callers hold mu.
+func (c *Conn) socketOptionsLocked() socketOptions {
+	if c.sharedOptions != nil {
+		return c.sharedOptions(c.pc)
+	}
+	return configureSocket(c.pc)
+}
+
+// useSocketOptions takes what configuring c.pc gave, before anything leaves
+// on it: datagrams that must not be fragmented (§14), and ECN marks, which
+// need a socket that reports the field — one that cannot leaves the path on
+// failed, which marks nothing (§13.4.2.2).
+func (c *Conn) useSocketOptions(opts socketOptions) {
+	c.fragmentable, c.ecnRecv = opts.fragmentable, opts.ecn
+	c.ecn.reset(opts.ecn)
 }
 
 // readDatagram reads one datagram from pc and, where the socket reports it

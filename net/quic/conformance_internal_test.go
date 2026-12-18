@@ -559,7 +559,7 @@ func TestCryptoObeysTheCongestionWindow(t *testing.T) {
 	}
 	c.mu.Lock()
 	inFlight, cwnd := c.reno().inFlight, c.reno().cwnd
-	queued := len(c.spaces[spaceInitial].retrans)
+	queued := c.spaces[spaceInitial].retrans.len()
 	c.mu.Unlock()
 	if inFlight > cwnd+c.maxDatagram {
 		t.Errorf("CRYPTO put %d bytes in flight against a %d-byte window", inFlight, cwnd)

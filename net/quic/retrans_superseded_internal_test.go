@@ -41,12 +41,12 @@ func TestSupersededCreditLeavesTheResendQueue(t *testing.T) {
 				grants++
 			}
 		}
-		for _, p := range sp.retrans {
+		for _, p := range sp.retrans.all() {
 			if has(p) {
 				grants++
 			}
 		}
-		return len(sp.sent.packets), len(sp.retrans), grants
+		return len(sp.sent.packets), sp.retrans.len(), grants
 	}
 
 	t.Run("newest acknowledged only", func(t *testing.T) {

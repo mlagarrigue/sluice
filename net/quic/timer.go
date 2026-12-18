@@ -323,7 +323,7 @@ func (c *Conn) ptoDeadlineLocked(sp *space, space int) time.Time {
 		return time.Time{}
 	}
 	if _, ok := sp.sent.oldestEliciting(); !ok {
-		if len(sp.retrans) == 0 {
+		if sp.retrans.len() == 0 {
 			// §6.2.2.1: a client whose flight is fully acknowledged while
 			// the server may still be amplification-blocked keeps the PTO
 			// armed anyway — the server has nothing it is allowed to send

@@ -691,6 +691,21 @@ func TestProcessAckMeasuresTheLostSpan(t *testing.T) {
 			t.Errorf("%d losses spanning %v, want 4 spanning 100ms (packet 2 was acknowledged before)", out.lostCount, out.lostSpan)
 		}
 	})
+	t.Run("an ACK-only packet acknowledged as the largest splits it", func(t *testing.T) {
+		var s sentTracker
+		s.record(sent(0, 1000, true))
+		s.record(sent(1, 900, true))
+		if out := ack(t, &s, at(850), 2); out.lostCount != 0 { // packet 2 is never recorded
+			t.Fatalf("%d losses on the first ACK, want none yet", out.lostCount)
+		}
+		s.record(sent(3, 800, true))
+		s.record(sent(4, 750, true))
+		s.record(sent(8, 0, true))
+		out := ack(t, &s, now, 8)
+		if out.lostCount != 4 || out.lostSpan != 100*time.Millisecond {
+			t.Errorf("%d losses spanning %v, want 4 spanning 100ms (runs 0–1 and 3–4)", out.lostCount, out.lostSpan)
+		}
+	})
 }
 
 // spyController counts what the connection tells its congestion controller
@@ -788,7 +803,7 @@ func TestEverySiteReportsToTheController(t *testing.T) {
 	}
 
 	// A send through the sending path.
-	sp.retrans = nil // what the losses queued; the probe below must lift, not drain
+	sp.retrans = payloadQueue{} // what the losses queued; the probe below must lift, not drain
 	if err := c.sendPacketLocked(spaceInitial, []byte{framePing}, sendOpts{}); err != nil {
 		t.Fatal(err)
 	}

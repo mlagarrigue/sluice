@@ -67,13 +67,14 @@ func (c *rchunk) appendRight(p []byte) {
 }
 
 // prepend extends c leftward with p, into the room kept in front of its
-// data. With too little room the chunk moves to an allocation with as much
-// room in front as it will then hold, so frames walking backwards from a run
-// cost amortised O(len(p)) each, as appendRight's growth does on the right;
-// rebuilding the run around each one would copy everything parked.
+// data. With too little room the chunk moves to an allocation with room in
+// front for p and half of what is parked, so frames walking backwards from a
+// run cost amortised O(len(p)) each, as appendRight's growth does on the
+// right, and a chunk holds at most half again what it carries; rebuilding
+// the run around each one would copy everything parked.
 func (c *rchunk) prepend(p []byte) {
 	if c.head < len(p) {
-		room := len(p) + len(c.data)
+		room := len(p) + len(c.data)/2
 		nb := make([]byte, room+len(c.data))
 		copy(nb[room:], c.data)
 		c.buf, c.head = nb, room

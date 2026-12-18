@@ -10,6 +10,7 @@
 //	secret_key.go    SecretKey, the type of a listener's two keys
 //	receive.go       a datagram in: the read loops, receiveAt's steps, the frames
 //	send.go          a packet out: sendPacketLocked, writePacketLocked, coalescing
+//	payloadqueue.go  the payloads waiting to go again, after a loss or a refusal
 //	stream.go        Stream: Read and Write, OnStreamFrames and its credit modes
 //	deadline.go      the streams' read and write deadlines, earliest first
 //	reassembly.go    stream bytes put back in order; cryptobuf.go CRYPTO bytes
@@ -82,7 +83,7 @@ import (
 //
 // A Conn prints by its peer's address and holds in its fields what a log must
 // not carry: its reset tokens, and application data in the clear, sent and
-// not yet acknowledged, or received, even already read. Printed itself, it shows
+// not yet acknowledged or lately lost, or received, even already read. Printed itself, it shows
 // the peer's address under every verb but %p, which prints the Conn's own
 // memory address, and %w: fmt gives no method to %w on a value that is no
 // error, and prints the fields, tokens and data included, though not the
@@ -93,9 +94,11 @@ import (
 // among them, so print the Conn itself.
 type Conn struct {
 	// pc is the socket this connection sends on and — unless a [Listener]
-	// feeds it (incoming) — reads from. It changes exactly one way: a
-	// client's [Conn.Rebind] replaces it, under mu, and the read loop
-	// re-reads it per iteration.
+	// feeds it (incoming) — reads from. Under mu, a client's [Conn.Rebind]
+	// replaces it, and the read loop re-reads it per iteration; a
+	// Listener's connection moves to its preferred-address socket with the
+	// client (movePreferredLocked, migrateLocked) and back if that path
+	// fails (revertToValidatedLocked).
 	pc  net.PacketConn
 	tls *tls.QUICConn
 
@@ -553,6 +556,12 @@ type Conn struct {
 	// ownerRegistrar for one that owns its socket. The peer needs them to
 	// follow this end across a NAT rebind (RFC 9000 §9.5).
 	registrar cidRegistrar
+	// sharedOptions is what configuring each of a [Listener]'s sockets gave
+	// (Listener.optionsOf), for a connection it manages: the sockets it moves
+	// between are shared and were configured once, when the listener opened.
+	// Nil for a connection that owns its socket, which configures each new
+	// one it is given (socketOptionsLocked).
+	sharedOptions func(net.PacketConn) socketOptions
 	// sendsTicket is [ListenerConfig.SessionTickets] or EarlyData on a
 	// connection the listener accepts: one session ticket leaves once the
 	// handshake completes (issueTicket).
@@ -800,7 +809,7 @@ type space struct {
 	largest    uint64 // largest received, for packet-number decoding
 	ack        ackTracker
 	sent       sentTracker
-	retrans    [][]byte // payloads of lost packets, waiting to go again
+	retrans    payloadQueue // payloads of lost packets, waiting to go again
 	lastElicit time.Time
 	discarded  bool
 	// ecnSent counts this space's packets that left marked ECT(0), ACK-only

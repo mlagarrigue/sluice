@@ -86,14 +86,14 @@ func TestAProbeOfTwoSpacesSendsTwoDatagrams(t *testing.T) {
 	// Whatever of the Handshake flight did not go is still resendable:
 	// queued, or still on its original packet.
 	hsp := &c.spaces[spaceHandshake]
-	resendable := len(hsp.retrans)
+	resendable := hsp.retrans.len()
 	for _, p := range hsp.sent.packets {
 		if p.pn < 2 && len(p.payload) > 0 {
 			resendable++
 		}
 	}
 	if hsp.nextPN < 4 && resendable == 0 {
-		t.Errorf("the Handshake flight was cut and nothing of it is left to resend: nextPN %d, retrans %d", hsp.nextPN, len(hsp.retrans))
+		t.Errorf("the Handshake flight was cut and nothing of it is left to resend: nextPN %d, retrans %d", hsp.nextPN, hsp.retrans.len())
 	}
 }
 

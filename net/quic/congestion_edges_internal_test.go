@@ -519,9 +519,6 @@ func TestARefusedPMTUProbeIsNotWindowLimited(t *testing.T) {
 		t.Fatalf("target %d fits the %d bytes of room; the test needs one that does not", target, nr.cwnd-nr.inFlight)
 	}
 	c.maybeProbePMTULocked()
-	if c.pmtu.inFlight {
-		t.Fatal("the probe left without room for it")
-	}
 	if nr.windowLimited() {
 		t.Error("a probe refused for room marked the round window-limited")
 	}

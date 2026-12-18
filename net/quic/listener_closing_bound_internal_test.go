@@ -150,3 +150,142 @@ func TestAnEarlyConnectionWhoseHandshakeFailsHoldsItsPendingSlotWhileItCloses(t 
 	server.leaveClosing() // the closing period over
 	waitFor(t, "every count to be given back", func() bool { return countsOf(l) == listenerCounts{} })
 }
+
+// holdsItsSlotWhileClosing fails when c's pending slot is given back before
+// its closing state is over, watched for a while: the state lasts longer.
+func holdsItsSlotWhileClosing(t *testing.T, l *Listener, c *Conn) {
+	t.Helper()
+	for end := time.Now().Add(80 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		l.mu.Lock()
+		_, held := l.pendingConns[c]
+		l.mu.Unlock()
+		select {
+		case <-c.gone:
+			return // the closing state is over: the slot is free to go
+		default:
+		}
+		if !held {
+			t.Fatal("the pending slot was given back while the closing state still ran")
+		}
+	}
+}
+
+// parkedOnAFullQueue is a listener whose accept queue is full, with a second
+// handshake complete behind it: the server's end of it, and the client's.
+func parkedOnAFullQueue(t *testing.T) (l *Listener, parked, client *Conn) {
+	t.Helper()
+	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{MaxPendingConns: 1})
+	_ = dialInternal(t, loopbackSocket(t), pc.LocalAddr())
+	waitFor(t, "the first connection to be queued", func() bool { return queued(l) == 1 && pendingCount(l) == 0 })
+	client = dialInternal(t, loopbackSocket(t), pc.LocalAddr())
+	waitFor(t, "the second handshake to finish", func() bool {
+		l.mu.Lock()
+		for c := range l.pendingConns {
+			parked = c
+		}
+		l.mu.Unlock()
+		if parked == nil {
+			return false
+		}
+		parked.mu.Lock()
+		defer parked.mu.Unlock()
+		return parked.handshakeConfirmed
+	})
+	return l, parked, client
+}
+
+// A handshake complete behind a full accept queue holds its slot through its
+// closing state too, whichever end closes.
+func TestAConnectionClosedBehindAFullQueueHoldsItsPendingSlot(t *testing.T) {
+	t.Run("the listener closes", func(t *testing.T) {
+		l, parked, _ := parkedOnAFullQueue(t)
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		holdsItsSlotWhileClosing(t, l, parked)
+	})
+	t.Run("the peer closes", func(t *testing.T) {
+		l, parked, client := parkedOnAFullQueue(t)
+		_ = client.Close()
+		waitFor(t, "the connection to learn of the close", func() bool { return isClosed(parked) })
+		holdsItsSlotWhileClosing(t, l, parked)
+	})
+}
+
+// So does a handshake refused once it has proved its address, past
+// MaxConnsPerIP. The address's place is taken here while the handshake's first
+// flight is held, as another connection proved meanwhile takes it.
+func TestAHandshakeRefusedAfterItsProofHoldsItsPendingSlot(t *testing.T) {
+	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{MaxConnsPerIP: 1})
+	client := &heldPC{UDPConn: loopbackSocket(t), release: make(chan struct{})}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if c, err := Dial(ctx, client, pc.LocalAddr(), ClientTLSForTest(), DefaultConfig()); err == nil {
+			_ = c.Close()
+		}
+	}()
+	var c *Conn
+	waitFor(t, "the handshake to be admitted, its address unproven", func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		for c = range l.unvalidated {
+		}
+		return c != nil
+	})
+	l.mu.Lock()
+	l.connsByIP[l.ipOf[c]]++
+	l.mu.Unlock()
+	close(client.release)
+	waitFor(t, "the handshake to be refused", func() bool { return isClosed(c) })
+	holdsItsSlotWhileClosing(t, l, c)
+}
+
+// heldPC is a client's socket that reads nothing until release.
+type heldPC struct {
+	*net.UDPConn
+	release chan struct{}
+}
+
+func (p *heldPC) ReadFrom(b []byte) (int, net.Addr, error) {
+	<-p.release
+	return p.UDPConn.ReadFrom(b)
+}
+
+// A connection that ends in silence, its idle timeout passed, has no closing
+// state to wait for: every count is given back at once.
+func TestAHandshakeEndedByItsIdleTimeoutFreesItsSlotAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pc := &capturePC{fuzzSink: fuzzSink{addr: "listener:self"}, stopped: make(chan struct{})}
+		cfg := DefaultConfig()
+		cfg.MaxIdleTimeout = time.Second
+		l, err := NewListener(pc, ServerTLSForTest(t), cfg, ListenerConfig{MaxPendingConns: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer time.Sleep(maxClosingPeriod)
+		defer l.Close()
+		initialFrom(t, l, 0, []byte{framePing})
+		var c *Conn
+		l.mu.Lock()
+		for c = range l.pendingConns {
+		}
+		l.mu.Unlock()
+		if c == nil {
+			t.Fatal("setup: no pending connection")
+		}
+		for i := 0; i < 80 && !isClosed(c); i++ {
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+		}
+		c.mu.Lock()
+		kept := len(c.closing.datagrams)
+		c.mu.Unlock()
+		if !isClosed(c) || kept != 0 {
+			t.Fatalf("setup: closed %v with %d datagrams kept, want a silent end", isClosed(c), kept)
+		}
+		if got := countsOf(l); got != (listenerCounts{}) {
+			t.Errorf("the instant after a silent end: %+v, want every count given back", got)
+		}
+	})
+}

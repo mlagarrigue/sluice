@@ -329,7 +329,7 @@ func TestTheAmplificationLimitCountsTheGatheredPadding(t *testing.T) {
 					}
 				}
 				c.gatherLocked(false)
-				withheld := len(c.spaces[tc.nextSp].retrans)
+				withheld := c.spaces[tc.nextSp].retrans.len()
 				spent := 3*c.amplRecv - c.amplSent
 				wrote := len(pc.recorded()) // before Close's own packet
 				c.mu.Unlock()

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"math"
 	"testing"
 	"time"
 
@@ -219,5 +220,124 @@ func TestDrainingDropsWhatTheSameDatagramGathered(t *testing.T) {
 	assertDraining(t, c)
 	if n := len(pc.recorded()) - before; n > 0 {
 		t.Errorf("%d datagram(s) written after the datagram that put the connection in draining: the acknowledgement gathered before the close left anyway", n)
+	}
+}
+
+// RFC 9000 §10.2.2: an endpoint may enter the draining state, in which it
+// "MUST NOT send any packets", from the closing state when the peer's
+// CONNECTION_CLOSE arrives: the peer, closed too, needs no repeat of this end's.
+func TestAClosingConnectionToldOfThePeersCloseFallsSilent(t *testing.T) {
+	c, _, pc, _ := drainingConn(t, "bothclose")
+	c.mu.Lock()
+	c.closing.hold = true
+	c.mu.Unlock()
+	_ = c.Close()
+	closed := len(pc.recorded())
+	datagram := make([]byte, 100)
+	if !c.answerClosing(datagram, c.peer) || len(pc.recorded()) != closed+1 {
+		t.Fatalf("control: %d datagrams answer the first that reaches the closing state, want one", len(pc.recorded())-closed)
+	}
+	c.handlePeerClose(Frame{Type: frameConnectionClose})
+	c.answerClosing(datagram, c.peer) // the second, due for an answer
+	if n := len(pc.recorded()) - closed - 1; n != 0 {
+		t.Errorf("%d datagrams answered once the peer's close was read, want none", n)
+	}
+}
+
+// A close the anti-amplification limit withholds is kept for the closing
+// state, whose replies wait for the budget the peer's datagrams bring (RFC 9000
+// §8.1): dropped, the peer would learn nothing until its own timeout.
+func TestACloseWithheldByTheAmplificationLimitIsKept(t *testing.T) {
+	for _, sent := range []int64{0, 3600} {
+		c, _, pc, _ := drainingConn(t, "withheld")
+		c.mu.Lock()
+		c.amplActive, c.amplRecv, c.amplSent = true, 1200, sent
+		c.closing.hold = true
+		c.mu.Unlock()
+		_ = c.Close()
+		if wrote := len(pc.recorded()); (wrote == 1) != (sent == 0) {
+			t.Fatalf("setup: %d datagrams left with %d of 3600 bytes spent", wrote, sent)
+		}
+		c.mu.Lock()
+		kept, spent := len(c.closing.datagrams), c.amplSent
+		c.mu.Unlock()
+		if kept == 0 {
+			t.Errorf("with %d of 3600 bytes spent, nothing is kept for the closing state", sent)
+			continue
+		}
+		if sent == 0 {
+			continue
+		}
+		if spent != sent {
+			t.Errorf("a close not written counts %d bytes as sent", spent-sent)
+		}
+		c.answerClosing(make([]byte, 1200), c.peer)
+		if n := len(pc.recorded()); n != 1 {
+			t.Errorf("%d datagrams left once one received raised the budget, want the close", n)
+		}
+	}
+}
+
+// A connection ended in silence — its idle timeout, a migration no path
+// survived — sends nothing more, what was gathered for one datagram included.
+func TestASilentEndDropsTheDatagramBeingGathered(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		c, _, pc, _ := drainingConn(t, "silentgather")
+		sec, err := initialSecrets([]byte("handshake-secrets"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.install(tls.QUICEncryptionLevelHandshake, tls.TLS_AES_128_GCM_SHA256, sec.Server, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.install(tls.QUICEncryptionLevelHandshake, tls.TLS_AES_128_GCM_SHA256, sec.Client, false); err != nil {
+			t.Fatal(err)
+		}
+		peer, err := newSealerSuite(sec.Client, aes128Suite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(pc.recorded())
+		c.mu.Lock()
+		c.gatherLocked(true)
+		c.mu.Unlock()
+		_ = c.receive(handshakePacket(t, peer, []byte("scid0000"), []byte("dcid0000"), 0, []byte{framePing}), c.peer)
+		c.mu.Lock()
+		if silent {
+			c.suppressCloseLocked()
+		}
+		c.gatherLocked(false)
+		c.mu.Unlock()
+		if n := len(pc.recorded()) - before; (n == 0) != silent {
+			t.Errorf("ended in silence %v: %d datagrams left", silent, n)
+		}
+	}
+}
+
+// A close with no key to seal it stops the sends all the same: what waited in
+// the queue does not leave after it.
+func TestACloseWithoutKeysStopsTheQueue(t *testing.T) {
+	pc := &recordingPC{addr: fakeFuzzAddr("nokeys:self")}
+	peer := fakeFuzzAddr("nokeys:peer")
+	c := assembleConn(pc, peer, []byte("dcid0000"), []byte("scid0000"), false, DefaultConfig())
+	c.mu.Lock()
+	c.sendQ = append(c.sendQ, queuedWrite{b: []byte("queued before the close"), seg: 23, n: 1, pc: pc, to: peer})
+	c.mu.Unlock()
+	_ = c.Close()
+	c.mu.Lock()
+	c.sendOutLocked()
+	c.mu.Unlock()
+	if n := len(pc.recorded()); n != 0 {
+		t.Errorf("%d datagrams left after a close that had no key, want none", n)
+	}
+}
+
+// The amplification budget is counted in 64 bits and read in the platform's
+// int: past 2 GiB on a 32-bit one it is the largest int, not a truncation that
+// would stop the sends.
+func TestAmplificationBudgetPastTheLargestInt(t *testing.T) {
+	c := &Conn{amplActive: true, amplRecv: 1 << 30}
+	if got, want := int64(c.amplLeftLocked()), min(int64(3)<<30, math.MaxInt); got != want {
+		t.Errorf("%d bytes left to send for 1 GiB received, want %d", got, want)
 	}
 }

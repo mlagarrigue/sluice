@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/mlagarrigue/sluice/internal/varint"
@@ -656,9 +657,6 @@ func (c *Conn) afterOpen(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		c.mu.Unlock()
 	}
 	if used == usedNext {
-		// An ACK under old keys that acknowledges a packet sent under
-		// newer ones is honoured: §6.2 lets it be a connection error, and
-		// it is a peer bug that costs this end nothing.
 		// The peer moved to the next key phase (RFC 9001 §6.2): the
 		// read keys follow, and the send keys with them unless this end
 		// is the one that moved first.
@@ -1016,7 +1014,7 @@ func (c *Conn) handleRetry(h longHeader) {
 	for _, space := range []int{spaceInitial, spaceApplication} {
 		sp := &c.spaces[space]
 		payloads, inFlight := sp.sent.takeAll()
-		sp.retrans = append(sp.retrans, payloads...)
+		sp.retrans.pushLast(payloads...)
 		c.cc.onLifted(inFlight)
 	}
 	// RFC 9002 §6.3: a Retry resets congestion control and loss recovery
@@ -1040,21 +1038,6 @@ func (c *Conn) handleRetry(h longHeader) {
 	c.mu.Lock()
 	c.retransmitLocked()
 	c.mu.Unlock()
-}
-
-// frames acts on one authenticated packet's frames, and owes the packet's
-// acknowledgement when any of them elicits one. A non-nil error is a
-// protocol violation for the caller to abort with. now is the packet's
-// arrival time. Once the read loop runs, only that loop calls it: the
-// per-packet state it uses (parseScratch, batchScratch, rxProgress) is the
-// loop's alone, under no lock.
-func (c *Conn) frames(space int, payload []byte, now time.Time) error {
-	if err := c.framesIn(space, false, payload, now); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.recordFullLocked()
 }
 
 // recordFullLocked is the connection error owed once a send found the
@@ -1105,17 +1088,18 @@ const maxDenseDoublings = 10
 // doubling, two hundred times its size, with no bound per byte received
 // (RFC 9000 §21.9). Kept for as long as such packets keep coming, the
 // growth happens once; the most a connection holds is one frame per byte
-// of the largest datagram it reads (recvBufSize), and only while its peer
-// sends them — keepDenseFor ordinary packets later it is gone, rather than
-// held for the connection's whole life on the strength of one packet.
+// of the largest datagram it reads (recvBufSize), and only until
+// keepDenseFor ordinary packets later. The count is in packets, not in time:
+// a peer that goes silent after a dense packet leaves it held until the idle
+// timeout, at that same bound.
 //
-// With that time fixed, a peer that sends a dense packet, then keepDenseFor
+// With that count fixed, a peer that sends a dense packet, then keepDenseFor
 // ordinary ones, and again, would find the scratch dropped just before each
 // dense packet and cost the growth every round — 90 bytes allocated per byte
-// received. So the time it is kept doubles with each dense packet that comes
-// back (denseWindow): one dense packet still leaves it held keepDenseFor
-// packets, and a peer that keeps sending them keeps it as long as they
-// keep coming, at no more than one dense packet already costs.
+// received. So the count of packets it is kept for doubles with each dense
+// packet that comes back (denseWindow): one dense packet still leaves it
+// held keepDenseFor packets, and a peer that keeps sending them keeps it as
+// long as they keep coming, at no more than one dense packet already costs.
 func (c *Conn) keepScratch(n int) bool {
 	return n <= maxKeptFrames || c.denseAgo < c.denseWindow()
 }
@@ -1149,8 +1133,13 @@ func (c *Conn) putScratch(dst *[]Frame, s []Frame) {
 	}
 }
 
-// framesIn is frames for a packet that may be 0-RTT (early), whose frame
-// types §12.4 restricts further.
+// framesIn acts on one authenticated packet's frames, and owes the packet's
+// acknowledgement when any of them elicits one. early says the packet is
+// 0-RTT, whose frame types §12.4 restricts further. A non-nil error is a
+// protocol violation for the caller to abort with. now is the packet's
+// arrival time. Once the read loop runs, only that loop calls it: the
+// per-packet state it uses (parseScratch, batchScratch, rxProgress) is the
+// loop's alone, under no lock.
 //
 // It reads one packet in four passes:
 //
@@ -1404,7 +1393,7 @@ frames:
 			}
 
 		case f.Type == frameNewConnectionID:
-			if err := c.handleNewConnectionID(f); err != nil {
+			if err := c.handleNewConnectionID(f, now); err != nil {
 				return err
 			}
 
@@ -1782,7 +1771,11 @@ func (c *Conn) handleCrypto(space int, f Frame) error {
 		c.rxStaleCrypto = true
 	}
 	atStart := sp.crypto.consumed == 0
-	delta, err := sp.crypto.addThenTakeWithin(maxCryptoBuffer, f.offset, f.Data, nil)
+	window := uint64(maxCryptoBuffer)
+	if space == spaceInitial && c.amplActive {
+		window = unprovenCryptoBuffer
+	}
+	delta, err := sp.crypto.addThenTakeWithin(window, f.offset, f.Data, nil)
 	if space == spaceInitial && atStart && c.isClient && c.earlyOffered && isHelloRetryRequest(delta) {
 		c.earlyHRR = true
 	}
@@ -1853,21 +1846,11 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 		// queued in their name leaves the queue (RFC 9000 §13.3), told
 		// apart by the slice itself — the queue holds the payload
 		// declareLost handed it, not a copy.
-		kept := sp.retrans[:0]
-		for _, q := range sp.retrans {
-			late := false
-			for _, l := range out.lateAcked {
-				if len(q) > 0 && len(l) > 0 && &q[0] == &l[0] {
-					late = true
-					break
-				}
-			}
-			if !late {
-				kept = append(kept, q)
-			}
-		}
-		clear(sp.retrans[len(kept):])
-		sp.retrans = kept
+		sp.retrans.remove(func(q []byte) bool {
+			return slices.ContainsFunc(out.lateAcked, func(l []byte) bool {
+				return len(q) > 0 && len(l) > 0 && &q[0] == &l[0]
+			})
+		})
 	}
 	if out.largestWasNew && out.largestEliciting {
 		var ackDelay time.Duration
@@ -1925,13 +1908,16 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 	if out.newlyAckedCount > 0 {
 		c.rxProgress = true
 	}
-	if out.newlyAckedCount > 0 && space == spaceHandshake {
+	if space == spaceHandshake {
 		// An acknowledged Handshake packet is the client's proof the server
 		// finished validating its address (RFC 9002 §6.2.1, A.8) — the gate for
-		// the backoff reset below and for the anti-deadlock probe.
+		// the backoff reset below and for the anti-deadlock probe. Any of them
+		// counts, the ACK-only ones the record never holds included.
 		c.peerAddrValidated = true
 	}
-	if out.sawAckEliciting {
+	if out.sawAckEliciting || out.newLargest {
+		// A packet newly acknowledged ends the backoff (A.7), an ACK-only one
+		// included: never recorded, it shows as a new largest.
 		// §6.2.1's exception: a client must not read an Initial ACK as the
 		// end of a stall — the server may still be amplification-blocked,
 		// and probing it at the unbacked-off rate is what the backoff was

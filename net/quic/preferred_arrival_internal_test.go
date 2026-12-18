@@ -1,11 +1,14 @@
 package quic
 
 import (
+	"bytes"
 	"net"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/mlagarrigue/sluice/internal/varint"
 )
 
 // RFC 9000 §9.6.2, the moment a client arrives at its server's preferred
@@ -268,4 +271,80 @@ func TestDataOnTheSocketLeftStartsNoProbe(t *testing.T) {
 		t.Errorf("%d datagrams left the socket of the handshake, want none", got)
 	}
 	wantOnPreferred(t, c, pref, a, "cli-cid1")
+}
+
+// A challenge there is answered (§8.2.2), and alone: answered in turn, a
+// challenge of the server's own from that socket would take it back there at
+// the client's next data.
+func TestAChallengeOnTheSocketLeftIsAnsweredAlone(t *testing.T) {
+	c, pref := answeredOnPreferred(t, "left", 4)
+	a := fakeFuzzAddr("left:peerA")
+	main := c.handshakePC.(*recordingPC)
+	dataOnPreferred(t, c, pref, a, 1200)
+	wantOnPreferred(t, c, pref, a, "cli-cid1")
+
+	c.mu.Lock()
+	c.rxFrom, c.rxVia, c.rxDatagramLen, c.rxHighest = c.peer, main, 1200, true
+	c.mu.Unlock()
+	n := len(main.recorded())
+	if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sent := main.recorded()[n:]
+	if len(sent) != 1 || string(sent[0].data[1:9]) == "cli-cid1" {
+		t.Fatalf("%d datagrams left the socket of the handshake for the challenge, want one, under another identifier than the path in use's", len(sent))
+	}
+	if f := openShort(t, sent[0].data, 8); len(f) != 1 || f[0].Type != framePathResponse {
+		t.Errorf("the answer carries %+v, want the PATH_RESPONSE alone", f)
+	}
+	dataOnPreferred(t, c, main, a, 1200)
+	wantOnPreferred(t, c, pref, a, "cli-cid1")
+}
+
+// RFC 9000 §13.3: "PATH_CHALLENGE frames include a different payload each
+// time they are sent". The challenge a server puts beside its answer is no
+// exception, when the client repeats the one it answers: toward a client's
+// new address, or from the preferred socket.
+func TestAChallengeSentAgainBesideAnAnswerHasNewData(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		move func(c *Conn, pref *recordingPC) (from *recordingPC)
+	}{
+		{"toward a new address", func(c *Conn, _ *recordingPC) *recordingPC {
+			c.rxFrom, c.rxVia = fakeFuzzAddr("again:peerB"), nil
+			return c.pc.(*recordingPC)
+		}},
+		{"from the preferred socket", func(c *Conn, pref *recordingPC) *recordingPC {
+			c.rxFrom, c.rxVia = c.peer, pref
+			return pref
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := limited(t, "again", 4)
+			c.mu.Lock()
+			from := tc.move(c, &recordingPC{addr: fakeFuzzAddr("again:preferred")})
+			c.rxDatagramLen, c.rxHighest = 1200, true
+			c.mu.Unlock()
+			var data [][]byte
+			for i := range byte(2) {
+				before := len(from.recorded())
+				if err := c.frames(spaceApplication, append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, i), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				for _, w := range from.recorded()[before:] {
+					for _, f := range openShort(t, w.data, 8) {
+						if f.Type == framePathChallenge {
+							data = append(data, f.Data)
+						}
+					}
+				}
+			}
+			if len(data) != 2 {
+				t.Fatalf("setup: %d challenges beside the two answers, want two", len(data))
+			}
+			if bytes.Equal(data[0], data[1]) {
+				t.Errorf("the second challenge repeats the data of the first, %x", data[0])
+			}
+		})
+	}
 }

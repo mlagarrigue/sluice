@@ -40,7 +40,8 @@ const defaultRetryTokenTTL = 10 * time.Second
 // fails in a millisecond frees the identifier with most of the TTL left,
 // and the same token would then open a second connection from the same
 // address without the round trip that validated the first. One entry per
-// Retry-born connection for at most ttl; past max the oldest is dropped, which bounds the memory at the price of a replay
+// Retry-born connection until its token expires; past max the oldest
+// admission is dropped, which bounds the memory at the price of a replay
 // becoming possible again for a token older than the cap's worth of
 // admissions — limited, as §8.1.4 allows, under a load the per-address and
 // pending-table limits already cap elsewhere. Every method is called with
@@ -53,32 +54,34 @@ const defaultRetryTokenTTL = 10 * time.Second
 // the gate's own mu held.
 type spentTokens struct {
 	byID       map[string]time.Time // identifier → when it may be forgotten
-	order      []string             // byID's keys, oldest expiry first
-	ttl        time.Duration        // RetryTokenTTL, or EarlyDataWindow
+	order      []string             // byID's keys, oldest admission first
 	max        int                  // MaxSpentRetryTokens, or MaxEarlyDataTickets
 	failClosed bool                 // full: refuse, rather than forget the oldest
+	visits     int                  // keys forget read, for its tests
 }
 
 // defaultMaxSpentRetryTokens is what a zero
 // [AdvancedListenerConfig.MaxSpentRetryTokens] means: an entry is a key of
 // listenerCIDLen bytes and a time, about 125 bytes with the map's and the
-// order slice's overhead, 2.04 MB measured at this figure — and reaching it
-// takes that many Retry tokens consumed by connections within one TTL.
+// order slice's overhead, 2.04 MB measured at this figure. Reaching it takes
+// that many Retry tokens consumed by connections while their entries are
+// kept. An entry is kept until its token expires, unless the bound forgets
+// it first, and an expired one can wait longer: the sweep removes entries
+// from the front of the admission order only, so it waits behind any entry
+// admitted before it whose token expires later. That wait is under one TTL
+// when every token was issued on this listener's clock and the clock was
+// never set back; it lasts longer with a shared key, a skewed clock or a
+// clock set back. Memory stays within this bound either way.
 const defaultMaxSpentRetryTokens = 1 << 14
 
-// consume records newSCID's token as spent for ttl from now and reports
-// whether it was still unspent — false is a replay, or a full failClosed
-// register. now is the caller's clock, so expiries stay in insertion order
-// and the sweep below stops at the first live one.
-func (s *spentTokens) consume(newSCID []byte, now time.Time) bool {
-	return s.consumeUntil(newSCID, now, now.Add(s.ttl))
-}
-
-// consumeUntil is consume with the expiry given: an earlyGate entry
-// expires with its ticket, on the ticket's clock (earlyGate.eligible). Such
-// expiries are not in insertion order, so an expired entry may wait behind
-// a live one for the sweep — kept longer, never shorter, and within max.
-func (s *spentTokens) consumeUntil(newSCID []byte, now, expiry time.Time) bool {
+// consume records the token or ticket id names as spent until expiry and
+// reports whether it was still unspent — false is a replay, or a full
+// failClosed register. expiry is the token's own, from the time of issue it
+// carries, hence on the wall clock: an entry lives as long as its token
+// verifies, whatever steps that clock takes, unless max forgets it first.
+// Expiries are not in insertion order, so an expired entry may wait behind a
+// live one for the sweep: kept longer, and within max.
+func (s *spentTokens) consume(newSCID []byte, now, expiry time.Time) bool {
 	if s.byID == nil {
 		s.byID = make(map[string]time.Time)
 	}
@@ -104,17 +107,20 @@ func (s *spentTokens) consumeUntil(newSCID []byte, now, expiry time.Time) bool {
 
 // forget drops an entry consume recorded, freeing its identifier and its
 // slot: an admission that was reserved and not used (earlyGate.release).
-// Linear in the register, which is bounded by max and walked once per
-// release — a resumption that offered no 0-RTT, a handshake that failed —
-// never per packet.
+// Walked from the latest admission, which a release follows by a handshake at
+// most: the cost is the admissions made since, not the register's size.
 func (s *spentTokens) forget(id []byte) {
 	k := string(id)
 	if _, ok := s.byID[k]; !ok {
 		return
 	}
 	delete(s.byID, k)
-	if i := slices.Index(s.order, k); i >= 0 {
-		s.order = slices.Delete(s.order, i, i+1)
+	for i, held := range slices.Backward(s.order) {
+		s.visits++
+		if held == k {
+			s.order = slices.Delete(s.order, i, i+1)
+			return
+		}
 	}
 }
 
@@ -140,14 +146,6 @@ func appendRetryPacket(dst, dcid, newSCID, odcid, token []byte) []byte {
 	dst = append(dst, token...)
 	tag := retryTag(odcid, dst[start:])
 	return append(dst, tag[:]...)
-}
-
-// newRetryTokenKey draws an HMAC-SHA256 key for Retry tokens, what a zero
-// [AdvancedListenerConfig.RetryTokenKey] stands for.
-func newRetryTokenKey() ([32]byte, error) {
-	var k [32]byte
-	_, err := rand.Read(k[:])
-	return k, err
 }
 
 // appendRetryToken writes a token binding this Retry to the peer address and
@@ -187,6 +185,7 @@ func appendRetryTokenAt(dst []byte, key [32]byte, issued time.Time, peer net.Add
 // verifyRetryToken.
 type retryToken struct {
 	odcid, newSCID []byte
+	expires        time.Time // time of issue plus the TTL, on the wall clock
 }
 
 // errForeignToken is verifyRetryToken's answer to a token this listener's
@@ -199,13 +198,17 @@ type retryToken struct {
 var errForeignToken = fmt.Errorf("%w: a token this listener did not issue", ErrQUIC)
 
 // verifyRetryToken checks a token a client echoed on its post-Retry Initial:
-// the HMAC must verify, the token must not have expired, and it must name
-// the peer address it is arriving from. ttl is [AdvancedListenerConfig.RetryTokenTTL]. On success it returns the original
-// destination identifier and server-chosen identifier the token bound,
-// which is everything [newServerConn] needs beyond what the Initial itself
-// carries. A token the HMAC does not recognise is [errForeignToken]; any
-// other error is a token this listener issued and will not honour.
-func verifyRetryToken(token []byte, key [32]byte, ttl time.Duration, peer net.Addr) (retryToken, error) {
+// the HMAC must verify, the token must not have expired at now, and it must
+// name the peer address it is arriving from. ttl is
+// [AdvancedListenerConfig.RetryTokenTTL]; now is the caller's one reading of
+// the clock, which the spent-token register is then consulted at, so a token
+// verified just before it expires is not found already forgotten there. On
+// success it returns the original destination identifier and server-chosen
+// identifier the token bound, which is everything [newServerConn] needs
+// beyond what the Initial itself carries. A token the HMAC does not
+// recognise is [errForeignToken]; any other error is a token this listener
+// issued and will not honour.
+func verifyRetryToken(token []byte, key [32]byte, ttl time.Duration, peer net.Addr, now time.Time) (retryToken, error) {
 	const macLen = sha256.Size
 	if len(token) < macLen {
 		return retryToken{}, errForeignToken
@@ -221,7 +224,8 @@ func verifyRetryToken(token []byte, key [32]byte, ttl time.Duration, peer net.Ad
 	if err != nil {
 		return retryToken{}, err
 	}
-	if time.Since(time.UnixMilli(int64(issued))) > ttl { //nolint:gosec // G115: a Unix millisecond count from a clock holding this key
+	expires := time.UnixMilli(int64(issued)).Add(ttl) //nolint:gosec // G115: a Unix millisecond count from a clock holding this key
+	if !now.Before(expires) {
 		return retryToken{}, fmt.Errorf("%w: an expired Retry token", ErrQUIC)
 	}
 	if len(rest) < sha256.Size {
@@ -240,7 +244,7 @@ func verifyRetryToken(token []byte, key [32]byte, ttl time.Duration, peer net.Ad
 	if err != nil {
 		return retryToken{}, err
 	}
-	return retryToken{odcid: odcid, newSCID: newSCID}, nil
+	return retryToken{odcid: odcid, newSCID: newSCID, expires: expires}, nil
 }
 
 // tokenField reads one length-prefixed field off a token, the same shape

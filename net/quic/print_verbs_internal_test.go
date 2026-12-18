@@ -1,7 +1,9 @@
 package quic
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"strconv"
 	"strings"
@@ -137,6 +139,9 @@ func TestAConnUnderWShowsNoPacketKey(t *testing.T) {
 		secrets[name+" secret"] = append([]byte(nil), k.secret...)
 		secrets[name+" iv"] = append([]byte(nil), k.iv...)
 	}
+	if err := server.installEarly(tls.TLS_AES_128_GCM_SHA256, bytes.Repeat([]byte{201}, 32)); err != nil {
+		t.Fatal(err)
+	}
 	server.mu.Lock()
 	app := &server.spaces[spaceApplication]
 	if app.sealer == nil || app.opener == nil || app.opener.phase == nil {
@@ -146,6 +151,7 @@ func TestAConnUnderWShowsNoPacketKey(t *testing.T) {
 	keep("write key", app.sealer.k)
 	keep("read key", app.opener.k)
 	keep("next read key", app.opener.phase.next)
+	keep("0-RTT read key", server.earlyOpener.k)
 	server.mu.Unlock()
 	token := secrets["server local token"]
 	delete(secrets, "client resetKey") // the client's: a server never holds it

@@ -10,16 +10,13 @@ import (
 )
 
 func TestRetryTokenRoundTrips(t *testing.T) {
-	key, err := newRetryTokenKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := [32]byte{1}
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}
 	odcid := []byte("original-dcid00")
 	newSCID := []byte("server-scid")
 
 	token := appendRetryToken(nil, key, peer, odcid, newSCID)
-	got, err := verifyRetryToken(token, key, defaultRetryTokenTTL, peer)
+	got, err := verifyRetryToken(token, key, defaultRetryTokenTTL, peer, time.Now())
 	if err != nil {
 		t.Fatalf("verifyRetryToken: %v", err)
 	}
@@ -35,17 +32,14 @@ func TestRetryTokenRoundTrips(t *testing.T) {
 // the system lets it be — and the token binds it whatever its length: a
 // length byte would have wrapped past 255 and left the token unreadable.
 func TestRetryTokenBindsALongZonedAddress(t *testing.T) {
-	key, err := newRetryTokenKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := [32]byte{1}
 	peer := &net.UDPAddr{IP: net.IPv6loopback, Port: 4242, Zone: string(bytes.Repeat([]byte("z"), 300))}
 	token := appendRetryToken(nil, key, peer, []byte("original-dcid00"), []byte("server-scid"))
-	if _, err := verifyRetryToken(token, key, defaultRetryTokenTTL, peer); err != nil {
+	if _, err := verifyRetryToken(token, key, defaultRetryTokenTTL, peer, time.Now()); err != nil {
 		t.Fatalf("verifyRetryToken for a %d-byte address: %v", len(peer.String()), err)
 	}
 	other := &net.UDPAddr{IP: net.IPv6loopback, Port: 4242, Zone: string(bytes.Repeat([]byte("y"), 300))}
-	if _, err := verifyRetryToken(token, key, defaultRetryTokenTTL, other); err == nil {
+	if _, err := verifyRetryToken(token, key, defaultRetryTokenTTL, other, time.Now()); err == nil {
 		t.Error("a token for one long zone verified for another")
 	}
 }
@@ -64,42 +58,42 @@ func TestActiveConnIDLimitIsBounded(t *testing.T) {
 }
 
 func TestRetryTokenRejectsAWrongKey(t *testing.T) {
-	key, _ := newRetryTokenKey()
-	other, _ := newRetryTokenKey()
+	key := [32]byte{1}
+	other := [32]byte{2}
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}
 
 	token := appendRetryToken(nil, key, peer, []byte("odcid"), []byte("scid"))
-	if _, err := verifyRetryToken(token, other, defaultRetryTokenTTL, peer); !errors.Is(err, ErrQUIC) {
+	if _, err := verifyRetryToken(token, other, defaultRetryTokenTTL, peer, time.Now()); !errors.Is(err, ErrQUIC) {
 		t.Fatalf("a token signed with a different key verified: %v", err)
 	}
 }
 
 func TestRetryTokenRejectsAWrongAddress(t *testing.T) {
-	key, _ := newRetryTokenKey()
+	key := [32]byte{1}
 	issued := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}
 	other := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9999}
 
 	token := appendRetryToken(nil, key, issued, []byte("odcid"), []byte("scid"))
-	if _, err := verifyRetryToken(token, key, defaultRetryTokenTTL, other); !errors.Is(err, ErrQUIC) {
+	if _, err := verifyRetryToken(token, key, defaultRetryTokenTTL, other, time.Now()); !errors.Is(err, ErrQUIC) {
 		t.Fatalf("a token replayed from a different address verified: %v", err)
 	}
 }
 
 func TestRetryTokenExpires(t *testing.T) {
-	key, _ := newRetryTokenKey()
+	key := [32]byte{1}
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}
 
 	// The real encoder, handed an issue time already past the TTL, rather
 	// than sleeping past the real TTL in a test.
 	stale := appendRetryTokenAt(nil, key, time.Now().Add(-2*defaultRetryTokenTTL), peer, []byte("odcid"), []byte("scid"))
-	if _, err := verifyRetryToken(stale, key, defaultRetryTokenTTL, peer); !errors.Is(err, ErrQUIC) {
+	if _, err := verifyRetryToken(stale, key, defaultRetryTokenTTL, peer, time.Now()); !errors.Is(err, ErrQUIC) {
 		t.Fatalf("an expired token verified: %v", err)
 	}
 
 	// The same token freshly issued verifies, so the rejection above is the
 	// timestamp's doing and not an encoding drift.
 	fresh := appendRetryTokenAt(nil, key, time.Now(), peer, []byte("odcid"), []byte("scid"))
-	if _, err := verifyRetryToken(fresh, key, defaultRetryTokenTTL, peer); err != nil {
+	if _, err := verifyRetryToken(fresh, key, defaultRetryTokenTTL, peer, time.Now()); err != nil {
 		t.Fatalf("a fresh token built the same way did not verify: %v", err)
 	}
 }
@@ -108,37 +102,39 @@ func TestRetryTokenExpires(t *testing.T) {
 // the oldest admission is dropped first, so memory stays bounded and a
 // replay is only limited, never a leak.
 func TestSpentTokensExpireAndStayBounded(t *testing.T) {
-	s := spentTokens{ttl: defaultRetryTokenTTL, max: defaultMaxSpentRetryTokens}
+	s := spentTokens{max: defaultMaxSpentRetryTokens}
+	const ttl = defaultRetryTokenTTL
 	now := time.Now()
+	expiry := now.Add(ttl)
 	first := []byte("first-id")
-	if !s.consume(first, now) {
+	if !s.consume(first, now, expiry) {
 		t.Fatal("a fresh token counted as spent")
 	}
-	if s.consume(first, now.Add(s.ttl/2)) {
+	if s.consume(first, now.Add(ttl/2), expiry) {
 		t.Error("a token consumed half a TTL ago was accepted again")
 	}
-	if !s.consume(first, now.Add(s.ttl)) {
+	if !s.consume(first, expiry, expiry.Add(ttl)) {
 		t.Error("a token past its TTL is still remembered; the entry should have been swept")
 	}
 	if len(s.byID) != 1 || len(s.order) != 1 {
 		t.Errorf("the sweep left %d entries and %d keys, want 1 and 1", len(s.byID), len(s.order))
 	}
 
-	s = spentTokens{ttl: defaultRetryTokenTTL, max: 3}
+	s = spentTokens{max: 3}
 	for i := range s.max {
-		s.consume([]byte(fmt.Sprintf("id-%d", i)), now)
+		s.consume([]byte(fmt.Sprintf("id-%d", i)), now, expiry)
 	}
-	if s.consume([]byte("id-0"), now) {
+	if s.consume([]byte("id-0"), now, expiry) {
 		t.Fatal("the oldest entry was dropped before the cap was reached")
 	}
-	s.consume([]byte("one-more"), now)
+	s.consume([]byte("one-more"), now, expiry)
 	if len(s.byID) != s.max || len(s.order) != s.max {
 		t.Errorf("past the cap the set holds %d entries and %d keys, want %d", len(s.byID), len(s.order), s.max)
 	}
-	if s.consume([]byte("id-1"), now) {
+	if s.consume([]byte("id-1"), now, expiry) {
 		t.Error("an entry younger than the oldest was dropped with it")
 	}
-	if !s.consume([]byte("id-0"), now) {
+	if !s.consume([]byte("id-0"), now, expiry) {
 		t.Error("the oldest entry survived the cap; the replay window is unbounded in memory")
 	}
 }
@@ -202,4 +198,53 @@ func TestRetryPacketIntegrityTagVerifies(t *testing.T) {
 	if verifyRetryTag([]byte("wrong-odcid"), h.Raw) {
 		t.Error("the Retry's tag verified against the wrong odcid")
 	}
+}
+
+// A Retry token admits one connection for as long as it verifies, and the
+// listener judges both at one reading of its clock, passed in here so no case
+// waits on the real one. Two ways to lose that: the register consulted at a
+// later reading than the token was verified at, where a replay verified a
+// millisecond before expiry finds its entry swept by then; and an entry kept
+// a TTL from its admission rather than until the token's own expiry, which a
+// token outlives once the wall clock is set back after its issue — read
+// younger than it is, the same as a token stamped ahead, which is how the
+// test builds it.
+func TestARetryTokenAdmitsOneConnection(t *testing.T) {
+	key := [32]byte{1}
+	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}
+	const ttl = defaultRetryTokenTTL
+	admits := func(issued time.Time) func(now time.Time) bool {
+		l := &Listener{
+			lcfg:  &ListenerConfig{Advanced: AdvancedListenerConfig{RetryTokenTTL: ttl}},
+			spent: spentTokens{max: 16},
+		}
+		token := appendRetryTokenAt(nil, key, issued, peer, []byte("odcid"), []byte("scid"))
+		return func(now time.Time) bool {
+			rt, err := verifyRetryToken(token, key, ttl, peer, now)
+			return err == nil && l.consumeRetryToken(&rt, now)
+		}
+	}
+
+	t.Run("replayed a millisecond before it expires", func(t *testing.T) {
+		issued := time.Now().Add(-ttl) // expired already on the real clock
+		admitted := admits(issued)
+		if !admitted(issued) {
+			t.Fatal("setup: a fresh token was not admitted")
+		}
+		expires := time.UnixMilli(issued.UnixMilli()).Add(ttl)
+		if admitted(expires.Add(-time.Millisecond)) {
+			t.Error("a replay verified a millisecond before the token expires was admitted a second time")
+		}
+	})
+
+	t.Run("replayed after the clock was set back", func(t *testing.T) {
+		now := time.Now()
+		admitted := admits(now.Add(time.Minute))
+		if !admitted(now) {
+			t.Fatal("setup: a fresh token was not admitted")
+		}
+		if admitted(now.Add(2 * ttl)) {
+			t.Errorf("a token still valid was admitted a second time, %v after the first", 2*ttl)
+		}
+	})
 }

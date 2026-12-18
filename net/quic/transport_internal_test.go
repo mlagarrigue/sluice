@@ -19,6 +19,17 @@ import (
 // Regression tests for the transport layer: each fails against the
 // behaviour it documents.
 
+// frames is what processPacket does with a packet's frames: act on them, then
+// end the connection whose sent record is full.
+func (c *Conn) frames(space int, payload []byte, now time.Time) error {
+	if err := c.framesIn(space, false, payload, now); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recordFullLocked()
+}
+
 // newIdleServerConn is a server-side Conn with Initial keys and no
 // amplification limit — a bare transport for driving the timer and send
 // paths directly.
@@ -289,12 +300,12 @@ func TestWithheldNoRetransPacketKeepsQueuedFrames(t *testing.T) {
 	}
 	var queued strings.Builder
 	queued.WriteString(string(c.grants) + string(c.control))
-	for _, sp := range c.spaces[spaceApplication].retrans {
+	for _, sp := range c.spaces[spaceApplication].retrans.all() {
 		queued.WriteString(string(sp))
 	}
 	if !strings.Contains(queued.String(), string(grant)) || !strings.Contains(queued.String(), string(ctl)) {
 		t.Errorf("the withheld packet's grant and control frames are queued nowhere (grants %x, control %x, retrans %x)",
-			c.grants, c.control, c.spaces[spaceApplication].retrans)
+			c.grants, c.control, c.spaces[spaceApplication].retrans.all())
 	}
 }
 
@@ -396,12 +407,12 @@ func TestProbeSendsTheRetransmissionQueueFirst(t *testing.T) {
 	defer c.mu.Unlock()
 	sp := &c.spaces[spaceInitial]
 	first, second, third := []byte{framePing, 1}, []byte{framePing, 2}, []byte{framePing, 3}
-	sp.retrans = [][]byte{first, second, third}
+	sp.retrans = payloadQueue{slots: [][]byte{first, second, third}}
 
 	c.sendProbeLocked(spaceInitial)
 
-	if len(sp.retrans) != 1 || !bytes.Equal(sp.retrans[0], third) {
-		t.Fatalf("retrans = %x, want only the third payload left", sp.retrans)
+	if sp.retrans.len() != 1 || !bytes.Equal(sp.retrans.first(), third) {
+		t.Fatalf("retrans = %x, want only the third payload left", sp.retrans.all())
 	}
 	if sp.nextPN != 2 {
 		t.Fatalf("nextPN = %d, want two probes sent", sp.nextPN)
@@ -548,8 +559,8 @@ func TestAWithheldCertificateChainLeavesInOrder(t *testing.T) {
 			}
 		}
 	}
-	if len(offsets) < 5 || len(sp.retrans) != 0 {
-		t.Fatalf("sent CRYPTO at %v with %d payloads still queued; want the whole chain sent", offsets, len(sp.retrans))
+	if len(offsets) < 5 || sp.retrans.len() != 0 {
+		t.Fatalf("sent CRYPTO at %v with %d payloads still queued; want the whole chain sent", offsets, sp.retrans.len())
 	}
 	for i := 1; i < len(offsets); i++ {
 		if offsets[i] < offsets[i-1] {

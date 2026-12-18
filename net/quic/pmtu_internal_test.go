@@ -507,3 +507,31 @@ func warmOneWay(t *testing.T, client, server *Conn) {
 		return client.pmtu.acked >= int64(size)
 	})
 }
+
+// A probe counts in flight and waits for its size of room in the congestion
+// window (RFC 9000 §14.4, RFC 9002 §7).
+func TestAPMTUProbeWaitsForRoomInTheWindow(t *testing.T) {
+	probeWith := func(room int) bool {
+		t.Helper()
+		client, _, _ := pmtuPair(t, 1500)
+		waitFor(t, "the first search to end", func() bool { return client.datagramSize() == pmtuCommonSize })
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		client.resetPMTULocked()
+		client.pmtu.acked = int64(pmtuEarnedAfter())
+		nr := newNewReno(pmtuBaseSize)
+		nr.inFlight = nr.cwnd - room
+		client.cc = nr
+		if target := client.pmtuTargetLocked(); target != pmtuCommonSize {
+			t.Fatalf("setup: the next size searched is %d, want %d", target, pmtuCommonSize)
+		}
+		client.maybeProbePMTULocked()
+		return client.pmtu.inFlight
+	}
+	if !probeWith(pmtuCommonSize) {
+		t.Fatal("control: no probe left with exactly its size of room")
+	}
+	if probeWith(pmtuCommonSize - 1) {
+		t.Error("a probe left with a byte less of room than its size")
+	}
+}

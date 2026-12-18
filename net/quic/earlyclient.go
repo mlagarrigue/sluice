@@ -128,8 +128,8 @@ func rememberedGroup(extra [][]byte) (tls.CurveID, bool) {
 // the key crypto/tls files it under, cfg.ServerName, and put back for the
 // handshake to take. Anything else leaves cfg as it is.
 func earlyTLSConfig(cfg *tls.Config) *tls.Config {
-	if cfg == nil || cfg.ClientSessionCache == nil {
-		return cfg // newClientConn refuses a nil cfg
+	if cfg.ClientSessionCache == nil {
+		return cfg
 	}
 	cache := cfg.ClientSessionCache
 	unlock := cacheLocks.lock(cache) // the look and the putting back are one step for other Dials
@@ -203,11 +203,10 @@ func earlyTLSConfig(cfg *tls.Config) *tls.Config {
 // handshake that fails then closes the connection, which [Conn.Done]
 // reports. tlsCfg follows Dial's rules.
 func DialEarly(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Config, quicCfg Config) (*Conn, error) {
-	c, err := newClientConn(ctx, pc, addr, earlyTLSConfig(tlsCfg), quicCfg)
+	c, err := newClientConn(ctx, pc, addr, tlsCfg, quicCfg, true)
 	if err != nil {
 		return nil, err
 	}
-	c.wantsEarly = true
 	done := make(chan error, 1)
 	hsCtx, cancel := earlyHandshakeContext(ctx, time.Now())
 	go func() {
@@ -265,7 +264,7 @@ func (c *Conn) rejectEarlyLocked() {
 	sp := &c.spaces[spaceApplication]
 	_, inFlight := sp.sent.takeAll()
 	sp.sent.refusedBelow = sp.nextPN
-	sp.retrans = nil
+	sp.retrans = payloadQueue{}
 	c.cc.onLifted(inFlight)
 	for id, s := range c.streams {
 		s.rejected.Store(true)

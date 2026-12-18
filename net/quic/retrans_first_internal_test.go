@@ -17,8 +17,8 @@ func TestAWriteSendsTheLostDataBeforeItsOwn(t *testing.T) {
 	}
 	c.mu.Lock()
 	sp := &c.spaces[spaceApplication]
-	s.sendQ.max, c.connSend.max = 1<<20, 1<<20   // the peer's credit, as if granted
-	sp.retrans = append(sp.retrans, lostPayload) // a declared loss, waiting to go again
+	s.sendQ.max, c.connSend.max = 1<<20, 1<<20 // the peer's credit, as if granted
+	sp.retrans.pushLast(lostPayload)           // a declared loss, waiting to go again
 	from := len(sp.sent.packets)
 	c.mu.Unlock()
 
@@ -48,7 +48,7 @@ func TestAWriteSendsTheLostDataBeforeItsOwn(t *testing.T) {
 	if !ping || !replayed {
 		t.Fatalf("the first packet after the write carries ping=%v replayed stream data=%v, want the lost payload before the write's own bytes", ping, replayed)
 	}
-	if n := len(sp.retrans); n != 0 {
+	if n := sp.retrans.len(); n != 0 {
 		t.Fatalf("%d payloads still queued for retransmission after the write", n)
 	}
 }

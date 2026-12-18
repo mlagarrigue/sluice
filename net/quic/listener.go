@@ -285,12 +285,14 @@ type AdvancedListenerConfig struct {
 
 	// MaxSpentRetryTokens bounds the record of Retry tokens that already
 	// admitted a connection, which keeps a replayed token from opening a
-	// second one (RFC 9000 §8.1.4). An entry lives RetryTokenTTL and costs
-	// about 125 bytes — 2.04 MB measured at the default of 16,384; past the
-	// bound the oldest is forgotten, and a replay of it becomes possible
-	// again, which §8.1.4 allows as "limited". Raise it with the rate of
-	// Retry-born connections times RetryTokenTTL. Zero means 16,384; a
-	// negative value is refused by [NewListener].
+	// second one (RFC 9000 §8.1.4). An entry is kept until its token
+	// expires, and can stay longer, waiting behind an entry admitted before
+	// it whose token expires later. Each costs about 125 bytes — 2.04 MB
+	// measured at the default of 16,384; past the bound the oldest is
+	// forgotten, even if its token is still valid, and a replay of it
+	// becomes possible again, which §8.1.4 allows as "limited". Raise it
+	// with the rate of Retry-born connections times RetryTokenTTL. Zero
+	// means 16,384; a negative value is refused by [NewListener].
 	MaxSpentRetryTokens int
 
 	// StatelessResetsPerSecond bounds the stateless resets the listener
@@ -379,8 +381,8 @@ type AdvancedListenerConfig struct {
 // value in an unexported field of the caller's struct, or marshalled by
 // encoding/json, is printed field by field instead, and
 // Advanced.PreferredSocket is then followed into the socket it holds: under
-// %s, %q, %t and %e, and by json.Marshal, which writes that socket's
-// exported fields. Keep the configuration out of the struct that is printed.
+// most verbs, %s, %q and %t among them, and by json.Marshal, which writes
+// that socket's exported fields. Keep the configuration out of the struct that is printed.
 func (c ListenerConfig) String() string {
 	type plain ListenerConfig // no methods: printing it does not come back here
 	return fmt.Sprintf("quic.ListenerConfig%+v", plain(c))
@@ -453,8 +455,13 @@ type Listener struct {
 	preferred   net.PacketConn
 	preferredV4 *net.UDPAddr
 	preferredV6 *net.UDPAddr
-	cfg         *tls.Config
-	params      Config
+	// options and preferredOptions are what configuring the two sockets
+	// gave, once each at NewListener: every connection admitted on one takes
+	// them (optionsOf) instead of asking the kernel again.
+	options          socketOptions
+	preferredOptions socketOptions
+	cfg              *tls.Config
+	params           Config
 	// lcfg is the resolved config: every default filled in, the two keys
 	// included (StatelessResetKey for resetTokenFor, RetryTokenKey for
 	// Retry). It is a pointer so that a Listener dumped by reflection, as fmt
@@ -733,9 +740,9 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 		return nil, err
 	}
 	l := &Listener{
-		pc: pc, sourced: packetInfoSocket(pc), preferred: listenerCfg.Advanced.PreferredSocket, preferredV4: preferredV4, preferredV6: preferredV6,
+		pc: pc, options: configureSocket(pc), sourced: packetInfoSocket(pc), preferred: listenerCfg.Advanced.PreferredSocket, preferredV4: preferredV4, preferredV6: preferredV6,
 		cfg: serverTLSConfig(tlsCfg), params: quicCfg, lcfg: &listenerCfg,
-		spent:           spentTokens{ttl: listenerCfg.Advanced.RetryTokenTTL, max: listenerCfg.Advanced.MaxSpentRetryTokens},
+		spent:           spentTokens{max: listenerCfg.Advanced.MaxSpentRetryTokens},
 		byDCID:          make(map[string]*Conn),
 		keysOf:          make(map[*Conn][]string),
 		pendingConns:    make(map[*Conn]struct{}),
@@ -755,6 +762,7 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 	}
 	if l.preferred != nil {
 		l.preferredSourced = packetInfoSocket(l.preferred)
+		l.preferredOptions = configureSocket(l.preferred)
 	}
 	var loops sync.WaitGroup
 	loops.Go(func() { l.readLoop(l.pc) })
@@ -766,6 +774,18 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 		close(l.done)
 	}()
 	return l, nil
+}
+
+// optionsOf returns what configuring via's socket gave: the main one's, or
+// the preferred-address one's.
+func (l *Listener) optionsOf(via net.PacketConn) socketOptions {
+	if s, ok := via.(*sourcedConn); ok {
+		via = s.UDPConn
+	}
+	if l.preferred != nil && via == l.preferred {
+		return l.preferredOptions
+	}
+	return l.options
 }
 
 // packetInfoSocket returns pc as a UDP socket with packet information
@@ -928,8 +948,7 @@ func (l *Listener) noteReadError() {
 func (l *Listener) readLoop(pc net.PacketConn) {
 	buf := make([]byte, max(int(l.params.MaxUDPPayloadSize), minRecvBuf)) //nolint:gosec // G115: the endpoint's own configuration, not peer input
 	oob := make([]byte, udp.PacketInfoLen)
-	dfSocket(pc)           // Don't Fragment on what this socket sends (§14)
-	ecnOK := ecnSocket(pc) // the kernel reports each datagram's ECN field (§13.4.1)
+	ecnOK := l.optionsOf(pc).ecn // the kernel reports each datagram's ECN field (§13.4.1)
 	var sv *sourcedVias
 	for _, uc := range [...]*net.UDPConn{l.sourced, l.preferredSourced} {
 		if uc != nil && pc == net.PacketConn(uc) {
@@ -1343,7 +1362,8 @@ func initialPacketDecrypts(h longHeader) (initialKeys, bool) {
 // dispatcher made for a tokenless one.
 func (l *Listener) handleRetryFlow(datagram []byte, from net.Addr, h longHeader, keys *initialKeys, via net.PacketConn, ecn uint8, retry bool) {
 	if len(h.Token) > 0 {
-		rt, err := verifyRetryToken(h.Token, l.lcfg.Advanced.RetryTokenKey.value(), l.lcfg.Advanced.RetryTokenTTL, from)
+		now := time.Now() // one reading for the token's expiry and the register's
+		rt, err := verifyRetryToken(h.Token, l.lcfg.Advanced.RetryTokenKey.value(), l.lcfg.Advanced.RetryTokenTTL, from, now)
 		switch {
 		case errors.Is(err, errForeignToken):
 			// RFC 9000 §8.1.3: a token the server cannot validate — here,
@@ -1371,7 +1391,7 @@ func (l *Listener) handleRetryFlow(datagram []byte, from net.Addr, h longHeader,
 			// validate, equally worth telling the client about now.
 			l.sendStatelessClose(from, h, keys, transportInvalidToken, via)
 			return
-		case !l.consumeRetryToken(h.DCID):
+		case !l.consumeRetryToken(&rt, now):
 			// RFC 9000 §8.1.4: a token admits one connection. The same one
 			// echoed again — after that connection's identifiers came free,
 			// since while it lives dispatch routes the replay to it — is a
@@ -1397,12 +1417,13 @@ func (l *Listener) handleRetryFlow(datagram []byte, from net.Addr, h longHeader,
 	_, _ = via.WriteTo(pkt, from) // best effort; a lost Retry just looks like a lost Initial to the client
 }
 
-// consumeRetryToken marks the token bound to newSCID as spent and reports
-// whether it was still unspent — see spentTokens.
-func (l *Listener) consumeRetryToken(newSCID []byte) bool {
+// consumeRetryToken marks rt as spent until the token expires and reports
+// whether it was still unspent at now, the reading verifyRetryToken judged
+// the token by — see spentTokens.
+func (l *Listener) consumeRetryToken(rt *retryToken, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.spent.consume(newSCID, time.Now())
+	return l.spent.consume(rt.newSCID, now, rt.expires)
 }
 
 // sendStatelessClose answers one Initial with a stateless Initial-level
@@ -1454,8 +1475,15 @@ func (l *Listener) sendStatelessClose(from net.Addr, h longHeader, keys *initial
 // direct (non-Retry) attempt — the same anti-amplification accounting the
 // standalone accept applies to its own unvalidated peer.
 func (l *Listener) bootstrapConn(datagram []byte, from net.Addr, h longHeader, rt *retryToken, keys *initialKeys, via net.PacketConn, ecn uint8) {
-	c, err := newServerConn(via, from, h, l.cfg, l.params, rt, keys, l.prepareConn)
+	var prepared *Conn
+	c, err := newServerConn(via, l.optionsOf(via), from, h, l.cfg, l.params, rt, keys, func(c *Conn) error {
+		prepared = c
+		return l.prepareConn(c)
+	})
 	if err != nil {
+		if prepared != nil {
+			l.forget(prepared) // the preferred-address identifier may already route here
+		}
 		return
 	}
 	if rt == nil {
@@ -1539,6 +1567,7 @@ func (l *Listener) prepareConn(c *Conn) error {
 	t := l.resetTokenFor(c.scid)
 	c.params.statelessResetToken = t[:]
 	c.registrar = l
+	c.sharedOptions = l.optionsOf
 	c.incoming = make(chan rawDatagram, l.lcfg.Advanced.ConnQueueLen)
 	c.fedDone = make(chan struct{})
 	c.sendsTicket = l.lcfg.SessionTickets || l.lcfg.EarlyData

@@ -2498,7 +2498,7 @@ func TestOldPathFlightDoesNotShapeTheNewPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	cwnd, sampled, flight, queued := c.reno().cwnd, c.rtt.sampled, c.reno().inFlight, len(sp.retrans)
+	cwnd, sampled, flight, queued := c.reno().cwnd, c.rtt.sampled, c.reno().inFlight, sp.retrans.len()
 	c.mu.Unlock()
 	if want := newNewReno(1200).cwnd; cwnd != want {
 		t.Errorf("cwnd = %d after the old path's losses, want the initial %d (§9.4)", cwnd, want)

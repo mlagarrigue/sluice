@@ -143,6 +143,15 @@ func (r *rttEstimator) pto(maxAckDelay time.Duration) time.Duration {
 	return r.current() + v + maxAckDelay
 }
 
+// packetFate is what the ACK frame being processed decided of a packet.
+type packetFate uint8
+
+const (
+	fateOpen  packetFate = iota // still in flight
+	fateAcked                   // newly acknowledged
+	fateLost                    // declared lost
+)
+
 // sentPacket is one packet in flight: what to resend if it is lost, and what
 // its acknowledgement releases.
 type sentPacket struct {
@@ -169,10 +178,14 @@ type sentPacket struct {
 	txInFlight     int
 	lost           int64
 	ackEliciting   bool
-	// acked is markAcked's working mark, and declared detectLost's: neither
-	// survives an ACK frame, release removing both (Conn.handleAck).
-	acked    bool
-	declared bool
+	// fate is the working mark of markAcked and of detectLost: none
+	// survives an ACK frame, release removing the packets marked
+	// (Conn.handleAck).
+	fate packetFate
+	// ackedBelow says a packet between this one and the one recorded
+	// before it was acknowledged: an ACK-only packet, which the record never
+	// holds (sealLocked), or one that has left it. It outlives the frame.
+	ackedBelow bool
 	// pmtuProbe marks a DPLPMTUD probe (pmtu.go): its loss releases its
 	// bytes from flight but is no congestion event (RFC 9000 §14.4), and
 	// its acknowledgement or loss is reported by number to the search.
@@ -288,6 +301,9 @@ func (s *sentTracker) record(p sentPacket) {
 	if p.offPath {
 		s.offPathOut++
 	}
+	if n := len(s.packets); n > 0 && s.hasLargestAcked && s.packets[n-1].pn < s.largestAcked {
+		p.ackedBelow = true // the largest acknowledged lies between the two
+	}
 	if n := len(s.packets); n == cap(s.packets) {
 		if n < cap(s.store)/2 {
 			// Back to the front: the slots past n held packets now copied
@@ -314,7 +330,7 @@ func (s *sentTracker) record(p sentPacket) {
 // RESET_STREAM in answer, path challenges, probes) are one per event, and
 // reach the bound only from a peer that acknowledges none of them: past
 // it nothing ack-eliciting is sent (writePacketLocked), and the next
-// packet the peer sends closes the connection (framesIn). One bound for
+// packet the peer sends closes the connection (recordFullLocked). One bound for
 // every send rather than one per frame type: a send added later, gated or
 // not, is under it by construction.
 const maxTrackedPackets = 1 << 15
@@ -379,12 +395,11 @@ func skipGap(window uint64) uint64 {
 // ackOutcome is what processing one ACK frame yields.
 type ackOutcome struct {
 	// largestOnPath is the highest packet of the current path the frame
-	// newly acknowledged, zero when it has none; prevLargest the largest
-	// acknowledged before the frame, if hadPrev (detectLost's
-	// persistent-congestion span).
-	largestOnPath    uint64
-	prevLargest      uint64
-	hadPrev          bool
+	// newly acknowledged, zero when it has none.
+	largestOnPath uint64
+	// newLargest says the frame raised the largest acknowledged: it newly
+	// acknowledges a packet, tracked or not.
+	newLargest       bool
 	declared         int  // packets detectLost marked, for release
 	newlyAcked       int  // bytes released from flight (current path only)
 	newlyAckedCount  int  // packets released, whichever path sent them
@@ -479,9 +494,12 @@ func (s *sentTracker) markAcked(largest uint64, rangeData []byte) (ackOutcome, e
 			return
 		}
 		i = s.below(i, hi)
+		if i+1 < len(s.packets) {
+			s.packets[i+1].ackedBelow = true
+		}
 		for i >= 0 && s.packets[i].pn >= lo {
-			if p := &s.packets[i]; !p.acked {
-				p.acked = true
+			if p := &s.packets[i]; p.fate != fateAcked {
+				p.fate = fateAcked
 				if p.offPath {
 					s.offPathOut--
 				}
@@ -500,16 +518,15 @@ func (s *sentTracker) markAcked(largest uint64, rangeData []byte) (ackOutcome, e
 		s.lateAcked(&out, largest, rangeData)
 	}
 
-	// The largest ever acknowledged persists (A.10); the one before this
-	// frame is remembered for detectLost's persistent-congestion span. It is
+	// The largest ever acknowledged persists (A.10). It is
 	// the frame's Largest Acknowledged field, as A.7 keeps it, not the
 	// largest tracked packet the frame newly acknowledged: ACK-only packets
 	// are not tracked (sealLocked), and three of them acknowledged above a
 	// gap are the three packets §6.1's threshold counts — read off the
 	// tracked ones, the packet in the gap waited for the time threshold.
 	// The receive path refused a field naming a packet never sent first.
-	out.prevLargest, out.hadPrev = s.largestAcked, s.hasLargestAcked
 	if !s.hasLargestAcked || largest > s.largestAcked {
+		out.newLargest = true
 		s.largestAcked = largest
 		s.hasLargestAcked = true
 	}
@@ -589,12 +606,10 @@ func (out *ackOutcome) mark(p *sentPacket, onPath bool, largest uint64) {
 // between the send times of two ack-eliciting packets declared lost with
 // nothing acknowledged between them — the only state it needs is where the
 // current run began, because the order here is the send order. An
-// acknowledged packet between two losses starts the run over whether this
-// frame acknowledged it or an earlier one did: the earlier ones are all at
-// or below the previous largest acknowledged, so a run that straddles that
-// number is cut there. (A run can also straddle a packet acknowledged two
-// frames ago and below that number; the RFC allows per-space state that
-// errs on the side of declaring.) Only a loss sent after the first
+// acknowledged packet between two losses starts the run over, whichever
+// frame acknowledged it and whether or not the record held it: those of this
+// frame are still there, marked, and any other left its mark on the packet
+// recorded above it (sentPacket.ackedBelow). Only a loss sent after the first
 // round-trip sample counts (§7.6.2, B.8): before it, the probe timeout ran
 // on the initial RTT, and the span would measure a guess.
 func (s *sentTracker) detectLost(now time.Time, rtt *rttEstimator, est *deliveryEstimator, out *ackOutcome) {
@@ -605,27 +620,25 @@ func (s *sentTracker) detectLost(now time.Time, rtt *rttEstimator, est *delivery
 	threshold := max(time.Duration(timeThresholdNum)*max(rtt.current(), rtt.latest)/timeThresholdDen, granularity)
 	lostBefore := now.Add(-threshold)
 	var runStart time.Time
-	var runStartPN uint64
 	for i := range s.packets {
 		p := &s.packets[i]
 		if p.pn > s.largestAcked {
 			break
 		}
-		if p.acked {
+		if p.fate == fateAcked || p.ackedBelow {
 			runStart = time.Time{}
+		}
+		if p.fate == fateAcked {
 			continue
 		}
 		lostByCount := p.pn+packetThreshold+s.skippedAbove(p.pn) <= s.largestAcked
 		lostByTime := p.pn < s.largestAcked && !p.sentAt.After(lostBefore)
 		if lostByCount || lostByTime {
-			p.declared = true
+			p.fate = fateLost
 			out.declared++
 			if s.declareLost(out, p, est) && !rtt.firstAt.IsZero() && p.sentAt.After(rtt.firstAt) {
-				if out.hadPrev && runStartPN < out.prevLargest && out.prevLargest < p.pn {
-					runStart = time.Time{}
-				}
 				if runStart.IsZero() {
-					runStart, runStartPN = p.sentAt, p.pn
+					runStart = p.sentAt
 				} else if span := p.sentAt.Sub(runStart); span > out.lostSpan {
 					out.lostSpan = span
 				}
@@ -657,7 +670,7 @@ func (s *sentTracker) release(now time.Time, rtt *rttEstimator, cc congestionCon
 		return
 	}
 	i := 0
-	for i < len(s.packets) && !s.packets[i].acked && !s.packets[i].declared {
+	for i < len(s.packets) && s.packets[i].fate == fateOpen {
 		i++
 	}
 	kept := s.packets[:i]
@@ -666,8 +679,8 @@ func (s *sentTracker) release(now time.Time, rtt *rttEstimator, cc congestionCon
 	}
 	for ; i < len(s.packets) && left > 0; i++ {
 		p := &s.packets[i]
-		if !p.acked {
-			if p.declared {
+		if p.fate != fateAcked {
+			if p.fate == fateLost {
 				left--
 			} else {
 				kept = append(kept, *p)
@@ -1279,7 +1292,7 @@ func (c *Conn) checkAppLimitedLocked(now time.Time) (marked bool) {
 		}
 	}
 	for i := range c.spaces {
-		if len(c.spaces[i].retrans) > 0 {
+		if c.spaces[i].retrans.len() > 0 {
 			return false
 		}
 	}

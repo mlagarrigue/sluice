@@ -88,7 +88,7 @@ func TestClosingAnswersAtItsCountsAndBudget(t *testing.T) {
 // timeout, not as a context abandoned.
 func TestHandshakePastItsBudget(t *testing.T) {
 	silent := loopbackSocket(t)
-	c, err := newClientConn(context.Background(), loopbackSocket(t), silent.LocalAddr(), ClientTLSForTest(), DefaultConfig())
+	c, err := newClientConn(context.Background(), loopbackSocket(t), silent.LocalAddr(), ClientTLSForTest(), DefaultConfig(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,14 +222,14 @@ func TestTicketChainEndsAtItsBound(t *testing.T) {
 func TestSpentTokenForgottenFreesItsSlot(t *testing.T) {
 	now := time.Now()
 	for _, held := range [][]string{{"a"}, {"x", "a"}} {
-		s := spentTokens{ttl: time.Minute, max: len(held), failClosed: true}
+		s := spentTokens{max: len(held), failClosed: true}
 		for _, id := range held {
-			if !s.consumeUntil([]byte(id), now, now.Add(time.Minute)) {
+			if !s.consume([]byte(id), now, now.Add(time.Minute)) {
 				t.Fatalf("%v: %s refused", held, id)
 			}
 		}
 		s.forget([]byte("a"))
-		if !s.consumeUntil([]byte("b"), now, now.Add(time.Minute)) {
+		if !s.consume([]byte("b"), now, now.Add(time.Minute)) {
 			t.Errorf("%v: the slot of a forgotten entry stayed taken", held)
 		}
 	}
@@ -240,11 +240,28 @@ func TestSpentTokenForgottenFreesItsSlot(t *testing.T) {
 func TestRetryTokenThatIsItsMACAlone(t *testing.T) {
 	key := [32]byte{1}
 	mac := hmac.New(sha256.New, key[:]).Sum(nil)
-	_, err := verifyRetryToken(mac, key, time.Minute, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1})
+	_, err := verifyRetryToken(mac, key, time.Minute, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1}, time.Now())
 	if !errors.Is(err, ErrTruncated) || errors.Is(err, errForeignToken) {
 		t.Errorf("verifyRetryToken(MAC alone) = %v, want ErrTruncated", err)
 	}
 	if bytes.Equal(mac, nil) {
 		t.Fatal("no MAC")
+	}
+}
+
+// A reservation given back costs the admissions made since, not the
+// register's size: releases are as frequent as resumptions without 0-RTT, and
+// the register holds every ticket of a window.
+func TestForgettingALateAdmissionDoesNotWalkTheRegister(t *testing.T) {
+	const held = 10_000
+	now := time.Now()
+	s := spentTokens{max: held + 1, failClosed: true}
+	for i := range held {
+		s.consume([]byte{byte(i >> 8), byte(i)}, now, now.Add(time.Minute))
+	}
+	s.consume([]byte("late"), now, now.Add(time.Minute))
+	s.forget([]byte("late"))
+	if s.visits != 1 {
+		t.Errorf("forgetting the latest of %d admissions read %d of them, want 1", held, s.visits)
 	}
 }

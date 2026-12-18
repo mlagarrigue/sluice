@@ -347,7 +347,7 @@ func (c *Conn) flightEmptyLocked() bool {
 		if sp.discarded {
 			continue
 		}
-		if _, ok := sp.sent.oldestEliciting(); ok || len(sp.retrans) > 0 {
+		if _, ok := sp.sent.oldestEliciting(); ok || sp.retrans.len() > 0 {
 			return false
 		}
 	}
@@ -623,17 +623,18 @@ func (c *Conn) keepClosingDatagramLocked(pc net.PacketConn, b []byte, to net.Add
 	c.closing.via, c.closing.to = pc, to
 }
 
-// enterClosingLocked runs in closeOnce after the close left: when a
-// datagram of it was kept, or the peer's close put the connection in the
-// draining state, a connection that holds these states stays routable for
-// the period and answers (or absorbs); otherwise — a connection that gave
-// its socket back, or one that ended without a close on either side: idle
-// timeout — there is nothing to keep and gone closes now, or, on a socket
-// a read loop still reads, as soon as that loop returns: until then the
-// loop may still arm a deadline on the socket or read from it, and Wait
-// would hand the caller a socket that is not yet free. A Listener's
-// connection leaves on a timer; one that owns its socket leaves when its
-// read loop, which keeps answering until end, returns (holdClosing).
+// enterClosingLocked runs in closeOnce after the close left, or was withheld
+// by the amplification limit: when a datagram of it was kept, or the peer's
+// close put the connection in the draining state, a connection that holds
+// these states stays routable for the period and answers (or absorbs);
+// otherwise — a connection that gave its socket back, or one that ended
+// without a close on either side: idle timeout — there is nothing to keep
+// and gone closes now, or, on a socket a read loop still reads, as soon as
+// that loop returns: until then the loop may still arm a deadline on the
+// socket or read from it, and Wait would hand the caller a socket that is
+// not yet free. A Listener's connection leaves on a timer; one that owns its
+// socket leaves when its read loop, which keeps answering until end, returns
+// (holdClosing).
 func (c *Conn) enterClosingLocked() {
 	c.releaseEarlyTicketLocked() // a handshake that ends here used no 0-RTT
 	c.earlyEnded = true
@@ -660,8 +661,9 @@ func (c *Conn) enterClosingLocked() {
 // leaveClosing ends the closing state: the kept datagrams are released,
 // and gone tells the listener it may forget the connection, and
 // [Conn.Wait] that the socket is free — after which a late packet gets the
-// stateless reset §10.2 allows "once its closing state ends". Idempotent:
-// the period's timer and a Wait cutting it short may both call it.
+// stateless reset §10.2 allows once "its closing or draining state ends".
+// It is idempotent, since the period's timer and a Wait cutting it short may
+// both call it.
 func (c *Conn) leaveClosing() {
 	c.mu.Lock()
 	if c.closing.left {
@@ -798,8 +800,11 @@ func (c *Conn) answerClosing(datagram []byte, from net.Addr) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cs := &c.closing
-	if len(cs.datagrams) == 0 || !sameAddr(from, cs.to) {
-		return true // the state ended under us, or an unvalidated address
+	if len(cs.datagrams) == 0 || c.draining || !sameAddr(from, cs.to) {
+		// The state ended under us, the peer's own CONNECTION_CLOSE crossed
+		// ours — it needs no repeat, and §10.2.2 lets the connection enter
+		// draining, which sends nothing — or an unvalidated address.
+		return true
 	}
 	cs.received++
 	cs.recv += int64(len(datagram))

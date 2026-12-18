@@ -245,7 +245,7 @@ func TestRefusedZeroRTTGatheredPacketDoesNotLeaveInOneRTT(t *testing.T) {
 			sent++
 		}
 	}
-	for _, r := range sp.retrans {
+	for _, r := range sp.retrans.all() {
 		if bytes.Contains(r, marker[:64]) {
 			queued++
 		}

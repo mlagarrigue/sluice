@@ -14,6 +14,14 @@ import (
 // otherwise hold the connection open until its handshake timeout.
 const maxCryptoBuffer = 64 << 10
 
+// unprovenCryptoBuffer replaces maxCryptoBuffer for the Initial packets of an
+// address that has proved nothing yet, where one forged datagram would
+// otherwise buy a ring of maxCryptoBuffer. A client sends no further past
+// what this end acknowledged than one initial congestion window, 14,720
+// bytes at most (RFC 9002 §7.2), and the bound stays above the 4096 bytes
+// RFC 9000 §7.5 asks for.
+const unprovenCryptoBuffer = 16 << 10
+
 // cryptoRingMin is the ring a space's first out-of-order CRYPTO byte gets:
 // a TLS flight of a few packets fits, and the ring doubles up to
 // maxCryptoBuffer for one that does not.
