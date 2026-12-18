@@ -33,6 +33,7 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/mlagarrigue/sluice"
 	"github.com/mlagarrigue/sluice/internal/pgwire"
@@ -162,6 +163,11 @@ var ErrConnBusy = errors.New("postgres: a query is already in progress on this c
 // messages with a position in it, so two goroutines sharing one connection
 // interleave two conversations into nonsense; that is a protocol violation
 // before it is a data race, and no mutex would make it mean anything.
+//
+// Where a context can end, the connection keeps watching it after the
+// statement, so it holds two contexts at most, the first and the last of a
+// run of statements sharing a Done, until a watched statement whose Done
+// differs, or Close; a [Pool] lets go of them on take-back.
 type Conn struct {
 	rw io.ReadWriteCloser
 	// rwClosed says the transport has been closed, by Close or by one of the
@@ -203,6 +209,15 @@ type Conn struct {
 	// ends mid-statement can reach the server through a second connection.
 	// Nil for a Conn built by NewConn.
 	cancelDial DialFunc
+
+	// watchReg is the registration on the context of the last statement
+	// watched, spareWatch a watch of it ended unfired and ready for the next
+	// statement, and watching the watch armed on it now: see [ctxWatch].
+	// weakSelf is what the registration reaches the connection by, made once.
+	watchReg   *ctxWatch
+	spareWatch *cancelWatch
+	watching   atomic.Pointer[cancelWatch]
+	weakSelf   weak.Pointer[Conn]
 
 	// cancelTimeout and logger are [Config.CancelTimeout] and
 	// [Config.Logger] as given, zero and nil included; [Conn.sendCancel]
@@ -548,6 +563,7 @@ const readBufferSize = 64 << 10
 // itself (a write that failed, a cancellation the server did not confirm, a
 // context that ended), is not closed again: the call returns nil.
 func (c *Conn) Close() error {
+	c.dropWatch()
 	if c.broken == nil {
 		c.w.Terminate()
 		_ = c.w.Flush() // best effort: the socket is closing either way

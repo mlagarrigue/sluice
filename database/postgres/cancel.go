@@ -8,7 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"sync/atomic"
 	"time"
+	"weak"
 )
 
 // cancelRequestCode goes where a startup packet carries its protocol version.
@@ -235,8 +237,23 @@ const sqlstateQueryCanceled = "57014"
 // query_canceled error — or by the watch closing the connection under it,
 // when the cancellation cannot be confirmed or when, confirmed, it has not
 // ended the statement within CancelTimeout.
+//
+// A watch rides on its connection's registration on the context (reg, see
+// [ctxWatch]) or, when it cannot, on an AfterFunc of its own (stop).
 type cancelWatch struct {
+	// reg and conn are set when the watch is made, for one that rides on a
+	// registration; stop is set instead for one that does not.
+	reg  *ctxWatch
+	conn *Conn
 	stop func() bool
+
+	// ctx is the statement's, whose values run hands the recipe, and armed
+	// says the watch is armed: both belong to the statement's goroutine, and
+	// ctx reaches the registration's through the CompareAndSwap that hands it
+	// the watch (ctxWatch.fire).
+	ctx   context.Context
+	armed bool
+
 	done chan struct{}
 	err  error // written by the goroutine before done is closed
 	// over is closed once the statement has ended (end, disarm), which is
@@ -245,18 +262,128 @@ type cancelWatch struct {
 	isOver bool // over is closed; read and written by the statement's goroutine only
 }
 
+// ctxWatch is one [context.AfterFunc] on a statement's context, kept for the
+// statements that follow on the same context, or on one that shares its Done
+// — a value added per query, a tracing span. One per statement, with its two
+// channels and its watch, was six allocations on every statement, the
+// slowdown BenchmarkPGPrepareHit saw on a point read.
+//
+// It stays registered between statements, so it acts only on the watch armed
+// on it at the time it fires (Conn.watching), and reaches its connection
+// through a weak pointer: a context that outlives a connection dropped
+// unclosed does not hold it, its buffers and its socket. A statement on
+// another context, Close and a pool taking the connection back remove it.
+type ctxWatch struct {
+	conn  weak.Pointer[Conn]
+	done  <-chan struct{}
+	stop  func() bool
+	fired atomic.Bool
+}
+
+// fire is the registration's AfterFunc: it takes the watch armed on it, if
+// any, and runs its cancellation. fired is set before it looks, so that a
+// statement arming at the same time sees it or is seen (watchCancel). A watch
+// is reused only on the registration it was made for (Conn.spareWatch): one
+// taken here after its statement ended and the next armed it is that next
+// statement's, on a context that has ended too.
+func (r *ctxWatch) fire() {
+	r.fired.Store(true)
+	c := r.conn.Value()
+	if c == nil {
+		return
+	}
+	if w := c.watching.Load(); w != nil && w.reg == r && c.watching.CompareAndSwap(w, nil) {
+		w.run(c, w.ctx)
+	}
+}
+
 // watchCancel arms the watch for one statement. It is nil, and costs
 // nothing, when there is no dialer to open the second connection with, or a
 // context that can never end. Without a key to name the backend by it is armed
 // all the same: there is no request to send, and the close that answers a
 // cancellation not confirmed is what releases the statement.
+//
+// On the context of the statement before, or one sharing its Done, the watch
+// costs a few atomic operations and no allocation: see [ctxWatch].
+//
+// The price of the sharing is retention: after its statements ended, the
+// connection keeps two contexts and their values at most, the one the
+// registration was made on (the first statement of the run sharing a Done)
+// and the one of the last statement watched. A connection from a [Pool]
+// lets go of both when the pool takes it back; one without a pool, at its
+// next watched statement whose Done differs, or Close. A statement not
+// watched — a context that never ends, or one on the slow path below —
+// leaves them held.
 func (c *Conn) watchCancel(ctx context.Context) *cancelWatch {
-	if c.cancelDial == nil || ctx.Done() == nil {
+	if c.cancelDial == nil {
 		return nil
 	}
-	w := &cancelWatch{done: make(chan struct{}), over: make(chan struct{})}
-	w.stop = context.AfterFunc(ctx, func() { w.run(c, ctx) })
+	done := ctx.Done()
+	if done == nil {
+		return nil
+	}
+	if c.watching.Load() != nil {
+		// A watch is armed and not ended: a panic unwound past a call not
+		// deferring disarm, or this is a statement nested in a callback of
+		// the one running (watchCancel runs before the busy check, claim).
+		// Either way the registration is taken, and this statement gets an
+		// AfterFunc of its own.
+		w := &cancelWatch{done: make(chan struct{}), over: make(chan struct{})}
+		w.stop = context.AfterFunc(ctx, func() { w.run(c, ctx) })
+		return w
+	}
+	r := c.watchReg
+	if r == nil || r.done != done || r.fired.Load() {
+		c.dropWatch()
+		if c.weakSelf == (weak.Pointer[Conn]{}) {
+			c.weakSelf = weak.Make(c)
+		}
+		r = &ctxWatch{conn: c.weakSelf, done: done}
+		r.stop = context.AfterFunc(ctx, r.fire)
+		c.watchReg = r
+	}
+	w := c.spareWatch
+	c.spareWatch = nil
+	if w == nil || w.reg != r {
+		w = &cancelWatch{reg: r, conn: c, done: make(chan struct{}), over: make(chan struct{})}
+	}
+	w.ctx, w.armed = ctx, true
+	c.watching.Store(w)
+	// The context may have ended after the test above, its AfterFunc finding
+	// no watch to take: fired says so, and whichever of the two takes the
+	// watch back runs it. This second look is what closes the window, and no
+	// test can pin it without a hook in this code: fire sets fired, reads
+	// watching and sees the previous value, nil, in the instant before the
+	// Store above, then returns; only a look after the Store sees fired. The
+	// look before it (r.fired.Load in the test above) is a shortcut that
+	// renews a registration already known to have fired, and the one here
+	// would catch what it lets by.
+	if r.fired.Load() && c.watching.CompareAndSwap(w, nil) {
+		go w.run(c, ctx)
+	}
 	return w
+}
+
+// dropWatch removes the connection's registration from its context, for a
+// statement on another, a Close or a pool keeping the connection idle.
+//
+// A watch still armed on it — a panic unwound past a call not deferring
+// disarm — is let go too, rather than left to keep the connection on the slow
+// path and the context alive for the rest of its life: unarmed, so that its
+// end, if it comes, finds nothing to wait for. Not so when the AfterFunc has
+// started, which is the watch's own to run.
+func (c *Conn) dropWatch() {
+	r := c.watchReg
+	if r == nil {
+		return
+	}
+	if r.stop() {
+		if w := c.watching.Load(); w != nil && w.reg == r {
+			w.armed = false
+			c.watching.CompareAndSwap(w, nil)
+		}
+	}
+	c.watchReg, c.spareWatch = nil, nil
 }
 
 // cancelNow sends the cancellation at once rather than when ctx ends: for a
@@ -316,12 +443,30 @@ func (c *Conn) cancelBound() time.Duration {
 // ended in time; errCancelNoEffect when the confirmed statement outlived
 // CancelTimeout.
 func (w *cancelWatch) end() error {
-	if w == nil || w.stop() {
+	if w == nil || w.release() {
 		return nil
 	}
 	w.ended()
 	<-w.done
 	return w.err
+}
+
+// release takes the watch back from what would fire it, and reports whether it
+// had not fired. One taken back from its registration is kept for the next
+// statement on it; a watch released already reports true.
+func (w *cancelWatch) release() bool {
+	if w.reg == nil {
+		return w.stop()
+	}
+	if !w.armed {
+		return true
+	}
+	w.armed = false
+	if w.conn.watching.CompareAndSwap(w, nil) {
+		w.conn.spareWatch = w
+		return true
+	}
+	return false
 }
 
 // ended tells the goroutine the statement is over, once.
@@ -335,10 +480,10 @@ func (w *cancelWatch) ended() {
 // disarm stops a watch that end will not reach — a consumer's panic
 // unwinding through the statement — so that the context ending later does
 // not cancel whatever the connection runs next. Deferred beside
-// watchCancel; a no-op once end has run.
+// watchCancel; a no-op once end has run, and run before the connection arms
+// another, which may reuse this one.
 func (w *cancelWatch) disarm() {
-	if w != nil {
-		w.stop()
+	if w != nil && !w.release() {
 		w.ended()
 	}
 }

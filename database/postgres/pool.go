@@ -228,6 +228,9 @@ var errIdleEnded = errors.New("postgres: the server ended or wrote to an idle co
 // (inTx); lent again, the next caller's statements would run inside it and
 // be lost with it, so the close rolls it back instead.
 func (p *Pool) give(c *Conn) {
+	// The lender's context is over for this connection: kept idle, it must
+	// not hold that context's values, nor be reached when it ends.
+	c.dropWatch()
 	p.mu.Lock()
 	keep := !p.closed && c.Err() == nil && !c.inTx
 	if keep {

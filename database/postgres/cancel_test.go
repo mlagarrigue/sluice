@@ -1874,3 +1874,257 @@ func TestAContextEndingClosesAConnectionWithoutAKey(t *testing.T) {
 		})
 	}
 }
+
+// A statement on a context that can end arms a watch, keyed or not, and the
+// statements of one context share one registration on it: arming and ending
+// the watch of the next one allocates nothing. A registration per statement —
+// an AfterFunc, its two channels, the watch — was six allocations on every
+// statement, the slowdown BenchmarkPGPrepareHit saw.
+func TestTheWatchOfAStatementAllocatesNothingOnAContextAlreadyWatched(t *testing.T) {
+	conn := NewConn(&fakeServer{}, Config{})
+	conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {
+		t.Error("the recipe was called")
+		return nil, errors.New("called")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	arm := func() {
+		w := conn.watchCancel(ctx)
+		if w == nil {
+			t.Fatal("no watch on a context that can end")
+		}
+		if err := w.end(); err != nil {
+			t.Fatalf("ending an unfired watch: %v", err)
+		}
+	}
+	arm()
+	if n := testing.AllocsPerRun(100, arm); n != 0 {
+		t.Errorf("arming and ending a watch on a context already watched: %v allocations, want 0", n)
+	}
+}
+
+// The registration outlives the statement, so it must not outlive its
+// context's statements: a context that ends after its statement, while the
+// connection runs one under another context, cancels nothing — and neither
+// does one that ends after Close.
+func TestAContextEndingAfterItsStatementCancelsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{})
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
+		conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {
+			t.Error("the recipe was called for a statement whose context is alive")
+			return nil, errors.New("called")
+		}
+		first, cancelFirst := context.WithCancel(t.Context())
+		if err := conn.watchCancel(first).end(); err != nil {
+			t.Fatalf("ending the first watch: %v", err)
+		}
+		second, cancelSecond := context.WithCancel(t.Context())
+		defer cancelSecond()
+		w := conn.watchCancel(second)
+		cancelFirst()
+		synctest.Wait()
+		if err := w.end(); err != nil {
+			t.Errorf("the statement of the context still alive: %v", err)
+		}
+
+		// The same with the AfterFunc of the context before already started,
+		// and not yet run, when the next statement arms.
+		third, cancelThird := context.WithCancel(t.Context())
+		if err := conn.watchCancel(third).end(); err != nil {
+			t.Fatalf("ending the third watch: %v", err)
+		}
+		cancelThird()
+		w = conn.watchCancel(second)
+		synctest.Wait()
+		if err := w.end(); err != nil {
+			t.Errorf("the statement of the context still alive: %v", err)
+		}
+
+		if err := conn.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		cancelSecond()
+		synctest.Wait()
+	})
+}
+
+// A statement whose context wraps the one watched — a value added per query,
+// a tracing span — shares its cancellation and rides on its registration: it
+// is cancelled all the same, and the recipe sees the statement's own values.
+func TestAWatchOnAContextSharingItsDoneIsStillCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{})
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
+		type key struct{}
+		packets := make(chan []byte, 2)
+		dials := 0
+		pipe := cancelPipe(&dials, packets)
+		var seen any
+		conn.cancelDial = func(ctx context.Context) (io.ReadWriteCloser, error) {
+			seen = ctx.Value(key{})
+			return pipe(ctx)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if err := conn.watchCancel(ctx).end(); err != nil {
+			t.Fatalf("ending the first watch: %v", err)
+		}
+		w := conn.watchCancel(context.WithValue(ctx, key{}, "second"))
+		cancel()
+		synctest.Wait()
+		if dials != 1 || seen != "second" {
+			t.Errorf("the recipe was called %d times with the value %v, want once with the statement's own, second", dials, seen)
+		}
+		if err := w.end(); err != nil {
+			t.Errorf("a confirmed cancellation: %v", err)
+		}
+
+		// The context is over: the next statement on it is cancelled at once.
+		w = conn.watchCancel(ctx)
+		synctest.Wait()
+		if dials != 2 {
+			t.Errorf("the recipe was called %d times, want 2: the statement armed on an ended context was not cancelled", dials)
+		}
+		if err := w.end(); err != nil {
+			t.Errorf("a confirmed cancellation: %v", err)
+		}
+	})
+}
+
+// A watch armed and never ended — a panic past a call that does not defer
+// disarm — keeps the registration: the statements after it are still watched,
+// each by an AfterFunc of its own, and the old one, ended late, returns.
+func TestAStatementAfterAWatchNeverEndedIsStillWatched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{})
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
+		packets := make(chan []byte, 2)
+		dials := 0
+		conn.cancelDial = cancelPipe(&dials, packets)
+		alive, cancelAlive := context.WithCancel(t.Context())
+		defer cancelAlive()
+		stale := conn.watchCancel(alive)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		w := conn.watchCancel(ctx)
+		cancel()
+		synctest.Wait()
+		if dials != 1 {
+			t.Errorf("the recipe was called %d times, want 1", dials)
+		}
+		if err := w.end(); err != nil {
+			t.Errorf("a confirmed cancellation: %v", err)
+		}
+		// Its context alive, it was never fired: ending it waits for nothing.
+		if err := stale.end(); err != nil {
+			t.Errorf("ending the stale watch: %v", err)
+		}
+	})
+}
+
+// A watch ended, then disarmed by the deferred call that follows end, is
+// still the next statement's spare: disarming it again must not tell its
+// goroutine the statement is over, or the next statement's cancellation
+// would return at the confirmation, without the CancelTimeout it owes.
+func TestADisarmAfterEndLeavesTheSpareWatchOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{CancelTimeout: time.Second})
+		conn.cancelKey = &CancelKey{PID: 1, Secret: testSecret}
+		packets := make(chan []byte, 2)
+		dials := 0
+		conn.cancelDial = cancelPipe(&dials, packets)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first := conn.watchCancel(ctx)
+		if err := first.end(); err != nil {
+			t.Fatalf("ending the first watch: %v", err)
+		}
+		first.disarm()
+
+		w := conn.watchCancel(ctx)
+		cancel()
+		time.Sleep(2 * time.Second)
+		if err := w.end(); !errors.Is(err, errCancelNoEffect) {
+			t.Errorf("end = %v, want errCancelNoEffect after CancelTimeout", err)
+		}
+	})
+}
+
+// A watch armed and never ended, then the registration dropped — a panic past
+// a call not deferring disarm, then the pool taking the connection back —
+// leaves nothing armed: the next statement is on the fast path again, and the
+// old watch, ended late, waits for nothing. Under synctest, an end that waits
+// forever is a deadlock the bubble names at once, not a timeout of the whole
+// package.
+func TestDroppingTheRegistrationReleasesAWatchNeverEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{})
+		conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {
+			t.Error("the recipe was called")
+			return nil, errors.New("called")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stale := conn.watchCancel(ctx)
+		conn.dropWatch()
+		if conn.watching.Load() != nil {
+			t.Error("a watch still armed after the registration was dropped")
+		}
+		if err := stale.end(); err != nil {
+			t.Errorf("ending the watch of a dropped registration: %v", err)
+		}
+		next := conn.watchCancel(ctx)
+		if next.reg == nil {
+			t.Error("the statement after the drop is not on a registration")
+		}
+		if err := next.end(); err != nil {
+			t.Errorf("ending the next watch: %v", err)
+		}
+	})
+}
+
+// A connection a pool keeps idle, and one that is closed, hold no registration
+// on the context of their last statement: it would keep the context's values
+// alive, and cancel nothing useful when it ended.
+func TestPoolGiveAndCloseDropTheRegistration(t *testing.T) {
+	arm := func(t *testing.T, conn *Conn) {
+		t.Helper()
+		conn.cancelDial = func(context.Context) (io.ReadWriteCloser, error) {
+			t.Error("the recipe was called")
+			return nil, errors.New("called")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		if err := conn.watchCancel(ctx).end(); err != nil {
+			t.Fatalf("ending the watch: %v", err)
+		}
+		if conn.watchReg == nil || conn.spareWatch == nil {
+			t.Fatal("no registration kept after the statement")
+		}
+	}
+	held := func(c *Conn) bool { return c.watchReg != nil || c.spareWatch != nil }
+
+	t.Run("give", func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{})
+		p := NewPool(1, func(context.Context) (*Conn, error) { return conn, nil })
+		defer func() { _ = p.Close() }()
+		lent, err := p.lend(t.Context())
+		if err != nil || lent != conn {
+			t.Fatalf("lend = %v, %v", lent, err)
+		}
+		arm(t, conn)
+		p.give(conn)
+		if held(conn) {
+			t.Error("a connection given back still holds the registration on its last context")
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		conn := NewConn(&fakeServer{}, Config{})
+		arm(t, conn)
+		_ = conn.Close()
+		if held(conn) {
+			t.Error("a closed connection still holds the registration on its last context")
+		}
+	})
+}
