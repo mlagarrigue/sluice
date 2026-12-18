@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -177,8 +178,9 @@ func TestShutdownGivesUpAfterTheGrace(t *testing.T) {
 	if took := time.Since(start); took < 150*time.Millisecond {
 		t.Fatalf("Serve returned after %v, before the grace", took)
 	}
-	if _, err := bufio.NewReader(c).ReadByte(); !errors.Is(err, io.EOF) {
-		t.Fatalf("past the grace the read gave %v, want EOF", err)
+	// A close, not the deadline dial set on a connection left open.
+	if _, err := bufio.NewReader(c).ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read %v past the grace, want the connection closed", err)
 	}
 }
 

@@ -671,15 +671,14 @@ func TestResponseWithBothBodyAndStreamIsRefused(t *testing.T) {
 	c := dial(t, addr)
 	fmt.Fprint(c, "GET /x HTTP/1.1\r\nHost: h\r\n\r\n")
 
-	// The connection is closed rather than answered with something that
-	// contradicts itself.
-	buf := make([]byte, 64)
-	n, err := c.Read(buf)
-	if n > 0 && !strings.Contains(string(buf[:n]), "500") {
-		t.Errorf("a self-contradicting response was written: %q", buf[:n])
+	// Answered 500 rather than with something that contradicts itself, and
+	// closed: ReadAll ends on the close, or fails on the deadline of dial.
+	got, err := io.ReadAll(c)
+	if err != nil {
+		t.Fatalf("after %q: %v, want the connection closed", got, err)
 	}
-	if isTimeout(err) {
-		t.Errorf("the connection was left open after a response that contradicts itself")
+	if !strings.HasPrefix(string(got), "HTTP/1.1 500 ") || !strings.Contains(string(got), "\r\nConnection: close\r\n") {
+		t.Errorf("answered %q, want a 500 that announces the close", got)
 	}
 }
 
@@ -1834,7 +1833,7 @@ func TestBareHeadResponseStatesNoContentLength(t *testing.T) {
 		var err error
 		if tc.res.streamed() {
 			chunked, size, _ := streamedFraming(tc.res, false, noLength, noBody)
-			out, err = appendStreamedHeader(nil, true, chunked, size, nil, tc.res, dateFor(time.Now()))
+			out, err = appendStreamedHeader(nil, true, false, chunked, size, nil, tc.res, dateFor(time.Now()))
 		} else {
 			out, err = WriteBatch(nil, Config{}, []Request{{Method: method}}, []Response{tc.res})
 		}
