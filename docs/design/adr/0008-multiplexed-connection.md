@@ -1,7 +1,7 @@
 # ADR 0008 — A multiplexed connection is a reader, a responder and a writer
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-16 (the expert bounds named under `Config.Advanced`; the Rationale in the present); 12 earlier, from 2026-10-05, in its `git log`
+- **Revised:** 2026-12-18 (the project called Sluice in the Rationale); 13 earlier, from 2026-10-05, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
