@@ -42,7 +42,7 @@ FROM standard-doc AS dataloader-doc
 COPY --from=build /dataloader /usr/local/bin/dataloader
 CMD ["/usr/local/bin/dataloader"]
 
-FROM rust:1-slim@sha256:cc9edbcadf2c27013a642b1d1bb7504e26b1142d6b5ebe58f64cf2eb2bc128ae AS build-opt
+FROM rust:1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS build-opt
 WORKDIR /app
 COPY comparison/rust-axum/ ./
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
