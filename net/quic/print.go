@@ -12,8 +12,9 @@ import (
 // tokens and the reset key of a connection. fmt and slog's text handler read
 // such fields by reflection, so a value passed to a log line would print
 // them, and whoever reads the log could end connections or mint Retry
-// tokens. These types therefore print by an address alone, through
-// printedAs: nothing of the struct is dumped, so no later field can leak.
+// tokens. These types therefore print by an address, through printedAs, or a
+// [Stream] by its identifier: nothing of the struct is dumped, so no later
+// field can leak.
 //
 // Each has a Format method, which fmt calls for every verb it gives to a
 // method (a String method is called for v, s, x, X and q only, and %d would

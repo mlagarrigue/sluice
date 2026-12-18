@@ -28,8 +28,9 @@ import (
 // value); a key is never read from text, see [SecretKey.UnmarshalText].
 //
 // Build one with [NewSecretKey]. A SecretKey is not comparable with ==, nor
-// by [reflect.DeepEqual] once a key is set: two configurations holding the
-// same key differ for it, since only the function is compared.
+// by [reflect.DeepEqual] once built by NewSecretKey, all-zero bytes
+// included: two configurations holding the same key differ for it, since
+// only the function is compared.
 type SecretKey struct {
 	// get is a closure, not a pointer: fmt prints a pointer to an array
 	// with its contents (&[1 2 3 ...]) under %s, %q and %t, and a function

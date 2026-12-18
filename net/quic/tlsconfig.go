@@ -9,8 +9,9 @@ import (
 	"sync"
 )
 
-// checkTLSConfig refuses, before anything is written, a tls.Config that
-// crypto/tls or a conformant peer would refuse mid-handshake. Dial,
+// checkTLSConfig refuses, before anything is written, a tls.Config without
+// an ALPN protocol or with a MinVersion under TLS 1.3, the two a QUIC
+// handshake cannot run on and that are seen on cfg alone. Dial,
 // DialEarly, accept and NewListener all pass here, so a hand-built Config
 // fails once, with an error naming the field, instead of failing every
 // handshake: a Listener whose Config is refused by crypto/tls answers each
