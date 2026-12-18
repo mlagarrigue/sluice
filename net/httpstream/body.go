@@ -67,6 +67,8 @@ type bodyStream struct {
 	// once in all rather than from its start on every read; zero between
 	// lines. read moves the line down whole, so it stays relative to pos.
 	lineSeen int
+	// counted is how much of total the progress clock has been given.
+	counted int
 	// trailers is the trailer section, copied out of r.buf as each field
 	// is read: the request pipelined behind the body moves over it.
 	trailers []Header
@@ -318,6 +320,10 @@ func (b *bodyStream) read() error {
 		}
 		r.sent100 = true
 	}
+	// Counted from what step took, not from what Read returns: the chunked
+	// framing around the body is no progress of it.
+	b.progress.moved(b.total-b.counted, r.cfg.Advanced.ReadProgressBytes)
+	b.counted = b.total
 	left := b.progress.left(r.cfg.ReadTimeout)
 	if left <= 0 {
 		return fmt.Errorf("%w: the body did not move by %d bytes within the read timeout %v",
@@ -329,7 +335,6 @@ func (b *bodyStream) read() error {
 	}
 	n, err := r.conn.Read(r.buf[r.n:])
 	b.progress.wait(time.Since(start))
-	b.progress.moved(n, r.cfg.Advanced.ReadProgressBytes)
 	r.n += n
 	if n > 0 {
 		return nil

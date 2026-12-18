@@ -110,7 +110,7 @@ import (
 // # Where the batch comes from
 //
 // Not from waiting. Over HTTP/1.1, keep-alive makes one connection a
-// *sequence* of requests and pipelining (RFC 9112 §6.3.2) lets a client put
+// *sequence* of requests and pipelining (RFC 9112 §9.3.2) lets a client put
 // several on the wire before reading any answer; one read then yields
 // several complete requests, handed over as one batch — the one thing
 // net/http cannot express, since it serves a pipelined connection strictly
@@ -1101,7 +1101,11 @@ func serveAny(ctx context.Context, conn net.Conn, st *connState, cfg Config, han
 	c := newPrefixConn(conn, cfg)
 	peek, isH2, err := sniffPreface(c, cfg)
 	if err != nil {
-		return // silent past ReadTimeout, or gone: nothing to hand on
+		// Silent past ReadTimeout, or gone: nothing to hand on. What a
+		// late client still sends is read and dropped (RFC 9112 §9.5). The
+		// connection stays idle, so a shutdown closes it at once.
+		tearDown(c, cfg)
+		return
 	}
 	c.head = peek
 	if isH2 {
@@ -1795,7 +1799,7 @@ func writeStreamedBatch(c *prefixConn, st *connState, cfg Config, requests []Req
 			// connection's last whatever the request's Connection field said.
 			closing = true
 		}
-		out, err := appendStreamedHeader(buf, closing, chunked, size, keepAlive, r, dateFor(time.Now()))
+		out, err := appendStreamedHeader(buf, closing, http10, chunked, size, keepAlive, r, dateFor(time.Now()))
 		if err != nil {
 			return fail(i, err)
 		}

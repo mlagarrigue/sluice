@@ -1,7 +1,7 @@
 # ADR 0009 — One request contract for three protocols
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-16 (the stream window named under `Config.Advanced`; the Rationale in the present); 7 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-18 (the value delivered is the `:authority`); 8 earlier, from 2026-10-15, in its `git log`
 - **Theme:** httpstream
 
 ## Problem
@@ -30,9 +30,9 @@ enforces it:
    §6.2.2.1). The two fields agree when they differ in ASCII case only,
    the host and the `%` triplets being case-insensitive: a conformant
    intermediary that lowercases one of them does not get the request
-   refused. A port written on one side and left out on the other is still
-   a disagreement: a port's default depends on the scheme, and judging it
-   here would normalise what the delivered value does not.
+   refused, and the value delivered is the `:authority` (RFC 9113 §8.3.1).
+   A port on one side only is still a disagreement: its default depends on
+   the scheme, and judging it would normalise what is delivered as is.
 
 2. **Target raw and origin-form.** Begins with `/`, query attached, nothing
    percent-decoded. The one exception is `*` on an `OPTIONS` request (RFC

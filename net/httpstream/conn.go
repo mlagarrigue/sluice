@@ -156,6 +156,10 @@ type h1Conn struct {
 	// once that request's bytes are consumed.
 	deadline time.Time
 
+	// restBy is the deadline of the rest between two requests, fixed once as
+	// deadline is: the empty line resting tolerates does not put it off.
+	restBy time.Time
+
 	// sent100 reports whether this pending request already got its interim
 	// 100 Continue, so a client whose body keeps this connection in fill's
 	// loop for several reads is not sent the line more than once.
@@ -277,7 +281,7 @@ func (r *h1Conn) next() ([]Request, bool) {
 			// The previous request (or batch) is fully off the buffer, so
 			// whatever comes next starts its own clock rather than inheriting
 			// what was left of the last one.
-			r.deadline = time.Time{}
+			r.deadline, r.restBy = time.Time{}, time.Time{}
 			r.sent100 = false
 		}
 		// Parse first: the previous read may have left whole requests behind
@@ -495,26 +499,23 @@ func (r *h1Conn) fill() error {
 		r.buf, r.base = next, next
 	}
 
-	// Idle while nothing has arrived: that deadline is free to slide, since
-	// nothing is owed to a client that has not spoken yet. Once part of a
-	// request has arrived, the deadline is fixed the first time it is needed
-	// and held there — see the field comment on deadline — so a request has
-	// exactly ReadTimeout to arrive in full, not ReadTimeout since whenever
-	// it last sent a byte.
+	// Two clocks, each fixed the first time it is needed and held there: the
+	// rest while no part of a request has arrived, then the request — see the
+	// field comment on deadline — so a request has exactly ReadTimeout to
+	// arrive in full, not ReadTimeout since whenever it last sent a byte.
 	idle := r.resting() && (r.held == nil || !r.held.buffered())
-	wait := r.cfg.IdleTimeout
-	if r.served == 0 {
+	by, wait := &r.deadline, r.cfg.ReadTimeout
+	if idle {
+		by = &r.restBy
 		// Before the first request the connection is not resting between
 		// two, it has not spoken: ReadTimeout is its bound, as in
 		// sniffPreface. The close is still the idle one, with no 408.
-		wait = r.cfg.ReadTimeout
-	}
-	deadline := time.Now().Add(wait)
-	if !idle {
-		if r.deadline.IsZero() {
-			r.deadline = time.Now().Add(r.cfg.ReadTimeout)
+		if r.served > 0 {
+			wait = r.cfg.IdleTimeout
 		}
-		deadline = r.deadline
+	}
+	if by.IsZero() {
+		*by = time.Now().Add(wait)
 	}
 	if r.state != nil {
 		if idle {
@@ -529,7 +530,7 @@ func (r *h1Conn) fill() error {
 			r.state.set(connBusy)
 		}
 	}
-	if err := r.conn.SetReadDeadline(deadline); err != nil {
+	if err := r.conn.SetReadDeadline(*by); err != nil {
 		return err
 	}
 

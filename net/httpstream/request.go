@@ -183,13 +183,14 @@ var hostFieldName = capped([]byte("host"))
 // ASCII case only: the host and the "%" triplets are case-insensitive (RFC
 // 3986 §3.2.2, §2.1), and a conformant intermediary that lowercases one of
 // them must not get the request refused. A port on one side and none on the
-// other stays a disagreement (docs/design/adr/0009). The value is delivered
-// as received, case and port included.
+// other stays a disagreement (docs/design/adr/0009). The value delivered is
+// the :authority, as received, case and port included: RFC 9113 §8.3.1
+// forbids reading the target from a Host beside it.
 func withAuthority(regular []Header, authority []byte, protocolErr error) ([]Header, error) {
 	if authority == nil {
 		return regular, nil
 	}
-	for _, h := range regular {
+	for i, h := range regular {
 		if !equalFold(h.Name, "host") {
 			continue
 		}
@@ -197,6 +198,7 @@ func withAuthority(regular []Header, authority []byte, protocolErr error) ([]Hea
 			return nil, fmt.Errorf("%w: host %s and :authority %s name different hosts",
 				protocolErr, cite(h.Value), cite(authority))
 		}
+		regular[i].Value = capped(authority)
 		return regular, nil
 	}
 	return append(regular, Header{Name: hostFieldName, Value: capped(authority)}), nil

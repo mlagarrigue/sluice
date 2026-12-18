@@ -108,8 +108,13 @@ func appendH3Response(dst []byte, r Response, method []byte, peerFieldSection ui
 		if string(name) == "content-length" {
 			return nil, fmt.Errorf("%w: content-length is set by the writer, not the caller", ErrMalformed)
 		}
-		if string(name) == "trailer" && r.Trailers == nil {
-			return nil, fmt.Errorf("%w: trailer announced on a response without Trailers", ErrMalformed)
+		if string(name) == "trailer" {
+			if r.Trailers == nil {
+				return nil, fmt.Errorf("%w: trailer announced on a response without Trailers", ErrMalformed)
+			}
+			if bodilessStatus(status) {
+				continue // announces what will not follow
+			}
 		}
 		fields = append(fields, Header{Name: name, Value: h.Value})
 	}

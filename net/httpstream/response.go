@@ -160,7 +160,9 @@ type Response struct {
 	// Cache-Control of RFC 9111) included. A Trailer header naming
 	// them, which RFC 9110 §6.6.2 says a sender SHOULD send, is the
 	// handler's to set; every version refuses it on a response without
-	// Trailers, as the promise of fields that never come.
+	// Trailers, as the promise of fields that never come, and leaves it out
+	// of a 204 or a 304, and of any answer to an HTTP/1.0 client, which no
+	// trailer follows.
 	//
 	// The function is not called for a response that carries no body —
 	// a HEAD answer, a 204 or 304 — nor for an HTTP/1.0 client, whose
@@ -492,9 +494,10 @@ func appendLastChunkTrailers(dst []byte, fields []Header) []byte {
 // since EOF is the only end such a body has.
 //
 // keepAlive is the connection's announcement for a response that is not
-// closing, see [appendConnection].
-func appendStreamedHeader(dst []byte, closing, chunked bool, size int64, keepAlive []byte, res Response, date []byte) ([]byte, error) {
-	dst, err := appendStatusAndHeaders(dst, res, date)
+// closing, see [appendConnection]; http10 is passed on to
+// [appendStatusAndHeaders].
+func appendStreamedHeader(dst []byte, closing, http10, chunked bool, size int64, keepAlive []byte, res Response, date []byte) ([]byte, error) {
+	dst, err := appendStatusAndHeaders(dst, res, http10, date)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +540,10 @@ func streamedFraming(res Response, http10, noLength, noBody bool) (chunked bool,
 // octet that would split the response, a framing or connection field this
 // package owns, and a field only a request may carry.
 // date is [dateFor]'s value for the batch, written when the caller set none.
-func appendStatusAndHeaders(dst []byte, res Response, date []byte) ([]byte, error) {
+// A Trailer field beside Trailers is left out where no trailer section can
+// follow: after a 204 or 304, and to an http10 request, whose client never
+// said it reads chunked.
+func appendStatusAndHeaders(dst []byte, res Response, http10 bool, date []byte) ([]byte, error) {
 	status := res.Status
 	if status == 0 {
 		status = 200
@@ -580,6 +586,9 @@ func appendStatusAndHeaders(dst []byte, res Response, date []byte) ([]byte, erro
 			// Framing is this package's to state, and a second opinion on it
 			// is the smuggling class arriving from the inside.
 			return nil, fmt.Errorf("%w: %s is set by the writer, not the caller", ErrMalformed, h.Name)
+		}
+		if (bodilessStatus(status) || http10) && res.Trailers != nil && equalFold(h.Name, "trailer") {
+			continue // announces what will not follow
 		}
 		if equalFold(h.Name, "connection") && onlyClose(h.Value) {
 			// A handler asking for the connection to end is honoured, not
@@ -661,10 +670,14 @@ func datedBy(headers []Header) (dated bool, err error) {
 // response's head as this one's body, the very desync this function exists
 // to prevent.
 func noLengthAndBody(status int, method []byte) (noLength, noBody bool) {
-	noLength = status == 204 || status == 304
+	noLength = bodilessStatus(status)
 	noBody = noLength || bytes.Equal(method, headMethod)
 	return noLength, noBody
 }
+
+// bodilessStatus reports a status whose response ends at its head whatever the
+// request (RFC 9112 §6.3): no body follows it, and no trailer section.
+func bodilessStatus(status int) bool { return status == 204 || status == 304 }
 
 // headMethod is the one method whose response framing differs from every
 // other's, shared so the comparison above does not rebuild it per response.
@@ -721,7 +734,7 @@ func appendResponse(dst, method []byte, closing, http10 bool, keepAlive []byte, 
 			return nil, err
 		}
 	}
-	dst, err := appendStatusAndHeaders(dst, res, date)
+	dst, err := appendStatusAndHeaders(dst, res, http10, date)
 	if err != nil {
 		return nil, err
 	}

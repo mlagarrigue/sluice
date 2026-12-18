@@ -95,6 +95,9 @@ func (r Request) Interim(status int, fields []Header) error {
 // are checked, and returns them with lowercase names, which HTTP/2 and
 // HTTP/3 require and HTTP/1.1 reads the same.
 func interimFields(fields []Header) ([]Header, error) {
+	if _, err := datedBy(fields); err != nil {
+		return nil, err
+	}
 	out := make([]Header, 0, len(fields))
 	for _, h := range fields {
 		name := bytes.ToLower(h.Name)

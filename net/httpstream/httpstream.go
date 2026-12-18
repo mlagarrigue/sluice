@@ -408,9 +408,12 @@ type Config struct {
 	// Between two batches an HTTP/1.1 connection also keeps the buffer its
 	// responses were written through, 64 KiB at most; a batch whose buffered
 	// responses are larger uses a larger one while it is written and gives
-	// it back after, so that cost lasts a write, not a connection. A
-	// public socket sets it; a server without it is bounded by the peers'
-	// goodwill.
+	// it back after, so that cost lasts a write, not a connection. It keeps
+	// the list of its largest batch's requests and fields too: 200 bytes for
+	// each of Advanced.MaxRequestsPerBatch requests and 48 for each of their
+	// fields, MaxHeaders in a head and as many in a trailer section, some
+	// half a MiB at the defaults. A public socket sets it; a server without
+	// it is bounded by the peers' goodwill.
 	MaxConns int
 
 	// MaxConnsPerIP is the same bound applied per remote address, so that
@@ -543,10 +546,11 @@ type AdvancedConfig struct {
 
 	// ReadProgressBytes is the progress that moves [Config.ReadTimeout] on a
 	// streamed body: how much of it must arrive for the wait to start
-	// again. Only waiting for the peer counts, not the handler's own time
-	// between two reads; a body shorter than this has ReadTimeout to arrive
-	// whole. Zero means 4 KiB — 400 bytes a second at the default timeout,
-	// as for [AdvancedConfig.WriteProgressBytes]. Every protocol.
+	// again, HTTP/1.1's chunked framing not counted. Only waiting for the
+	// peer counts, not the handler's own time between two reads; a body
+	// shorter than this has ReadTimeout to arrive whole. Zero means 4 KiB —
+	// 400 bytes a second at the default timeout, as for
+	// [AdvancedConfig.WriteProgressBytes]. Every protocol.
 	ReadProgressBytes int
 
 	// WriteProgressBytes is the progress that moves [Config.WriteTimeout]:
@@ -664,6 +668,9 @@ type AdvancedConfig struct {
 	// than itself or costs this end an allocation (measured by
 	// TestH2ControlFramesAnswerNoMoreThanTheyCost), so a flood of them is
 	// paid in the peer's own bandwidth, and none restarts the idle timeout.
+	// One costs more than its own reading: a SETTINGS that changes
+	// INITIAL_WINDOW_SIZE moves the window of every stream still being
+	// answered (RFC 9113 §6.9.2), MaxConcurrentStreams of them at most.
 	// The frames that do amplify have bounds of their own: RST_STREAM the
 	// rapid-reset allowance, CONTINUATION and header blocks MaxHeaderBytes.
 	MaxPendingControlBytes int
