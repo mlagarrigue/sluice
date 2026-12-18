@@ -1335,7 +1335,8 @@ const (
 // The accept queue stops filling and per-stream read buffering stops: the
 // callback is the consumer, and buffering a second copy for a Read nobody
 // calls would hold window credit against memory nothing will release.
-// [Stream.Read] on streams that arrive after the switch returns nothing.
+// [Stream.Read] on a stream that arrives after the switch gets no bytes: it
+// waits for the stream's end or the connection's close.
 // The switch is one-way, and mixing the modes is not supported: register
 // before consuming anything, which is what ServeH3Conn does. A caller that
 // Reads first and registers after gets what no Read took, per stream, as
@@ -1401,7 +1402,7 @@ func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 	for _, s := range streams {
 		s.mu.Lock()
 		if len(s.buf) > 0 {
-			leftovers = append(leftovers, Frame{Type: frameStream, StreamID: s.id, Data: s.buf, Fin: s.recvDone})
+			leftovers = append(leftovers, Frame{Type: frameStream, StreamID: s.id, Data: s.buf, Fin: s.recvDone, stream: s})
 		}
 		s.buf = nil
 		s.mu.Unlock()
