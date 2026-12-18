@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"sync/atomic"
@@ -67,7 +68,10 @@ func TestABootstrapRefusalAtTheBoundIsTold(t *testing.T) {
 
 // A connection that cannot be built leaves nothing in the listener. With a
 // preferred address it is routed before its handshake starts; kept, each
-// failure would count against MaxConns for the listener's life.
+// failure would count against MaxConns for the listener's life. The failure
+// is crypto/tls refusing to start under a MinVersion below TLS 1.3, which Go
+// 1.26 does; a later crypto/tls holds QUIC to TLS 1.3 by itself and starts,
+// and the refused case is then left to the CI job on Go 1.26.
 func TestAConnectionThatCannotBeBuiltIsForgotten(t *testing.T) {
 	for _, breaks := range []bool{false, true} {
 		cfg := ServerTLSForTest(t)
@@ -77,7 +81,11 @@ func TestAConnectionThatCannotBeBuiltIsForgotten(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = l.Close() })
 		if breaks {
-			cfg.MinVersion = tls.VersionTLS12 // crypto/tls refuses to start
+			cfg.MinVersion = tls.VersionTLS12
+			if !quicStartRefused(cfg) {
+				t.Log("this crypto/tls starts a QUIC server under MinVersion TLS 1.2; the refused case is not played")
+				continue
+			}
 		}
 		dg := sealedClientInitial(t, []byte("dcid-unbuilt"), []byte("scid-1"))
 		l.dispatch(dg, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4000}, l.pc, 0)
@@ -88,4 +96,12 @@ func TestAConnectionThatCannotBeBuiltIsForgotten(t *testing.T) {
 			t.Errorf("handshake refused by crypto/tls %v: %d connections under %d identifiers in the listener", breaks, conns, routes)
 		}
 	}
+}
+
+// quicStartRefused reports whether crypto/tls refuses to start a QUIC
+// server handshake under cfg.
+func quicStartRefused(cfg *tls.Config) bool {
+	q := tls.QUICServer(&tls.QUICConfig{TLSConfig: cfg})
+	defer func() { _ = q.Close() }()
+	return q.Start(context.Background()) != nil
 }
