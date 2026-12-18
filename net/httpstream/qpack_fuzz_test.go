@@ -6,11 +6,12 @@ import (
 )
 
 // FuzzQPACKDecode covers QPACKDecoder.Decode's own wire format, which is not
-// HPACK's: a two-varint section prefix precedes the field lines, indices run
-// from zero into a static table with ninety-nine entries rather than HPACK's
-// mixed static/dynamic space, and every dynamic-table reference is refused
-// outright because this package advertises a capacity of zero. FuzzHPACKDecode
-// next door does not exercise any of that.
+// HPACK's: a section prefix of two RFC 7541 prefixed integers precedes the
+// field lines, indices run from zero into a static table with ninety-nine
+// entries rather than HPACK's mixed static/dynamic space, and every
+// dynamic-table reference is refused outright because this package
+// advertises a capacity of zero. FuzzHPACKDecode next door does not exercise
+// any of that.
 //
 // Unlike HPACK, QPACK's decoder here is stateless across calls — there is no
 // dynamic table to poison — so one call per input is enough: what matters is

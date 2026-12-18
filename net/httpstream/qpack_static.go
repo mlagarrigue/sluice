@@ -1,4 +1,5 @@
-// Code generated from RFC 9204 Appendix A. DO NOT EDIT.
+// Transcribed by hand from RFC 9204 Appendix A; no generator exists.
+// Edit only against the RFC.
 
 package httpstream
 

@@ -78,9 +78,8 @@ func BenchmarkReadPipelined(b *testing.B) {
 	}
 }
 
-// What the Keep-Alive announcement costs per response: the same batch of
-// eight answers written by WriteBatch, which announces nothing, and by Serve's
-// writer, which appends the connection's two fields.
+// What writing a batch costs per response: eight small answers through
+// WriteBatch, which announces the keep-alive on each.
 func BenchmarkWriteBatch(b *testing.B) {
 	requests := make([]Request, 8)
 	responses := make([]Response, 8)

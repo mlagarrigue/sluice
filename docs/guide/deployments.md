@@ -190,8 +190,9 @@ err := httpstream.Serve(ctx, tls.NewListener(ln, tlsConfig), httpstream.Config{}
 Every TLS 1.3 suite is **AEAD** (encryption and authentication in one pass),
 and Go picks them itself. **ALPN** is the TLS extension by which client and
 server agree on the protocol inside. The package itself checks nothing of
-what was negotiated: it reads neither the version, nor the suite, nor the
-ALPN, and the preface picks the protocol, as in clear text.
+what was negotiated: it acts on neither the version, nor the suite, nor the
+ALPN, which it hands to your handler in `Request.TLS`, and the preface picks
+the protocol, as in clear text.
 
 For clients still on TLS 1.2, list the suites, to keep them off those
 RFC 9113 (Appendix A) prohibits for HTTP/2; the compression and

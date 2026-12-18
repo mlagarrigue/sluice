@@ -19,7 +19,10 @@ import (
 // responses, and a dump of those shows no key. It prints by its request line
 // all the same, as a defence, so that a field added to it later does not
 // start to write a connection to the log. Its Format takes the value, so a
-// Request copied out of a batch prints the same way.
+// Request copied out of a batch prints the same way. The defence is fmt's and
+// slog's text handler's alone: slog's JSON handler marshals the exported
+// fields, header values and body included, an authorization header among them,
+// so a program that logs a Request in JSON picks the fields it logs.
 
 // String names the server without printing its connections.
 func (s *Server) String() string { return "httpstream.Server{}" }

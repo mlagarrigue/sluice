@@ -9,7 +9,7 @@
 # and fails on any red case that net/httpstream/testdata/h2spec-exclusions.txt
 # does not list — and on any listed case that passes, so the list stays
 # honest. Everything runs twice: in clear text, and behind the TLS
-# configuration docs/guide/experimental.md recommends (the server's -tls),
+# configuration docs/guide/deployments.md recommends (the server's -tls),
 # where ALPN rather than prior knowledge is what opens HTTP/2. CI runs this
 # same script (job interop-http).
 #

@@ -49,10 +49,11 @@ func reportFailure(log *slog.Logger, err error) {
 	}
 }
 
-// reportPanic logs err if it is a recovered panic, and reports whether it
-// did. The sites that encode a response use it rather than reportFailure:
-// their other errors are a field the server refuses or a peer's size limit,
-// which the handler meets as a 500 in its own tests, or the peer caused.
+// reportPanic reports whether err is a recovered panic, and logs it unless the
+// panic ends its response on purpose ([aborter]). The sites that encode a
+// response use it rather than reportFailure: their other errors are a field
+// the server refuses or a peer's size limit, which the handler meets as a 500
+// in its own tests, or the peer caused.
 func reportPanic(log *slog.Logger, err error) bool {
 	p, ok := errors.AsType[*panicError](err)
 	if ok {
