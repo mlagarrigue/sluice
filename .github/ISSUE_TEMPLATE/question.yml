@@ -1,5 +1,5 @@
 name: Question or feedback
-description: A question about using Sluice.go, or what using it taught you — what worked, what got in the way
+description: A question about using Sluice, or what using it taught you — what worked, what got in the way
 body:
   - type: markdown
     attributes:

@@ -20,7 +20,7 @@ import (
 // when the client accepts it. gzip and deflate come from the standard
 // library; HTTP's "deflate" is a deflate stream inside the zlib format
 // (RFC 9110 §8.4.1.2), not the raw stream some servers send. zstd, br and the
-// klauspost gzip are the study's second level (§2.3 bis): what Sluice.go
+// klauspost gzip are the study's second level (§2.3 bis): what Sluice
 // would gain from a module outside the root's graph, measured here and only
 // here (this module's go.mod; ADR 0002 is untouched).
 // Nothing here is an API of web: the study measures this stage first, and

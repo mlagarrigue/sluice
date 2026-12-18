@@ -10,7 +10,7 @@ request is malformed; 422: I understood it but refuse it; 500: I made a
 mistake). In Go, the standard library's `net/http` does all the network and
 protocol work; you write **handlers**, functions called for each request.
 
-Sluice.go adds neither a server, nor a router (what decides which handler
+Sluice adds neither a server, nor a router (what decides which handler
 serves which address), nor a layer on top of your handlers. It brings two
 things:
 
@@ -22,7 +22,7 @@ things:
 ## Diagnostics and remedies: refusing cleanly
 
 When a business rule refuses a value ("quantity must be positive"),
-Sluice.go does not return an error that stops everything. It attaches a
+Sluice does not return an error that stops everything. It attaches a
 **diagnostic** to the value — what is wrong, where, how serious — and,
 beside it, a **remedy** (`Affordance`) — what the client can do to fix it,
 through which action, with which fields:

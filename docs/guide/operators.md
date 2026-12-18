@@ -11,7 +11,7 @@ next: a join must have seen the other stream to know what to pair with, a
 time window must accumulate until the minute has passed.
 
 What an operator retains is what decides whether it can run on an infinite
-stream and how much memory it will cost you. Sluice.go therefore groups its
+stream and how much memory it will cost you. Sluice therefore groups its
 operators into packages by that question, and the package name tells you
 the answer before you open the documentation:
 

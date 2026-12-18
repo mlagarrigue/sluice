@@ -7,11 +7,11 @@
 [![Release](https://img.shields.io/github/v/release/mlagarrigue/sluice)](https://github.com/mlagarrigue/sluice/releases)
 ![Status](https://img.shields.io/badge/status-unstable%20API-orange)
 
-# Sluice.go
+# Sluice
 
 **A Go library for writing an application as what it really is: data that
 flows.** Bytes arrive from the network, become a request, then a question
-asked of the database, then rows, then an answer that leaves. Sluice.go
+asked of the database, then rows, then an answer that leaves. Sluice
 gives that whole journey one model — the `Stream`, a flow — and one set of
 tools to process it. It depends on nothing beyond Go's standard library
 and a few of the Go project's own modules, named below.
@@ -44,7 +44,7 @@ for b := range s {              // the reader sets the pace:
 
 **Go made a rare bet: stay simple without giving up speed.** Rust goes
 further in speed and guarantees, but at the price of a complexity most
-services do not need. Sluice.go starts from Go's bet and refuses to undo it
+services do not need. Sluice starts from Go's bet and refuses to undo it
 with a heavy abstraction layer on top.
 
 **We have lost sight of what our applications do.** A web application, in
@@ -72,7 +72,7 @@ not knowing what your own stack does when it slows down or falls over.
 call; a framework calls your code and owns the main loop. Here your program
 keeps its `main`, its goroutines (Go's lightweight threads), its sockets and
 its lifecycle. No global registry, no mandatory initialisation, no function
-to register somewhere. What Sluice.go provides combines with the standard
+to register somewhere. What Sluice provides combines with the standard
 library (`net`, `crypto/tls`, `io`, `iter`), never replaces it.
 
 **What it covers today**: serving HTTP (over `net/http`, and natively in
@@ -185,7 +185,7 @@ group's, which are experimental.
 
 ## What it does well
 
-Three common situations, what usually happens, and what Sluice.go changes.
+Three common situations, what usually happens, and what Sluice changes.
 
 ### 1. Many requests, few connections
 
@@ -203,7 +203,7 @@ flowchart LR
         R2[request 2] --> Q2[SQL 2] --> D1
         R3[request …64] --> Q3[SQL …64] --> D1
     end
-    subgraph S["With Sluice.go"]
+    subgraph S["With Sluice"]
         direction LR
         T1[request 1] --> G[gateway<br/>one batch]
         T2[request 2] --> G
@@ -235,7 +235,7 @@ flowchart LR
     C -. "ready for more" .-> P -. "next batch" .-> DB
 ```
 
-With Sluice.go the result flows batch by batch, and the client pulls: the
+With Sluice the result flows batch by batch, and the client pulls: the
 database is read at the pace the client consumes, memory stays the size of
 one batch, and if the client leaves, the read stops. *(Native streamed
 responses too, over `net/httpstream`.)*
@@ -246,7 +246,7 @@ A continuous job — events, logs, ingestion — usually dies of an *OOM* ("out
 of memory": the system kills the process that exhausted memory) the day a
 deduplication or a window keeps more state than planned.
 
-With Sluice.go every stage that keeps something in memory takes its
+With Sluice every stage that keeps something in memory takes its
 **bound** (its limit) as a required parameter, and says what to do when it
 is reached: drop the oldest, drop the newest, or fail loudly. Unbounded
 state cannot be written.
@@ -298,7 +298,7 @@ Against what Go developers already use, measured on the same machine:
 | one PostgreSQL read, against `pgx` | **parity** |
 | 64 concurrent requests to PostgreSQL | **same speed with 1 connection instead of 64** |
 
-Sluice.go is not faster per request: it does the same work with far fewer
+Sluice is not faster per request: it does the same work with far fewer
 connections. Detail and method: [measurements](docs/benchmarks.md). The
 comparisons against other libraries come from a separate module,
 `benchmarks/`, nested in this repository: it depends on this one and never

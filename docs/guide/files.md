@@ -9,7 +9,7 @@ per line) is the plainest way data is exchanged: a spreadsheet export, a
 log of events. Go's standard library already reads both, with
 `encoding/csv` and `encoding/json`, one record at a time.
 `encoding/csvstream` and `encoding/jsonl` read them **in batches** — a
-thousand records at a time — so that they enter a Sluice.go pipeline like
+thousand records at a time — so that they enter a Sluice pipeline like
 any other source, and add a **bound** the standard library does not have:
 a record that is too long is refused instead of being held whole in
 memory.

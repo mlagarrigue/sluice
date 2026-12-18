@@ -108,7 +108,7 @@ var perConnDefaults = []perConnSetting{
 		func(t *Target) bool { return t.Proxy != nil && t.Proxy.Kind == "nginx" },
 	},
 	{
-		1024, "Sluice.go's httpstream", "MaxRequestsPerConn 1024 (the package's default)",
+		1024, "Sluice's httpstream", "MaxRequestsPerConn 1024 (the package's default)",
 		"-max-requests-per-conn above 1024; the study's axis D measures it",
 		func(t *Target) bool { return t.App != nil && t.App.httpstream() },
 	},

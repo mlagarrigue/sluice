@@ -80,7 +80,7 @@ for v in standard optimised gin-standard gin-optimised dataloader; do
 	row go-nethttp $v "$lines" "$gc" "$dir" "$all"
 done
 
-# Sluice.go: the program of the configuration R alone (sluice/reference),
+# Sluice: the program of the configuration R alone (sluice/reference),
 # not the study's server beside it, which carries every axis of the study
 # behind a flag; the contract it shares with that server is counted apart.
 # The framework is a dependency like any other: go.mod requires it,

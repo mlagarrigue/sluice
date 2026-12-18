@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The application layer: the comparison study's Sluice.go server
+// The application layer: the comparison study's Sluice server
 // (comparison/sluice), read from the command line and the environment it
 // was started with, saved to a file. The audit does not import the server
 // — a module of its own, with the dependencies the study measures — so the

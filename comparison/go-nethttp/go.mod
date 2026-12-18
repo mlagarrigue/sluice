@@ -1,7 +1,7 @@
 // The study's first contender: the HTTP server of the standard library and
 // pgx, written as their documentation teaches, without grouping. A module of
 // its own so that its graph is nobody else's: it does not require the root
-// module (a contender owes Sluice.go nothing), and pgx and quic-go are the
+// module (a contender owes Sluice nothing), and pgx and quic-go are the
 // versions comparison/sluice pins, so the two measure the same driver and the
 // same HTTP/3 stack.
 module github.com/mlagarrigue/sluice/comparison/go-nethttp

@@ -1,4 +1,4 @@
-# Contributing to Sluice.go
+# Contributing to Sluice
 
 The project is at v0: the API is not stable and will change before v1. The
 most useful contributions today are **arguments about the design**,

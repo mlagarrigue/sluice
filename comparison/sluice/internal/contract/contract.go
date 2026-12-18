@@ -1,4 +1,4 @@
-// Package contract is what the study's two Sluice.go programs share and
+// Package contract is what the study's two Sluice programs share and
 // what neither is measured on: the environment of comparison/README.md
 // ("The contract every contender honours"), the TLS every contender runs
 // under, the static document, the write table and the metrics point. The

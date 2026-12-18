@@ -9,7 +9,7 @@ connection, following a **protocol** — an agreement on the shape of the
 messages exchanged. In Go, one usually goes through `database/sql` and a
 **driver** (the library that speaks the protocol for you). But
 `database/sql` hands rows back **one at a time**, which is exactly the
-shape Sluice.go is trying to avoid.
+shape Sluice is trying to avoid.
 
 `database/postgres` therefore speaks the protocol directly, on Go's
 standard library and one module of the Go project's, `golang.org/x/text`,
@@ -26,7 +26,7 @@ that buys:
 
 ## Connecting
 
-You give Sluice.go a **connection recipe** — how to reach the server — and
+You give Sluice a **connection recipe** — how to reach the server — and
 it handles everything after, including **authentication** (proving to the
 server who you are). Here the recipe is `DialTLS`, an encrypted connection
 to the address it names:
@@ -324,7 +324,7 @@ functions are unexported too: `bindOrder`, `hydrateOrder`, `collectOrder`.
 ### In bulk: COPY
 
 To load many rows, PostgreSQL has a dedicated mode, COPY, far faster than
-repeated `INSERT`s. Sluice.go uses it in binary, a batch at a time:
+repeated `INSERT`s. Sluice uses it in binary, a batch at a time:
 
 ```go
 cp, err := conn.CopyFrom(ctx,
@@ -477,7 +477,7 @@ allocation `Null[T]` does not.
 
 > **In plain words: `numeric`.** A `numeric(12,2)` column is chosen
 > precisely when a floating-point number would lose something (cents).
-> Sluice.go keeps those values **exact**, and every lossy conversion is
+> Sluice keeps those values **exact**, and every lossy conversion is
 > named: `n.Float64()` says what it does; `n.String()` renders `10.00`, not
 > `10`, because that is what an invoice prints.
 

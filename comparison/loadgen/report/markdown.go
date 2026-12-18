@@ -84,7 +84,7 @@ func render(in *inputs) files {
 
 		// §5.4 — three sentences, the author's.
 		fmt.Fprint(&b, "### Why\n\n> **To write, three sentences:** the mechanism behind the gap; where\n"+
-			"> Sluice.go loses; and, for a dynamic scenario, what is arithmetic rather\n"+
+			"> Sluice loses; and, for a dynamic scenario, what is arithmetic rather\n"+
 			"> than framework — a contender without grouping is bounded by its pool over\n"+
 			"> the web↔db round trip (§4), which must not be read as \"faster framework\".\n\n")
 

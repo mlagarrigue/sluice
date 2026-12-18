@@ -45,7 +45,7 @@ with the `retract` directive in `go.mod`.
 
 ## What counts as a vulnerability here
 
-Sluice.go is a library, not a service, so the threat model is what a caller
+Sluice is a library, not a service, so the threat model is what a caller
 can be made to suffer by data it does not control. The architecture states
 fourteen security guarantees as testable properties, each naming the test
 that checks it

@@ -7,7 +7,7 @@
 // What changes:
 //   - HTTP/3 through quic-go's http3, the HTTP/3 server of the Go ecosystem
 //     (net/http has none): a different server, listed, as httpstream is for
-//     Sluice.go's optimised version;
+//     Sluice's optimised version;
 //   - every answer encoded into a pooled buffer and written once with its
 //     Content-Length, instead of streamed by a json.Encoder, chunked on
 //     HTTP/1.1 past net/http's small-response buffer;

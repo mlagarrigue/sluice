@@ -1,4 +1,4 @@
-# Sluice.go
+# Sluice
 
 > A Go library for streaming data in batches: two core types, Stream[T] and
 > Batch[T], operators placed by what they retain between two batches, and a

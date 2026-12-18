@@ -1,6 +1,6 @@
 # Architecture
 
-The reasoning behind Sluice.go: what the library is, the one type at its
+The reasoning behind Sluice: what the library is, the one type at its
 centre, how a stream stops, how it reports, and why its operators are shaped
 the way they are. Each structural decision has an [ADR](adr/) with the
 alternatives it rejected; this document is the reasoning that connects them.
@@ -9,7 +9,7 @@ Figures quoted here were produced with the method in
 
 ## How to read this document
 
-This document explains **why** Sluice.go has the shape it has. It does not
+This document explains **why** Sluice has the shape it has. It does not
 teach you to use it — that is what the [guides](../guide/) are for — and it
 assumes you have read [Getting started](../guide/getting-started.md). It is
 long because it keeps the reasons, the sources and the measurements behind

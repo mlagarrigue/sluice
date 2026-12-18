@@ -50,7 +50,7 @@ var idleDefaults = []idleSetting{
 		match: func(t *Target) bool { return t.Proxy != nil && t.Proxy.Kind == "nginx" },
 	},
 	{
-		server: "Sluice.go's httpstream", setting: "IdleTimeout 2m0s (the package's default)", d: 2 * time.Minute, fix: "IdleTimeout",
+		server: "Sluice's httpstream", setting: "IdleTimeout 2m0s (the package's default)", d: 2 * time.Minute, fix: "IdleTimeout",
 		match: func(t *Target) bool { return t.App != nil && t.App.httpstream() },
 	},
 	{server: "Kestrel", setting: "Kestrel:Limits:KeepAliveTimeout 2m10s", d: kestrelKeepAliveDflt, fix: "Kestrel:Limits:KeepAliveTimeout"},

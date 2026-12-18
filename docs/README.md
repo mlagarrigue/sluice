@@ -1,6 +1,6 @@
 # Documentation
 
-Sluice.go is a Go library for batch-oriented stream processing. This page says
+Sluice is a Go library for batch-oriented stream processing. This page says
 where to go for what you want to do. It is the one page the issue and pull
 request templates link to: if a template sent you here, you are in the right
 place.
@@ -119,7 +119,7 @@ and its packages, or pkg.go.dev.
 
 ## I want to connect another system
 
-A **connector** links Sluice.go to an external system (a database, a
+A **connector** links Sluice to an external system (a database, a
 queue, a file format, a protocol). It is a **provider** when it produces
 batches (a `Source`), a **consumer** when it receives them (a function that
 takes batches, like the PostgreSQL connector's `COPY`), or both. Those that

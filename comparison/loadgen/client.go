@@ -41,7 +41,7 @@ const (
 const streamsPerConn = 8
 
 // client is the generator's HTTP side: keep-alive connections to one
-// server, nothing shared with Sluice.go. Each connection of the budget C
+// server, nothing shared with Sluice. Each connection of the budget C
 // is a transport of its own, so that the transport can never coalesce two
 // virtual clients onto one connection (net/http's HTTP/2 and quic-go's
 // HTTP/3 both share a connection per host) and never opens a second one:

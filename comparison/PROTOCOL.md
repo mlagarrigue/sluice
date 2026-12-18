@@ -126,7 +126,7 @@ single point: an isolated figure does not say where the system breaks.
 | Database connections | PostgreSQL connections opened on the server side (measured through `pg_stat_activity`), the scarce resource |
 | Connections held by the server | TCP connections established on web's listening port (`ss -Htn state established sport :<port>`), read every second, maximum and mean over the step, **compared to C**. With them, the open file descriptors of the server process (`/proc/<pid>/fd`) set against its effective limit (`/proc/<pid>/limits`). A gap from the requested C says that the server does not accept everything it is sent. |
 | Accept queue | the queue where the kernel keeps the established connections that the server has not yet taken (`accept`). On web, per step: `nstat` `TcpExtListenOverflows`, `TcpExtListenDrops`, `TcpExtSyncookiesSent`; the maximum of `Recv-Q` in `ss -ltn` on the listening port (the current queue) and its `Send-Q` (the effective size of the queue, published). An **explanatory** measure, with no verdict: with the default setting (`net.ipv4.tcp_abort_on_overflow=0`), an overflow produces **no error**: the kernel ignores the last packet of the handshake, the client believes it is connected, and the connection only moves on at the retransmission, ~1 s then 3 s later. It shows up in the p99, not in the errors; without this counter, a p99 that jumps by a second stays unexplained. |
-| Closures by the server | connections closed at the server's initiative during the step (end of stream on an idle connection, `Connection: close` in h1, `GOAWAY` in h2/h3), and the generator reconnections that follow, counted for **every** contender, not only Sluice.go (§8.1). Published per step; beyond zero, the condition "0% of new connections" (§3.6) is no longer held and the publication says so. |
+| Closures by the server | connections closed at the server's initiative during the step (end of stream on an idle connection, `Connection: close` in h1, `GOAWAY` in h2/h3), and the generator reconnections that follow, counted for **every** contender, not only Sluice (§8.1). Published per step; beyond zero, the condition "0% of new connections" (§3.6) is no longer held and the publication says so. |
 | Errors by nature | the errors broken down: HTTP status 4xx, 5xx; connection refused (`ECONNREFUSED`); reset (`ECONNRESET`, typically a server closure that crosses a request already sent on a reused connection); timeout at connection opening; timed out. A single total does not say whether the server refuses connections or fails on requests. All of them are errors **of the contender**; failures of the tester itself invalidate the step separately (§4). |
 | Batch size | for each "with" variant (`gateway` included): the mean number of keys per SQL request sent, and its distribution. Instrumented in the contender's code (a counter in the batch function), published for every step. A descriptive metric, with no verdict: it is what says whether the "with" column measures batching or only its overhead (§2.1). |
 | TTFB | *time to first byte*: delay between sending the request and receiving the first byte of the answer, what the user feels as "it responds" |
@@ -159,7 +159,7 @@ CPU** consumed by the GC.
 
 | Runtime | Contenders | Default GC | Pauses | Share of CPU | Remark |
 |---|---|---|---|---|---|
-| Go | **Sluice.go**, Go `net/http` (+ DataLoader), Gin | concurrent, parallel marking | `runtime/metrics` `/sched/pauses/total/gc:seconds` (histogram, read at the end of the step, zero cost) | `/cpu/classes/gc/total:cpu-seconds` ÷ total CPU | the Go cost is mostly CPU: 25% of `GOMAXPROCS` during marking, plus the *assist* (a goroutine that allocates too fast is put to work, inside the latency of its request). `GOGC` / `GOMEMLIMIT` tuning = a listed optimisation |
+| Go | **Sluice**, Go `net/http` (+ DataLoader), Gin | concurrent, parallel marking | `runtime/metrics` `/sched/pauses/total/gc:seconds` (histogram, read at the end of the step, zero cost) | `/cpu/classes/gc/total:cpu-seconds` ÷ total CPU | the Go cost is mostly CPU: 25% of `GOMAXPROCS` during marking, plus the *assist* (a goroutine that allocates too fast is put to work, inside the latency of its request). `GOGC` / `GOMEMLIMIT` tuning = a listed optimisation |
 | Node | Express 5 (+ DataLoader), Fastify | generational, Orinoco (V8) | `PerformanceObserver` on the `gc` entries | sum of the `gc` durations ÷ step duration | a single event loop: one pause blocks **all** the in-flight requests of the process |
 | Java | Spring Boot | G1 | `-Xlog:gc*:file=…` (the JVM's unified log) | same, cumulated GC time; JFR (*Java Flight Recorder*, the built-in profiler) as a cross-check | generational ZGC = a listed optimisation, it is the documented p99 lever |
 | .NET | ASP.NET Core | Server GC (ASP.NET Core's default) | EventPipe GC events (`dotnet-counters`, `dotnet-trace`) | `% Time in GC` counter | |
@@ -215,7 +215,7 @@ possible to check 100% of the answers under load (§4), and the most likely
 class of bug of a batching is precisely one key's row returned to another
 key's request.
 
-**Batching of *different* requests.** Sluice.go's `gateway` batches
+**Batching of *different* requests.** Sluice's `gateway` batches
 different requests (64 distinct keys → a single `= ANY`). This is not a
 cache: it is the project's mechanism. Every contender is therefore
 measured **without and with** batching, when its ecosystem has a
@@ -225,8 +225,8 @@ elsewhere.
 
 | Ecosystem | "With" mechanism | Remark |
 |---|---|---|
-| Sluice.go | `gateway` | merge into `= ANY`. A **time** window: `Within` starts at the first key of a batch, the batch leaves at `Size` keys or at the deadline. `Within` is mandatory and **has no default**: the standard version takes the values of the package doc's example (`Size: 64, Within: 2 ms`), declared as such. |
-| Go | DataLoader (`vikstrous/dataloadgen` or `graph-gophers/dataloader`) | **the most direct comparison**: same language, same driver, only the mechanism changes. Without it, Sluice.go would be the only Go "with", and the gap would mix the effect of batching and that of the framework. Default window 16 ms (`graph-gophers`, to check for `dataloadgen`). |
+| Sluice | `gateway` | merge into `= ANY`. A **time** window: `Within` starts at the first key of a batch, the batch leaves at `Size` keys or at the deadline. `Within` is mandatory and **has no default**: the standard version takes the values of the package doc's example (`Size: 64, Within: 2 ms`), declared as such. |
+| Go | DataLoader (`vikstrous/dataloadgen` or `graph-gophers/dataloader`) | **the most direct comparison**: same language, same driver, only the mechanism changes. Without it, Sluice would be the only Go "with", and the gap would mix the effect of batching and that of the framework. Default window 16 ms (`graph-gophers`, to check for `dataloadgen`). |
 | Node | DataLoader | merge by keys. Default window: the batch leaves on `process.nextTick`, **no delay**. Now Node drains the `nextTick` queue after **every** I/O callback, and every HTTP/1.1 request arrives through its own socket callback: the batch leaves before the next request is read. **Expected batch size ≈ 1** in standard (a few HTTP/2 streams arrived in the same packet, at best). Node's standard "with" column then measures the overhead without the gain: it is the result of the default, published as such, with the batch size (§1.2) that shows it. The optimised version passes a time-window `batchScheduleFn` (`setTimeout`), listed as an optimisation. **To check at the local scouting** before building the rest of the column. |
 | .NET | GreenDonut (the .NET port of DataLoader) | **not `NpgsqlBatch`**: it sends several requests from the **same** caller in one round trip, it does not batch concurrent HTTP requests. **Settled (`c1b7b93`, `comparison/README.md` "`dotnet-minimal/` — the .NET contender")**: GreenDonut merges concurrent keys into `= ANY` like the other columns, it is the "with" column (`dataloader-doc`); Npgsql multiplexing (`Multiplexing=true`) *pipelines* the commands of concurrent requests over fewer connections without merging them, it is a variant of the optimised image (`multiplexing-opt`, same code, the pool option), measured rather than decided on paper. |
 | Rust | `async-graphql`'s `DataLoader`, used **alone** (without GraphQL: it takes a batch function and a Tokio `spawn`) | the only documented and maintained Rust DataLoader; **time** window by default (1 ms, batches ≤ 1,000, to check on the frozen version). Adds `async-graphql` to the contender's graph: counted in its dependencies (§1.1), it is the real cost. Level: see §2.6. |
@@ -262,7 +262,7 @@ ecosystems:
   the default, and the "why" sentence of §5 says so.
 - **The cost of batching is published too**: the window that accumulates
   keys adds latency when traffic is low. The lowest load point (§3.2) shows
-  it; it is a legitimate "where Sluice.go loses" (§5).
+  it; it is a legitimate "where Sluice loses" (§5).
 
 ### 2.2 Static and dynamic
 
@@ -337,14 +337,14 @@ UDP, always encrypts).
 
 | Contender | HTTP/1.1 | HTTP/2 | HTTP/3 |
 |---|---|---|---|
-| Sluice.go | `net/http` (standard), `httpstream` `Serve` (optimised) | `net/http` (standard), `httpstream` `ServeH2Conn` (optimised) | `httpstream` `ServeH3Conn` on Sluice.go's `quic`, optimised only, the standard path (`net/http`) does not speak it |
-| Go | `net/http` | `net/http` | **`quic-go`** (`http3`), the de facto HTTP/3 in Go (Caddy's), optimised only: the stdlib does not speak it. Same language as Sluice.go, so **the direct reference** for Sluice.go's `quic` |
+| Sluice | `net/http` (standard), `httpstream` `Serve` (optimised) | `net/http` (standard), `httpstream` `ServeH2Conn` (optimised) | `httpstream` `ServeH3Conn` on Sluice's `quic`, optimised only, the standard path (`net/http`) does not speak it |
+| Go | `net/http` | `net/http` | **`quic-go`** (`http3`), the de facto HTTP/3 in Go (Caddy's), optimised only: the stdlib does not speak it. Same language as Sluice, so **the direct reference** for Sluice's `quic` |
 | .NET | Kestrel | Kestrel | Kestrel (msquic), supported by Microsoft |
 | Python | uvicorn | Granian (optimised) | Hypercorn + `aioquic` (optimised, to evaluate) |
 | Node, Java, Rust | yes | yes | not supported by the chosen stack (§2.6) |
 
 The comparison can only pit those that speak it against each other in
-HTTP/3: **Sluice.go against Go/`quic-go`** at level 1, and .NET at level 2.
+HTTP/3: **Sluice against Go/`quic-go`** at level 1, and .NET at level 2.
 The comparison of the three protocols with one another is the object of the
 internal study (§8).
 
@@ -355,7 +355,7 @@ the card splits and groups UDP datagrams; without them, every packet costs
 a system call and HTTP/3 looks more expensive than it is).
 
 **Generator in HTTP/3**: its QUIC client is `quic-go`, which shares no code
-with Sluice.go. Against a `quic-go` server, however, client and server
+with Sluice. Against a `quic-go` server, however, client and server
 share the same code and a symmetric bug would hide itself: the HTTP/3
 cross-check is made with an independent client, `h2load` (nghttp2 compiled
 with ngtcp2, which speaks h1, h2 and h3).
@@ -380,7 +380,7 @@ versions):
 
 | Contender | Documented mechanism | Algorithms |
 |---|---|---|
-| Sluice.go | **none today.** The Go stdlib gives `compress/gzip` and `compress/flate` (deflate); no brotli or zstd | gzip, deflate, to write, stdlib only (§8) |
+| Sluice | **none today.** The Go stdlib gives `compress/gzip` and `compress/flate` (deflate); no brotli or zstd | gzip, deflate, to write, stdlib only (§8) |
 | Go `net/http` | none in the stdlib; a hand-written `compress/gzip` wrapper (optimised) | gzip, deflate |
 | Express / Fastify | `compression` / `@fastify/compress` | gzip, deflate, br (zstd depending on the version) |
 | Rust | `tower-http` `CompressionLayer` | gzip, deflate, br, zstd |
@@ -410,7 +410,7 @@ at level 1 on the list 1,000, standard version, variants without batching
 (compression is independent of batching), h1 and h2, at the fixed points
 only, **with no verdict**: 4 contenders × 2 protocols = 8 configurations.
 Brotli, zstd and deflate at level 2, among those that offer them. What
-Sluice.go loses for lack of brotli and zstd is read there, against
+Sluice loses for lack of brotli and zstd is read there, against
 `tower-http`.
 
 ---
@@ -426,10 +426,10 @@ Safeguards for the optimised version:
 - stays acceptable in production: no disabling of validation, TLS or error
   logs; no response cache (the requests are all different, a cache would be
   cheating); no violation of the protocol;
-- Sluice.go also has its standard version and its optimised version, at the
+- Sluice also has its standard version and its optimised version, at the
   same budget;
 - **bias to declare**: the same author writes all the versions, and knows
-  Sluice.go better than the others. Mitigation: the optimisations of the
+  Sluice better than the others. Mitigation: the optimisations of the
   others come from their official sources, everything is published, and
   review by practitioners of each ecosystem is sought before publication.
 
@@ -483,8 +483,8 @@ said.
 
 | Ecosystem | Runtime | HTTP framework chosen | What justifies it | Database access | "With" batching | Level |
 |---|---|---|---|---|---|---|
-| **Sluice.go** | Go 1.26 | standard: **`net/http`** + the glue of `example/orders` (the documented pattern); optimised: **`httpstream`**, Sluice.go's h1/h2/h3 server, listed as an optimisation (like Granian for Python) | the subject. With `net/http` in standard, Sluice.go without batching against Go `net/http` without batching isolates the framework at an equal HTTP server | **`sluice/postgres`**, Sluice.go's driver (protocol v3 on the stdlib alone, binary parameters, `= ANY($1)` in one round trip); `pgx` under the same `gateway` is an axis of the internal study (§8) | `gateway` | 1 |
-| **Go** | Go 1.26 | **`net/http`** (stdlib) | 32% of Go developers use it directly, and it is the base under Gin, Echo, Chi: it is the reference with no framework, on the same runtime as Sluice.go. Gin is **the most used** (48%) | `pgx` (`pgxpool`), the reference PostgreSQL driver in Go | DataLoader (`dataloadgen`) | 1 |
+| **Sluice** | Go 1.26 | standard: **`net/http`** + the glue of `example/orders` (the documented pattern); optimised: **`httpstream`**, Sluice's h1/h2/h3 server, listed as an optimisation (like Granian for Python) | the subject. With `net/http` in standard, Sluice without batching against Go `net/http` without batching isolates the framework at an equal HTTP server | **`sluice/postgres`**, Sluice's driver (protocol v3 on the stdlib alone, binary parameters, `= ANY($1)` in one round trip); `pgx` under the same `gateway` is an axis of the internal study (§8) | `gateway` | 1 |
+| **Go** | Go 1.26 | **`net/http`** (stdlib) | 32% of Go developers use it directly, and it is the base under Gin, Echo, Chi: it is the reference with no framework, on the same runtime as Sluice. Gin is **the most used** (48%) | `pgx` (`pgxpool`), the reference PostgreSQL driver in Go | DataLoader (`dataloadgen`) | 1 |
 | | | **Gin** | the most used (48%, JetBrains 2025). On top of `net/http`, the expected gap is small, but a Go reader will ask for it | `pgx` | none (the mechanism is already measured on `net/http`) | 2 |
 | **Node** | Node 24 LTS | **Express 5** | still leading in usage (State of JS 2025); 572 M downloads/month, against 62 M for NestJS and 58 M for Fastify | `pg` (node-postgres): 235 M/month, it is also the base of Drizzle | DataLoader (57 M/month) | 1 |
 | | | **Fastify** | the performance-oriented Node framework, the choice of the initial scoping | `pg` | none (already measured on Express) | 2 |
@@ -511,7 +511,7 @@ reader does not take an absence for an oversight:
 1 through **Express**, and not through Fastify; Fastify and Gin enter at
 level 2. At level 1, Express replaces Fastify at an equal number of
 variants: the counts of §6 and §7 are unchanged. At level 2, Gin and
-Fastify add 4 comparisons against Sluice.go and 2 standard/optimised (§7.4).
+Fastify add 4 comparisons against Sluice and 2 standard/optimised (§7.4).
 
 Sources (consulted on 2026-10-06):
 [Stack Overflow 2025](https://survey.stackoverflow.co/2025/technology/) ·
@@ -531,7 +531,7 @@ and published; those cited here are the targeted state, not a decision.
 
 | | Rust | Java | Python |
 |---|---|---|---|
-| **The question** | **the ceiling**: the compiled language, with no GC, on the fastest asynchronous runtime. Separates what comes from the language from what comes from the mechanism: if Rust without batching beats Sluice.go without, and Sluice.go with beats Rust without, the gap is the batching, not the language | **the enterprise default**: one thread per request, JIT, the HikariCP pool. What the majority of teams actually deploy | **the most widespread API ecosystem**: interpreter, GIL (the lock that prevents two Python threads from executing code at the same time: a process uses only one core), parallelism by process. A much lower capacity is expected; what is informative is **elsewhere**: lines of code, concepts, and the standard → optimised gap, probably the largest of all |
+| **The question** | **the ceiling**: the compiled language, with no GC, on the fastest asynchronous runtime. Separates what comes from the language from what comes from the mechanism: if Rust without batching beats Sluice without, and Sluice with beats Rust without, the gap is the batching, not the language | **the enterprise default**: one thread per request, JIT, the HikariCP pool. What the majority of teams actually deploy | **the most widespread API ecosystem**: interpreter, GIL (the lock that prevents two Python threads from executing code at the same time: a process uses only one core), parallelism by process. A much lower capacity is expected; what is informative is **elsewhere**: lines of code, concepts, and the standard → optimised gap, probably the largest of all |
 | **Level** | 1 (without); "with" at 2, see below | 2 | 2 |
 | **HTTP** | `axum` on `hyper`, multi-thread Tokio runtime | Spring Boot, Spring MVC (`spring-boot-starter-web`), embedded Tomcat | FastAPI |
 | **Server** | `axum::serve` in clear; `axum-server` + `rustls` for TLS (the `tls-rustls` example of the axum repository) | Tomcat, 200 threads (default) | standard: `fastapi run` (uvicorn); optimised: Granian |
@@ -828,7 +828,7 @@ generator's TTFB and TTLB look like a browser's.
   **separate counter** (§1.2), published per configuration; a single one,
   on a single repetition, marks the configuration "**incorrect answers
   under load**", with the rate where it appeared, and **no capacity is
-  published** for it. If it is Sluice.go, it is a bug to fix before any
+  published** for it. If it is Sluice, it is a bug to fix before any
   publication, and the campaign for that scenario is redone.
 - **The generator is not the bottleneck**: at the opening of the campaign,
   **for each scenario**, the generator targets a trivial server that
@@ -911,7 +911,7 @@ generator's TTFB and TTLB look like a browser's.
   the server (e.g. 4), database pool measured in both settings, the
   documented default of each contender, and an identical size for all.
   **The identical size is fixed before the campaign**, by a rule
-  independent of Sluice.go: the PostgreSQL wiki formula,
+  independent of Sluice: the PostgreSQL wiki formula,
   `(core_count × 2) + effective_spindle_count`, computed on the physical
   cores of the db machine, with `effective_spindle_count = 0` since the
   dataset fits in memory (§2.2). It weighs heavily: at 1 ms web↔db, a
@@ -988,7 +988,7 @@ generator's TTFB and TTLB look like a browser's.
    under SLO** (median and confidence interval), database connections used,
    SLO and number of client connections used, connections held by the
    server.
-4. Three sentences: **why** the gap (the mechanism), and where Sluice.go
+4. Three sentences: **why** the gap (the mechanism), and where Sluice
    loses. For the dynamic cases, the sentence says what is arithmetic: the
    pool / web↔db RTT ceiling of a contender without batching (§4), so that
    "faster framework" is not read where it is "fewer SQL round trips".
@@ -1115,7 +1115,7 @@ Whether `oha` separates TTFB and TTLB therefore no longer changes anything.
   connections, key check on 100% and sampled full validation, ≤ 8 streams
   per connection, C recomputed per step, internal queue and `connect`
   failures published;
-- its h1/h2/h3 client shares **no code** with Sluice.go: a symmetric
+- its h1/h2/h3 client shares **no code** with Sluice: a symmetric
   client/server bug would hide itself;
 - **calibration over the whole distribution** against a server that sleeps
   exactly 5 ms: the p50 must equal 5 ms + injected RTT, to the resolution,
@@ -1144,16 +1144,16 @@ Still open:
 - **Node at level 1: Express 5 rather than Fastify** (§2.5). Express is
   what teams deploy (about 10× the downloads of Fastify); Fastify goes to
   level 2.
-- **Sluice.go standard on `net/http`, `httpstream` in optimised** (§2.5).
+- **Sluice standard on `net/http`, `httpstream` in optimised** (§2.5).
   The other choice, `httpstream` everywhere, would make the comparison of
-  Sluice.go against Go `net/http` a mix of two effects (server and
+  Sluice against Go `net/http` a mix of two effects (server and
   framework).
 - **Internal study before the comparison** (§8): it fixes the optimised
-  version of Sluice.go, with a declared bias (a dedicated study against one
-  day for the others). The other option: limit the optimised Sluice.go to
+  version of Sluice, with a declared bias (a dedicated study against one
+  day for the others). The other option: limit the optimised Sluice to
   the same day and publish the study separately. Recommended: the first,
   declared; it is the true best configuration that a user will adopt.
-- **Compression in Sluice.go**: gzip/deflate through the stdlib, to
+- **Compression in Sluice**: gzip/deflate through the stdlib, to
   prototype in `benchmarks/` before any API; brotli/zstd impossible without
   a dependency; the gap against `tower-http` will say whether the question
   deserves to be asked.
@@ -1195,7 +1195,7 @@ points above:
 Completed on 2026-10-06:
 
 - **§1.3 redone**: pauses **and** share of CPU, per runtime, on all the
-  runs; Go (Sluice.go included) measured mostly in CPU, its GC being
+  runs; Go (Sluice included) measured mostly in CPU, its GC being
   concurrent; Python added; Rust read through the allocator.
 - **§2.6 Rust, Java, Python**: the question of each stack, its standard and
   optimised stack, protocols, default pool, images, pitfalls.
@@ -1210,8 +1210,8 @@ Completed on 2026-10-06:
   their biases; exclusions published. Node at level 1 = **Express 5** (and
   not Fastify); Gin and Fastify at level 2; .NET = Minimal APIs + Dapper;
   Java = Spring Boot 4.0 on Java 25 (4.1.2 delivered, §2.5); Python 3.14;
-  Sluice.go standard on `net/http`, `httpstream` in optimised.
-- **The three protocols** (§2.3): HTTP/3 at level 1 for Sluice.go
+  Sluice standard on `net/http`, `httpstream` in optimised.
+- **The three protocols** (§2.3): HTTP/3 at level 1 for Sluice
   (`httpstream` + `quic`) and Go (`quic-go`), in optimised; .NET at level
   2; own HTTP/3 Holm family (n = 8). HTTP/3 cross-check with `h2load`
   (independent client). Level 1: 114 configurations.
@@ -1219,12 +1219,12 @@ Completed on 2026-10-06:
   fixed points, with no verdict; brotli, zstd, deflate at level 2; bytes
   and CPU per request, TTLB on a throttled link; generator test per
   encoding.
-- **§8 Sluice.go internal study**: one-factor-at-a-time axes around the
+- **§8 Sluice internal study**: one-factor-at-a-time axes around the
   supported path (transport, driver, `gateway`, transport batch, stream,
   compression, combination), grid protocols × losses × new connections ×
   traffic shape, "ready for production" column; it precedes the comparison
-  and fixes Sluice.go's optimised version.
-- **Correction**: Sluice.go reaches the database through `sluice/postgres`,
+  and fixes Sluice's optimised version.
+- **Correction**: Sluice reaches the database through `sluice/postgres`,
   not through `pgx` (§2.5).
 - **Level 2 Holm family**: 32 comparisons per metric, n = 64, Gin and
   Fastify included (§7.4).
@@ -1253,14 +1253,14 @@ with the protocol of §7. This is out of reach. We therefore measure by
 
 | Level | Content | Role |
 |---|---|---|
-| **1: core** | Sluice.go, Go (`net/http` + `pgx`, without and with DataLoader), Node (Express 5 + `pg`, without and with DataLoader), Rust (axum + `sqlx`), scope in §2.5 · standard **and** optimised versions · with/without batching (dynamic cases only) · small static, single read, list 1,000, mixed · HTTP/1.1 and HTTP/2 · **HTTP/3** for Sluice.go and Go/`quic-go`, in optimised (§2.3) · **gzip compression** on the list 1,000, at the fixed points, with no verdict (§2.3 bis) · TLS yes · capacity at 0 ms client, latency at 20 ms client · web↔db 1 ms · identical pool · containerisation (doc + optimised images) | the first publication |
+| **1: core** | Sluice, Go (`net/http` + `pgx`, without and with DataLoader), Node (Express 5 + `pg`, without and with DataLoader), Rust (axum + `sqlx`), scope in §2.5 · standard **and** optimised versions · with/without batching (dynamic cases only) · small static, single read, list 1,000, mixed · HTTP/1.1 and HTTP/2 · **HTTP/3** for Sluice and Go/`quic-go`, in optimised (§2.3) · **gzip compression** on the list 1,000, at the fixed points, with no verdict (§2.3 bis) · TLS yes · capacity at 0 ms client, latency at 20 ms client · web↔db 1 ms · identical pool · containerisation (doc + optimised images) | the first publication |
 | **2: extended** | + Python, Java, .NET (stacks in §2.5, §2.6) · + HTTP/3 for .NET (Kestrel) · + brotli, zstd, deflate among those that offer them · + Gin, Fastify (without batching) · + Rust with DataLoader (unless it moves to level 1, §2.6) · + TLS no · + default pool · + full loopback · + 10% of new connections · + plateau and spike profiles | complete the camps and the conditions |
 | **3: complete** | + HTTP/3 for Python (Hypercorn) · + 80 ms · + files 10 KB-100 MB · + list 100,000 · + write only · + connections profile · + Playwright sample | the edge cases |
 
-**Level 1 count**: 7 variants (Sluice.go, Go and Node without/with, Rust) ×
+**Level 1 count**: 7 variants (Sluice, Go and Node without/with, Rust) ×
 2 code versions on the 3 dynamic cases = 42, plus 4 variants × 2 on the
 small static = 8, × 2 protocols = 100 configurations, **+ 14 in HTTP/3**
-(Sluice.go and Go/`quic-go`, optimised version only, without and with on
+(Sluice and Go/`quic-go`, optimised version only, without and with on
 the 3 dynamic cases + the static: 2 × (6 + 1)) = **114 configurations**,
 plus 8 compression configurations at the fixed points only (§2.3 bis).
 Everything (levels 1, 2 and 3) is built and validated locally before the first
@@ -1410,8 +1410,8 @@ the scenarios and load points, hundreds of tests at 5% would produce dozens
 of chance "faster". Only the following comparisons receive a verdict,
 fixed before the campaign, and always at equal code version:
 
-- Sluice.go without batching against each other variant without (Go, Node,
-  Rust); Sluice.go with against each other variant with (Go, Node), for the
+- Sluice without batching against each other variant without (Go, Node,
+  Rust); Sluice with against each other variant with (Go, Node), for the
   standard version, then for the optimised one;
 - without against with batching, for each contender that has one, in each
   version;
@@ -1424,9 +1424,9 @@ per metric.
 (Python, Java, .NET, Gin, Fastify, and Rust with if it has not moved to
 level 1):
 
-- Sluice.go without against Python, Java, .NET, Gin, Fastify without: 5 × 2
+- Sluice without against Python, Java, .NET, Gin, Fastify without: 5 × 2
   versions = 10;
-- Sluice.go with against Java, .NET, Rust with: 3 × 2 = 6, plus Python with
+- Sluice with against Java, .NET, Rust with: 3 × 2 = 6, plus Python with
   in optimised only (§2.6): 7;
 - without against with: Java, .NET, Rust × 2 versions, Python in optimised:
   7;
@@ -1439,10 +1439,10 @@ m ≥ log₂(40 × 64) ≈ 11.3 non-tied rounds, 20 rounds are still enough (18/
 p = 0.0004 < 0.05/64 ≈ 0.00078).
 
 **HTTP/3 at level 1: its own family per scenario**, optimised version only
-(the only one to speak it): Sluice.go without against Go/`quic-go` without,
-Sluice.go with against Go with, without against with for each: **4
+(the only one to speak it): Sluice without against Go/`quic-go` without,
+Sluice with against Go with, without against with for each: **4
 comparisons** per metric, n = 8 (n = 2 on the static). The verdict pits two
-complete stacks (framework + QUIC); what falls to Sluice.go's `quic` alone
+complete stacks (framework + QUIC); what falls to Sluice's `quic` alone
 is read in the internal study (§8.4).
 
 **Primary metrics, the only ones to receive a verdict**, declared before
@@ -1462,7 +1462,7 @@ memory, it replaces the p99 as the primary metric.
 The **family** = scenario × protocol **within a publication** (§3.2), over
 the two primary metrics:
 n = 2 × 23 = **46** for a dynamic scenario, 2 × 10 = 20 for the static (3
-Sluice.go comparisons × 2 versions + 4 standard/optimised).
+Sluice comparisons × 2 versions + 4 standard/optimised).
 A family per load point let false positives through *between* families;
 reducing what receives a verdict settles the problem without pushing up
 the number of rounds.
@@ -1611,15 +1611,15 @@ configurations at the same time on the same machine; finally, 3 fixed
 points instead of 4, which only plays on the 7 full rounds, ~−5%. The
 generator and the analysis are automated: we launch, we read the report.
 
-## 8. Internal study: which Sluice.go implementation to recommend
+## 8. Internal study: which Sluice implementation to recommend
 
-The comparison answers "Sluice.go against the others". This study answers
+The comparison answers "Sluice against the others". This study answers
 another question: **among its own implementations, which one to recommend,
 for which use**. It has its own publication, its own statistical family and
 its own report, and it **precedes the comparison**: it is what fixes the
-optimised version of Sluice.go (§2.4).
+optimised version of Sluice (§2.4).
 
-**Bias to declare.** Sluice.go's optimised version comes out of a dedicated
+**Bias to declare.** Sluice's optimised version comes out of a dedicated
 study; those of the others come out of a day of work and their performance
 documentation. The asymmetry is published in the comparison, with a pointer
 to this study. Review by practitioners (§2.4) is the mitigation: they can
@@ -1630,7 +1630,7 @@ bring what the author does not know about their stack.
 | Layer | Options | Status |
 |---|---|---|
 | HTTP transport | `web` on `net/http` (h1; h2 by ALPN); `httpstream` + `webstream`: `Serve` (h1, and h2 by preface or ALPN), `ServeH2Conn`, `ServeH3Conn` | `net/http`: **supported path**. `httpstream`: **experimental**, a parser exposed to hostile input that the project itself says it does not yet stand behind |
-| QUIC (under HTTP/3) | Sluice.go's `quic`; external reference: `quic-go` | `quic`: **experimental**, not yet confronted with another implementation |
+| QUIC (under HTTP/3) | Sluice's `quic`; external reference: `quic-go` | `quic`: **experimental**, not yet confronted with another implementation |
 | PostgreSQL driver | `sluice/postgres`; `pgx` under the same `gateway` | `sluice/postgres`: the example's path |
 | Batching | `gateway`: `Size` (max batch size), `Within` (max wait from the first key) | both mandatory, no default for `Within` |
 | Batch on the transport side | `httpstream` `Config.Advanced.MaxRequestsPerBatch` (default 64), `MaxConcurrentStreams` (h2/h3, default 64 in h3) | |
@@ -1762,7 +1762,7 @@ what it replaces.
 
 **What is worth it, on the other hand: a streaming stage around the
 existing codecs.** The stdlib encoders are already streaming `io.Writer`s.
-"One batch = one write + one `Flush`" matches exactly Sluice.go's transport
+"One batch = one write + one `Flush`" matches exactly Sluice's transport
 unit: it is a few dozen lines, not a codec. Two points need care:
 - the **`Accept-Encoding` negotiation**: it is a hostile header, with `q=`
   weights, hence a small parser, table-tested and fuzzed;
@@ -1793,6 +1793,6 @@ on one set of VMs:
   the capacity part.
 
 The study goes **before** the comparison, since it fixes the optimised
-version of Sluice.go. It also serves as a dress rehearsal of the whole
+version of Sluice. It also serves as a dress rehearsal of the whole
 chain (h1/h2/h3 generator, `ifb`, validation under compression) on a single
 contender, before running fourteen.

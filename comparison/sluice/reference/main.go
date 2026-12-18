@@ -1,4 +1,4 @@
-// Command reference is Sluice.go in the study's reference configuration R
+// Command reference is Sluice in the study's reference configuration R
 // and nothing else, written as the guides teach it (docs/guide/web.md,
 // postgres.md, httpstream.md): the program the study counts the writing
 // cost of (§1.1). The server of the internal study, one directory up,

@@ -1,7 +1,7 @@
 # comparison — the study's own apparatus
 
 This directory holds what the comparison study runs, starting with the
-Sluice.go server it measures. It is **not** a result: nothing measured on a
+Sluice server it measures. It is **not** a result: nothing measured on a
 developer's machine is published here, not even a ratio. The figures of the
 study come from the campaign the study's protocol
 ([PROTOCOL.md](PROTOCOL.md)) describes, on the machines it names, and go to
@@ -355,7 +355,7 @@ Node standard and `dataloader`, Rust, Python, Java), the mixed scenario
 under h2 (R, Go optimised, Gin, Fastify, .NET multiplexing), the list
 under h3 (R, `sluice-reference`, Go optimised, .NET standard) — two
 rounds, short stages, a keyspace of a million rows: with a hundred
-thousand, the survey of a Sluice.go server on one core needs more keys
+thousand, the survey of a Sluice server on one core needs more keys
 than the keyspace holds, and the campaign stops, as §2.1 wants. The h3
 family comes first, the unit read's last, so that the shortest families
 fail early; the unit read's fixed points are 250, 500 and 1 000 req/s. It needs the
@@ -425,7 +425,7 @@ report.
 
 The nine points of §5 are each present, or say why they are not. One is
 left to a person and marked in the output: the three sentences that read
-the gap — the mechanism, where Sluice.go loses, what is arithmetic rather
+the gap — the mechanism, where Sluice loses, what is arithmetic rather
 than framework. The two columns of the writing cost, lines of code and
 dependencies, come from `-cost`, the table `cost.sh` prints, for every
 contender whose matrix entry names its line; a line the table lacks is
@@ -514,7 +514,7 @@ go tool pprof -top cpu.out
 
 ## The contract every contender honours
 
-Every server the study measures, Sluice.go and the others alike, keeps the
+Every server the study measures, Sluice and the others alike, keeps the
 same outside: whatever it is built with, the campaign starts it, loads it
 and reads it the same way. What it must honour:
 
@@ -638,7 +638,7 @@ ships (direct, then all), and the concepts one must know to write it.
   of packages for every version, so their versions share one count.
 - **Concepts** are written by hand, in `chain/concepts.tsv`.
 
-Sluice.go's line is `sluice/reference/` (see [`sluice/`](#sluice--the-server-of-the-internal-study)),
+Sluice's line is `sluice/reference/` (see [`sluice/`](#sluice--the-server-of-the-internal-study)),
 its contract lines `sluice/internal/contract`, and its dependencies those
 `go version -m` reads in its binary, the framework counted as one of
 them. On 2026-11-16: 265 lines, the most of the table, against 233 for
@@ -650,7 +650,7 @@ by a function `sluicegen` generates rather than decoded column by column
 by hand; the gateway's pipeline is written by `gateway.Lookup`, the
 parameters by `postgres.ParamOf`, and the channel of connections is a
 `postgres.Pool`, which replaces a broken one. The rest of the gap is the
-gateway itself, which the Go contender has none of: Sluice.go groups its
+gateway itself, which the Go contender has none of: Sluice groups its
 unit reads. One
 direct dependency, four in all: the framework, `x/crypto`, `x/sys`,
 `x/text`.
@@ -661,9 +661,9 @@ on the machine.
 ## `go-nethttp/` — the Go contenders
 
 Go's standard HTTP server and `pgx`, without grouping: the barest Go
-stack, on the same runtime as Sluice.go (study §2.5); its variant "with" a
+stack, on the same runtime as Sluice (study §2.5); its variant "with" a
 DataLoader; and Gin, the most used Go framework (level 2). A module of its
-own: it does not require the root module — a contender owes Sluice.go
+own: it does not require the root module — a contender owes Sluice
 nothing — and takes `pgx` and `quic-go` at the versions of `sluice/`, so
 that all of them measure the same driver and the same HTTP/3 stack.
 
@@ -714,7 +714,7 @@ log (`net/http` has none); database errors go to the standard `log`.
 **Optimisations (optimised version)**, each with its source:
 
 1. HTTP/3 through `quic-go`'s `http3` — a different server, listed as
-   `httpstream` is for Sluice.go. Source: `quic-go`'s documentation of its
+   `httpstream` is for Sluice. Source: `quic-go`'s documentation of its
    HTTP/3 server.
 2. Every answer encoded into a buffer from a `sync.Pool` and written in one
    go with its `Content-Length`. Source: `http.ResponseWriter.Write` (past
@@ -1269,7 +1269,7 @@ waited because every connection was busy carries that wait as latency.
 That is the correction of the coordinated omission, and what makes a
 closed-loop generator's figures too good. Everything it prints is a JSON
 line per stage, never a result of the study. It shares no code with
-Sluice.go: a bug symmetric between client and server would mask itself.
+Sluice: a bug symmetric between client and server would mask itself.
 
 What one stage does, over TLS (or HTTP/1.1 in clear for an `http://`
 URL) under `-proto h1` (HTTP/1.1, the default),
@@ -1360,7 +1360,7 @@ that is not ok. The mixed scenario is 80 % unit, 15 % list, 5 % write by
 position in the sequence, exact whatever the seed. HTTP/1.1 and HTTP/2 are
 `net/http`'s client; HTTP/3 is `quic-go`'s, required in `loadgen/go.mod`
 only, the version `interop/` and `sluice/` pin: the root module's graph
-is untouched (ADR 0002), and the generator never measures Sluice.go against
+is untouched (ADR 0002), and the generator never measures Sluice against
 itself.
 
 ### The ramp

@@ -1,4 +1,4 @@
-// Command sluice is the Sluice.go server of the internal study: the four
+// Command sluice is the Sluice server of the internal study: the four
 // scenarios of level 1 in the reference configuration R, every axis of the
 // study behind a flag. See ../README.md.
 package main

@@ -2,7 +2,7 @@
 
 ## What you will learn
 
-In twenty minutes: write a first program with Sluice.go, understand what a
+In twenty minutes: write a first program with Sluice, understand what a
 *stream* and a *batch* are, and know the four rules that avoid the early
 pitfalls. You need Go installed (version 1.26 or newer) and to know how to
 write a `for` loop. Nothing else. A word you do not know is likely in the
@@ -14,7 +14,7 @@ Picture a river of data: orders, lines of a file, answers from a database.
 You do not want to load all of it into memory at once — the river may be
 huge, or never end. You want to process it **as it comes**, by the bucket.
 
-Sluice.go (a *sluice* is a gate that regulates the flow of a waterway)
+Sluice (a *sluice* is a gate that regulates the flow of a waterway)
 gives you exactly that:
 
 - a **stream** (`Stream`): the river, a sequence of values arriving in order;
@@ -23,7 +23,7 @@ gives you exactly that:
 - **operators**: the stations along the river, which filter, transform,
   regroup.
 
-The important point, the one that sets Sluice.go apart: **the reader sets
+The important point, the one that sets Sluice apart: **the reader sets
 the pace**. Until you ask for the next bucket, nothing is produced. A
 program that reads slowly does not overflow memory. That is called
 *back-pressure*; here it is not a mechanism to turn on, it is the very
@@ -169,7 +169,7 @@ for b := range s {
 ```
 
 > **In plain words.** Process the batch during the loop iteration, or copy
-> it. It is the one rule that surprises, and it is the reason Sluice.go
+> it. It is the one rule that surprises, and it is the reason Sluice
 > costs almost nothing per element.
 
 ### Rule 2 — `Map` writes into the batch it receives
@@ -232,7 +232,7 @@ batch, rule 1). Turn the rows into structs first, then regroup
 ### What happens *around* the stream
 
 Opening a file can fail before the first line; closing it can fail after
-the last. No element is there to carry those errors. Sluice.go puts them
+the last. No element is there to carry those errors. Sluice puts them
 beside the stream, in a `Source`:
 
 ```go
@@ -282,7 +282,7 @@ decide to stop (`TakeWhile`, or a terminal returning `false`).
 ## When a panic is really an error
 
 A Go iterator has no way to return an error in the middle of a walk.
-Sluice.go therefore uses a *panic* (Go's abrupt stop) for a few precise,
+Sluice therefore uses a *panic* (Go's abrupt stop) for a few precise,
 named situations — the branches of a `Split` read in the wrong order
 (`ErrSplitStalled`), for one. The operators you will meet next have theirs,
 each listed with what to do in [Troubleshooting](../reference/troubleshooting.md).

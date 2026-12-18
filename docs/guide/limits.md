@@ -1,6 +1,6 @@
 # Limits
 
-This page says what Sluice.go **does not do**, module by module, and why.
+This page says what Sluice **does not do**, module by module, and why.
 Three reasons come up, and the difference matters:
 
 - **On purpose**: a design choice, with its reason, that will not change

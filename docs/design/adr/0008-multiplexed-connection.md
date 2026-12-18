@@ -220,7 +220,7 @@ What remains of the HTTP/3 p99 gap is mostly the apparatus, and partly the
 server. Against the load generator's trivial server, which answers with
 quic-go from documents prepared at startup, the static scenario's HTTP/3 p99
 is 2.3-3.0 times the HTTP/1.1 figure at 256 connections and 1.9-3.3 at
-1,024; Sluice.go's is 0.93-0.98 times the trivial server's at 256, and 0.53
+1,024; Sluice's is 0.93-0.98 times the trivial server's at 256, and 0.53
 then 1.20 at 1,024, where the tail is noise. The quic-go client and UDP on
 the loopback set that floor whatever the server.
 

@@ -18,7 +18,7 @@ places is.
   next, called once per batch — the web path's shape (`httpstream.Handler`,
   the `web/stream` stages).
 - **Pull / push** — in pull, the reader asks for the next batch; in push,
-  the source sends it when it has it. Sluice.go is pull-based.
+  the source sends it when it has it. Sluice is pull-based.
 - **Back-pressure** — what slows a source down when the reader cannot keep
   up; in pull, it follows from the very shape of the type.
 - **Iterator** — in Go, a function that `for range` can walk; `iter.Seq` is
