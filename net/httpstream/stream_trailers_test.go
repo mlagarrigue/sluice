@@ -168,6 +168,60 @@ func TestTrailersHTTP3BesideTheHead(t *testing.T) {
 	}
 }
 
+// Trailers of a streamed body are held to the rules every trailer section is
+// (checkRequestTrailer), whether they arrive beside the head or after it was
+// handed over: one that carries a connection-specific field or a
+// pseudo-header has the stream refused with H3_MESSAGE_ERROR in its
+// delivery — beside the head, before the request is handed over; after, not
+// carried to the body, to reach the handler once the body ends.
+func TestTrailersHTTP3BesideTheHeadAreChecked(t *testing.T) {
+	head := appendH3Frame(h3Request("POST", "/"), h3Data, []byte("ab"))
+	for _, field := range []Header{
+		{Name: []byte("transfer-encoding"), Value: []byte("chunked")},
+		{Name: []byte(":path"), Value: []byte("/other")},
+		{Name: []byte("x-sum"), Value: []byte("1")}, // the witness: accepted
+	} {
+		trailers := appendH3Frame(nil, h3Headers, appendQPACK(nil, []Header{field}))
+		witness := string(field.Name) == "x-sum"
+		t.Run("beside the head, "+string(field.Name), func(t *testing.T) {
+			a := streamingAssembler(Config{})
+			batch, _, failed, err := a.Frames([]quic.Frame{streamFrame(0, slices.Concat(head, trailers), false)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if witness {
+				if batch.Len() != 1 || len(failed) != 0 {
+					t.Fatalf("witness: %d requests, %v; want the request handed over", batch.Len(), failed)
+				}
+				return
+			}
+			if batch.Len() != 0 || len(failed) != 1 || failed[0].Code != h3MessageError {
+				t.Errorf("trailers carrying %s beside the head: %d requests, %v; want the stream refused with H3_MESSAGE_ERROR", field.Name, batch.Len(), failed)
+			}
+		})
+		t.Run("after the hand-over, "+string(field.Name), func(t *testing.T) {
+			a := streamingAssembler(Config{})
+			batch, _, failed, err := a.Frames([]quic.Frame{streamFrame(0, head, false)})
+			if err != nil || batch.Len() != 1 || len(failed) != 0 {
+				t.Fatalf("the head's delivery: %d requests, %v, %v", batch.Len(), failed, err)
+			}
+			_, _, failed, err = a.Frames([]quic.Frame{streamFrame(0, trailers, true)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if witness {
+				if len(failed) != 0 {
+					t.Fatalf("witness: %v; want the trailers taken", failed)
+				}
+				return
+			}
+			if len(failed) != 1 || failed[0].Code != h3MessageError {
+				t.Errorf("trailers carrying %s after the hand-over: %v; want the stream refused with H3_MESSAGE_ERROR", field.Name, failed)
+			}
+		})
+	}
+}
+
 // One handler reads the trailers of a whole body and of a streamed one by
 // the same code — ReadAll, then Trailers — because a handler written above
 // this package does not know which mode its server was given.
