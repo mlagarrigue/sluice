@@ -14,7 +14,8 @@ import (
 // (RFC 8470 §5.1). Unless Config.EarlyData allows it, it is answered 425 in
 // its place and never reaches the handler, which answers the rest of the
 // batch in order; allowed, it is handled like the others. Any value of the
-// field counts, an empty one too, as §5.1 has an invalid one read as "1".
+// field counts, an empty one too, as §5.1 has an invalid one read as "1",
+// and so does a field sent twice, which §5.1 reads as a single "1" too.
 func TestApplyAnswersEarlyDataWith425UnlessAllowed(t *testing.T) {
 	batch := func() sluice.Batch[Request] {
 		return sluice.Batch[Request]{Items: []Request{
@@ -22,6 +23,7 @@ func TestApplyAnswersEarlyDataWith425UnlessAllowed(t *testing.T) {
 			{Method: []byte("POST"), Target: []byte("/b"), Headers: []Header{{Name: []byte("Early-Data"), Value: []byte("1")}}},
 			{Method: []byte("GET"), Target: []byte("/c"), Headers: []Header{{Name: []byte("early-data"), Value: []byte("yes")}}},
 			{Method: []byte("GET"), Target: []byte("/d"), Headers: []Header{{Name: []byte("early-data"), Value: []byte{}}}},
+			{Method: []byte("POST"), Target: []byte("/e"), Headers: []Header{{Name: []byte("early-data"), Value: []byte{}}, {Name: []byte("Early-Data"), Value: []byte("1")}}},
 		}}
 	}
 	var seen []string
@@ -41,9 +43,9 @@ func TestApplyAnswersEarlyDataWith425UnlessAllowed(t *testing.T) {
 		status []int
 		seen   []string
 	}{
-		{"nothing allowed", nil, []int{200, 425, 425, 425}, []string{"/a"}},
-		{"GET allowed", getOnly, []int{200, 425, 200, 200}, []string{"/a", "/c", "/d"}},
-		{"everything allowed", func(*Request) bool { return true }, []int{200, 200, 200, 200}, []string{"/a", "/b", "/c", "/d"}},
+		{"nothing allowed", nil, []int{200, 425, 425, 425, 425}, []string{"/a"}},
+		{"GET allowed", getOnly, []int{200, 425, 200, 200, 425}, []string{"/a", "/c", "/d"}},
+		{"everything allowed", func(*Request) bool { return true }, []int{200, 200, 200, 200, 200}, []string{"/a", "/b", "/c", "/d", "/e"}},
 	} {
 		seen = nil
 		res, err := apply(context.Background(), handle, batch(), tc.early)
