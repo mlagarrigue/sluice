@@ -173,6 +173,19 @@ func DecodeNumeric(b []byte) (Numeric, error) {
 		if first := int16(binary.BigEndian.Uint16(b[8:])); first == 0 { //nolint:gosec // G115: the protocol field is int16
 			return Numeric{}, fmt.Errorf("%w: numeric's first digit group is zero, which the server strips", ErrCodec)
 		}
+
+		// Nor does a value from the server carry a non-zero digit past its
+		// display scale. The server truncates such digits away when a value
+		// comes in (`numeric_recv` calls `trunc_var` with the scale it was
+		// given) and `numeric_send` returns what was stored, so none ever
+		// comes back out. Tolerating one would make [Numeric.String], which
+		// stops at the scale, render a different number: 0.0150 at scale 2
+		// prints "0.01", and digits lying wholly past the scale of a negative
+		// value print "-0.00…", which parses back without its sign. It is
+		// refused rather than truncated as the server does, for the reason
+		// above: a value no server sends means the stream is being misread.
+		//
+		// A trailing zero group is not judged here: it hides nothing.
 		n.Digits = make([]int16, ndigits)
 		for i := range ndigits {
 			d := int16(binary.BigEndian.Uint16(b[8+2*i:])) //nolint:gosec // G115: the protocol field is int16
@@ -181,8 +194,36 @@ func DecodeNumeric(b []byte) (Numeric, error) {
 			}
 			n.Digits[i] = d
 		}
+		// Group i sits i−Weight groups after the point, so its last
+		// 4·(i−Weight)−Dscale decimal places are past the scale: none for the
+		// groups before Weight+Dscale/4+1, and a value the server sends has at
+		// most its last group from there. Judging only those keeps the check
+		// out of the loop above, which every digit of every value goes
+		// through.
+		for i := max(0, int(n.Weight)+int(n.Dscale)/4+1); i < ndigits; i++ {
+			if hidesDecimals(n.Digits[i], 4*(i-int(n.Weight))-int(n.Dscale)) {
+				return Numeric{}, fmt.Errorf("%w: numeric digit %d is %d, with decimals past the display scale of %d, which the server truncates", ErrCodec, i, n.Digits[i], n.Dscale)
+			}
+		}
 	}
 	return n, nil
+}
+
+// hidesDecimals reports whether the digit group d has a non-zero decimal
+// among its last hidden places, those past the display scale.
+func hidesDecimals(d int16, hidden int) bool {
+	switch {
+	case hidden <= 0:
+		return false
+	case hidden == 1:
+		return d%10 != 0
+	case hidden == 2:
+		return d%100 != 0
+	case hidden == 3:
+		return d%1000 != 0
+	default:
+		return d != 0
+	}
 }
 
 // AppendNumeric appends a numeric. The wire counts its digit groups on 16

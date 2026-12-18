@@ -164,6 +164,17 @@ func TestDecodeNumericRejectsMalformed(t *testing.T) {
 		{"unknown sign", []byte{0, 0, 0, 0, 0x11, 0x11, 0, 0}},
 		{"digit out of range", []byte{0, 1, 0, 0, 0, 0, 0, 0, 0x27, 0x11}}, // 10001
 		{"NaN carrying digits", []byte{0, 1, 0, 0, 0xC0, 0x00, 0, 0, 0, 1}},
+		// Digits past the display scale, which the server truncates away on
+		// input: the fuzz finding (both groups thousands of places past a
+		// scale of 12336), a whole group past the scale, and a hidden decimal
+		// in the group that holds the last decimal the scale allows, two
+		// (0.0150 at scale 2), one (0.1235 at scale 3) and three (0.1500 at
+		// scale 1) places past it.
+		{"digits far past the scale", []byte("\x00\x02\x820@\x0000 0 0")},
+		{"group past the scale", AppendNumeric(nil, Numeric{Weight: -1, Dscale: 4, Digits: []int16{1, 1}})},
+		{"decimal past the scale", AppendNumeric(nil, Numeric{Weight: -1, Dscale: 2, Digits: []int16{150}})},
+		{"last decimal of a group past the scale", AppendNumeric(nil, Numeric{Weight: -1, Dscale: 3, Digits: []int16{1235}})},
+		{"three decimals of a group past the scale", AppendNumeric(nil, Numeric{Weight: -1, Dscale: 1, Digits: []int16{1500}})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -171,6 +182,21 @@ func TestDecodeNumericRejectsMalformed(t *testing.T) {
 				t.Errorf("got %v, want ErrCodec", err)
 			}
 		})
+	}
+}
+
+// The last decimal a scale allows is a digit like any other: 0.01 at scale 2
+// is the group 0100, whose hidden places are zero, and it decodes.
+func TestDecodeNumericKeepsTheLastDecimalItsScaleAllows(t *testing.T) {
+	n, err := DecodeNumeric(AppendNumeric(nil, Numeric{Weight: -1, Dscale: 2, Digits: []int16{100}}))
+	if err != nil || n.String() != "0.01" {
+		t.Errorf("0.01 at scale 2 = %+v, %v", n, err)
+	}
+	// A trailing zero group past the scale hides nothing: 1 at scale 0,
+	// sent with a zero group after the point, is still 1.
+	n, err = DecodeNumeric(AppendNumeric(nil, Numeric{Weight: 0, Dscale: 0, Digits: []int16{1, 0}}))
+	if err != nil || n.String() != "1" {
+		t.Errorf("1 with a trailing zero group = %+v, %v", n, err)
 	}
 }
 
