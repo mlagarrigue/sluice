@@ -280,11 +280,13 @@ func TestH2RefusesMalformedTrailers(t *testing.T) {
 //
 // The server is driven through serveH2, whose per-connection goroutine is the
 // test's own: once ServeH2Conn has returned, no goroutine should be running a
-// function of this package. That is checked by
-// name rather than against a goroutine count, so there is no baseline to
-// guess and no settling to wait for.
+// function of this package. That is checked by name rather than against a
+// goroutine count, so there is no count to guess and no settling to wait
+// for; the goroutines already running when the test began are set aside by
+// their identifiers, so a leak an earlier test left is not blamed on this one.
 func TestH2ConnectionsLeaveNoGoroutines(t *testing.T) {
 	const chunk, chunks = 4 << 10, 8
+	before := packageGoroutineIDs()
 	addr, _ := serveH2(t, Config{}, func(_ context.Context, b sluice.Batch[Request]) sluice.Batch[Response] {
 		out := make([]Response, 0, b.Len())
 		for _, r := range b.Items {
@@ -327,7 +329,7 @@ func TestH2ConnectionsLeaveNoGoroutines(t *testing.T) {
 	// goroutine is still listed while its deferred close runs.
 	var left []string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if left = packageGoroutines(); len(left) == 0 {
+		if left = newPackageGoroutines(before); len(left) == 0 {
 			return
 		}
 	}
@@ -360,4 +362,33 @@ func packageGoroutines() []string {
 		}
 	}
 	return out
+}
+
+// packageGoroutineIDs is the identifiers — "goroutine N" — of the goroutines
+// packageGoroutines lists now: taken when a test starts, they keep a goroutine
+// an earlier test left behind from being blamed on this one.
+func packageGoroutineIDs() map[string]bool {
+	ids := map[string]bool{}
+	for _, g := range packageGoroutines() {
+		ids[goroutineID(g)] = true
+	}
+	return ids
+}
+
+// newPackageGoroutines is packageGoroutines without the goroutines before
+// names.
+func newPackageGoroutines(before map[string]bool) []string {
+	var out []string
+	for _, g := range packageGoroutines() {
+		if !before[goroutineID(g)] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// goroutineID is the "goroutine N" a stack of runtime.Stack opens with.
+func goroutineID(stack string) string {
+	id, _, _ := strings.Cut(stack, " [")
+	return id
 }
