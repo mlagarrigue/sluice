@@ -72,6 +72,13 @@ jobs:
       - name: Build the module on 386
         run: GOARCH=386 CGO_ENABLED=0 go build ./...
 
+      # The HTTP/2 rapid-reset allowance multiplies two configured counts: on
+      # a 32-bit int the product wrapped, and the first reset after a long
+      # connection ended it. The cases past 2^31 of net/httpstream's tests
+      # are in a file built for 64-bit targets only.
+      - name: Test the reset allowance on 386
+        run: GOARCH=386 CGO_ENABLED=0 go test -run '^TestH2ResetAllowanceDoesNotOverflow$' ./net/httpstream/
+
       # Two net/quic/udp tests skip on a host that lacks what they need, and
       # a skip reads like a pass: the udp6 case of the packet-information
       # test wants a second IPv6 address, the path MTU cache probe an
