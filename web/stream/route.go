@@ -57,6 +57,9 @@ type routeSegment struct {
 // not say. For the same reason it refuses a row no request can reach, because
 // an earlier row of the same method matches everything it would: a literal
 // route belongs above the wildcard route that would otherwise swallow it.
+// It refuses a method that is not a token either — a list such as "GET,POST",
+// a letter outside ASCII, a line break — because no request carries one: a
+// route for two methods is written as two routes.
 //
 // A refusal is a panic, as with [net/http.ServeMux]: the table is written in
 // the program, so a bad row is a programming error, found at startup and
@@ -78,7 +81,7 @@ func compile(routes []Route) (*Router, error) {
 	}
 	rt := &Router{routes: make([]compiledRoute, 0, len(routes))}
 	for _, r := range routes {
-		if r.Method == "" || strings.ContainsAny(r.Method, " \t") {
+		if !isToken(r.Method) {
 			return nil, fmt.Errorf("stream: %q is not a method", r.Method)
 		}
 		if !strings.HasPrefix(r.Pattern, "/") {

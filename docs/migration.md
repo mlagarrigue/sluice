@@ -179,6 +179,11 @@ behavior that keep the signatures — a value now refused — come last.
   `web.TransportStatus(d)` gives the 415 and the handler adds the header. A client or a test that
   expected 400, or the old code, expects 415 and the new one. Such a body was not decoded before
   either.
+- **A route method that is not a token is refused** (`fix(web): refuse a route method that is not a token`):
+  `stream.NewRouter` panics at startup on a `Route` whose `Method` is not an HTTP token (RFC 9110
+  §5.6.2): a list such as `"GET,POST"`, a letter outside ASCII or a line break. Such a row
+  matched no request before. Write one route per method, `{Method: "GET", ...}` and
+  `{Method: "POST", ...}`, with the same pattern and handler.
 
 ### QUIC: `net/quic`
 
