@@ -220,6 +220,11 @@ behavior that keep the signatures — a value now refused — come last.
   `CreditOnRelease` keep theirs), `ListenerConfig.PreferredAddress` is renamed `PreferredSocket`
   (it is a socket), `ListenerConfig.TokenKey` is renamed `RetryTokenKey`, and `Conn.Stream` becomes
   `Conn.OpenStreamsTo`, since it opens every lower-numbered stream of its kind. Rename the uses.
+- **A socket must be comparable** (`8530bc0`): `Dial`, `DialEarly`, `NewListener` (for the socket
+  and for `Advanced.PreferredSocket`) and `Conn.Rebind` refuse a `net.PacketConn` that `==` cannot
+  compare, such as a struct value holding a slice, with an error matching `ErrQUIC`; it used to be
+  accepted and to crash the process later, in a goroutine. Pass a pointer to the struct instead.
+  `NewListener` also refuses a `PreferredSocket` that is the listener's own socket (`617a061`).
 - **`FrameStream` is gone from the exported names**
   (`b5806e3`): test a frame with `Frame.IsStream`, which also
   covers the seven other STREAM types.

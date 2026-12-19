@@ -203,22 +203,23 @@ package's own 114 at most.
 
 ## The QUIC transport, in detail
 
-Thirteen departures from RFC 9000 and RFC 9001 are taken by choice, where
-requirements are not kept as the text writes them; the error codes RFC
-9001 asks of a TLS refusal follow in [TLS, in detail](#tls-in-detail). A
-conformant peer never sees five of them: only a peer that already breaks
-the protocol reaches them — past the limits it was told, with reserved
-bits set, with a reset in a long header, with a faulty frame after others
-in one packet — or, for retired connection IDs, a delay no conformant
-peer leaves. In one, the peer still gets the path validation the text is
-after. A conformant peer can see the other seven, in the one case each
-paragraph names: a readable close at a key's limit, where the text asks
-for stateless resets alone, and, where another rule of the same text or a
-bound on what this end sends or keeps comes first, a challenge left
-unanswered or unsent, a path kept or taken before its validation, and a
-stream closed past the bound of its reassembly. For each: what the text
-says, what the package does, why, what a peer sees of it, and the code to
-read in `net/quic`, by symbol and file.
+Thirteen departures from RFC 9000 and RFC 9001 are taken by
+choice, where requirements are not kept as the text writes them;
+the error codes RFC 9001 asks of a TLS refusal follow in [TLS, in
+detail](#tls-in-detail). A conformant peer never sees five of them:
+only a peer that already breaks the protocol reaches them — past
+the limits it was told, with reserved bits set, with a reset in a
+long header, with a faulty frame after others in one packet — or,
+for retired connection IDs, a delay no conformant peer leaves. In one,
+a peer that acknowledges what it receives still gets the path validation
+the text is after. A conformant peer can see the other seven, in the
+one case each paragraph names: a readable close at a key's limit, where
+the text asks for stateless resets alone, and, where another rule of
+the same text or a bound on what this end sends or keeps comes first,
+a challenge left unanswered or unsent, a path kept or taken before its
+validation, and a stream closed past the bound of its reassembly. For
+each: what the text says, what the package does, why, what a peer sees
+of it, and the code to read in `net/quic`, by symbol and file.
 
 **The flow-control limit enforced is the grant computed** (RFC 9000 §4.1,
 §19.9, §19.10; §4.6 and §19.11 for streams). A flow-control limit is how
@@ -340,6 +341,16 @@ peer is seen waiting for the answer to a particular challenge rather than
 to any of them. Code: `Conn.holdResponseLocked` and
 `Conn.sendHeldResponseLocked` (`migration.go`), `Conn.canAnswerLocked`
 (`send.go`), `Conn.heldResponse` (`conn.go`).
+
+Toward another path the answer does not wait for the window, but at most
+eight packets sent off the path in use (answers toward other paths,
+and this end's own probes of them) may await their acknowledgement at
+once: past that, a further challenge from elsewhere goes unanswered
+until an acknowledgement or a declared loss lowers the count. A
+peer that challenges from elsewhere without ever acknowledging
+gets eight packets on the record, not one per challenge. Code:
+`Conn.countOffPathAnswerLocked` and `maxOffPathAnswers` (`migration.go`),
+`sentTracker.offPathOut` (`recovery.go`).
 
 **A loopback address the peer was not using is sent nothing** (RFC 9000
 §8.2.2, §19.17, §9). A loopback address — 127.0.0.0/8 (127.0.0.1 and
@@ -470,22 +481,29 @@ TLS alert leaves in a CONNECTION_CLOSE with code 0x0100 plus the alert
 for no application protocol (§8.1), 0x016d for missing transport
 parameters (§8.2) — reach the wire.
 
-Two refusals RFC 9001 names
-PROTOCOL_VIOLATION (0x0a) go out under their alert's code instead:
-CRYPTO data of a level already finished, past the end received (§4.1.3,
-internal_error); data of a level left unconsumed when the next level's
-keys arrive (§4.1.3, unexpected_message). After the handshake,
-`crypto/tls` gives no alert at all: its post-handshake path sends the
-alert on a record layer QUIC does not have and returns an error without
-it, so a KeyUpdate message (§6, which wants 0x010a), a CertificateRequest
-on a client (§4.4) and a NewSessionTicket — the message that hands the
-client a ticket, which lets it resume a later connection without a full
-handshake — whose early_data is not 0xffffffff (§4.6.1), the last two
-PROTOCOL_VIOLATION, close as internal_error, 0x0150. The connection
-closes in each case; only the code differs. The error is all `net/quic`
-sees, and the same alert serves other causes — an internal_error is also
-a real one — so no translation is made. To revisit when `crypto/tls` states
-the cause of an alert, or surfaces the one it records after the handshake.
+Two refusals RFC 9001 names PROTOCOL_VIOLATION (0x0a) go out under their
+alert's code instead: CRYPTO data of a level already finished, past the
+end received (§4.1.3, internal_error); data of a level left unconsumed
+when the next level's keys arrive (§4.1.3, unexpected_message). Bytes
+`net/quic` holds itself, received past a gap and never handed to
+`crypto/tls`, close the connection with PROTOCOL_VIOLATION, the code
+the text asks: when the next level's keys arrive, or as they arrive
+once those keys are in (§4.1.3).
+
+After the handshake, `crypto/tls` gives no alert at all: its
+post-handshake path sends the alert on a record layer QUIC does not
+have and returns an error without it, so a KeyUpdate message (§6,
+which wants 0x010a), a CertificateRequest on a client (§4.4) and a
+NewSessionTicket — the message that hands the client a ticket, which
+lets it resume a later connection without a full handshake — whose
+early_data is not 0xffffffff (§4.6.1), the last two PROTOCOL_VIOLATION,
+close as internal_error, 0x0150.
+
+In these five refusals the connection closes all the same; only the
+code differs. The error is all `net/quic` sees, and the same alert
+serves other causes — an internal_error is also a real one — so no
+translation is made. To revisit when `crypto/tls` states the cause of
+an alert, or surfaces the one it records after the handshake.
 
 The ClientHello's X25519 key share repeats the key inside the hybrid
 X25519MLKEM768 share, the group RFC 10024 defines. RFC 9846 §4.3.8 asks
