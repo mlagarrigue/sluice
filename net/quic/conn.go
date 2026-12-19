@@ -843,9 +843,9 @@ type space struct {
 	discarded  bool
 	// ecnSent counts this space's packets that left marked ECT(0), ACK-only
 	// ones included (the peer counts them too); ecnLast is the ECT(0),
-	// ECT(1) and CE counts of the last ACK that passed validation
-	// (§13.4.2.1). Both are the sender's side of ECN; ack.ecn is the
-	// receiver's.
+	// ECT(1) and CE counts of the last ACK with ECN counts that raised the
+	// largest acknowledged, whatever its verdict (§13.4.2.1). Both are the
+	// sender's side of ECN; ack.ecn is the receiver's.
 	ecnSent uint64
 	ecnLast [3]uint64
 	// ecnLargest is the largest Largest Acknowledged of the ACK frames read

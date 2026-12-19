@@ -78,7 +78,7 @@ func (e *ecnState) mark() uint8 {
 // validateECNLocked checks the ECN counts of one ACK frame against what
 // this end sent in that space (§13.4.2.1), and moves the path to capable
 // or failed. out is what markAcked made of the frame. It returns how many
-// more packets the frame reports as CE-marked than the last valid one in
+// more packets the frame reports as CE-marked than the last one read in
 // that space (§13.4.2.1's "increase in the ECN-CE count"): the congestion
 // signal the controller reads, zero when the counts fail validation or
 // the frame is old news. Callers hold mu.
@@ -97,7 +97,7 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 	if raised {
 		sp.ecnLargest, sp.ecnSawAck = f.largest, true
 	}
-	if c.ecn.phase == ecnFailed || !raised {
+	if !raised {
 		// A frame that does not increase the largest acknowledged number
 		// is old or reordered news, and MUST NOT fail validation.
 		return 0
@@ -112,7 +112,14 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 		}
 		return 0
 	}
+	// Kept whatever the verdict, and once validation has failed too: a
+	// path change starts it again (ecnState.reset), and the CE marks the
+	// peer counted until then are not new on the next path.
 	prev := sp.ecnLast
+	sp.ecnLast = counts
+	if c.ecn.phase == ecnFailed {
+		return 0
+	}
 	switch {
 	case counts[0] < prev[0] || counts[1] < prev[1] || counts[2] < prev[2]:
 		// Counts only grow; a decrease is a peer that lost track.
@@ -126,7 +133,6 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 		// than departures: something on the path remarks packets.
 		c.ecn.phase = ecnFailed
 	default:
-		sp.ecnLast = counts
 		if out.newlyAckedECT0 > 0 {
 			c.ecn.phase = ecnCapable
 		}

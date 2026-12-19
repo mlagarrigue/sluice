@@ -190,6 +190,57 @@ func TestECNValidationOutcomes(t *testing.T) {
 	}
 }
 
+// The counts of every ACK that raises the largest acknowledged are kept,
+// the one that fails validation and those read once it has failed: a path
+// change resets the validation (ecnState.reset), and the first valid ACK
+// after it reports as new only the CE marks counted since. Before, the
+// counts stayed those of the last ACK that passed, and the first valid ACK
+// on the new path took every CE mark of the failed phase for congestion.
+func TestECNCountsOfAFailedPhaseAreNotNewAfterAPathChange(t *testing.T) {
+	ack := func(largest uint64, counts [3]uint64) Frame {
+		f, _, err := parseFrame(appendAckFrame(nil, []pnRange{{5, largest}}, 0, counts))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	for _, tt := range []struct {
+		name   string
+		failed []Frame // read once validation has failed
+	}{
+		{"the failing ACK carries the marks", nil},
+		{"an ACK of the failed phase carries more", []Frame{ack(11, [3]uint64{5, 0, 4})}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Conn{}
+			c.ecn.reset(true)
+			sp := &c.spaces[spaceApplication]
+			sp.ecnSent = 5
+			c.validateECNLocked(spaceApplication, ack(9, [3]uint64{5, 0, 0}), ackOutcome{newlyAckedECT0: 5})
+			// Five more leave marked; two come back CE and three cleared.
+			sp.ecnSent = 10
+			c.validateECNLocked(spaceApplication, ack(10, [3]uint64{5, 0, 2}), ackOutcome{newlyAckedECT0: 5})
+			if c.ecn.phase != ecnFailed {
+				t.Fatalf("setup: phase %d after cleared marks, want failed", c.ecn.phase)
+			}
+			last := [3]uint64{5, 0, 2}
+			for _, f := range tt.failed {
+				c.validateECNLocked(spaceApplication, f, ackOutcome{})
+				last, _ = ackECNCounts(f)
+			}
+			c.ecn.reset(true) // a path change
+			sp.ecnSent = 13
+			want := [3]uint64{last[0] + 3, 0, last[2]} // three more ECT(0), no new CE
+			if newCE := c.validateECNLocked(spaceApplication, ack(12, want), ackOutcome{newlyAckedECT0: 3}); newCE != 0 {
+				t.Errorf("the first valid ACK after the path change reported %d new CE marks, want 0", newCE)
+			}
+			if c.ecn.phase != ecnCapable {
+				t.Errorf("phase %d after the first valid ACK, want capable", c.ecn.phase)
+			}
+		})
+	}
+}
+
 // A connection accepted by Accept validates ECN as one behind a Listener
 // does: the server reads the first datagram's mark through udp and hands
 // it in with the bytes, the client's ECT(0) Initial is counted as such, and

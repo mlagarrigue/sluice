@@ -505,6 +505,29 @@ func TestAStreamOpenedAfterTheRefusalIsNotRefused(t *testing.T) {
 	}
 }
 
+// A Write on a stream the server's refusal of 0-RTT reached returns
+// ErrEarlyDataRejected whatever its write deadline says, as Read does: the
+// refusal is the stream's fate, which a deadline already passed would hide
+// for as long as the caller left the deadline in place. Before, the
+// deadline was read first, and the write returned os.ErrDeadlineExceeded.
+func TestAWriteOnARefusedEarlyStreamPastItsDeadlineSaysTheRefusal(t *testing.T) {
+	c := earlyConnAtItsLimits(t)
+	early, err := c.OpenUniStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	serverParametersArriveLocked(c)
+	c.rejectEarlyLocked()
+	c.mu.Unlock()
+	if err := early.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatalf("setup: SetWriteDeadline: %v", err)
+	}
+	if _, err := early.Write([]byte("x")); !errors.Is(err, ErrEarlyDataRejected) {
+		t.Errorf("Write on the refused stream past its deadline = %v, want ErrEarlyDataRejected", err)
+	}
+}
+
 // A 0-RTT packet still gathered (writersIn > 1) when the server's refusal
 // arrives must not leave again under 1-RTT: RFC 9001 §4.6.2 has the client
 // reset every stream, and the stream the application opens next takes the

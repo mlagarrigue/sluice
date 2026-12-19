@@ -387,8 +387,10 @@ func (s *Stream) SetReadDeadline(t time.Time) error {
 // SetWriteDeadline bounds every Write from now on: one parked on
 // flow-control credit or the congestion window when t passes returns
 // [os.ErrDeadlineExceeded] with the count of bytes already sent, and later
-// ones return it at once until the deadline is moved. The zero time removes
-// it. It is what lets a server stop waiting on a peer that keeps the
+// ones return it at once until the deadline is moved; a stream that takes
+// no more writes — its 0-RTT refused, reset or closed — says so first, as
+// Read reports its end before its deadline. The zero time removes it.
+// It is what lets a server stop waiting on a peer that keeps the
 // connection alive but never grants credit.
 //
 // It wakes no one: a parked writer needs waking only once its deadline has
@@ -505,7 +507,12 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 	c := s.conn
 	// A deadline already passed fails the write before it sends anything,
 	// as net.Conn does: the caller set it to stop, and stop includes the
-	// writes that follow the one it interrupted.
+	// writes that follow the one it interrupted. What the stream itself
+	// says comes first, as Read reads it: refused, reset or closed, the
+	// stream takes no write whatever the deadline.
+	if err := s.sendableLocked(); err != nil {
+		return 0, err
+	}
 	if dl := s.writeDeadline; !dl.IsZero() && !time.Now().Before(dl) {
 		return 0, os.ErrDeadlineExceeded
 	}
