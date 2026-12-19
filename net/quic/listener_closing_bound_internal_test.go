@@ -119,8 +119,10 @@ func TestAnEarlyConnectionWhoseHandshakeFailsHoldsItsPendingSlotWhileItCloses(t 
 	case <-ctx.Done():
 		t.Fatal("no session ticket reached the client")
 	}
-	_ = first.Close()
+	// Accepted before the client closes: a connection whose close arrives
+	// before it is queued is never handed to Accept.
 	acceptWithin(ctx, t, l)
+	_ = first.Close()
 	waitFor(t, "the first connection to be forgotten", func() bool { return countsOf(l) == listenerCounts{} })
 
 	// The client reads nothing, so the server's handshake cannot complete.
