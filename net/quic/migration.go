@@ -946,7 +946,7 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		// not using is answered with nothing (answerPathChallengesLocked).
 		return
 	}
-	if addrChanged && loopbackMigration(c.peer, c.rxFrom) {
+	if addrChanged && loopbackMigration(c.peer, c.rxFrom) && !c.returnsToValidatedLocked(c.rxFrom, c.rxVia) {
 		// RFC 9000 §21.5.6: "Endpoints SHOULD NOT allow connections or
 		// migration to a loopback address if the same service was
 		// previously available at a different interface" — a loopback
@@ -961,6 +961,15 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		// one case an option would be for. The section's next paragraph, on
 		// link-local and private addresses, is not taken: it carries "a
 		// significant risk of connectivity failure" the text itself names.
+		//
+		// A return to the loopback path this end last validated, on the
+		// same socket, while the path in use is unproven is not such a
+		// move: the peer was on that path, the service was never
+		// "available at a different interface", and §9.3.3 has this end
+		// go back to it — the undoing of a migration forged from copied
+		// packets toward an address off loopback. migrateLocked reverts
+		// there (returnsToValidatedLocked); nothing new is validated, and
+		// no path to a loopback address the peer did not use opens.
 		return
 	}
 	if addrChanged {
@@ -1082,6 +1091,19 @@ func (c *Conn) resetPathStateLocked() {
 	}
 }
 
+// returnsToValidatedLocked reports whether a move to addr to, by the local
+// socket via (nil for the socket in use), is the peer back on the path this
+// end last validated while the path in use is still unproven: the case
+// migrateLocked reverts rather than migrates (§9.3.3). Callers hold mu.
+func (c *Conn) returnsToValidatedLocked(to net.Addr, via net.PacketConn) bool {
+	newPC := c.pc
+	if via != nil {
+		newPC = via
+	}
+	return c.lastValidatedPeer != nil && sameAddr(to, c.lastValidatedPeer) &&
+		newPC == c.lastValidatedPC && c.pathUnprovenLocked()
+}
+
 // migrateLocked switches the send path to the peer's new address. Everything
 // the old path proved is treated as unproven again: the address pays the
 // §8.1 amplification limit until a PATH_CHALLENGE round trip validates it,
@@ -1101,8 +1123,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		newPC = via
 	}
 	unvalidated := c.pathUnprovenLocked()
-	if unvalidated && c.lastValidatedPeer != nil &&
-		sameAddr(to, c.lastValidatedPeer) && newPC == c.lastValidatedPC {
+	if c.returnsToValidatedLocked(to, via) {
 		// The peer is back on the path this end last validated while the
 		// new one is still unproven — the §9.3.3 outcome of a migration
 		// forged from copied packets, or a peer that never really left.

@@ -3096,6 +3096,68 @@ func TestMigrationToLoopbackIsNotFollowed(t *testing.T) {
 	}
 }
 
+// RFC 9000 §9.3.3 undoes a migration forged from a copied packet when the
+// peer's next non-probing packet comes from the path last validated, and
+// that holds when the path is loopback and the forged address is not: the
+// peer was using loopback, which is not a service "previously available at
+// a different interface" (§21.5.6). The server is back on it at once, out
+// of the amplification limit, its probe of the forged address dropped.
+// Controls: a non-loopback original path reverts the same way; from the
+// forged address, a loopback address the peer never used is still not
+// followed, nor the validated one reached through another local socket.
+func TestAReturnToTheValidatedLoopbackPathUndoesAForgedMove(t *testing.T) {
+	forged := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9).To4(), Port: 7000}
+	loop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000}
+	global := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7).To4(), Port: 5000}
+	newLoop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 6000}
+	for _, tc := range []struct {
+		name        string
+		orig, back  *net.UDPAddr
+		otherSocket bool
+		want        net.Addr
+	}{
+		{"loopback return", loop, loop, false, loop},
+		{"control: non-loopback return", global, global, false, global},
+		{"control: new loopback address", loop, newLoop, false, forged},
+		{"control: return by another socket", loop, loop, true, forged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newConfirmedConnAt(t, "loopret", tc.orig, false)
+			nonProbingFrom := func(from *net.UDPAddr, size int, via net.PacketConn) {
+				t.Helper()
+				rxFromNewAddress(c, from, size, true)
+				c.mu.Lock()
+				c.rxVia = via
+				c.mu.Unlock()
+				if err := c.frames(spaceApplication, []byte{framePing}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nonProbingFrom(forged, 1200, nil)
+			c.mu.Lock()
+			moved := sameAddr(c.peer, forged)
+			c.mu.Unlock()
+			if !moved {
+				t.Fatal("the forged non-probing packet did not move the path: the case under test is not reached")
+			}
+			var via net.PacketConn
+			if tc.otherSocket {
+				via = &recordingPC{addr: fakeFuzzAddr("loopret:preferred")}
+			}
+			nonProbingFrom(tc.back, 50, via)
+			c.mu.Lock()
+			peer, ampl, probing := c.peer, c.amplActive, c.pathProbe.pending
+			c.mu.Unlock()
+			if !sameAddr(peer, tc.want) {
+				t.Fatalf("peer = %v after a non-probing packet from %v, want %v", peer, tc.back, tc.want)
+			}
+			if sameAddr(tc.want, tc.orig) && (ampl || probing) {
+				t.Errorf("back on %v with amplActive=%v probing=%v; want the validated path's own books, the forged address's probe dropped (§9.3.3)", peer, ampl, probing)
+			}
+		})
+	}
+}
+
 // RFC 9000 §21.5.6, for every answer and not the move alone: a
 // PATH_CHALLENGE from a loopback address the peer was not using draws
 // nothing toward it — no PATH_RESPONSE, no challenge of this end's own —
