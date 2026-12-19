@@ -99,11 +99,20 @@ type Stream struct {
 	creditPrev, creditNext *Stream
 	creditQueued           bool
 
-	// rejected says the stream was opened in 0-RTT and the server refused
-	// it (rejectEarlyLocked): every Read and Write returns
-	// ErrEarlyDataRejected. Atomic, so that neither side needs the other's
-	// lock to see it.
-	rejected atomic.Bool
+	// earlyRefusal is the flag of the 0-RTT offer the stream was opened
+	// under (Conn.earlyRefusal), nil for a stream opened outside one: once
+	// the server refuses it, every Read, Write, Reset and StopSending
+	// returns ErrEarlyDataRejected (refused), and none sends anything under
+	// the identifier, which the next stream opened takes again. Set by
+	// newStream and never changed; the flag is atomic, so that neither side
+	// needs the other's lock to see it.
+	earlyRefusal *atomic.Bool
+}
+
+// refused reports that the stream was opened in 0-RTT and the server refused
+// it (rejectEarlyLocked).
+func (s *Stream) refused() bool {
+	return s.earlyRefusal != nil && s.earlyRefusal.Load()
 }
 
 // ID reports the stream's identifier. Its two low bits say who opened it and
@@ -134,7 +143,7 @@ func (s *Stream) sendOnly() bool {
 }
 
 func newStream(c *Conn, id StreamID) *Stream {
-	s := &Stream{id: id, conn: c, ready: make(chan struct{}, 1)}
+	s := &Stream{id: id, conn: c, ready: make(chan struct{}, 1), earlyRefusal: c.earlyRefusal}
 	if c.hasPeerParams {
 		s.sendQ.max = initialStreamSendLimit(c.sendLimitsLocked(), id, c.isClient)
 	}
@@ -293,7 +302,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 		return 0, fmt.Errorf("%w: stream %d is unidirectional and this end opened it: nothing to read", ErrQUIC, s.id)
 	}
 	for {
-		if s.rejected.Load() {
+		if s.refused() {
 			return 0, ErrEarlyDataRejected
 		}
 		s.mu.Lock()
@@ -479,7 +488,7 @@ func (s *Stream) write(p []byte, fin bool) (int, error) {
 // (sendOpts.recheck). Callers hold conn.mu.
 func (s *Stream) sendableLocked() error {
 	switch {
-	case s.rejected.Load():
+	case s.refused():
 		return ErrEarlyDataRejected
 	case s.writeReset:
 		return fmt.Errorf("%w: stream %d is reset (code %#x) and takes no more writes",
@@ -561,7 +570,7 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 		// at this offset.
 		if err := sentOrRecorded(c.sendPacketLocked(spaceApplication, frame, opts)); err != nil {
 			s.sendQ.sent -= uint64(n)
-			if !s.rejected.Load() {
+			if !s.refused() {
 				// A refused 0-RTT started the connection's account over
 				// (rejectEarlyLocked), this charge with it: refunding it
 				// from the new account would wrap the counter and leave
@@ -635,6 +644,11 @@ func releaseStreamFrame(frame []byte) {
 // direction already finished — FIN sent and every byte acknowledged — has
 // nothing left to abandon, and nothing is sent (RFC 9000 §3.3).
 //
+// A stream opened in 0-RTT that the server refused ([DialEarly]) is gone:
+// Reset returns [ErrEarlyDataRejected] and sends nothing. The stream the
+// connection opens next takes the refused one's identifier, and a frame
+// sent under it would reach that stream.
+//
 // A code past 2^62-1, the most an error code can carry (RFC 9000 §20), is
 // refused with an error before anything changes.
 func (s *Stream) Reset(code uint64) error {
@@ -644,6 +658,11 @@ func (s *Stream) Reset(code uint64) error {
 	c := s.conn
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Read under mu, which the refusal holds (rejectEarlyLocked): a Reset
+	// that finds the flag clear runs before the identifier can be taken again.
+	if s.refused() {
+		return ErrEarlyDataRejected
+	}
 	if s.writeReset {
 		return nil // already abandoned; saying so twice tells the peer nothing
 	}
@@ -688,7 +707,9 @@ func sentOrRecorded(err error) error {
 // same. On a unidirectional stream this end opened the peer has no sending
 // part to stop and would answer STREAM_STATE_ERROR (§19.5): an error, no
 // frame. A code past 2^62-1, the most an error code can carry (§20), is
-// refused the same way.
+// refused the same way. On a stream opened in 0-RTT that the server refused
+// ([DialEarly]), StopSending returns [ErrEarlyDataRejected] and sends
+// nothing, as [Stream.Reset] does.
 func (s *Stream) StopSending(code uint64) error {
 	if err := checkCode("StopSending", code); err != nil {
 		return err
@@ -699,6 +720,9 @@ func (s *Stream) StopSending(code uint64) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if s.refused() { // under mu, as in Reset
+		return ErrEarlyDataRejected
+	}
 	// Stopping is how an application says it will not read the rest: the
 	// peer's RESET_STREAM, when it comes, ends the receive side with
 	// nothing left for the application to take (§3.2).
@@ -1197,8 +1221,11 @@ func (c *Conn) maybeRemoveLocked(s *Stream) {
 	if !s.sendClosed {
 		return
 	}
-	if _, present := c.streams[s.id]; !present {
-		return // already retired
+	if c.streams[s.id] != s {
+		// Already retired, or a stream the table no longer holds — one a
+		// refused 0-RTT reset, whose identifier the next stream opened
+		// took — whose retirement must not take that stream's entry.
+		return
 	}
 	handed, taken := s.endState()
 	if !handed {

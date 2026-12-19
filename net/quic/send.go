@@ -1576,14 +1576,16 @@ func (c *Conn) fitLocked(space int, payload []byte) (now, rest []byte) {
 // RESET_STREAM included (§3.3), and §3.5 asks for one on STOP_SENDING only
 // in "Ready" or "Send" ("Data Sent" may defer it). The state is read on
 // demand, from the payloads still tracked in the application space — the
-// packets in flight and the lost ones waiting to go again — rather than
-// kept per packet or per stream: an acknowledged packet leaves the record,
-// a lost one puts its payload on the queue, and a payload a probe lifted
-// travels in the probe, which is tracked too; so a STREAM frame of s found
-// nowhere is a STREAM frame acknowledged. The walk costs a parse of what
-// is tracked on the event that asks, and nothing per packet or per ACK; and
-// it is walked once per stream, since "Data Recvd" is terminal and the
-// verdict is kept (s.dataRecvd). A peer that holds its own direction open
+// packets in flight, the lost ones waiting to go again, and the 0-RTT
+// packet a writer left gathered for the next one (dgramPend), not yet
+// sealed into the record — rather than kept per packet or per stream: an
+// acknowledged packet leaves the record, a lost one puts its payload on the
+// queue, and a payload a probe lifted travels in the probe, which is
+// tracked too; so a STREAM frame of s found nowhere is a STREAM frame
+// acknowledged. The walk costs a parse of what is tracked on the event that
+// asks, and nothing per packet or per ACK; and it is walked once per
+// stream, since "Data Recvd" is terminal and the verdict is kept
+// (s.dataRecvd). A peer that holds its own direction open
 // may ask again with every STOP_SENDING, and each walk would cost the
 // whole flight. Callers hold mu.
 func (c *Conn) streamDataRecvdLocked(s *Stream) bool {
@@ -1603,6 +1605,9 @@ func (c *Conn) streamDataRecvdLocked(s *Stream) bool {
 		if carriesStream(payload, s.id) {
 			return false
 		}
+	}
+	if p := c.dgramPend; p != nil && p.space == spaceApplication && carriesStream(p.payload, s.id) {
+		return false
 	}
 	s.dataRecvd = true
 	return true

@@ -624,6 +624,14 @@ type Conn struct {
 	// first 1-RTT one (§7.4.1, applyPeerLimitsLocked).
 	limitsHeld    bool
 	earlyRejected bool
+	// earlyRefusal is the flag every stream opened while the 0-RTT offer
+	// awaits the server's verdict shares (Stream.earlyRefusal):
+	// installEarlySealer makes it, the refusal sets it (rejectEarlyLocked),
+	// and the verdict, either way, drops it. Set, it reaches every stream
+	// opened under the offer, those already out of the table too — a
+	// unidirectional stream finished in 0-RTT has left it — whose
+	// identifiers the streams opened next take again. Nil outside the offer.
+	earlyRefusal  *atomic.Bool
 	peerParamsRaw []byte
 	ticketsStored int
 	// hsComplete is closed when the handshake completes

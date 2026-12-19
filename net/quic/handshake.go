@@ -915,6 +915,9 @@ func (c *Conn) install(l tls.QUICEncryptionLevel, suiteID uint16, secret []byte,
 				c.flushDatagramLocked()
 			}
 			c.earlySealer = nil
+			// The verdict is in — crypto/tls reports a refusal before these
+			// keys — and the streams opened from here on are 1-RTT's.
+			c.earlyRefusal = nil
 			c.wakeAllLocked() // a writer waiting since a refused 0-RTT (awaitSealLocked)
 		}
 		c.spaces[space].sealer = sealer

@@ -281,13 +281,15 @@ func clientHelloGroups(curves []tls.CurveID) []tls.CurveID {
 // 9846 §2.3 has the client assume 0-RTT data is not forward secret: send
 // nothing in it that must stay confidential should the ticket keys leak.
 //
-// The server may refuse 0-RTT. Every stream opened before the refusal then
-// fails with [ErrEarlyDataRejected] — on Read, on Write, and on the next
-// call after either — and the connection continues in 1-RTT, where new
-// streams start over from the first identifier (RFC 9001 §4.6.2: the
-// client resets the state of every stream). Sending the same again is the
-// caller's decision, because what the transport cannot know is what else in
-// the application depended on those streams.
+// The server may refuse 0-RTT. Every stream opened before the refusal, one
+// already finished included, then fails with [ErrEarlyDataRejected] — on
+// Read, on Write, and on the next call after either; on [Stream.Reset] and
+// [Stream.StopSending] too, which then send nothing — and the connection
+// continues in 1-RTT, where new streams start over from the first
+// identifier (RFC 9001 §4.6.2: the client resets the state of every
+// stream). Sending the same again is the caller's decision, because what
+// the transport cannot know is what else in the application depended on
+// those streams.
 //
 // One refusal the connection does not survive: a server that answers the
 // 0-RTT offer with a HelloRetryRequest — one that wants a key share the
@@ -370,8 +372,9 @@ func earlyHandshakeContext(ctx context.Context, now time.Time) (context.Context,
 // 1-RTT yet. RFC 9001 §4.6.2: "all connection characteristics that the
 // client assumed might be incorrect" and the client "MUST reset the state
 // of all streams". The packets sent in 0-RTT are forgotten — none is
-// retransmitted, and none counts in flight any longer — every stream fails
-// with ErrEarlyDataRejected, and the stream counters and the connection's
+// retransmitted, and none counts in flight any longer — every stream opened
+// under the offer fails with ErrEarlyDataRejected, those already out of the
+// table included (earlyRefusal), and the stream counters and the connection's
 // flow-control account start over from the server's own parameters —
 // crypto/tls reports them before the refusal, from the same
 // EncryptedExtensions — or from nothing when a HelloRetryRequest refused
@@ -388,14 +391,21 @@ func (c *Conn) rejectEarlyLocked() {
 	sp.sent.refusedBelow = sp.nextPN
 	sp.retrans = payloadQueue{}
 	c.cc.onLifted(inFlight)
+	if c.earlyRefusal != nil {
+		c.earlyRefusal.Store(true)
+		c.earlyRefusal = nil // the streams opened from here on are 1-RTT's
+	}
 	for id, s := range c.streams {
-		s.rejected.Store(true)
 		s.signal()
 		s.wakeCreditLocked() // gone from the table before wakeAllLocked below
 		delete(c.streams, id)
 		c.dropStreamDeadlinesLocked(s)
 	}
 	c.openedBidi, c.openedUni = 0, 0
+	// The STREAMS_BLOCKED these say went out is purged below with the
+	// limits it named: an opener blocked at the server's limit owes its own,
+	// as one at the connection's credit does (connSend's blockedSent).
+	c.bidiBlockedTold, c.uniBlockedTold = false, false
 	c.connSend = sendQuota{}
 	c.peerMaxStreamsBidi, c.peerMaxStreamsUni = 0, 0
 	// The server's limits apply from here, below or not at all: nothing
@@ -409,6 +419,11 @@ func (c *Conn) rejectEarlyLocked() {
 		c.peerMaxStreamsUni = c.peerParams.InitialMaxStreamsUni
 	}
 	c.grants = c.grants[:0]
+	// The *_BLOCKED frames a 0-RTT writer queued wait for the 1-RTT keys
+	// (flushControlOnLocked), and the streams opened next take the refused
+	// ones' identifiers: what the refusal made stale goes — the frames of
+	// streams no longer in the table, and limits it started over.
+	c.control = c.pruneStaleLocked(c.control)
 	c.wakeAllLocked()
 }
 

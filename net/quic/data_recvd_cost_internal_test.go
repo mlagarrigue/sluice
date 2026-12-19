@@ -1,6 +1,9 @@
 package quic
 
 import (
+	"bytes"
+	"context"
+	"crypto/tls"
 	"fmt"
 	"testing"
 
@@ -72,6 +75,62 @@ func BenchmarkStopSendingOnDataRecvd(b *testing.B) {
 				if s.onStopSendingLocked(0) {
 					b.Fatal("the stream was not read as Data Recvd")
 				}
+			}
+		})
+	}
+}
+
+// A 0-RTT packet built while another writer is counted in (writersIn above
+// one) waits unsealed in the gathered datagram, out of the sent record,
+// once its writer has released mu. A stream whose last STREAM frame, FIN
+// included, waits there has no byte acknowledged: it is not in "Data Recvd"
+// (RFC 9000 §3.1), and Reset abandons its sending direction, as it does once
+// the same packet is sealed into the record.
+func TestAFinStillGatheredIsNotDataRecvd(t *testing.T) {
+	for _, gathered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gathered=%v", gathered), func(t *testing.T) {
+			tap := newTap(&fuzzSink{addr: "drpend:self"})
+			dcid, scid := []byte("dcid0000"), []byte("scid0000")
+			c := assembleConn(tap, fakeFuzzAddr("drpend:peer"), dcid, scid, true, DefaultConfig())
+			t.Cleanup(func() { _ = c.Close() })
+			c.initialDCID = dcid
+			if err := c.installInitial(dcid); err != nil {
+				t.Fatal(err)
+			}
+			c.remembered = TransportParameters{
+				InitialMaxData:          1 << 20,
+				InitialMaxStreamDataUni: 1 << 16,
+				InitialMaxStreamsUni:    8,
+				ActiveConnIDLimit:       4,
+			}
+			if err := c.installEarlySealer(tls.TLS_AES_128_GCM_SHA256, make([]byte, 32)); err != nil {
+				t.Fatalf("early sealer: %v", err)
+			}
+			s, err := c.OpenUniStream(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gathered {
+				c.writersIn.Add(1) // a second writer counted on its way to mu
+				defer c.writersIn.Add(-1)
+			}
+			if _, err := s.WriteFinal(bytes.Repeat([]byte{0xA5}, 300)); err != nil {
+				t.Fatalf("0-RTT write: %v", err)
+			}
+			c.mu.Lock()
+			pending := c.dgramPend != nil && c.dgramPend.early && carriesStream(c.dgramPend.payload, s.id)
+			c.mu.Unlock()
+			if pending != gathered {
+				t.Fatalf("precondition lost: the stream's packet gathered = %v", pending)
+			}
+			if err := s.Reset(0x10); err != nil {
+				t.Fatalf("Reset: %v", err)
+			}
+			c.mu.Lock()
+			reset, recvd := s.writeReset, s.dataRecvd
+			c.mu.Unlock()
+			if !reset || recvd {
+				t.Errorf("after Reset, writeReset=%v dataRecvd=%v; want the direction abandoned and not Data Recvd: no byte of it was acknowledged", reset, recvd)
 			}
 		})
 	}
