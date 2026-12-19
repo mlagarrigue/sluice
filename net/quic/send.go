@@ -53,7 +53,8 @@ type sendOpts struct {
 	// holds its stream's slot while its record stands (maybeRemoveLocked):
 	// a peer that never acknowledges has as many in flight as streams it
 	// may open. A PATH_RESPONSE on the path in use fits in the window or
-	// waits for room (heldResponse); one toward another path leaves
+	// waits for room (heldResponse), up to the sent record's bound rather
+	// than its half (canAnswerLocked); one toward another path leaves
 	// ungated, while fewer than maxOffPathAnswers off-path packets wait for
 	// their acknowledgement (answerPathChallengesLocked).
 	waitCwnd bool
@@ -246,7 +247,8 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 		// Asked before a frame leaves its queue or an ACK is settled for
 		// this packet: writePacketLocked refuses it all the same, and what
 		// it would have carried is then nowhere. Control frames alone stop
-		// earlier, at canSendLocked's half of the bound.
+		// earlier, at canSendLocked's half of the bound; a PATH_RESPONSE
+		// stops at the bound itself, before it is sent (canAnswerLocked).
 		if err := c.recordRoomLocked(); err != nil {
 			return err
 		}
@@ -411,10 +413,32 @@ func (c *Conn) recordRoomLocked() error {
 
 // canSendLocked is the congestion window's answer for n more bytes, with
 // the sent record's half-bound behind it (maxTrackedPackets): every send
-// the window gates asks here, so a flow the window would let grow past the
-// record's bound waits for acknowledgements instead. Callers hold mu.
+// the window gates but a PATH_RESPONSE on the path in use (canAnswerLocked)
+// asks here, so a flow the window would let grow past the record's bound
+// waits for acknowledgements instead. Callers hold mu.
 func (c *Conn) canSendLocked(n int) bool {
 	return c.cc.canSend(n) && 2*c.trackedLocked() < c.spaces[spaceApplication].sent.bound()
+}
+
+// canAnswerLocked is canSendLocked for a PATH_RESPONSE on the path in use:
+// the congestion window's answer for n more bytes, with the record's full
+// bound behind it rather than its half. RFC 9000 §8.2.2 lets congestion
+// control alone delay the answer, and the half-bound is not congestion
+// control; the full bound is the record's memory limit, which nothing
+// ack-eliciting passes (recordRoomLocked), so an answer that meets it waits
+// for an acknowledgement instead of being dropped there. What the answers
+// take of the room above the half is bounded twice: by the window, which
+// counts each of them in flight at up to 1200 bytes and grows only on
+// acknowledgements, and by the peer's own packets: one answer packet per
+// packet of challenges, more only when its answers fill more than one
+// datagram. Past the window, or at the record's bound, one answer only is
+// held (holdResponseLocked).
+// The other sends above the half — grants, a RESET_STREAM in answer, path
+// challenges, probes — find less room only while the peer leaves the
+// answers unacknowledged, the case the record's bound closes on
+// (recordFullLocked). Callers hold mu.
+func (c *Conn) canAnswerLocked(n int) bool {
+	return c.cc.canSend(n) && c.trackedLocked() < c.spaces[spaceApplication].sent.bound()
 }
 
 // trackedLocked is how many packets the application space's sent record

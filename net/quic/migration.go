@@ -1698,14 +1698,17 @@ func (c *Conn) fullProbeFitsLocked() bool {
 // sendOpts.waitCwnd requires of an ungated send. Every answer is
 // ack-eliciting and tracked until acknowledged, so a peer that challenges
 // without ever acknowledging would add 1200 bytes to the flight, and one
-// packet to the sent record, per challenge. An answer the window cannot take
-// now is held, the last one only, and leaves when it can
-// (holdResponseLocked): §8.2.2 lets congestion control delay it, not drop
-// it. Toward any other path the window of the path in use is not the
-// constraint, and a full one would drop the one answer a client probing the
-// server's preferred address waits for: those answers leave ungated, while
-// fewer than maxOffPathAnswers off-path packets wait for their
-// acknowledgement (countOffPathAnswerLocked).
+// packet to the sent record, per challenge. The record's half-bound, where
+// the window's other sends stop, is not congestion control and does not
+// hold the answer: it goes on to the record's bound itself, a memory limit
+// no ack-eliciting packet passes (canAnswerLocked). An answer the window,
+// or a record at that bound, cannot take now is held, the last one only,
+// and leaves when it can (holdResponseLocked): §8.2.2 lets congestion
+// control delay it, not drop it. Toward any other path the window of the
+// path in use is not the constraint, and a full one would drop the one
+// answer a client probing the server's preferred address waits for: those
+// answers leave ungated, while fewer than maxOffPathAnswers off-path
+// packets wait for their acknowledgement (countOffPathAnswerLocked).
 func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 	c.flushControlLocked()
 	padTo := 1200
@@ -1731,7 +1734,7 @@ func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 	// a count instead (countOffPathAnswerLocked), with the §8 books of the
 	// off-path address on top.
 	gated := onPath && !offSocket
-	if gated && !c.canSendLocked(padTo) {
+	if gated && !c.canAnswerLocked(padTo) {
 		c.holdResponseLocked(responses)
 		return
 	}
@@ -1790,7 +1793,7 @@ func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 			payload = append(payload, probe...)
 			probe = nil
 		}
-		if gated && !first && !c.canSendLocked(padTo) {
+		if gated && !first && !c.canAnswerLocked(padTo) {
 			c.holdResponseLocked(responses)
 			return
 		}
@@ -1803,19 +1806,20 @@ func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 }
 
 // holdResponseLocked keeps the last of responses — PATH_RESPONSE frames on
-// the path in use that the congestion window cannot take now — to leave
-// when it can: §8.2.2 lets congestion control delay a PATH_RESPONSE, not
-// drop it. Callers hold mu.
+// the path in use that the congestion window, or a sent record at its
+// bound, cannot take now — to leave when it can: §8.2.2 lets congestion
+// control delay a PATH_RESPONSE, not drop it. Callers hold mu.
 func (c *Conn) holdResponseLocked(responses []byte) {
 	h := &c.heldResponse
 	copy(h.frame[:], responses[len(responses)-len(h.frame):])
 	h.pc, h.peer, h.owed = c.pc, c.peer, true
 }
 
-// sendHeldResponseLocked sends the held PATH_RESPONSE once the window has
-// room for its datagram, expanded to 1200 bytes as §8.2.2 asks; one held
-// for a path no longer in use is dropped. leaving sends it as the path being
-// left's (sendOpts.leaving). Callers hold mu.
+// sendHeldResponseLocked sends the held PATH_RESPONSE once the window
+// and the sent record have room for its datagram (canAnswerLocked),
+// expanded to 1200 bytes as §8.2.2 asks; one held for a path no longer
+// in use is dropped. leaving sends it as the path being left's
+// (sendOpts.leaving). Callers hold mu.
 func (c *Conn) sendHeldResponseLocked(leaving bool) {
 	h := &c.heldResponse
 	if !h.owed {
@@ -1825,7 +1829,7 @@ func (c *Conn) sendHeldResponseLocked(leaving bool) {
 		h.owed = false
 		return
 	}
-	if !c.canSendLocked(1200) {
+	if !c.canAnswerLocked(1200) {
 		return
 	}
 	h.owed = false

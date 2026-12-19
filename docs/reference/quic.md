@@ -213,8 +213,11 @@ A section number with no RFC named is RFC 9000's.
   packets. The sends the congestion window governs stop at half of it: an
   honest transfer levels off there (about 23 MB in flight in full-size
   packets) and waits for its acknowledgements as it would for the window.
-  Only the sends the window does not govern (flow-control credit, the
-  answer to a STOP_SENDING, path challenges, probes) go past it, one per
+  One such send goes on past the half: the answer to a path challenge,
+  which §8.2.2 lets only congestion control delay, leaves while the window
+  has room, up to the bound itself, where it waits for an acknowledgement.
+  The sends the window does not govern (flow-control credit, the answer to
+  a STOP_SENDING, path challenges, probes) go past the half too, one per
   event; a peer that acknowledges none of them fills the record, and its
   next packet closes the connection with PROTOCOL_VIOLATION (§13.2.1:
   acknowledge within `max_ack_delay`).

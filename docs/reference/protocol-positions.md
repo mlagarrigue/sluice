@@ -276,17 +276,24 @@ use, an answer the congestion window cannot take is held and leaves when
 the window opens — but one only: a second challenge arriving before then
 replaces the held answer, and the first never gets one. A held answer is
 also dropped if the path in use changes meanwhile: it must leave by the
-path the challenge came by, which this end has left. Why: §8.2.3 validates
-a path on the response to *any* challenge sent on it, so the answer to the
-latest validates the path as well as all of them would, and it is the one
-a peer that remembers only its latest challenge waits for; a peer still
-probing a path that was left sends another challenge if it wants it
-(§8.2.1). Holding one answer per challenge would let a peer challenging
-into a full window grow a queue without bound; one is all it can make
-wait. To revisit if a conformant peer is seen waiting for the answer to a
-particular challenge rather than to any of them. Code:
-`Conn.holdResponseLocked` and `Conn.sendHeldResponseLocked`
-(`migration.go`), `Conn.heldResponse` (`conn.go`).
+path the challenge came by, which this end has left. The same holds at
+the bound of the record of packets awaiting acknowledgement, 32,768
+packets: no ack-eliciting packet passes that memory limit, and an answer
+that meets it is held until an acknowledgement makes room. The half of
+that bound, where the other sends the window governs level off, does not
+hold the answer back: it is not congestion control.
+
+Why one answer only: §8.2.3 validates a path on the response to *any*
+challenge sent on it, so the answer to the latest validates the path as
+well as all of them would, and it is the one a peer that remembers only
+its latest challenge waits for; a peer still probing a path that was left
+sends another challenge if it wants it (§8.2.1). Holding one answer per
+challenge would let a peer challenging into a full window grow a queue
+without bound; one is all it can make wait. To revisit if a conformant
+peer is seen waiting for the answer to a particular challenge rather than
+to any of them. Code: `Conn.holdResponseLocked` and
+`Conn.sendHeldResponseLocked` (`migration.go`), `Conn.canAnswerLocked`
+(`send.go`), `Conn.heldResponse` (`conn.go`).
 
 **Past three in a probe timeout, the path left is not challenged**
 (RFC 9000 §9.3.3). When packets start arriving from another address, the

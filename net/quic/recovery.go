@@ -326,13 +326,16 @@ func (s *sentTracker) record(p sentPacket) {
 // an honest flow levels off there — 16,384 packets, some 23 MB in flight at
 // 1,452 bytes, 1.9 Gbit/s at a 100 ms round trip; arithmetic, not a
 // measurement — and waits for acknowledgements as it would for the window.
-// The sends the window does not gate (sendOpts.waitCwnd: grants, a
-// RESET_STREAM in answer, path challenges, probes) are one per event, and
-// reach the bound only from a peer that acknowledges none of them: past
-// it nothing ack-eliciting is sent (writePacketLocked), and the next
-// packet the peer sends closes the connection (recordFullLocked). One bound for
-// every send rather than one per frame type: a send added later, gated or
-// not, is under it by construction.
+// A PATH_RESPONSE on the path in use is gated by the window and goes on to
+// the bound itself (Conn.canAnswerLocked): RFC 9000 §8.2.2 lets only
+// congestion control delay it. The sends the window does not gate
+// (sendOpts.waitCwnd: grants, a RESET_STREAM in answer, path challenges,
+// probes) are one per event, and reach the bound only from a peer that
+// acknowledges none of them: past it nothing ack-eliciting is sent
+// (writePacketLocked), and the next packet the peer sends closes the
+// connection (recordFullLocked). One bound for every send rather than
+// one per frame type: a send added later, gated or not, is under it
+// by construction, with no bound of its own to add.
 const maxTrackedPackets = 1 << 15
 
 // bound is the record's limit.

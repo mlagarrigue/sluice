@@ -9,15 +9,17 @@ import (
 
 // The sent record of the application space has one written bound,
 // whatever sends fill it. Sends the congestion window gates stop at half
-// of it, so an honest flow levels off there and is never cut; sends the
-// window does not gate — a MAX_STREAMS returned per stream retired, the
-// PATH_CHALLENGEs of a path change, a RESET_STREAM in answer — reach the
-// bound only from a peer that acknowledges none of them, and the
+// of it, so an honest flow levels off there and is never cut
+// (TestControlFramesLevelOffAtHalfTheRecordBound) — all but a PATH_RESPONSE
+// on the path in use, which only congestion control may delay and which
+// goes on to the bound itself (TestPathResponsesLevelOffAtTheRecordBound);
+// sends the window does not gate — a MAX_STREAMS returned per stream
+// retired, the PATH_CHALLENGEs of a path change, a RESET_STREAM in answer —
+// reach the bound only from a peer that acknowledges none of them, and the
 // connection then closes with PROTOCOL_VIOLATION (RFC 9000 §13.2.1: an
-// endpoint "MUST acknowledge ... all ack-eliciting 0-RTT and 1-RTT
-// packets within its advertised max_ack_delay"). Without the bound, a
-// record only an ACK empties grew by one packet per peer packet, with
-// every timer run.
+// endpoint "MUST acknowledge ... all ack-eliciting 0-RTT and 1-RTT packets
+// within its advertised max_ack_delay"). Without the bound, a record only
+// an ACK empties grew by one packet per peer packet, with every timer run.
 //
 // The peer's packets are spaced past the probe timeout and its backoff,
 // and the connection's timer pass runs before each one, so no timer that
@@ -80,12 +82,17 @@ func TestUnacknowledgedSendsCloseAtTheRecordBound(t *testing.T) {
 	})
 }
 
-// PATH_RESPONSE on the path in use is a send the window gates: with no ACK
-// it stops at half the bound — before the congestion window would stop it
-// — and the connection stays open.
-func TestGatedSendsLevelOffAtHalfTheRecordBound(t *testing.T) {
+// A PATH_RESPONSE on the path in use waits for the congestion window alone
+// (RFC 9000 §8.2.2: "MUST NOT delay transmission of a packet containing a
+// PATH_RESPONSE frame unless constrained by congestion control"), not for
+// the half of the record's bound the window's other sends stop at. With no
+// ACK the answers go on to the bound itself, which they never pass — the
+// last one is held there, the connection stays open — and an ACK that frees
+// one packet's room lets the held answer leave. The window keeps room
+// throughout, so the record is what stops them.
+func TestPathResponsesLevelOffAtTheRecordBound(t *testing.T) {
 	const bound = 8
-	c, _ := newMigratableServer(t, "bound-gated")
+	c, pc := newMigratableServer(t, "bound-gated")
 	boundRecord(c, bound)
 	for i := range 200 {
 		payload := varint.Append(nil, framePathChallenge)
@@ -93,16 +100,101 @@ func TestGatedSendsLevelOffAtHalfTheRecordBound(t *testing.T) {
 		if err := c.frames(spaceApplication, payload, time.Now()); err != nil {
 			t.Fatalf("challenge %d closed the connection: %v", i, err)
 		}
+		c.mu.Lock()
+		tracked, held := len(c.spaces[spaceApplication].sent.packets), c.heldResponse.owed
+		c.mu.Unlock()
+		if held && tracked < bound {
+			t.Fatalf("challenge %d held with %d packets in the record, under its bound of %d", i, tracked, bound)
+		}
 	}
 	c.mu.Lock()
-	tracked := len(c.spaces[spaceApplication].sent.packets)
-	room := c.cc.canSend(1200)
+	sent := c.spaces[spaceApplication].sent.packets
+	tracked := len(sent)
+	first := sent[0].pn
+	room, held := c.cc.canSend(1200), c.heldResponse.owed
 	c.mu.Unlock()
-	if tracked != bound/2 {
-		t.Errorf("gated answers left %d packets in the record, want them to stop at half the bound, %d", tracked, bound/2)
+	if tracked != bound {
+		t.Errorf("the answers left %d packets in the record, want them to stop at its bound, %d", tracked, bound)
+	}
+	if !held {
+		t.Error("no answer is held at the bound: the latest challenge is left unanswered for good")
 	}
 	if !room {
-		t.Error("precondition lost: the congestion window, not the record bound, stopped the answers")
+		t.Fatal("precondition lost: the congestion window, not the record bound, stopped the answers")
+	}
+	before := len(pc.recorded())
+	if err := c.frames(spaceApplication, ackFrame(byte(first), 0), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.flushControlLocked()
+	tracked, held = len(c.spaces[spaceApplication].sent.packets), c.heldResponse.owed
+	c.mu.Unlock()
+	if held || tracked != bound || len(pc.recorded()) == before {
+		t.Errorf("after an ACK of one packet: held=%v, %d packets in the record, %d datagram(s) sent; want the held answer sent, the record back at %d", held, tracked, len(pc.recorded())-before, bound)
+	}
+}
+
+// The control queue is a send the window gates, and it stops at half the
+// record's bound with no ACK while the window still has room: one frame
+// queued and flushed at a time, each its own packet, the queue is left
+// holding the rest once half the bound is in the record. Without that half
+// an honest flow would run on to the bound, where nothing ack-eliciting
+// leaves and the peer's next packet closes the connection.
+func TestControlFramesLevelOffAtHalfTheRecordBound(t *testing.T) {
+	const bound = 8
+	c, _ := newMigratableServer(t, "bound-control")
+	boundRecord(c, bound)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.amplActive = false
+	for i := range 4 * bound {
+		c.control = appendFrame(c.control, frameStreamDataBlocked, uint64(4*i), 0)
+		c.flushControlLocked()
+	}
+	tracked := len(c.spaces[spaceApplication].sent.packets)
+	if tracked != bound/2 || len(c.control) == 0 {
+		t.Errorf("the control queue left %d packets in the record, %d bytes still queued; want it to stop at half the bound, %d, the rest queued", tracked, len(c.control), bound/2)
+	}
+	if !c.cc.canSend(1200) {
+		t.Error("precondition lost: the congestion window, not the record's half-bound, stopped the queue")
+	}
+}
+
+// A packet of challenges whose answers fill several datagrams has every one
+// of them sent while the window has room, with the record past half its
+// bound: the half holds none of them back, the first datagram nor those
+// behind it (RFC 9000 §8.2.2), and nothing is left held.
+func TestEveryDatagramOfAnswersLeavesPastHalfTheRecordBound(t *testing.T) {
+	const bound = 64
+	c, pc := newMigratableServer(t, "bound-datagrams")
+	boundRecord(c, bound)
+	c.mu.Lock()
+	sp := &c.spaces[spaceApplication]
+	now := time.Now()
+	for pn := range uint64(bound / 2) {
+		sp.sent.record(sentPacket{pn: pn, sentAt: now, size: 40, ackEliciting: true})
+	}
+	sp.nextPN = bound / 2
+	n := 3 * c.maxStreamChunk() / 9
+	room := c.cc.canSend(3 * 1200)
+	c.mu.Unlock()
+	if !room {
+		t.Fatal("precondition lost: the congestion window has no room for three datagrams")
+	}
+	var payload []byte
+	for i := range n {
+		payload = varint.Append(payload, framePathChallenge)
+		payload = append(payload, byte(i), byte(i>>8), 3, 4, 5, 6, 7, 8)
+	}
+	if err := c.frames(spaceApplication, payload, now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	held := c.heldResponse.owed
+	c.mu.Unlock()
+	if sent := len(pc.recorded()); held || sent < 3 {
+		t.Errorf("held=%v, %d datagrams for %d challenges; want at least 3 sent and none held", held, sent, n)
 	}
 }
 
