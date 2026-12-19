@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-19 (a stream's fragments bounded at one per 64 bytes held, the size of a slot); 26 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-19 (a stream's fragments bounded at one per 64 bytes held, the size of a slot; the bound's measure is in the QUIC reference); 26 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -90,7 +90,7 @@ connection, a stream's out-of-order bytes are bounded in fragments as well
 as in bytes — `max(held / 64, 256)` disjoint runs, 16,384 at most — and
 the connection closes with INTERNAL_ERROR past it, the one code RFC 9000
 §20.1 gives an endpoint that cannot continue; the bound and its measure are
-in the limits guide.
+in the QUIC reference's [limits](../../reference/quic.md#limits-it-keeps).
 
 `Close` ends pending and parked connections and follows `net.Listener`'s
 line around accepted ones. On Linux a listener bound to the unspecified

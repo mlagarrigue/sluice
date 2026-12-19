@@ -128,14 +128,19 @@ chacha20 (Go's TLS 1.3 offers no way to restrict the cipher suites it
 offers), a forced key update and HTTP/3.
 
 Failures whose cause lies outside sluice: quic-go's image refuses ecn
-itself. quic-go's client never moves to a server's preferred address, so
+itself. quic-go's client never moves to a server's preferred address (the
+second address a server can announce for its clients to move to), so
 connectionmigration sees one path. msquic's server sometimes answers
-first under the client's own connection ID, then changes it, and RFC
-9000 §7.2 has the client discard what follows (four client-side cases).
-And against ngtcp2's server, connectionmigration fails on the client
-side: the runner wants a PATH_CHALLENGE in the server's first packet on
-the new path, and ngtcp2 probes only after a non-probing packet, which a
-client that validates first, as §9.6.2 requires, never sends there.
+first under the client's own connection ID (the label a QUIC packet
+carries to name its connection, called an identifier below; each end
+hands the other several), then changes it, and RFC 9000 §7.2 has the client discard what follows (four
+client-side cases). And against ngtcp2's server, connectionmigration
+fails on the client side: the runner wants a PATH_CHALLENGE (the probe an
+endpoint sends to prove a path, which the other end echoes in a
+PATH_RESPONSE) in the server's first packet on the new path, and ngtcp2
+probes only after a non-probing packet (one that carries a frame other
+than PATH_CHALLENGE, PATH_RESPONSE, NEW_CONNECTION_ID and padding), which
+a client that validates first, as §9.6.2 requires, never sends there.
 
 ## Datagram size, in detail
 
@@ -198,16 +203,27 @@ package's own 114 at most.
 
 ## The QUIC transport, in detail
 
-Eight requirements of RFC 9000 and RFC 9001 are met otherwise than the text
-writes them. Each was chosen, and a conformant peer loses nothing by it, or
-next to nothing: the departure only touches a peer that already breaks the
-protocol or, for the last two, an answer its path's validation does not need
-and a prompt past the third in one probe timeout. For
-each: what the text says, what the package does, why, and where to read
-the code in `net/quic`.
+Thirteen departures from RFC 9000 and RFC 9001 are taken by choice, where
+requirements are not kept as the text writes them; the error codes RFC
+9001 asks of a TLS refusal follow in [TLS, in detail](#tls-in-detail). A
+conformant peer never sees five of them: only a peer that already breaks
+the protocol reaches them — past the limits it was told, with reserved
+bits set, with a reset in a long header, with a faulty frame after others
+in one packet — or, for retired connection IDs, a delay no conformant
+peer leaves. In one, the peer still gets the path validation the text is
+after. A conformant peer can see the other seven, in the one case each
+paragraph names: a readable close at a key's limit, where the text asks
+for stateless resets alone, and, where another rule of the same text or a
+bound on what this end sends or keeps comes first, a challenge left
+unanswered or unsent, a path kept or taken before its validation, and a
+stream closed past the bound of its reassembly. For each: what the text
+says, what the package does, why, what a peer sees of it, and the code to
+read in `net/quic`, by symbol and file.
 
 **The flow-control limit enforced is the grant computed** (RFC 9000 §4.1,
-§19.9, §19.10; §4.6 and §19.11 for streams). The text closes the
+§19.9, §19.10; §4.6 and §19.11 for streams). A flow-control limit is how
+much the peer may send — bytes on the connection or on a stream, or
+streams opened — before it is told it may send more. The text closes the
 connection (FLOW_CONTROL_ERROR, STREAM_LIMIT_ERROR) when the peer goes past
 the value "it has sent" — the last MAX_DATA, MAX_STREAM_DATA or
 MAX_STREAMS that left. Here the limit enforced rises when the new grant is
@@ -269,6 +285,36 @@ bounded. The peer gains a readable error code; the cost is a few bytes
 still sent under the spent key. Code: `Conn.atConfidentialityLimitLocked`
 (`send.go`), and the integrity limit in `Conn.openPacket` (`receive.go`).
 
+**Without a spare identifier, a new path is sent nothing** (RFC 9000
+§8.2.2, §19.17, §9). Each end hands the other several connection
+IDs (the interop runner section above says what they are), and §9.5
+forbids sending under one identifier toward two addresses, or from
+two local sockets, so that no observer can link the two paths. The
+text also has every PATH_CHALLENGE answered, and every change of
+the peer's address validated (§9). When the peer has issued no
+identifier this end has not used yet, the two collide, and §9.5 is
+kept, as it says itself: an endpoint without one "cannot … respond
+to probes or attempts by its peer to migrate"; §9.3 concedes as
+much, such an endpoint "will not be able to send anything on the
+new path until the peer provides one". A PATH_CHALLENGE from a new
+address goes unanswered, and so does one that reached the socket of
+the server's preferred address on a path given no identifier yet;
+a move to a new address is neither validated nor followed.
+
+The one exception is the section's own: a NAT rebinding, the peer's
+address changed by a router on the way while its packets still name the
+identifier the path uses, is answered and followed under that
+identifier. What the peer sees otherwise: its path validation, the
+round trip that proves it receives at the new address, fails, and the
+connection stays on the path it has until the peer issues an identifier,
+after which its next packet from the new address moves it. Why: an
+answer under an identifier already used would tie the two paths for any
+observer, the harm §9.5 exists to prevent, and a peer that means to move
+issues a spare identifier first (§5.1.1). To revisit if a conformant
+peer is seen moving without one. Code: `Conn.mayFollowLocked` and
+`Conn.newPathCIDLocked` (`migration.go`); the reasons in full are in
+[ADR 0015](../design/adr/0015-quic-server.md).
+
 **One path response waits for the window** (RFC 9000 §8.2.2, §19.17). The
 text has every PATH_CHALLENGE received answered by a PATH_RESPONSE, and
 lets the answer be delayed only by congestion control. On the path in
@@ -295,6 +341,30 @@ to any of them. Code: `Conn.holdResponseLocked` and
 `Conn.sendHeldResponseLocked` (`migration.go`), `Conn.canAnswerLocked`
 (`send.go`), `Conn.heldResponse` (`conn.go`).
 
+**A loopback address the peer was not using is sent nothing** (RFC 9000
+§8.2.2, §19.17, §9). A loopback address — 127.0.0.0/8 (127.0.0.1 and
+its neighbours) or ::1 — reaches the machine itself. §21.5.6 asks, as a
+SHOULD NOT, that a connection not move to one when the service was
+reached at another interface: a service on loopback often has no
+authentication of its own, and a peer that forges 127.0.0.1 as its
+source would have this end send there up to three times what it
+received. The rule is kept against the MUSTs of the paragraph above and
+of §9: a PATH_CHALLENGE from a loopback address, while the path in use
+is not on loopback, draws neither a PATH_RESPONSE nor a challenge of this
+end, and a move there is neither followed nor validated. A return to the
+loopback path this end last validated, while the path in use is still
+unproven, is not such a move: the connection goes back there (§9.3.3).
+What the peer sees: one that really moved to loopback after reaching
+the service elsewhere — client and server on one machine — sees its path
+validation fail, and the connection stays where it was.
+
+No option lifts the guard, though the section allows one: no deployment
+of this package reaches a service over loopback after reaching it
+elsewhere, the one case an option would be for. To revisit if a
+conformant peer of the interop matrix probes from a loopback address it
+was not using. Code: `loopbackMigration`, `Conn.maybeMigrate` and
+`Conn.answerPathChallengesLocked` (`migration.go`).
+
 **Past three in a probe timeout, the path left is not challenged**
 (RFC 9000 §9.3.3). When packets start arriving from another address, the
 text has the server validate the path it leaves with a PATH_CHALLENGE, so
@@ -312,11 +382,71 @@ connection back, and no challenge prompts it. Code:
 `Conn.mayChallengeProvenLocked` (`migration.go`); the reasons in full are in
 [ADR 0015](../design/adr/0015-quic-server.md).
 
-In plain words: these eight departures are choices, not oversights. Each
-avoids a cost — a send toward a doubtful address, one more datagram, a
-double count — and changes nothing, or next to nothing, for a peer that
-follows the protocol. A
-peer found to fail on one of them is the reason to revisit it.
+**With no identifier for the validated path, the connection stays on the
+unproven one** (RFC 9000 §9.3.2). When a new path fails its validation,
+the text has the endpoint go back to the last address it validated. Here
+the return goes under an identifier that path may take: the one it used,
+the one its address was answered under since, one never used, or, for a
+NAT rebinding, the one in use. With none of the four, going back would
+send one identifier toward two addresses, which §9.5 forbids. The server
+then stays on the path it has, still unproven and under the
+amplification limit — no more than three times the bytes received from
+that address (§8.1) —, asks the peer for a replacement identifier, and
+validates the path again at the peer's next packet. It does not close:
+§9.3.2 ends a connection only when no validated address is known. What
+the peer sees: a server that goes on sending, within that limit, on the
+path that failed instead of the one validated before; a peer that stays
+silent is ended by the idle timeout. To revisit if a conformant peer is
+seen to leave the replacement unissued. Code:
+`Conn.revertToValidatedLocked` and `Conn.returnCIDLocked`
+(`migration.go`), and [ADR 0015](../design/adr/0015-quic-server.md).
+
+**A new address on the preferred socket is a migration** (RFC 9000
+§9.6.2, §9.6.3). Until two things hold — a non-probing packet from
+the client at the preferred address, and its own validation of that path
+— §9.6.2 has the server "send non-probing packets from its original
+address". §9.6.3 covers a packet that reaches the preferred address from
+an address the handshake did not see: the server "MUST protect against
+potential attacks" as for any migration (§9.3.1, §9.3.2). Here a
+non-probing packet, the highest numbered yet, that reaches the preferred
+socket from an address other than the client's current one is a
+migration: with a spare identifier, the server follows it and sends from
+that socket at once, under the amplification limit and with a
+PATH_CHALLENGE toward the new address. What the peer sees: packets from
+the preferred address before the validation §9.6.2 waits for. Why:
+holding them back would leave the client unanswered at the address it
+chose, and the amplification limit bounds what a forged source draws. To
+revisit if a conformant client is seen refusing them. Code:
+`Conn.maybeMigrate` and `Conn.migrateLocked` (`migration.go`).
+
+**A stream's out-of-order bytes are bounded in fragments too** (RFC 9000
+§2.2). The text has an endpoint deliver each stream as an ordered byte
+stream, and so keep whatever arrives out of order up to the flow-control
+limit it granted. Here those bytes are kept, and the disjoint fragments
+they form are bounded as well: at most `max(held / 64, 256)`, `held`
+being the bytes parked behind a gap, and 16,384 at the ceiling. Past it
+the connection closes with INTERNAL_ERROR, the code RFC 9000 §20.1 gives
+an endpoint that cannot continue, with no reason phrase: only this end's
+`Conn.Err` names the bound. Why: a fragment takes a 64-byte slot of this
+end's table, so the table costs no more than the bytes parked, and a peer
+sending one byte per frame does not set this end's bookkeeping cost. What
+the peer sees: a conformant sender can be closed — one with a stream
+window past a mebibyte, the ceiling's worth, on a path that leaves more
+than 16,384 holes, or one whose fragments average under 64 bytes past 256
+holes. To revisit if a conformant peer is seen closed by it. Code:
+`reassembly.chunkLimit` and `reassembly.add` (`reassembly.go`); the
+measure is in the [QUIC reference](quic.md#limits-it-keeps).
+
+In plain words: these thirteen departures are choices, not oversights.
+Five avoid a cost — a send toward a doubtful address, one more datagram,
+a double count — and a peer that follows the protocol never meets them;
+one reaches the text's result another way. The other seven put something
+else first — a readable error, one identifier never sent toward two
+addresses, no path opened to the machine's own loopback, a client
+followed to the address it chose, a bound on the challenges a peer can
+draw and on the fragments a stream keeps — and a peer that follows the
+protocol can see them, in the one case each names. A peer found to fail
+on one of them is the reason to revisit it.
 
 ## TLS, in detail
 
@@ -348,13 +478,14 @@ keys arrive (§4.1.3, unexpected_message). After the handshake,
 `crypto/tls` gives no alert at all: its post-handshake path sends the
 alert on a record layer QUIC does not have and returns an error without
 it, so a KeyUpdate message (§6, which wants 0x010a), a CertificateRequest
-on a client (§4.4) and a NewSessionTicket whose early_data is not
-0xffffffff (§4.6.1) — the last two PROTOCOL_VIOLATION — close as
-internal_error, 0x0150. The connection closes in each case; only the code
-differs. The error is all `net/quic` sees, and the same alert serves other
-causes — an internal_error is also a real one — so no translation is made.
-To revisit when `crypto/tls` states the cause of an alert, or surfaces the
-one it records after the handshake.
+on a client (§4.4) and a NewSessionTicket — the message that hands the
+client a ticket, which lets it resume a later connection without a full
+handshake — whose early_data is not 0xffffffff (§4.6.1), the last two
+PROTOCOL_VIOLATION, close as internal_error, 0x0150. The connection
+closes in each case; only the code differs. The error is all `net/quic`
+sees, and the same alert serves other causes — an internal_error is also
+a real one — so no translation is made. To revisit when `crypto/tls` states
+the cause of an alert, or surfaces the one it records after the handshake.
 
 The ClientHello's X25519 key share repeats the key inside the hybrid
 X25519MLKEM768 share, the group RFC 10024 defines. RFC 9846 §4.3.8 asks
@@ -392,8 +523,9 @@ Accepted where the text asks for a refusal:
 - an empty SNI acknowledgement in EncryptedExtensions when no SNI was
   sent: not refused (§4.3);
 - `early_data` in EncryptedExtensions with no PSK selected: not refused,
-  and the client takes its 0-RTT as accepted — only the faulty server
-  suffers for it (§4.3.11);
+  and the client takes its 0-RTT — the data a resuming client sends in
+  its first flight, before the handshake ends — as accepted: only the
+  faulty server suffers for it (§4.3.11);
 - `supported_groups` without `key_share`, or the reverse: the ClientHello
   is accepted (§9.2);
 - a `pre_shared_key` without `psk_key_exchange_modes`: the handshake
@@ -451,11 +583,28 @@ again, and no 0-RTT — until each resumed connection has handed back a ticket
 of its own; the same appendix recommends that a server offer as many
 tickets as a client might open connections.
 
+**A ticket's age is counted from its issue** (RFC 9846 §4.3.10). The
+text has the server check the age the client declares for the ticket
+(`obfuscated_ticket_age`) against the time since it issued the ticket,
+within a small tolerance, and refuse the 0-RTT past it. Here the server
+writes the time of issue into the ticket, which `crypto/tls` encrypts
+and authenticates, and accepts 0-RTT only while the ticket is younger
+than `EarlyDataWindow`, ten minutes by default, by its own clock; the
+declared age is never read. Why: `crypto/tls` does not hand the client's
+figure over, and the window bounds the same thing, more loosely. What
+the peer sees: a ClientHello held back on the way, or one whose declared
+age disagrees with the server's clock, has its 0-RTT accepted while the
+ticket is young enough; a replay is still refused, each ticket's 0-RTT
+being accepted once. To revisit when `crypto/tls` exposes the declared
+age. Code: `earlyGate.ticketExtra` and `earlyGate.eligible`
+(`earlydata.go`), and [ADR 0019](../design/adr/0019-quic-early-data.md).
+
 A `DialEarly` client that offers 0-RTT does not survive a
-HelloRetryRequest from a server that knows the ticket — the answer
-of a server that wants a key share the ClientHello did not carry:
-`crypto/tls` computes the PSK binders of its second ClientHello before it
-drops `early_data` from it, and the server closes with decrypt_error. A
+HelloRetryRequest (RFC 9846 §4.2.2, §4.3.11.2) from a server that knows
+the ticket — the answer of a server that wants a key share the
+ClientHello did not carry: `crypto/tls` computes the PSK binders of its
+second ClientHello before it drops `early_data` from it, and the server
+closes with decrypt_error. A
 server that does not know the ticket — restarted, with other ticket
 keys — checks no binder: the handshake completes in full, its 0-RTT
 refused, and the connection carries on in 1-RTT.
