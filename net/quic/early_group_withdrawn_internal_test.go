@@ -5,24 +5,27 @@ import (
 	"context"
 	"crypto/fips140"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// earlyTicketFromADial runs a listener that admits 0-RTT and a first Dial
-// under curves, so that the client's cache holds a 0-RTT ticket naming the
-// group that connection negotiated, which it returns.
-func earlyTicketFromADial(t *testing.T, curves []tls.CurveID) (net.Addr, *tls.Config, *ticketLanded, func() net.PacketConn, tls.CurveID) {
+// earlyTicketFromADial runs a listener on serverCfg that admits 0-RTT and a
+// first Dial under curves, so that the client's cache holds a 0-RTT ticket
+// naming the group that connection negotiated, which it returns.
+func earlyTicketFromADial(t *testing.T, serverCfg *tls.Config, curves []tls.CurveID) (net.Addr, *tls.Config, *ticketLanded, func() net.PacketConn, tls.CurveID) {
 	t.Helper()
 	serverPC, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := NewListener(serverPC, ServerTLSForTest(t), DefaultConfig(), ListenerConfig{EarlyData: true})
+	l, err := NewListener(serverPC, serverCfg, DefaultConfig(), ListenerConfig{EarlyData: true})
 	if err != nil {
 		_ = serverPC.Close()
 		t.Fatal(err)
@@ -60,21 +63,34 @@ func earlyTicketFromADial(t *testing.T, curves []tls.CurveID) (net.Addr, *tls.Co
 // dialEarlyToTheEnd runs DialEarly and waits for its handshake to complete.
 func dialEarlyToTheEnd(t *testing.T, pc net.PacketConn, addr net.Addr, cfg *tls.Config) *Conn {
 	t.Helper()
+	c, err := dialEarlyOutcome(t, pc, addr, cfg)
+	if err != nil {
+		t.Fatalf("DialEarly: %v", err)
+	}
+	return c
+}
+
+// dialEarlyOutcome runs DialEarly and returns the connection once its
+// handshake completes, or what ended it: DialEarly's error, or the
+// connection's when it returned early and the handshake failed after.
+func dialEarlyOutcome(t *testing.T, pc net.PacketConn, addr net.Addr, cfg *tls.Config) (*Conn, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	c, err := DialEarly(ctx, pc, addr, cfg, DefaultConfig())
 	if err != nil {
-		t.Fatalf("DialEarly: %v", err)
+		return nil, err
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	select {
 	case <-c.HandshakeComplete():
+		return c, nil
 	case <-c.Done():
-		t.Fatalf("the DialEarly connection ended: %v", c.Err())
+		return nil, fmt.Errorf("the DialEarly connection ended: %w", c.Err())
 	case <-ctx.Done():
 		t.Fatal("the handshake did not complete")
+		return nil, nil
 	}
-	return c
 }
 
 // awaitTicketNaming waits until cache holds, under key, a ticket naming
@@ -131,30 +147,148 @@ func checkDialEarlyResumesAsDial(t *testing.T, addr net.Addr, cfg *tls.Config, c
 	}
 }
 
-// DialEarly narrows a copy of the client's groups to the one its ticket
-// names, and crypto/tls keeps only the groups its own defaults hold, which
-// GODEBUG=tlsmlkem=0 takes ML-KEM out of: a ticket naming X25519MLKEM768,
-// as two Go ends choose by default, left a ClientHello with no group at
-// all, and every DialEarly failed ("no supported elliptic curves") until the
-// ticket expired, where Dial succeeded. Covered whether the client names no
-// groups or names that one among others.
+// offeredGroups reads the groups crypto/tls offers: the caller's when it
+// names some crypto/tls implements, its defaults otherwise, under the
+// GODEBUG of the moment.
+func TestOfferedGroupsAreTheClientHellos(t *testing.T) {
+	if got := offeredGroups([]tls.CurveID{tls.CurveP256}); !slices.Equal(got, []tls.CurveID{tls.CurveP256}) {
+		t.Errorf("P-256 named alone: offered %v", got)
+	}
+	if got := offeredGroups(nil); !slices.Contains(got, tls.X25519) || !slices.Contains(got, tls.X25519MLKEM768) {
+		t.Errorf("the default groups: offered %v, want X25519 and X25519MLKEM768 among them", got)
+	}
+	withoutMLKEM(t)
+	if got := offeredGroups(nil); !slices.Contains(got, tls.X25519) || slices.Contains(got, tls.X25519MLKEM768) {
+		t.Errorf("the default groups under tlsmlkem=0: offered %v, want X25519 without X25519MLKEM768", got)
+	}
+}
+
+// withoutMLKEM takes ML-KEM out of crypto/tls's default groups for the rest
+// of the test.
+func withoutMLKEM(t *testing.T) {
+	t.Helper()
+	godebug := "tlsmlkem=0"
+	if prev := os.Getenv("GODEBUG"); prev != "" {
+		godebug = prev + "," + godebug
+	}
+	t.Setenv("GODEBUG", godebug)
+}
+
+// A ticket naming X25519MLKEM768, as two Go ends choose by default, read
+// back once GODEBUG=tlsmlkem=0 took ML-KEM out of crypto/tls's defaults.
+// DialEarly narrowed the client's groups to the ticket's: with Go 1.26,
+// whose crypto/tls keeps only the groups its defaults hold, that left a
+// ClientHello with no group at all, and every DialEarly failed ("no
+// supported elliptic curves") until the ticket expired; with Go 1.27, which
+// applies tlsmlkem to the defaults alone, the copy offered the group the
+// setting withdrew. Both are the same mistake — the copy offered a group
+// crypto/tls would not offer for the caller's Config — and DialEarly now
+// resumes as Dial does.
 func TestDialEarlyResumesAsDialWhenTheTicketsGroupIsNoLongerOffered(t *testing.T) {
-	for name, curves := range map[string][]tls.CurveID{
-		"default groups":           nil,
-		"groups naming the ticket": {tls.X25519MLKEM768, tls.X25519},
-	} {
-		t.Run(name, func(t *testing.T) {
-			addr, cfg, cache, listen, group := earlyTicketFromADial(t, curves)
-			if group != tls.X25519MLKEM768 {
-				t.Fatalf("the first handshake negotiated %v, want X25519MLKEM768", group)
-			}
-			godebug := "tlsmlkem=0"
-			if prev := os.Getenv("GODEBUG"); prev != "" {
-				godebug = prev + "," + godebug
-			}
-			t.Setenv("GODEBUG", godebug)
-			checkDialEarlyResumesAsDial(t, addr, cfg, cache, listen)
-		})
+	addr, cfg, cache, listen, group := earlyTicketFromADial(t, ServerTLSForTest(t), nil)
+	if group != tls.X25519MLKEM768 {
+		t.Fatalf("the first handshake negotiated %v, want X25519MLKEM768", group)
+	}
+	withoutMLKEM(t)
+	checkDialEarlyResumesAsDial(t, addr, cfg, cache, listen)
+}
+
+// A client that names X25519MLKEM768 among its groups, under the same
+// GODEBUG. Whether crypto/tls still offers it then depends on the release
+// (Go 1.26 keeps only what its defaults hold, Go 1.27 keeps what the caller
+// names), and DialEarly follows crypto/tls: it narrows to the group where
+// crypto/tls offers it and resumes as Dial where it does not. The server
+// names the same groups, so that it takes what either release offers, and
+// both DialEarly calls complete, as Dial would.
+func TestDialEarlyCompletesWhenTheCallerNamesTheTicketsGroup(t *testing.T) {
+	curves := []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
+	serverCfg := ServerTLSForTest(t)
+	serverCfg.CurvePreferences = curves
+	addr, cfg, cache, listen, group := earlyTicketFromADial(t, serverCfg, curves)
+	if group != tls.X25519MLKEM768 {
+		t.Fatalf("the first handshake negotiated %v, want X25519MLKEM768", group)
+	}
+	withoutMLKEM(t)
+	c := dialEarlyToTheEnd(t, listen(), addr, cfg)
+	awaitTicketNaming(t, cache, cfg.ServerName, c.ConnectionState().CurveID)
+	_ = c.Close()
+	dialEarlyToTheEnd(t, listen(), addr, cfg)
+}
+
+// A server that no longer takes the group a ticket names refuses the
+// ClientHello DialEarly narrowed to it with handshake_failure, which the
+// client cannot foresee: that connection is lost, as one a
+// HelloRetryRequest meets. The ticket goes with it — the cache hands each
+// ticket out once, and crypto/tls drops a ticket whose resumption failed —
+// so the next DialEarly is a full handshake and completes, as Dial would;
+// a ticket kept would fail every DialEarly until it expired.
+func TestDialEarlyRecoversFromAServerThatDroppedTheTicketsGroup(t *testing.T) {
+	addr, cfg, listen := aServerThatDroppedTheTicketsGroup(t)
+	if _, err := dialEarlyOutcome(t, listen(), addr, cfg); err == nil {
+		t.Fatal("the first DialEarly completed: the server took the narrowed ClientHello, the test proves nothing")
+	}
+	c := dialEarlyToTheEnd(t, listen(), addr, cfg)
+	if c.ConnectionState().DidResume {
+		t.Error("the next DialEarly resumed: the refused ticket was offered again")
+	}
+}
+
+// aServerThatDroppedTheTicketsGroup leaves a 0-RTT ticket naming
+// X25519MLKEM768 in the client's cache, then has the server take X25519 and
+// P-256 alone.
+func aServerThatDroppedTheTicketsGroup(t *testing.T) (net.Addr, *tls.Config, func() net.PacketConn) {
+	t.Helper()
+	serverCfg := ServerTLSForTest(t)
+	var dropped atomic.Bool
+	serverCfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		if !dropped.Load() {
+			return nil, nil
+		}
+		own := serverCfg.Clone()
+		own.GetConfigForClient = nil
+		own.CurvePreferences = []tls.CurveID{tls.X25519, tls.CurveP256}
+		return own, nil
+	}
+	addr, cfg, _, listen, group := earlyTicketFromADial(t, serverCfg, nil)
+	if group != tls.X25519MLKEM768 {
+		t.Fatalf("the first handshake negotiated %v, want X25519MLKEM768", group)
+	}
+	dropped.Store(true)
+	return addr, cfg, listen
+}
+
+// The handshake_failure that ends a 0-RTT resumption narrowed to the
+// ticket's group says what happened and what to do, as a HelloRetryRequest
+// does: it wraps ErrEarlyDataRejected and errEarlyGroupRefused over the
+// server's ConnectionError. The same alert on a handshake that offered no
+// narrowed 0-RTT — a Dial whose only group the server refuses — stays the
+// server's ConnectionError alone.
+func TestDialEarlyNamesTheRefusalOfTheTicketsGroup(t *testing.T) {
+	addr, cfg, listen := aServerThatDroppedTheTicketsGroup(t)
+	_, err := dialEarlyOutcome(t, listen(), addr, cfg)
+	ce, ok := errors.AsType[*ConnectionError](err)
+	if !ok || ce.Code != transportCryptoErrorBase+alertHandshakeFailure {
+		t.Fatalf("the first DialEarly ended with %v; want the server's handshake_failure (0x128), the test proves nothing", err)
+	}
+	if !errors.Is(err, ErrEarlyDataRejected) || !errors.Is(err, errEarlyGroupRefused) {
+		t.Errorf("the first DialEarly ended with %v; want ErrEarlyDataRejected saying the ticket's group was refused, over the server's ConnectionError", err)
+	}
+
+	only := cfg.Clone()
+	only.ClientSessionCache = nil
+	only.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, listen(), addr, only, DefaultConfig())
+	if err == nil {
+		_ = c.Close()
+		t.Fatal("Dial offering X25519MLKEM768 alone completed: the server took it, the control proves nothing")
+	}
+	if ce, ok := errors.AsType[*ConnectionError](err); !ok || ce.Code != transportCryptoErrorBase+alertHandshakeFailure {
+		t.Fatalf("Dial ended with %v; want the server's handshake_failure (0x128)", err)
+	}
+	if errors.Is(err, ErrEarlyDataRejected) || errors.Is(err, errEarlyGroupRefused) {
+		t.Errorf("Dial ended with %v: a handshake_failure outside a narrowed 0-RTT resumption was renamed", err)
 	}
 }
 
@@ -176,7 +310,7 @@ func TestDialEarlyResumesAsDialWhenFIPSModeLeavesTheTicketsGroupOut(t *testing.T
 	if !fips140.Enabled() {
 		t.Fatal("the child runs without fips140=on")
 	}
-	addr, cfg, cache, listen, _ := earlyTicketFromADial(t, nil)
+	addr, cfg, cache, listen, _ := earlyTicketFromADial(t, ServerTLSForTest(t), nil)
 	inner := cache.ClientSessionCache
 	cs, ok := inner.Get(cfg.ServerName)
 	if !ok || cs == nil {
@@ -193,4 +327,90 @@ func TestDialEarlyResumesAsDialWhenFIPSModeLeavesTheTicketsGroupOut(t *testing.T
 	}
 	inner.Put(cfg.ServerName, cs)
 	checkDialEarlyResumesAsDial(t, addr, cfg, cache, listen)
+}
+
+// A DialEarly whose CurvePreferences leave the ticket's group out offers
+// its own groups with 0-RTT, unnarrowed (earlyTLSConfig). A server that
+// takes none of them refuses it with handshake_failure, which is then the
+// server's ConnectionError alone: no narrowing was refused.
+func TestARefusedDialEarlyThatWasNotNarrowedKeepsTheServersError(t *testing.T) {
+	addr, cfg, listen := aServerThatDroppedTheTicketsGroup(t)
+	own := cfg.Clone()
+	own.CurvePreferences = []tls.CurveID{tls.CurveP384}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := DialEarly(ctx, listen(), addr, own, DefaultConfig())
+	if err != nil {
+		t.Fatalf("DialEarly returned %v before its 0-RTT left: the test proves nothing", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if !c.offeredEarly() {
+		t.Fatal("DialEarly offered no 0-RTT: the test proves nothing")
+	}
+	select {
+	case <-c.Done():
+	case <-c.HandshakeComplete():
+		t.Fatal("the handshake completed: the server took P-384, the test proves nothing")
+	case <-ctx.Done():
+		t.Fatal("the connection did not end")
+	}
+	err = c.Err()
+	if ce, ok := errors.AsType[*ConnectionError](err); !ok || ce.Code != transportCryptoErrorBase+alertHandshakeFailure {
+		t.Fatalf("the connection ended with %v; want the server's handshake_failure (0x128)", err)
+	}
+	if errors.Is(err, ErrEarlyDataRejected) || errors.Is(err, errEarlyGroupRefused) {
+		t.Errorf("the connection ended with %v: a ClientHello that was not narrowed was said refused for the ticket's group", err)
+	}
+}
+
+// RFC 9846 §4.2.1 lets a server that shares no group with the ClientHello
+// abort with handshake_failure or insufficient_security; crypto/tls sends
+// the first, so the CONNECTION_CLOSE is set at the frame level here. Both
+// codes end a narrowed 0-RTT resumption with an error saying the ticket's
+// group was refused; the same codes elsewhere — a narrowed ClientHello
+// that offered no 0-RTT, a ClientHello that was not narrowed, a handshake
+// already complete, an application close — keep the server's
+// ConnectionError alone.
+func TestARefusalOfTheTicketsGroupIsNamedForEitherAlert(t *testing.T) {
+	const (
+		handshakeFailure     = transportCryptoErrorBase + alertHandshakeFailure
+		insufficientSecurity = transportCryptoErrorBase + alertInsufficientSecurity
+	)
+	tests := []struct {
+		name                         string
+		code                         uint64
+		frame                        byte
+		offered, narrowed, completed bool
+		named                        bool
+	}{
+		{"handshake_failure to a narrowed resumption", handshakeFailure, frameConnectionClose, true, true, false, true},
+		{"insufficient_security to a narrowed resumption", insufficientSecurity, frameConnectionClose, true, true, false, true},
+		{"handshake_failure to a narrowed ClientHello without 0-RTT", handshakeFailure, frameConnectionClose, false, true, false, false},
+		{"insufficient_security to a ClientHello not narrowed", insufficientSecurity, frameConnectionClose, true, false, false, false},
+		{"insufficient_security after the handshake", insufficientSecurity, frameConnectionClose, true, true, true, false},
+		{"an application close with the same code", insufficientSecurity, frameConnectionClose | 1, true, true, false, false},
+		{"another alert to a narrowed resumption", transportCryptoErrorBase + 50, frameConnectionClose, true, true, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := assembleConn(newTap(&fuzzSink{addr: "refused:self"}), fakeFuzzAddr("refused:peer"), []byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, true, DefaultConfig())
+			t.Cleanup(func() { _ = c.Close() })
+			c.mu.Lock()
+			c.earlyOffered, c.earlyNarrowed = tt.offered, tt.narrowed
+			if tt.completed {
+				close(c.hsComplete)
+			}
+			c.mu.Unlock()
+			c.handlePeerClose(Frame{Type: tt.frame, value: tt.code})
+			err := c.Err()
+			ce, ok := errors.AsType[*ConnectionError](err)
+			if !ok || ce.Code != tt.code {
+				t.Fatalf("the connection ended with %v; want the server's ConnectionError %#x", err, tt.code)
+			}
+			named := errors.Is(err, ErrEarlyDataRejected) && errors.Is(err, errEarlyGroupRefused)
+			if named != tt.named {
+				t.Errorf("the connection ended with %v; the ticket's group said refused: %v, want %v", err, named, tt.named)
+			}
+		})
+	}
 }

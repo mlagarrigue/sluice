@@ -139,6 +139,78 @@ func TestSpentTokensExpireAndStayBounded(t *testing.T) {
 	}
 }
 
+// RFC 9000 §8.1.4: a Retry token admits one connection, whatever steps the
+// wall clock takes. The token's validity and the register's sweep read the
+// same clock, so a sweep that passed a token's expiry and a clock set back
+// afterwards leave the token verifying again with no entry left for it: it
+// is refused all the same. The witnesses replay on a steady clock and after
+// a step back with no sweep in between, and a token issued after the step,
+// whose expiry lies past what the sweep reached, is still admitted.
+func TestASpentRetryTokenStaysSpentWhenTheClockIsSetBackAfterTheSweep(t *testing.T) {
+	const ttl = 10 * time.Second
+	key := [32]byte{7}
+	from := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 4433}
+	issued := time.UnixMilli(1_800_000_000_000)
+	tokT := appendRetryTokenAt(nil, key, issued, from, []byte("odcid-T0"), []byte("scid-T00"))
+	tokU := appendRetryTokenAt(nil, key, issued.Add(ttl), from, []byte("odcid-U0"), []byte("scid-U00"))
+	s := &spentTokens{max: defaultMaxSpentRetryTokens}
+	// admit is handleRetryFlow's two steps on one reading of the clock.
+	admit := func(tok []byte, now time.Time) (verified, admitted bool) {
+		rt, err := verifyRetryToken(tok, key, ttl, from, now)
+		if err != nil {
+			return false, false
+		}
+		return true, s.consume(rt.newSCID, now, rt.expires)
+	}
+
+	if v, a := admit(tokT, issued.Add(time.Second)); !v || !a {
+		t.Fatalf("first admission of T: verified=%v admitted=%v", v, a)
+	}
+	if v, a := admit(tokT, issued.Add(2*time.Second)); !v || a {
+		t.Fatalf("replay of T on a steady clock: verified=%v admitted=%v, want refused", v, a)
+	}
+	if v, a := admit(tokT, issued.Add(time.Second+time.Millisecond)); !v || a {
+		t.Fatalf("replay of T after a step back with no sweep: verified=%v admitted=%v, want refused", v, a)
+	}
+
+	// The wall clock passes T's expiry; U's admission sweeps T's entry.
+	late := issued.Add(ttl + 500*time.Millisecond)
+	if v, a := admit(tokU, late); !v || !a {
+		t.Fatalf("admission of U: verified=%v admitted=%v", v, a)
+	}
+	back := late.Add(-2 * time.Second) // an NTP step
+	if v, a := admit(tokT, back); !v || a {
+		t.Errorf("replay of T after the sweep and a step back: verified=%v admitted=%v, want refused", v, a)
+	}
+
+	// A token issued after the step expires past what the sweep reached.
+	tokV := appendRetryTokenAt(nil, key, back, from, []byte("odcid-V0"), []byte("scid-V00"))
+	if v, a := admit(tokV, back.Add(time.Millisecond)); !v || !a {
+		t.Errorf("a token issued after the step: verified=%v admitted=%v, want admitted", v, a)
+	}
+
+	// Two entries swept in one pass, the one expiring later admitted
+	// first: B expires at 10 s, A at 5 s, and C's admission at 11 s sweeps
+	// both. The register keeps the latest expiry swept, B's, not the last
+	// one removed, A's; kept at A's, B would be admitted again once the
+	// clock steps back to 8 s, where B's token still verifies.
+	s = &spentTokens{max: defaultMaxSpentRetryTokens}
+	tokB := appendRetryTokenAt(nil, key, issued, from, []byte("odcid-B0"), []byte("scid-B00"))
+	tokA := appendRetryTokenAt(nil, key, issued.Add(-5*time.Second), from, []byte("odcid-A0"), []byte("scid-A00"))
+	tokC := appendRetryTokenAt(nil, key, issued.Add(11*time.Second), from, []byte("odcid-C0"), []byte("scid-C00"))
+	for _, step := range []struct {
+		tok []byte
+		at  time.Duration
+	}{{tokB, time.Second}, {tokA, 2 * time.Second}, {tokC, 11 * time.Second}} {
+		if v, a := admit(step.tok, issued.Add(step.at)); !v || !a {
+			t.Fatalf("admission at %v: verified=%v admitted=%v", step.at, v, a)
+		}
+	}
+	if v, a := admit(tokB, issued.Add(8*time.Second)); !v || a {
+		t.Errorf("replay of B after a sweep that removed A last and a step back: verified=%v admitted=%v, want refused", v, a)
+	}
+}
+
 // RFC 9001 Appendix A.4's Retry packet, pinned byte for byte: the sample
 // Retry answering an Initial with destination identifier 0x8394c8f03e515708
 // under version 1, whose last sixteen bytes are the integrity tag §5.8

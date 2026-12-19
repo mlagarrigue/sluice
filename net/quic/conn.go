@@ -613,12 +613,12 @@ type Conn struct {
 	// earlyOffered says this client's ClientHello offers 0-RTT; earlyHRR
 	// that the server answered it with a HelloRetryRequest, which the
 	// connection does not survive (errEarlyHelloRetry, handlePeerClose).
-	earlyOffered bool
-	earlyHRR     bool
-	// wideTLS is the caller's tls.Config when DialEarly narrowed a copy of
-	// it to the ticket's group (earlyTLSConfig), for a start that fails
-	// on the copy (start); nil otherwise, and once the handshake started.
-	wideTLS *tls.Config
+	// earlyNarrowed says the ClientHello offers the ticket's group alone
+	// (earlyTLSConfig), which a server that dropped it refuses
+	// (errEarlyGroupRefused).
+	earlyOffered  bool
+	earlyHRR      bool
+	earlyNarrowed bool
 	// limitsHeld says the server's flow-control and stream limits arrived
 	// while this end was still writing 0-RTT packets, so they wait for the
 	// first 1-RTT one (§7.4.1, applyPeerLimitsLocked).

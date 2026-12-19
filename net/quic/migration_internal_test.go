@@ -562,8 +562,15 @@ func TestNewConnectionIDViolations(t *testing.T) {
 // recorded: the smallest thing the §9.3 decision can be observed on.
 func newMigratableServer(t *testing.T, name string) (*Conn, *recordingPC) {
 	t.Helper()
+	return newConfirmedConnAt(t, name, fakeFuzzAddr(name+":peerA"), false)
+}
+
+// newConfirmedConnAt is a confirmed Conn of either role whose peer is at
+// peer and whose sends are recorded.
+func newConfirmedConnAt(t *testing.T, name string, peer net.Addr, isClient bool) (*Conn, *recordingPC) {
+	t.Helper()
 	pc := &recordingPC{addr: fakeFuzzAddr(name + ":self")}
-	c := newConn(pc, fakeFuzzAddr(name+":peerA"), []byte("peercid0"), []byte("selfcid0"), false, DefaultConfig())
+	c := newConn(pc, peer, []byte("peercid0"), []byte("selfcid0"), isClient, DefaultConfig())
 	t.Cleanup(func() { _ = c.Close() })
 	installAppSealer(t, c)
 	c.mu.Lock()
@@ -3052,14 +3059,7 @@ func TestPathChallengeResendsCarryFreshData(t *testing.T) {
 // interface".
 func TestMigrationToLoopbackIsNotFollowed(t *testing.T) {
 	newServerAt := func(peer *net.UDPAddr) (*Conn, *recordingPC) {
-		pc := &recordingPC{addr: fakeFuzzAddr("loop:self")}
-		c := newConn(pc, peer, []byte("peercid0"), []byte("selfcid0"), false, DefaultConfig())
-		t.Cleanup(func() { _ = c.Close() })
-		installAppSealer(t, c)
-		c.mu.Lock()
-		c.handshakeConfirmed = true
-		c.mu.Unlock()
-		return c, pc
+		return newConfirmedConnAt(t, "loop", peer, false)
 	}
 	moveTo := func(c *Conn, to *net.UDPAddr) net.Addr {
 		rxFromNewAddress(c, to, 1200, true)
@@ -3093,6 +3093,62 @@ func TestMigrationToLoopbackIsNotFollowed(t *testing.T) {
 	c, _ = newServerAt(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000})
 	if got := moveTo(c, loop); !sameAddr(got, loop) {
 		t.Errorf("peer = %v after a move within loopback, want %v followed", got, loop)
+	}
+}
+
+// RFC 9000 §21.5.6, for every answer and not the move alone: a
+// PATH_CHALLENGE from a loopback address the peer was not using draws
+// nothing toward it — no PATH_RESPONSE, no challenge of this end's own —
+// whether the packet is probing only, which moves nothing anyway, or
+// non-probing, which the migration guard keeps on the path in use. Either
+// role. Controls against a false green: the same challenge from another new
+// address is answered there, and one from another loopback port when the
+// peer is on loopback already.
+func TestAChallengeFromALoopbackSourceDrawsNothingThere(t *testing.T) {
+	challenge := varint.Append(nil, framePathChallenge)
+	challenge = append(challenge, 9, 8, 7, 6, 5, 4, 3, 2)
+	packets := map[string][]byte{
+		"probing-only": challenge,
+		"non-probing":  append([]byte{framePing}, challenge...),
+	}
+	global := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1).To4(), Port: 5000}
+	loopPeer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000}
+	loop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 6000}
+	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7).To4(), Port: 6000}
+	sentTo := func(t *testing.T, peer, from net.Addr, isClient bool, payload []byte) int {
+		t.Helper()
+		c, pc := newConfirmedConnAt(t, "loopchal", peer, isClient)
+		// A spare identifier, which a client answering off its path needs
+		// (§9.5).
+		if err := c.frames(spaceApplication, ncidFrame(1, 0, []byte("peercid1"), make([]byte, 16)), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		rxFromNewAddress(c, from, 1200, true)
+		if err := c.frames(spaceApplication, payload, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, w := range pc.recorded() {
+			if sameAddr(w.to, from) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, isClient := range []bool{false, true} {
+		for name, payload := range packets {
+			t.Run(fmt.Sprintf("%s/client=%v", name, isClient), func(t *testing.T) {
+				if n := sentTo(t, global, loop, isClient, payload); n != 0 {
+					t.Errorf("%d datagram(s) left for %v, a loopback address the peer at %v was not using", n, loop, global)
+				}
+				if sentTo(t, global, other, isClient, payload) == 0 {
+					t.Errorf("control: the challenge from %v drew no datagram there", other)
+				}
+				if sentTo(t, loopPeer, loop, isClient, payload) == 0 {
+					t.Errorf("control: the challenge from %v drew no datagram there, the peer being on loopback", loop)
+				}
+			})
+		}
 	}
 }
 

@@ -57,6 +57,7 @@ type spentTokens struct {
 	order      []string             // byID's keys, oldest admission first
 	max        int                  // MaxSpentRetryTokens, or MaxEarlyDataTickets
 	failClosed bool                 // full: refuse, rather than forget the oldest
+	swept      time.Time            // the latest expiry the sweep removed
 	visits     int                  // keys forget read, for its tests
 }
 
@@ -75,12 +76,20 @@ type spentTokens struct {
 const defaultMaxSpentRetryTokens = 1 << 14
 
 // consume records the token or ticket id names as spent until expiry and
-// reports whether it was still unspent — false is a replay, or a full
-// failClosed register. expiry is the token's own, from the time of issue it
-// carries, hence on the wall clock: an entry lives as long as its token
-// verifies, whatever steps that clock takes, unless max forgets it first.
-// Expiries are not in insertion order, so an expired entry may wait behind a
-// live one for the sweep: kept longer, and within max.
+// reports whether it was still unspent — false is a replay, a token whose
+// entry the sweep may have removed, or a full failClosed register. expiry is
+// the token's own, from the time of issue it carries, hence on the wall
+// clock, and the sweep removes an entry once that clock reaches its expiry.
+// A clock set back afterwards makes the token verify again with no entry
+// left for it, so a token expiring no later than the latest expiry swept is
+// refused: it may be a replay. What that costs is a clock set back further
+// than a token's lifetime, after which a fresh token is refused until the
+// clock is back where the sweep had reached; a smaller step costs nothing,
+// since a token issued after it expires later than anything swept. Only
+// max, and release for an unused reservation (forget), drop an entry whose
+// token still verifies. Expiries are not in insertion order, so an expired
+// entry may wait behind a live one for the sweep: kept longer, and within
+// max.
 func (s *spentTokens) consume(newSCID []byte, now, expiry time.Time) bool {
 	if s.byID == nil {
 		s.byID = make(map[string]time.Time)
@@ -90,8 +99,14 @@ func (s *spentTokens) consume(newSCID []byte, now, expiry time.Time) bool {
 		return false
 	}
 	for len(s.order) > 0 && !now.Before(s.byID[s.order[0]]) {
+		if exp := s.byID[s.order[0]]; exp.After(s.swept) {
+			s.swept = exp
+		}
 		delete(s.byID, s.order[0])
 		s.order = s.order[1:]
+	}
+	if !expiry.After(s.swept) {
+		return false
 	}
 	if len(s.order) >= s.max {
 		if s.failClosed {

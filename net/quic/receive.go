@@ -2383,10 +2383,35 @@ func (c *Conn) handlePeerClose(f Frame) {
 		// binders crypto/tls got wrong (errEarlyHelloRetry): the
 		// refused 0-RTT is the cause, the peer's code the symptom.
 		err = fmt.Errorf("%w: %w: %w", ErrEarlyDataRejected, errEarlyHelloRetry, err)
+	} else if c.refusedNarrowedLocked(f) {
+		err = fmt.Errorf("%w: %w: %w", ErrEarlyDataRejected, errEarlyGroupRefused, err)
 	}
 	c.failLocked(err)
 	c.mu.Unlock()
 	_ = c.Close()
+}
+
+// refusedNarrowedLocked reports whether the peer's close f is a server's
+// refusal of the groups offered — handshake_failure or
+// insufficient_security (RFC 9846 §4.2.1), CRYPTO_ERROR 0x0128 or 0x0147
+// (RFC 9001 §4.8) — to a 0-RTT resumption whose ClientHello offered the
+// ticket's group alone, before the handshake completed
+// (errEarlyGroupRefused). Called under mu.
+func (c *Conn) refusedNarrowedLocked(f Frame) bool {
+	if !c.isClient || !c.earlyOffered || !c.earlyNarrowed || f.Type != frameConnectionClose {
+		return false
+	}
+	switch f.value {
+	case transportCryptoErrorBase + alertHandshakeFailure, transportCryptoErrorBase + alertInsufficientSecurity:
+	default:
+		return false
+	}
+	select {
+	case <-c.hsComplete:
+		return false
+	default:
+		return true
+	}
 }
 
 func (c *Conn) noteDiscard() {

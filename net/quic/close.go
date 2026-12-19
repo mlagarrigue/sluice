@@ -42,6 +42,12 @@ const (
 	// broke, and tells the peer that sent the bad handshake nothing it did
 	// not send.
 	transportCryptoErrorBase = 0x0100
+	// alertHandshakeFailure and alertInsufficientSecurity are the TLS
+	// alerts a server aborts with when the ClientHello shares no group with
+	// it (RFC 9846 §4.2.1): CRYPTO_ERROR 0x0128 and 0x0147 on the wire.
+	// crypto/tls sends the first.
+	alertHandshakeFailure     = 40
+	alertInsufficientSecurity = 71
 )
 
 // transportError carries the CONNECTION_CLOSE code a violation deserves

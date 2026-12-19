@@ -195,15 +195,22 @@ func TestH3CancelInTheDeliveryThatCompletesTheRequest(t *testing.T) {
 			// The calls onFrames launched are in s.calls by now: either one
 			// starts, and its context must be cancelled, or all of them end
 			// without the handler having run — the request was dropped with
-			// its stream, which is the other way to honour the cancel.
+			// its stream, which is the other way to honour the cancel. A
+			// handler that has already returned leaves both ready, and a
+			// select picks either: started is read again before concluding
+			// it never ran, closed as it is before its call ends.
 			idle := make(chan struct{})
 			go func() { s.calls.Wait(); close(idle) }()
+			select {
+			case <-started:
+			case <-idle:
+			}
 			select {
 			case <-started:
 				if !<-cancelled {
 					t.Error("the client had cancelled the request, which ran with a live context")
 				}
-			case <-idle:
+			default:
 				if tc.runs {
 					t.Error("the request never reached the handler")
 				}

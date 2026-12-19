@@ -429,11 +429,24 @@ keeps the key exchange group the server chose, and `DialEarly` offers that
 group alone when it resumes with 0-RTT: a server that makes the same
 choice from one connection to the next — a server set to P-256 alone,
 facing a client with the default groups — has no reason left to ask for
-another. What remains is a server that changed its group between the two
-connections, or a ticket stored before this version: the connection is
-then lost, not only its 0-RTT; its error wraps `ErrEarlyDataRejected` and
-names the HelloRetryRequest, and `Dial`, which offers no 0-RTT, resumes
-through a HelloRetryRequest unharmed.
+another. What remains is a ticket stored before this version, which names
+no group, or a client whose `CurvePreferences` leave the ticket's group
+out: `DialEarly` then offers the client's own groups, and a server that
+asks for a retry ends the connection, not only its 0-RTT; its error wraps
+`ErrEarlyDataRejected` and names the HelloRetryRequest, and `Dial`, which
+offers no 0-RTT, resumes through a HelloRetryRequest unharmed.
+
+A server that no longer takes the ticket's group cannot ask for a retry of
+a ClientHello that offers that group alone: it refuses it with
+handshake_failure (CRYPTO_ERROR 0x0128), as `crypto/tls` does, or with
+insufficient_security (0x0147), the other alert RFC 9846 §4.2.1 allows.
+That connection is lost as well; its error wraps `ErrEarlyDataRejected`
+and says the ticket's group was refused, whichever of the two the server
+sent. The ticket goes with the failure, so the next `DialEarly` runs a
+full handshake and succeeds wherever `Dial` would. When this end's own
+settings no longer offer the group — GODEBUG or FIPS 140-3 mode took it
+out of `crypto/tls`'s groups after the ticket was stored — `DialEarly`
+does not narrow to it and resumes as `Dial` does, without 0-RTT.
 
 Rewriting the TLS stack is out of the question (ADR 0002:
 the standard library owns the sensitive ground); these follow the Go

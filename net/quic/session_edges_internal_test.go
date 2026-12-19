@@ -147,15 +147,15 @@ func earlySession(t *testing.T, group tls.CurveID) *tls.ClientSessionState {
 func TestEarlyConfigOffersTheRememberedGroup(t *testing.T) {
 	cache := takingCache{"h": earlySession(t, tls.X25519)}
 	cfg := &tls.Config{ServerName: "h", ClientSessionCache: cache}
-	got := earlyTLSConfig(cfg)
-	if got == cfg || !slices.Equal(got.CurvePreferences, []tls.CurveID{tls.X25519}) {
+	got, early := earlyTLSConfig(cfg)
+	if got == cfg || !early || !slices.Equal(got.CurvePreferences, []tls.CurveID{tls.X25519}) {
 		t.Errorf("with no groups named: %v", got.CurvePreferences)
 	}
 	if _, ok := cache["h"]; !ok {
 		t.Error("the ticket looked at was not put back")
 	}
 	cfg.CurvePreferences = []tls.CurveID{tls.CurveP256}
-	if got := earlyTLSConfig(cfg); got != cfg {
+	if got, early := earlyTLSConfig(cfg); got != cfg || !early {
 		t.Errorf("a group the caller left out was offered: %v", got.CurvePreferences)
 	}
 }

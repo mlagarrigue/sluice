@@ -279,8 +279,15 @@ type AdvancedListenerConfig struct {
 	// RetryTokenTTL is how long a Retry token stays acceptable: generous
 	// for one round trip, short enough that a captured token is useless
 	// shortly after. A token presented later is refused with INVALID_TOKEN
-	// (RFC 9000 §8.1.2). Zero means 10 seconds; a negative value is refused
-	// by [NewListener].
+	// (RFC 9000 §8.1.2). A token's age is read on the wall clock, and a
+	// token already used stays refused whatever steps that clock takes.
+	// The price is paid when the clock is set back by more than the TTL:
+	// a token issued after the step cannot be told from one used before
+	// it, and is refused with INVALID_TOKEN for up to the step less the
+	// TTL, during which a client that must go through a Retry
+	// ([ListenerConfig.AlwaysRetry]) does not connect. A smaller step costs
+	// nothing. Zero means 10 seconds; a negative value is refused by
+	// [NewListener].
 	RetryTokenTTL time.Duration
 
 	// MaxSpentRetryTokens bounds the record of Retry tokens that already
@@ -354,8 +361,16 @@ type AdvancedListenerConfig struct {
 	RetryTokenKey SecretKey
 
 	// EarlyDataWindow is how long after its issue a ticket may still carry
-	// 0-RTT; an older one resumes in 1-RTT. Zero means 10 minutes; a
-	// negative value is refused by [NewListener].
+	// 0-RTT; an older one resumes in 1-RTT. Read on the wall clock, and a
+	// clock set back costs 0-RTT in two ways. A ticket issued within the
+	// time the step went back over carries a time of issue ahead of the
+	// clock, and a ticket from the future carries no 0-RTT: it resumes in
+	// 1-RTT until the clock passes its time of issue again, whatever the
+	// size of the step. And a
+	// step larger than the window has tickets issued after it resume in
+	// 1-RTT for up to the step less the window, as RetryTokenTTL refuses
+	// tokens. Zero means 10 minutes; a negative value is refused by
+	// [NewListener].
 	EarlyDataWindow time.Duration
 
 	// MaxEarlyDataTickets bounds the record of tickets whose 0-RTT was
@@ -1396,7 +1411,9 @@ func (l *Listener) handleRetryFlow(datagram []byte, from net.Addr, h longHeader,
 			// echoed again — after that connection's identifiers came free,
 			// since while it lives dispatch routes the replay to it — is a
 			// Retry token this listener issued and will not honour twice,
-			// and the client holding it accepts no other (§8.1.2).
+			// and the client holding it accepts no other (§8.1.2). So is a
+			// token the register can no longer tell from a replay, after a
+			// clock set back (spentTokens.consume).
 			l.sendStatelessClose(from, h, keys, transportInvalidToken, via)
 			return
 		default:

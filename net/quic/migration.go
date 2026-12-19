@@ -942,7 +942,8 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		// validate a client's new address on a probe from it), and a move
 		// there once that is echoed needs no validation of its own; a
 		// probe on the preferred socket draws preferredPathChallengeLocked
-		// instead (§9.6.2).
+		// instead (§9.6.2). A probe from a loopback address the peer was
+		// not using is answered with nothing (answerPathChallengesLocked).
 		return
 	}
 	if addrChanged && loopbackMigration(c.peer, c.rxFrom) {
@@ -951,12 +952,13 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		// previously available at a different interface" — a loopback
 		// service often has no authentication of its own, and a peer
 		// that forges its source as 127.0.0.1 would have this end send it
-		// up to three times what it received. The packet is processed;
-		// nothing leaves for the new address, and the peer that really
-		// moved there is told nothing. No option to lift it (the section
-		// allows one): no deployment of this package reaches a service
-		// over loopback after reaching it elsewhere, the one case an
-		// option would be for. The section's next paragraph, on
+		// up to three times what it received. The packet is processed on
+		// the path in use; nothing leaves for the new address, whose
+		// challenges answerPathChallengesLocked leaves unanswered, and the
+		// peer that really moved there is told nothing. No option to lift
+		// it (the section allows one): no deployment of this package
+		// reaches a service over loopback after reaching it elsewhere, the
+		// one case an option would be for. The section's next paragraph, on
 		// link-local and private addresses, is not taken: it carries "a
 		// significant risk of connectivity failure" the text itself names.
 		return
@@ -1687,6 +1689,16 @@ func (c *Conn) answerPathChallengesLocked(responses []byte, now time.Time) {
 	c.flushControlLocked()
 	padTo := 1200
 	onPath := c.rxFrom == nil || sameAddr(c.rxFrom, c.peer)
+	if !onPath && loopbackMigration(c.peer, c.rxFrom) {
+		// RFC 9000 §21.5.6, the rule maybeMigrate keeps for the move, kept
+		// here for the answer, which no packet's frames exempt: a probing
+		// packet moves nothing but would be answered as much as a
+		// non-probing one. A loopback address the peer was not using is
+		// sent nothing, neither the responses nor this end's own challenge
+		// (candidateChallengeLocked), and the peer that really moved there
+		// sees its path validation fail.
+		return
+	}
 	offSocket := c.rxVia != nil && c.rxVia != c.pc
 	// Only an answer on the path in use is that path's traffic. One toward
 	// another path — a client probing the server's preferred address, or

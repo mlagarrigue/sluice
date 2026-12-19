@@ -97,8 +97,9 @@ func (g *earlyGate) eligible(extra [][]byte, now time.Time) ([]byte, bool) {
 		// carries would expire a window after the admission, and a wall
 		// clock stepped back meanwhile would leave the ticket young once
 		// its entry was gone: admitted twice, against RFC 9846 §8. On the
-		// ticket's clock the entry lives exactly as long as the ticket is
-		// young.
+		// ticket's clock the entry lives as long as the ticket is young,
+		// and a clock set back after the sweep removed it leaves the ticket
+		// refused all the same (spentTokens.consume).
 		wall := now.Round(0)
 		if age := wall.Sub(issued); age < 0 || age >= g.window {
 			return nil, false
