@@ -246,8 +246,9 @@ type AdvancedListenerConfig struct {
 	// sides), and its connection then sends from this socket (§8.2.2: the
 	// answer to a probe must leave by the path it arrived on, which is what
 	// this socket is for). A client that never validates it simply stays
-	// where it is. nil announces nothing. The listener owns the socket from
-	// here and closes it with [Listener.Close].
+	// where it is. nil announces nothing, and the main socket itself is
+	// refused by [NewListener]. The listener owns the socket from here and
+	// closes it with [Listener.Close].
 	PreferredSocket net.PacketConn
 
 	// PreferredIPv4 and PreferredIPv6 name the addresses announced for
@@ -762,6 +763,9 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 	}
 	var preferredV4, preferredV6 *net.UDPAddr
 	if listenerCfg.Advanced.PreferredSocket != nil {
+		if listenerCfg.Advanced.PreferredSocket == pc {
+			return nil, fmt.Errorf("%w: PreferredSocket is the listener's main socket; it must be a second one, bound to the address to announce", ErrQUIC)
+		}
 		var err error
 		preferredV4, preferredV6, err = preferredAnnouncements(listenerCfg.Advanced.PreferredSocket.LocalAddr(), listenerCfg.Advanced.PreferredIPv4, listenerCfg.Advanced.PreferredIPv6)
 		if err != nil {

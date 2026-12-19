@@ -787,6 +787,24 @@ func TestAListenerThatLostItsSocketAdmitsNothing(t *testing.T) {
 	}
 }
 
+// The main socket handed again as PreferredSocket is refused: it announces
+// the address clients already reach, and two read loops would share it.
+// Before, both loops met its close as the main socket's, and when the
+// caller closed it without Listener.Close the second recorded the loss
+// again and closed lost twice, a panic that took the process down.
+func TestAPreferredSocketThatIsTheMainSocketIsRefused(t *testing.T) {
+	pc := loopbackSocket(t)
+	l, err := NewListener(pc, ServerTLSForTest(t), DefaultConfig(),
+		ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: pc}})
+	if err == nil {
+		_ = l.Close()
+		t.Fatal("NewListener accepted the main socket as PreferredSocket")
+	}
+	if !errors.Is(err, ErrQUIC) {
+		t.Errorf("NewListener = %v, want an error matching ErrQUIC", err)
+	}
+}
+
 // The preferred-address socket closing alone ends nothing: the main socket
 // still reaches every peer. The connection accepted on the main address
 // stays open with Err nil, and Accept still waits for the next one.
