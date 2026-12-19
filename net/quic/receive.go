@@ -67,11 +67,7 @@ func (c *Conn) readLoop() {
 			if c.rebound(pc) {
 				continue // the error belongs to a socket this end has left
 			}
-			// After a Close that ran first, the caller may close the
-			// socket: that error is not the connection's, and fail drops
-			// it — Err stays nil after this end closed it.
-			c.fail(err)
-			_ = c.Close()
+			c.endOnSocket(err)
 			return
 		}
 		// Checked after arming the deadline, not before: Close wakes this
@@ -98,7 +94,7 @@ func (c *Conn) readLoop() {
 				continue
 			}
 			if errors.Is(err, net.ErrClosed) {
-				_ = c.Close()
+				c.endOnSocket(err)
 				return
 			}
 			// Anything else is the socket's, not the connection's: an
@@ -177,6 +173,23 @@ func (c *Conn) rebound(pc net.PacketConn) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.pc != pc
+}
+
+// endOnSocket ends the connection over its socket's error, as the
+// socket-owning read loop meets it at either call — the deadline it arms or
+// the read — or a Listener's read loop meets the close of the socket it
+// shares (Listener.endOnSocket). A closed socket is named as such: the
+// caller closed it under the connection, which is not a Close of the
+// connection, so Err reports it, and errors.Is still finds [net.ErrClosed]
+// in it. After a Close that ran first the caller may close the socket
+// too: that error is not the connection's, and fail drops it — Err
+// stays nil after this end closed the connection.
+func (c *Conn) endOnSocket(err error) {
+	if errors.Is(err, net.ErrClosed) {
+		err = fmt.Errorf("quic: the socket was closed under the connection: %w", err)
+	}
+	c.fail(err)
+	_ = c.Close()
 }
 
 // readLoopFed is readLoop for a [Listener]-managed connection: the listener
@@ -2413,10 +2426,12 @@ func (c *Conn) handlePeerClose(f Frame) {
 // (RFC 9846 §4.2.1), CRYPTO_ERROR 0x0128 or 0x0147 (RFC 9001 §4.8): the
 // narrowing is the cause whether 0-RTT left with it or not, since the
 // ticket earlyTLSConfig looked at may be gone — another Dial on the cache
-// took it — before the handshake asks for one (errEarlyGroupRefused). A
-// connection whose handshake completed survived both — a server that did
-// not know the ticket checked no binder — and any close of it is the
-// peer's alone. Called under mu.
+// took it — before the handshake asks for one (errEarlyGroupRefused). The
+// alert is all it reads: the same alert sent for another cause gets the
+// same label, which DialEarly's godoc owns up to. A connection whose
+// handshake completed survived both — a server that did not know the
+// ticket checked no binder — and any close of it is the peer's
+// alone. Called under mu, which handlePeerClose holds.
 func (c *Conn) earlyCauseLocked(f Frame) error {
 	if !c.isClient {
 		return nil

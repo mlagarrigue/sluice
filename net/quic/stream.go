@@ -1420,7 +1420,10 @@ const (
 //
 // An error the callback returns ends the connection, and [Conn.Err] reports
 // it: it is for a peer that broke the protocol above, never a way to refuse
-// one batch or one stream.
+// one batch or one stream. The peer reads INTERNAL_ERROR in its
+// CONNECTION_CLOSE, or CRYPTO_ERROR, 0x0100 plus the alert (RFC 9001
+// §4.8), for an error that wraps a [crypto/tls.AlertError]; for a
+// replayed batch as for a live one.
 //
 // It panics on a credit that is neither of the two, and on a nil f, before
 // it changes anything: both are the caller's code, not data, and the switch
@@ -1491,8 +1494,11 @@ func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 
 	for _, batch := range held {
 		if err := f(batch); err != nil {
-			c.fail(err)
-			_ = c.Close()
+			// The close the read loop sends for the same error (framesIn
+			// returns it, and the loop aborts): a Close here would tell the
+			// peer NO_ERROR, a clean goodbye for a refusal. abort takes mu
+			// under deliverMu, the order the two always take.
+			c.abort(err)
 			return
 		}
 		c.settleBatchConsumption(batch)

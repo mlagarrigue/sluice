@@ -86,8 +86,23 @@ func TestClosingAnswersAtItsCountsAndBudget(t *testing.T) {
 	}
 }
 
+// wantHandshakeTimeout fails unless err is the error of a handshake past
+// its deadline: ErrQUIC, as every handshake that does not complete,
+// and os.ErrDeadlineExceeded, as a deadline passed — never the error
+// of a context that abandoned the handshake.
+func wantHandshakeTimeout(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrQUIC) || !errors.Is(err, os.ErrDeadlineExceeded) || strings.Contains(fmt.Sprint(err), "abandoned") {
+		t.Errorf("%s = %v: ErrQUIC %v, os.ErrDeadlineExceeded %v; want both, and no context abandoned",
+			what, err, errors.Is(err, ErrQUIC), errors.Is(err, os.ErrDeadlineExceeded))
+	}
+}
+
 // A handshake that outlives the budget this package chose ends as a
-// timeout, not as a context abandoned.
+// timeout, not as a context abandoned, with one error whichever check
+// sees the deadline first: the top of the loop, or the read waiting on
+// it. The read's own os.ErrDeadlineExceeded used to go out bare, without
+// ErrQUIC, where the top of the loop said ErrQUIC alone.
 func TestHandshakePastItsBudget(t *testing.T) {
 	silent := loopbackSocket(t)
 	c, err := newClientConn(context.Background(), loopbackSocket(t), silent.LocalAddr(), ClientTLSForTest(), DefaultConfig(), false)
@@ -96,12 +111,70 @@ func TestHandshakePastItsBudget(t *testing.T) {
 	}
 	c.handshakeBudget = 300 * time.Millisecond
 	err = c.handshake(context.Background())
-	// The deadline is caught at the top of the loop or by the read waiting
-	// on it, whichever comes first.
-	timeout := err != nil && (err.Error() == fmt.Sprintf("%v: the handshake did not complete", ErrQUIC) ||
-		errors.Is(err, os.ErrDeadlineExceeded))
-	if !timeout || strings.Contains(err.Error(), "abandoned") {
-		t.Errorf("handshake = %v, want a timeout", err)
+	wantHandshakeTimeout(t, "handshake", err)
+	wantHandshakeTimeout(t, "Err", c.Err())
+}
+
+// A Listener's handshake past HandshakeTimeout ends with the same error as
+// a client's, whichever check sees the deadline: an Initial that brings no
+// ClientHello leaves the server connection waiting until then. Left
+// silent, the connection's read sees the deadline first. Fed, the top of
+// the handshake loop does: the deadline is moved to the past once the
+// handshake has set it, as when a datagram's processing runs past it, and
+// the same Initial comes again every 10 ms, read and dropped as a
+// duplicate, so that a read returns before its own timer fires, the one
+// armed on the deadline as it was.
+func TestAListenerHandshakePastItsTimeout(t *testing.T) {
+	for _, fed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fed=%v", fed), func(t *testing.T) {
+			timeout := 200 * time.Millisecond
+			if fed {
+				timeout = 2 * time.Second // the read's timer, which the feed must beat
+			}
+			l, _ := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{HandshakeTimeout: timeout})
+			initial := sealedClientInitial(t, []byte("odcid-to"), []byte("cscid-to"))
+			from := loopbackSocket(t).LocalAddr()
+			l.dispatch(initial, from, l.pc, 0)
+			var c *Conn
+			l.mu.Lock()
+			for pc := range l.pendingConns {
+				c = pc
+			}
+			l.mu.Unlock()
+			if c == nil {
+				t.Fatal("setup: the Initial opened no handshake")
+			}
+			limit := time.After(5 * time.Second)
+			if fed {
+				for set := false; !set; {
+					c.mu.Lock()
+					if set = !c.hsStart.IsZero(); set {
+						c.hsDeadline = c.hsStart
+					}
+					c.mu.Unlock()
+					select {
+					case <-limit:
+						t.Fatal("setup: the handshake never set its deadline")
+					case <-time.After(time.Millisecond):
+					}
+				}
+			}
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for ended := false; !ended; {
+				select {
+				case <-c.Done():
+					ended = true
+				case <-tick.C:
+					if fed {
+						l.dispatch(initial, from, l.pc, 0)
+					}
+				case <-limit:
+					t.Fatal("the handshake outlived its HandshakeTimeout")
+				}
+			}
+			wantHandshakeTimeout(t, "Err", c.Err())
+		})
 	}
 }
 

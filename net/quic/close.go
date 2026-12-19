@@ -539,11 +539,12 @@ func (c *Conn) idleExpired() {
 //
 // A connection that owns its socket ([Dial], the standalone accept) holds
 // them only when [Config.HoldClosing] asked: by default it gives the
-// socket back to its caller the moment Close returns — the caller may
-// close it or dial again on it — which §10.2 allows an endpoint able to
-// close its socket. When it holds them, its own read loop keeps reading
-// the socket for the period, and [Conn.Wait] tells the caller when the
-// socket is free again.
+// socket back to its caller as soon as its read loop, which the close
+// wakes, has stopped reading it (releaseSocket), which is when [Conn.Wait]
+// returns — the caller may then close it or dial again on it — and §10.2
+// allows that to an endpoint able to close its socket. When it holds
+// them, its own read loop keeps reading the socket for the period, and
+// [Conn.Wait] tells the caller when the socket is free again.
 //
 // What is kept is what §10.2.1 says suffices — the sealed datagram(s) of
 // the close, where they went, and a count of what arrived — not the keys:
@@ -722,9 +723,9 @@ func (c *Conn) leaveClosing() {
 // alternative means to ensure that late-arriving packets do not induce a
 // response, such as those that are able to close the UDP socket" end it
 // earlier: this one stops reading the socket and hands it back to its owner,
-// as a connection without [Config.HoldClosing] does at its close. The cost
-// is a lost CONNECTION_CLOSE that is not sent again, which leaves the peer
-// its idle timeout.
+// as a connection without [Config.HoldClosing] does once its read loop
+// stops. The cost is a lost CONNECTION_CLOSE that is not sent again, which
+// leaves the peer its idle timeout.
 func (c *Conn) holdClosing(buf []byte) {
 	if !c.closing.active.Load() {
 		c.releaseSocket()
@@ -781,9 +782,11 @@ func (c *Conn) releaseSocket() {
 }
 
 // Wait blocks until the connection has closed and released its socket:
-// at the close for a connection that holds no closing period, at the end
-// of the period for one that does ([Config.HoldClosing], a
-// [Listener]'s connection). It returns nil then. Wait does not close the connection.
+// for a connection that holds no closing period, once the close has run
+// and the read loop it wakes, on a socket the connection owns, has stopped
+// reading; at the end of the period for one that does
+// ([Config.HoldClosing], a [Listener]'s connection). It returns nil then.
+// Wait does not close the connection.
 //
 // When ctx ends first, Wait returns its error. If the connection has closed
 // by then, Wait first ends its closing period early, so that a closed

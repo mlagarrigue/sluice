@@ -157,15 +157,24 @@ func (c *Conn) driveHandshake(ctx context.Context) error {
 		c.hsSyncRead = false
 		c.mu.Unlock()
 	}()
-	// ctxErr turns a deadline the context set into the context's error,
-	// rather than a bare timeout — even when the socket's read deadline
-	// fires a hair before the context's own timer marks it done.
+	// ctxErr turns a deadline the context set into the error of a handshake
+	// its context ended, abandonedErr's: ErrQUIC and the context's cause,
+	// rather than a bare timeout. When the socket's read deadline fires a
+	// hair before the context's own timer marks it done, that mark is
+	// waited for, the cause being known only once it is there — for at
+	// most ctxDoneGrace, after which the deadline alone is the cause.
 	ctxErr := func(err error) error {
+		if fromCtx && ctx.Err() == nil && !time.Now().Before(deadline) {
+			grace := time.NewTimer(ctxDoneGrace)
+			defer grace.Stop()
+			select {
+			case <-ctx.Done():
+			case <-grace.C:
+				return abandonedWith(context.DeadlineExceeded)
+			}
+		}
 		if ctx.Err() != nil {
 			return abandonedErr(ctx)
-		}
-		if fromCtx && !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: the handshake was abandoned: %w", ErrQUIC, context.DeadlineExceeded)
 		}
 		return err
 	}
@@ -220,7 +229,7 @@ func (c *Conn) driveHandshake(ctx context.Context) error {
 			return sockErr
 		}
 		if time.Now().After(deadline) {
-			err := fmt.Errorf("%w: the handshake did not complete", ErrQUIC)
+			var err error = errHandshakeTimedOut
 			if sockErr != nil && !heard {
 				// Refused and never heard from: the refusal is the
 				// better diagnosis than a bare timeout.
@@ -289,15 +298,24 @@ func (c *Conn) driveHandshake(ctx context.Context) error {
 			continue
 		}
 		if !got && sockErr != nil && !heard && errors.Is(err, os.ErrDeadlineExceeded) {
-			err = sockErr // as at the deadline check above
+			err = ctxErr(sockErr) // as at the deadline check above
 		}
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			err = ctxErr(err)
+			// The read saw the deadline before the top of the loop did:
+			// the same timeout, under the same error.
+			err = ctxErr(errHandshakeTimedOut)
 		}
 		c.abort(err)
 		return err
 	}
 }
+
+// errHandshakeTimedOut is what a handshake past its deadline ends with,
+// whichever check sees the deadline first — the top of the handshake loop,
+// or the read waiting on it: [ErrQUIC], as every handshake that does not
+// complete, and [os.ErrDeadlineExceeded], the error the read itself
+// returned, which a caller testing for a passed deadline looks for.
+var errHandshakeTimedOut = &markedError{"quic: the handshake did not complete before its deadline", []error{ErrQUIC, os.ErrDeadlineExceeded}}
 
 // extendHandshakeLocked moves a server's handshake deadline, once, to the
 // handshake's start plus the connection's idle timeout, when that is later:
@@ -326,9 +344,21 @@ func (c *Conn) extendHandshakeLocked() {
 }
 
 // abandonedErr is the error a handshake ended by its context reports.
-func abandonedErr(ctx context.Context) error {
-	return fmt.Errorf("%w: the handshake was abandoned: %w", ErrQUIC, context.Cause(ctx))
+func abandonedErr(ctx context.Context) error { return abandonedWith(context.Cause(ctx)) }
+
+// abandonedWith is abandonedErr for a given cause.
+func abandonedWith(cause error) error {
+	return fmt.Errorf("%w: the handshake was abandoned: %w", ErrQUIC, cause)
 }
+
+// ctxDoneGrace bounds how long a handshake past its context's deadline
+// waits for the context to say it is done. A context's own timer marks it
+// within a scheduler tick of the deadline, well under a millisecond on an
+// idle machine and a few on a loaded one; a second is far past that, and
+// short against any handshake deadline worth setting. A context still not
+// done by then does not close at its deadline, which the Context contract
+// asks of it, and is not waited on further.
+const ctxDoneGrace = time.Second
 
 // handshakeRefusalLimit is how many socket refusals, read or send side, a
 // handshake that has heard nothing yet takes as "the port is closed". Two,

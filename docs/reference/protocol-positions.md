@@ -506,6 +506,16 @@ ticket before the handshake, which then runs in full, without 0-RTT,
 over the one group: `DialEarly` itself returns that refusal, whose
 error matches `ErrEarlyDataRejected` and says that no 0-RTT was sent.
 
+The label, the part of the error that says the ticket's group was
+refused, rests on the alert alone, and the alert's code does not say why
+the server sent it: a narrowed ClientHello refused with the same alert
+for another cause — no cipher suite or signature algorithm in common —
+is reported as a refused group too. Telling the causes apart would take
+the server's reasoning, which neither the alert nor `crypto/tls` hands
+over. The ticket is lost all the same, with the failure: the next
+`DialEarly` runs a full handshake and returns the server's real
+refusal, this time without the label.
+
 When this end's own settings no longer offer the group — GODEBUG
 or FIPS 140-3 mode took it out of `crypto/tls`'s groups after the
 ticket was stored — `DialEarly` does not narrow to it and resumes

@@ -927,15 +927,40 @@ func (e *markedError) Error() string   { return e.text }
 func (e *markedError) Unwrap() []error { return e.marks }
 
 // Err reports why the connection ended: nil while it is open and after
-// this end closed it ([Conn.Close], [Conn.CloseWithError], [Conn.Shutdown]);
-// otherwise the cause, one of [ErrIdleTimeout], [ErrStatelessReset],
-// [ErrVersionNegotiation], a [*ConnectionError] for the peer's
-// CONNECTION_CLOSE whatever its code, a [crypto/tls.AlertError] in the
-// chain for a handshake this end's TLS refused, or the protocol violation
-// that made this end abort. The peer's clean goodbye is a ConnectionError
-// too — NO_ERROR, or HTTP/3's H3_NO_ERROR — because the transport cannot
-// tell a clean code from a failure; the layer that knows the codes does.
-// HTTP/3 reads the peer's clean goodbye this way:
+// this end closed it ([Conn.Close], [Conn.CloseWithError], [Conn.Shutdown],
+// [Conn.ShutdownWithError], or [Listener.Close] for the connections it
+// serves); otherwise the cause, one of these:
+//
+//   - [ErrIdleTimeout], [ErrStatelessReset] or [ErrVersionNegotiation];
+//   - a [*ConnectionError] for the peer's CONNECTION_CLOSE whatever its
+//     code, wrapped in [ErrEarlyDataRejected] when [DialEarly]'s offer
+//     brought it about;
+//   - for a handshake that did not complete, a [crypto/tls.AlertError] in
+//     the chain when this end's TLS refused it, an error matching both
+//     [ErrQUIC] and [os.ErrDeadlineExceeded] when its time ran out first,
+//     or one matching [ErrQUIC] and the context's cause when its context
+//     ended first;
+//   - the error that made this end close: a protocol violation of the
+//     peer's, the error an [Conn.OnStreamFrames] callback returned, a key
+//     at its usage limit (AEAD_LIMIT_REACHED, RFC 9001 §6.6), the packet
+//     numbers exhausted (RFC 9000 §12.3), or a client turned away by
+//     [ListenerConfig.MaxConnsPerIP];
+//   - a path that never validated: the one a peer's migration moved to,
+//     with no validated path left to go back to, or the one [Conn.Rebind]
+//     moved to;
+//   - the error of the socket — the one a connection from [Dial] or
+//     [DialEarly] owns, or a [Listener]'s: the refusal, for a handshake
+//     whose socket refused a send or a read with nothing heard from the
+//     peer beyond a Listener's first Initial, at the second refusal or at
+//     the deadline this package set (at a context's deadline, the
+//     context's cause is the error); or,
+//     matching [net.ErrClosed] and saying so, the close of that socket
+//     under the open connection by the caller, without [Listener.Close].
+//
+// The peer's clean goodbye is a ConnectionError too — NO_ERROR, or
+// HTTP/3's H3_NO_ERROR — because the transport cannot tell a clean code
+// from a failure; the layer that knows the codes does. HTTP/3 reads the
+// peer's clean goodbye this way:
 //
 //	ce, ok := errors.AsType[*quic.ConnectionError](c.Err())
 //	clean := ok && ce.Application && ce.Code == 0x0100 // H3_NO_ERROR

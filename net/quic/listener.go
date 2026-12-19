@@ -104,20 +104,22 @@ type ListenerConfig struct {
 	// total.
 	MaxPendingConns int
 
-	// HandshakeTimeout bounds how long one handshake may hold a pending
-	// slot: a connection that has not completed its handshake by then is
-	// closed, and its slot given back once its closing state ends. The
-	// slots are what MaxPendingConns counts, so this is the other half of
-	// that bound — the first says how many peers may be mid-handshake at once, this one says for how long,
+	// HandshakeTimeout bounds how long one handshake may hold a pending slot:
+	// a connection that has not completed its handshake by then is closed,
+	// its [Conn.Err] matching both [ErrQUIC] and [os.ErrDeadlineExceeded],
+	// or the socket's own error when the socket refused a send or a read and
+	// nothing more was heard from the peer, and its slot given back once
+	// its closing state ends. The slots are what MaxPendingConns counts,
+	// so this is the other half of that bound — the first says how many
+	// peers may be mid-handshake at once, this one says for how long,
 	// and together they cap what a slow or stalled peer can occupy. Lower
 	// it under load; a few seconds is plenty on any path a handshake can
-	// succeed on. Zero means [DefaultHandshakeTimeout], the client's
-	// figure; a negative value is refused by [NewListener]. Once the
-	// client's first Handshake packet authenticates, which validates its
-	// address, the bound becomes the handshake's start plus the
-	// connection's idle timeout when that is later: a proven client whose
-	// Finished was lost is given the time an idle established connection
-	// would have.
+	// succeed on. Zero means [DefaultHandshakeTimeout], the client's figure;
+	// a negative value is refused by [NewListener]. Once the client's
+	// first Handshake packet authenticates, which validates its address,
+	// the bound becomes the handshake's start plus the connection's idle
+	// timeout when that is later: a proven client whose Finished was lost
+	// is given the time an idle established connection would have.
 	HandshakeTimeout time.Duration
 
 	// MaxConns bounds every connection the listener carries — mid-handshake,
@@ -568,7 +570,12 @@ type Listener struct {
 
 	accepted chan *Conn
 	stop     chan struct{}
+	lost     chan struct{} // closed by endOnSocket, apart from stop, which Close alone closes
 	done     chan struct{} // closed when every read loop has returned
+	// lostErr is why the listener admits nothing more though Close never
+	// ran: its main socket was closed under it (endOnSocket). Set once,
+	// under mu and before lost closes; Accept returns it from then on.
+	lostErr error
 }
 
 // Validate reports what [NewListener] would refuse in c alone — a negative
@@ -719,6 +726,14 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 // ([tls.Config.SetSessionTicketKeys]) do not reach them — rotate them on the
 // Configs GetConfigForClient returns instead. Without one, tlsCfg itself is
 // used, and a rotation takes effect.
+//
+// [Listener.Close] is the way to stop: it ends the connections, then closes
+// pc. A pc the caller closes itself, without Listener.Close, ends every
+// connection the listener serves, accepted, queued or mid-handshake, with
+// the error [Conn.Err] reports for a socket closed under the connection;
+// from then on the listener admits nothing, on the preferred-address
+// socket either, and [Listener.Accept] returns the socket's error. Closing
+// [AdvancedListenerConfig.PreferredSocket] alone ends none of them.
 func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listenerCfg ListenerConfig) (*Listener, error) {
 	if err := checkFIPSOnly(); err != nil {
 		return nil, err
@@ -773,6 +788,7 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 		tokenPRF:        tokenPRF,
 		accepted:        make(chan *Conn, listenerCfg.MaxPendingConns),
 		stop:            make(chan struct{}),
+		lost:            make(chan struct{}),
 		done:            make(chan struct{}),
 	}
 	if listenerCfg.EarlyData {
@@ -843,19 +859,46 @@ func packetInfoSocket(pc net.PacketConn) *net.UDPConn {
 // 1-RTT as 0.5-RTT data, to a client whose handshake may never complete —
 // a replay. [Conn.HandshakeComplete] says when it has; EarlyData says what
 // that leaves to the application.
+//
+// After [Listener.Close], Accept returns [net.ErrClosed]. After the
+// listener's socket was closed under it, without Close, it returns that
+// socket's error, which matches net.ErrClosed too, instead of waiting for
+// a connection that can no longer come. Neither hands out a connection
+// still queued: each one is ended already.
 func (l *Listener) Accept() (*Conn, error) {
 	select {
+	case c := <-l.accepted:
+		// Read again once a connection came: select picks at random among
+		// the cases ready, so a connection still queued can win over a
+		// closed stop or lost. Once Close has run, or the main socket was
+		// closed under the listener, that connection is ended already: it
+		// is not Accept's to hand out any more.
+		if err := l.acceptEnded(); err != nil {
+			return nil, err
+		}
+		return c, nil
 	case <-l.stop:
-		// Checked first: once Close has run, a connection still queued is
-		// Close's to end, not Accept's to hand out.
-		return nil, net.ErrClosed
+	case <-l.lost:
+	}
+	return nil, l.acceptEnded()
+}
+
+// acceptEnded is what Accept returns once it hands out nothing more, nil
+// before: net.ErrClosed after Close, which goes first when both happened,
+// or the error of the main socket closed under the listener (lostErr).
+func (l *Listener) acceptEnded() error {
+	select {
+	case <-l.stop:
+		return net.ErrClosed
 	default:
 	}
 	select {
-	case c := <-l.accepted:
-		return c, nil
-	case <-l.stop:
-		return nil, net.ErrClosed
+	case <-l.lost:
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.lostErr
+	default:
+		return nil
 	}
 }
 
@@ -994,6 +1037,9 @@ func (l *Listener) readLoop(pc net.PacketConn) {
 		}
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
+				if pc == l.pc {
+					l.endOnSocket(err)
+				}
 				return
 			}
 			// A transient read error is the socket's problem, not any one
@@ -1012,6 +1058,44 @@ func (l *Listener) readLoop(pc net.PacketConn) {
 		l.dispatch(append([]byte(nil), buf[:n]...), from, via, ecn)
 	}
 }
+
+// endOnSocket is the end of a listener whose main socket was closed under
+// it. Under mu, in one step, it records the loss — from then on nothing is
+// admitted (shutLocked), on the preferred-address socket either, and Accept
+// returns lostErr — and lists every connection the listener serves: one
+// admitted before is on the list, one that comes after is refused. Each
+// then ends as a Dial connection whose own socket was closed under it does
+// (Conn.endOnSocket), since none can read or send through the socket any
+// more. They are ended after mu is released, as Close ends them: the
+// order is a connection's mu, then the listener's (addLocalCID), and
+// nothing under the listener's mu takes a connection's. A read loop that
+// meets the close Listener.Close made finds closed set and leaves at once:
+// Close ended every connection and Accept returns net.ErrClosed, so no
+// loss is recorded. Only the main socket counts: the preferred-address
+// one closing alone ends nothing, since the main one still reaches every
+// peer, and a connection that moved to the preferred address is left to
+// its idle timeout, as a path that went silent is.
+func (l *Listener) endOnSocket(err error) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	l.lostErr = fmt.Errorf("quic: the listener's socket was closed without Listener.Close: %w", err)
+	conns := make([]*Conn, 0, len(l.keysOf))
+	for c := range l.keysOf {
+		conns = append(conns, c)
+	}
+	l.mu.Unlock()
+	close(l.lost)
+	for _, c := range conns {
+		c.endOnSocket(err)
+	}
+}
+
+// shutLocked reports whether the listener admits nothing more: Close ran,
+// or its main socket was closed under it. Callers hold mu.
+func (l *Listener) shutLocked() bool { return l.closed || l.lostErr != nil }
 
 // maxSourcedVias bounds the per-address views one listener keeps. A kernel
 // only delivers datagrams addressed to the host's own addresses, so the
@@ -1520,7 +1604,7 @@ func (l *Listener) bootstrapConn(datagram []byte, from net.Addr, h longHeader, r
 
 	firstKey := string(h.DCID)
 	l.mu.Lock()
-	if l.closed {
+	if l.shutLocked() {
 		l.mu.Unlock()
 		// newServerConn started crypto/tls's handshake goroutine, and
 		// runHandshake, which ends it on its way out, never runs for a
@@ -1847,7 +1931,7 @@ func (l *Listener) addLocalCID(c *Conn) ([]byte, error) {
 // it to c. prepareConn calls it before the connection's first keys are
 // routed; everything later goes through addLocalCID. Callers hold l.mu.
 func (l *Listener) mintLocalCIDLocked(c *Conn) ([]byte, error) {
-	if l.closed {
+	if l.shutLocked() {
 		return nil, net.ErrClosed
 	}
 	for range 8 {

@@ -418,6 +418,14 @@ func clientHelloGroups(curves []tls.CurveID) []tls.CurveID {
 // keeps tickets it hands out keeps the refused one too, and has every
 // DialEarly to that server refused until it expires.
 //
+// The label, the part of the error that says the ticket's group was
+// refused, rests on the alert alone, whose code does not say why: a
+// narrowed ClientHello the server refuses with the same alert for another
+// cause — no cipher suite or signature algorithm in common — is reported
+// as a refused group too. The ticket is lost all the same, and the next
+// DialEarly runs a full handshake and returns the server's refusal, this
+// time without the label, since its ClientHello is no longer narrowed.
+//
 // Another Dial on the same session cache can take the ticket between
 // DialEarly's look at it and its handshake: the ClientHello, narrowed
 // already, then runs a full handshake without 0-RTT, and DialEarly itself
@@ -429,7 +437,13 @@ func clientHelloGroups(curves []tls.CurveID) []tls.CurveID {
 // DialEarly has returned early, the rest of the handshake runs under
 // [DefaultHandshakeTimeout], or under ctx's deadline when that is later; a
 // handshake that fails then closes the connection, which [Conn.Done]
-// reports. tlsCfg follows Dial's rules.
+// reports, and [Conn.Err] says why. Past DefaultHandshakeTimeout, its
+// error matches both [ErrQUIC] and [os.ErrDeadlineExceeded], or is the
+// socket's own error when the socket refused a send or a read and nothing
+// was heard from the peer. Past ctx's later deadline, it matches both
+// [ErrQUIC] and [context.DeadlineExceeded], whatever cause ctx carries:
+// the rest of the handshake holds ctx's deadline, not ctx itself. tlsCfg
+// is held to the same rules as Dial's.
 func DialEarly(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Config, quicCfg Config) (*Conn, error) {
 	c, err := newClientConn(ctx, pc, addr, tlsCfg, quicCfg, true)
 	if err != nil {

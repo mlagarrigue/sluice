@@ -484,7 +484,8 @@ type Config struct {
 	// reading the socket, answers a peer that missed this end's
 	// CONNECTION_CLOSE with the close again, and absorbs what arrives
 	// after the peer's own close. Without it — the zero value — the socket
-	// is the caller's again the moment Close returns, and a late packet
+	// is the caller's again when [Conn.Wait] returns, as soon as the read
+	// loop that Close wakes has stopped reading it, and a late packet
 	// meets whatever the caller does with it next, which §10.2 allows an
 	// endpoint able to close its socket.
 	//

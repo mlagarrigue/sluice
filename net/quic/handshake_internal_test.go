@@ -323,14 +323,15 @@ func TestRefusedReadsAfterADatagramAreBackedOff(t *testing.T) {
 	}
 }
 
-// refuseFirstWritePC refuses its first send only.
+// refuseFirstWritePC refuses its first send only; the socket it wraps
+// carries that send all the same, and every other.
 type refuseFirstWritePC struct {
-	*scriptedPC
+	net.PacketConn
 	refused atomic.Bool
 }
 
 func (p *refuseFirstWritePC) WriteTo(b []byte, addr net.Addr) (int, error) {
-	_, _ = p.scriptedPC.WriteTo(b, addr)
+	_, _ = p.PacketConn.WriteTo(b, addr)
 	if p.refused.CompareAndSwap(false, true) {
 		return 0, &net.OpError{Op: "write", Net: "udp", Err: platformRefusal}
 	}
@@ -344,7 +345,7 @@ func TestASendRefusalWakeIsNotTheDeadline(t *testing.T) {
 	if !isRefusal(platformRefusal) {
 		t.Skip("no send refusal is recognised on this platform")
 	}
-	pc := &refuseFirstWritePC{scriptedPC: newScriptedPC()}
+	pc := &refuseFirstWritePC{PacketConn: newScriptedPC()}
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -358,5 +359,135 @@ func TestASendRefusalWakeIsNotTheDeadline(t *testing.T) {
 	}
 	if !pc.refused.Load() {
 		t.Fatal("precondition: no send was refused")
+	}
+}
+
+// A handshake past the deadline this package set, after one refused send
+// and with nothing heard, ends with the socket's refusal as it is, not
+// with the timeout: the refusal is the better diagnosis. So it is
+// whichever check sees the deadline: the top of the handshake loop, with
+// a budget already spent when the refused flight leaves, or the read
+// waiting on it, with a budget the refusal's wake leaves ahead.
+func TestARefusedHandshakePastItsBudgetEndsWithTheRefusal(t *testing.T) {
+	if !isRefusal(platformRefusal) {
+		t.Skip("no send refusal is recognised on this platform")
+	}
+	for _, tc := range []struct {
+		check  string
+		budget time.Duration
+	}{
+		{"top of the loop", time.Nanosecond},
+		{"read", 300 * time.Millisecond},
+	} {
+		t.Run(tc.check, func(t *testing.T) {
+			pc := &refuseFirstWritePC{PacketConn: loopbackSocket(t)} // a real socket: its read honours the deadline
+			peer := loopbackSocket(t).LocalAddr()                    // silent
+			c, err := newClientConn(context.Background(), pc, peer, ClientTLSForTest(), DefaultConfig(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.handshakeBudget = tc.budget
+			err = c.handshake(context.Background())
+			if !pc.refused.Load() {
+				t.Fatal("precondition: no send was refused")
+			}
+			for _, got := range []struct {
+				what string
+				err  error
+			}{{"handshake", err}, {"Err", c.Err()}} {
+				if !errors.Is(got.err, platformRefusal) || errors.Is(got.err, ErrQUIC) {
+					t.Errorf("%s = %v: the refusal %v, ErrQUIC %v; want the refusal alone",
+						got.what, got.err, errors.Is(got.err, platformRefusal), errors.Is(got.err, ErrQUIC))
+				}
+			}
+		})
+	}
+}
+
+// deadlineFirstCtx reports a deadline its Done does not close at: Done
+// closes when the context it wraps is cancelled, later or never. It sets
+// up the order in which the socket's read deadline fires before the
+// context's timer has marked it done, and the context that breaks the
+// Context contract by never closing Done at its deadline.
+type deadlineFirstCtx struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c deadlineFirstCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// A handshake past its context's deadline ends with ErrQUIC and the
+// context's cause, one set by WithDeadlineCause included, whichever sees
+// the deadline first: the context's timer, or the socket's read deadline
+// before the context is marked done. The second order used to end with
+// context.DeadlineExceeded in place of the cause, and, after a refused
+// send with nothing heard, with the bare refusal.
+func TestDialPastItsContextsDeadlineEndsWithItsCause(t *testing.T) {
+	cause := errors.New("the caller's budget ran out")
+	for _, tc := range []struct {
+		name               string
+		readFirst, refused bool
+	}{
+		{"the context's timer first", false, false},
+		{"the read deadline first", true, false},
+		{"the read deadline first, after a refused send", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deadline := time.Now().Add(100 * time.Millisecond)
+			var ctx context.Context
+			if tc.readFirst {
+				parent, cancel := context.WithCancelCause(context.Background())
+				defer cancel(nil)
+				time.AfterFunc(time.Until(deadline)+100*time.Millisecond, func() { cancel(cause) })
+				ctx = deadlineFirstCtx{parent, deadline}
+			} else {
+				dctx, cancel := context.WithDeadlineCause(context.Background(), deadline, cause)
+				defer cancel()
+				ctx = dctx
+			}
+			var pc net.PacketConn = loopbackSocket(t) // a real socket: its read honours the deadline
+			refusing := &refuseFirstWritePC{PacketConn: pc}
+			if tc.refused {
+				pc = refusing
+			}
+			c, err := Dial(ctx, pc, loopbackSocket(t).LocalAddr(), ClientTLSForTest(), DefaultConfig())
+			if c != nil {
+				_ = c.Close()
+			}
+			if tc.refused && !refusing.refused.Load() {
+				t.Fatal("precondition: no send was refused")
+			}
+			if !errors.Is(err, cause) || !errors.Is(err, ErrQUIC) {
+				t.Errorf("Dial = %v: the cause %v, ErrQUIC %v; want both", err, errors.Is(err, cause), errors.Is(err, ErrQUIC))
+			}
+		})
+	}
+}
+
+// A context past its deadline whose Done never closes is waited on for
+// ctxDoneGrace at most: the handshake then ends with ErrQUIC and
+// context.DeadlineExceeded, the cause its deadline gives, instead of
+// holding Dial for as long as the context stays open.
+func TestDialPastADeadlineItsContextNeverMarksEnds(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel() // after the test: Done stays open for all of Dial
+	ctx := deadlineFirstCtx{parent, time.Now().Add(50 * time.Millisecond)}
+	pc, silent := loopbackSocket(t), loopbackSocket(t).LocalAddr()
+	done := make(chan error, 1)
+	go func() {
+		c, err := Dial(ctx, pc, silent, ClientTLSForTest(), DefaultConfig())
+		if c != nil {
+			_ = c.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrQUIC) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Dial = %v: ErrQUIC %v, context.DeadlineExceeded %v; want both",
+				err, errors.Is(err, ErrQUIC), errors.Is(err, context.DeadlineExceeded))
+		}
+	case <-time.After(ctxDoneGrace + 5*time.Second):
+		t.Fatal("Dial still waits on a context past its deadline that never marks itself done")
 	}
 }

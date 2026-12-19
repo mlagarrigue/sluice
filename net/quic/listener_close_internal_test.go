@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -662,5 +664,210 @@ func TestAForgottenConnectionIsNotRoutedAgain(t *testing.T) {
 	t.Logf("retired seq %d after the end; keysOf %d, byDCID %d", seq, slots, entries)
 	if slots != 0 || entries != 0 {
 		t.Errorf("a forgotten connection is routed again by a real datagram: keysOf %d, byDCID %d (want 0, 0)", slots, entries)
+	}
+}
+
+// acceptBounded is Accept bounded by d: it reports what Accept returned, or
+// returned false when Accept still waits after d. The goroutine it leaves
+// waiting then ends with the listener's Close.
+func acceptBounded(l *Listener, d time.Duration) (c *Conn, err error, returned bool) {
+	type result struct {
+		c   *Conn
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		c, err := l.Accept()
+		done <- result{c, err}
+	}()
+	select {
+	case r := <-done:
+		return r.c, r.err, true
+	case <-time.After(d):
+		return nil, nil, false
+	}
+}
+
+// A Listener's socket the caller closes under it, without Listener.Close,
+// ends every connection it serves — accepted, queued for Accept, or still
+// in its handshake — with the error a Dial connection ends with when its
+// own socket is closed under it, and every one leaves the tables once its
+// closing state is over. Accept then returns the socket's error, as it
+// returns net.ErrClosed after Listener.Close, without handing out the
+// connection still queued. Before, the connections lived on with nothing
+// to read or send through, until their idle timeout, which Err then
+// reported, and Accept waited for good.
+func TestAListenerSocketClosedUnderItEndsItsConnections(t *testing.T) {
+	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{})
+	dialInternal(t, loopbackSocket(t), pc.LocalAddr())
+	accepted, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialInternal(t, loopbackSocket(t), pc.LocalAddr())
+	waitFor(t, "the second connection to be queued for Accept", func() bool {
+		return queued(l) == 1 && pendingCount(l) == 0
+	})
+	// A handshake that has begun: an Initial that brings no ClientHello.
+	l.dispatch(sealedClientInitial(t, []byte("odcid-hs"), []byte("cscid-hs")), loopbackSocket(t).LocalAddr(), l.pc, 0)
+	conns := map[string]*Conn{"accepted": accepted}
+	l.mu.Lock()
+	for c := range l.keysOf {
+		switch _, pending := l.pendingConns[c]; {
+		case pending:
+			conns["in its handshake"] = c
+		case c != accepted:
+			conns["queued"] = c
+		}
+	}
+	l.mu.Unlock()
+	if len(conns) != 3 {
+		t.Fatalf("setup: the table holds %d of the three connections", len(conns))
+	}
+
+	if err := pc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range conns {
+		select {
+		case <-c.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s connection lived on after its listener's socket closed", name)
+		}
+		if err := c.Err(); !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "the socket was closed under the connection") {
+			t.Errorf("the %s connection's Err = %v, want the socket closed under the connection", name, err)
+		}
+	}
+	// Twenty calls: a queued connection and the loss are both ready to an
+	// Accept that waits on the two, and one call alone would catch a
+	// handed-out connection one time in two.
+	for i := range 20 {
+		switch c, err, returned := acceptBounded(l, 5*time.Second); {
+		case !returned:
+			t.Fatalf("Accept %d still waits after its listener's socket closed", i)
+		case c != nil:
+			t.Fatalf("Accept %d handed out the queued connection after its listener's socket closed, want the socket's error", i)
+		case !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "socket was closed"):
+			t.Fatalf("Accept %d = %v, want the socket's error, matching net.ErrClosed", i, err)
+		}
+	}
+	waitFor(t, "every connection to leave the tables", func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return len(l.keysOf) == 0 && len(l.connsByIP) == 0 && len(l.unvalidatedByIP) == 0
+	})
+}
+
+// A Listener whose main socket was closed under it admits nothing more, on
+// the preferred-address socket either: Accept no longer hands anything
+// out, so a connection admitted there would hold its slot and its
+// handshake for nobody. Before, the preferred-address loop kept opening
+// connections the listener then served alone.
+func TestAListenerThatLostItsSocketAdmitsNothing(t *testing.T) {
+	pref := loopbackSocket(t)
+	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: pref}})
+	if err := pc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Accept's error says the listener has taken the loss in.
+	if _, err, returned := acceptBounded(l, 5*time.Second); !returned || !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("setup: Accept = %v (returned %v), want the socket's error", err, returned)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if c, err := Dial(ctx, loopbackSocket(t), pref.LocalAddr(), ClientTLSForTest(), DefaultConfig()); err == nil {
+		_ = c.Close()
+		t.Error("a Dial to the preferred address was served after the main socket closed")
+	}
+	l.mu.Lock()
+	n := len(l.keysOf)
+	l.mu.Unlock()
+	if n != 0 {
+		t.Errorf("the listener serves %d connection(s) after its main socket closed, want none", n)
+	}
+}
+
+// The preferred-address socket closing alone ends nothing: the main socket
+// still reaches every peer. The connection accepted on the main address
+// stays open with Err nil, and Accept still waits for the next one.
+func TestClosingThePreferredSocketAloneEndsNothing(t *testing.T) {
+	pref := loopbackSocket(t)
+	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: pref}})
+	dialInternal(t, loopbackSocket(t), pc.LocalAddr())
+	server, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pref.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err, returned := acceptBounded(l, 300*time.Millisecond); returned {
+		t.Errorf("Accept returned %v when the preferred socket alone closed", err)
+	}
+	if isClosed(server) || server.Err() != nil {
+		t.Errorf("the connection ended (Err %v) when the preferred socket alone closed", server.Err())
+	}
+}
+
+// Listener.Close closes the socket it was given, which its read loop then
+// meets as a closed socket: the connections Close ended first keep Err nil,
+// this end's close and nothing else.
+func TestErrStaysNilWhenListenerCloseClosesItsSocket(t *testing.T) {
+	l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{})
+	dialInternal(t, loopbackSocket(t), pc.LocalAddr())
+	server, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !isClosed(server) {
+		t.Fatal("setup: Listener.Close left the connection open")
+	}
+	limit := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(limit) {
+		if err := server.Err(); err != nil {
+			t.Fatalf("Err after Listener.Close = %v, want nil", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// After Listener.Close, Accept returns net.ErrClosed itself, with no word
+// of a socket closed under the listener. Close closes that socket; a read
+// loop already blocked in its read then meets the close and calls
+// endOnSocket, which leaves a closed listener as it is. The call is made
+// here directly, since the loop may as well see stop before it reads
+// again. When the socket was lost first and Close came after, the error
+// of Close goes first, and Accept returns net.ErrClosed all the same.
+func TestAcceptAfterListenerCloseIsErrClosedAlone(t *testing.T) {
+	for _, lostFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("socket lost first=%v", lostFirst), func(t *testing.T) {
+			l, pc := newInternalUDPListener(t, "udp", "127.0.0.1:0", ListenerConfig{})
+			if lostFirst {
+				if err := pc.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err, returned := acceptBounded(l, 5*time.Second); !returned || !strings.Contains(fmt.Sprint(err), "without Listener.Close") {
+					t.Fatalf("setup: Accept = %v (returned %v), want the socket's error", err, returned)
+				}
+			}
+			if err := l.Close(); err != nil && !lostFirst {
+				t.Fatal(err)
+			}
+			if !lostFirst {
+				l.endOnSocket(&net.OpError{Op: "read", Net: "udp", Err: net.ErrClosed})
+				l.mu.Lock()
+				lost := l.lostErr
+				l.mu.Unlock()
+				if lost != nil {
+					t.Errorf("the listener recorded a lost socket after its own Close: %v", lost)
+				}
+			}
+			if _, err := l.Accept(); err != net.ErrClosed { //nolint:errorlint // the sentinel itself, not an error that wraps it
+				t.Errorf("Accept after Close = %v, want net.ErrClosed itself", err)
+			}
+		})
 	}
 }

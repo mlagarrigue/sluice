@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -35,30 +36,59 @@ func (s *deadlineAfterCloseSink) SetReadDeadline(t time.Time) error {
 	}
 	select {
 	case <-s.closed:
-		return errors.New("use of closed network connection")
+		return &net.OpError{Op: "set", Net: "udp", Err: net.ErrClosed}
 	default:
 		return nil
 	}
 }
 
-// Err is nil after this end closed the connection. The read loop, woken by
-// Close, armed its next deadline before looking at the close: on a socket
-// the caller had closed meanwhile, the error went to fail and Err reported
-// it, after a close that was this end's own.
+// Err is nil after this end closed the connection, and the caller then
+// its socket. The read loop, woken by Close, armed its next deadline before
+// looking at the close: on a socket the caller had closed meanwhile, the
+// error went to fail and Err reported it, after a close that was this
+// end's own. The error the loop meets matches net.ErrClosed, as a closed
+// UDP socket's does, so the branch that names a socket closed under the
+// connection is the one held to the rule.
 func TestErrStaysNilWhenTheSocketClosesAfterClose(t *testing.T) {
-	sink := &deadlineAfterCloseSink{fuzzSink: fuzzSink{addr: "close:self"}, wake: make(chan struct{}, 1)}
-	c := newConn(sink, fakeFuzzAddr("close:peer"), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
-	sink.closed = c.closed
-	go c.readLoop()
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
+	closes := []struct {
+		name  string
+		close func(t *testing.T) *Conn
+	}{
+		{"a socket failing once closed", func(t *testing.T) *Conn {
+			t.Helper()
+			sink := &deadlineAfterCloseSink{fuzzSink: fuzzSink{addr: "close:self"}, wake: make(chan struct{}, 1)}
+			c := newConn(sink, fakeFuzzAddr("close:peer"), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+			sink.closed = c.closed
+			go c.readLoop()
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}},
+		{"a real socket", func(t *testing.T) *Conn {
+			t.Helper()
+			clientPC := loopbackSocket(t)
+			client, _ := plainPairOver(t, clientPC)
+			if err := client.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := clientPC.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return client
+		}},
 	}
-	limit := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(limit) {
-		if err := c.Err(); err != nil {
-			t.Fatalf("Err after a local Close = %v, want nil", err)
-		}
-		time.Sleep(5 * time.Millisecond)
+	for _, cl := range closes {
+		t.Run(cl.name, func(t *testing.T) {
+			c := cl.close(t)
+			limit := time.Now().Add(300 * time.Millisecond)
+			for time.Now().Before(limit) {
+				if err := c.Err(); err != nil {
+					t.Fatalf("Err after a local Close = %v, want nil", err)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
 	}
 }
 
@@ -137,5 +167,92 @@ func TestErrStaysNilWhateverEndsAConnectionThisEndClosed(t *testing.T) {
 				t.Errorf("Err() = %v after this end closed the connection, want nil", err)
 			}
 		})
+	}
+}
+
+// failingSocketSink is a socket that fails under an open connection, as
+// the read loop meets it: its reads fail with net.ErrClosed, as a
+// closed socket's do, and when deadlineErr is set the deadline armed
+// before each read fails first, with deadlineErr.
+type failingSocketSink struct {
+	fuzzSink
+	deadlineErr error
+}
+
+func (s *failingSocketSink) ReadFrom([]byte) (int, net.Addr, error) {
+	return 0, nil, &net.OpError{Op: "read", Net: "udp", Err: net.ErrClosed}
+}
+
+func (s *failingSocketSink) SetReadDeadline(time.Time) error { return s.deadlineErr }
+
+// failingSocketConn is a connection over sink, its read loop running.
+func failingSocketConn(sink *failingSocketSink) *Conn {
+	sink.addr = "failing:self"
+	c := newConn(sink, fakeFuzzAddr("failing:peer"), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+	go c.readLoop()
+	return c
+}
+
+// waitEnded waits for c to end, which its failed socket brings about.
+func waitEnded(t *testing.T, c *Conn) {
+	t.Helper()
+	select {
+	case <-c.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection never ended on its failed socket")
+	}
+}
+
+// A socket the caller closes under an open connection ends it with an
+// error that says so, whichever call of the read loop meets the close
+// first: it is not a Close of the connection, and Err is nil only after
+// one. The read reported nothing — it closed the connection as if the
+// caller had — while the deadline armed before it recorded the socket's
+// error: one cause, two answers to the same caller.
+func TestASocketClosedUnderAnOpenConnectionIsItsErr(t *testing.T) {
+	ends := []struct {
+		name  string
+		close func(t *testing.T) *Conn
+	}{
+		{"a real socket", func(t *testing.T) *Conn {
+			t.Helper()
+			clientPC := loopbackSocket(t)
+			client, _ := plainPairOver(t, clientPC)
+			if err := clientPC.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return client
+		}},
+		{"at the read", func(t *testing.T) *Conn {
+			t.Helper()
+			return failingSocketConn(&failingSocketSink{})
+		}},
+		{"at the read deadline", func(t *testing.T) *Conn {
+			t.Helper()
+			return failingSocketConn(&failingSocketSink{deadlineErr: &net.OpError{Op: "set", Net: "udp", Err: net.ErrClosed}})
+		}},
+	}
+	for _, e := range ends {
+		t.Run(e.name, func(t *testing.T) {
+			c := e.close(t)
+			waitEnded(t, c)
+			err := c.Err()
+			if !errors.Is(err, net.ErrClosed) || errors.Is(err, ErrQUIC) || !strings.Contains(err.Error(), "the socket was closed under the connection") {
+				t.Fatalf("Err = %v, want the socket's net.ErrClosed, no ErrQUIC, and a text naming the socket closed under the connection", err)
+			}
+		})
+	}
+}
+
+// A deadline the socket refuses for another reason than its close ends
+// the open connection with that error as it is: Err matches it, and says
+// nothing of a socket closed under the connection, which it was not.
+func TestASocketsOtherDeadlineErrorIsItsErrAsItIs(t *testing.T) {
+	gone := errors.New("device gone")
+	c := failingSocketConn(&failingSocketSink{deadlineErr: gone})
+	waitEnded(t, c)
+	err := c.Err()
+	if !errors.Is(err, gone) || strings.Contains(err.Error(), "closed under") {
+		t.Fatalf("Err = %v, want %q as it is, with no word of a socket closed under the connection", err, gone)
 	}
 }

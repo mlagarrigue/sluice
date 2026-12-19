@@ -71,3 +71,35 @@ func TestErrReportsThePeersTransportClose(t *testing.T) {
 		t.Errorf("server Err = %v after its own Close, want nil", err)
 	}
 }
+
+// Every close of this end's leaves Err nil, the four methods of the
+// connection and the Listener's Close for the connections it serves: Err
+// reports a cause, and a close the caller asked for has none.
+func TestErrIsNilAfterEveryCloseOfThisEnd(t *testing.T) {
+	closes := []struct {
+		name  string
+		close func(server *quic.Conn, l *quic.Listener) error
+	}{
+		{"Close", func(c *quic.Conn, _ *quic.Listener) error { return c.Close() }},
+		{"CloseWithError", func(c *quic.Conn, _ *quic.Listener) error { return c.CloseWithError(0x0100) }},
+		{"Shutdown", func(c *quic.Conn, _ *quic.Listener) error { return c.Shutdown(t.Context()) }},
+		{"ShutdownWithError", func(c *quic.Conn, _ *quic.Listener) error { return c.ShutdownWithError(t.Context(), 0x0100) }},
+		{"Listener.Close", func(_ *quic.Conn, l *quic.Listener) error { return l.Close() }},
+	}
+	for _, cl := range closes {
+		t.Run(cl.name, func(t *testing.T) {
+			_, server, l, _ := handshakePair(t, serverTLS(t), clientTLS())
+			if err := cl.close(server, l); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-server.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("the connection never closed")
+			}
+			if err := server.Err(); err != nil {
+				t.Errorf("Err = %v after %s, want nil", err, cl.name)
+			}
+		})
+	}
+}

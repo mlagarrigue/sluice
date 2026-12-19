@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -219,5 +220,62 @@ func TestClosingPeriodIsThreePTOsWithACeiling(t *testing.T) {
 	}
 	if got := c.closingPeriodLocked(); got != 10*time.Second {
 		t.Errorf("the extremes close over %v, want the %v ceiling", got, 10*time.Second)
+	}
+}
+
+// A stream-frame callback that returns an error closes the connection the
+// same way whether it was registered before the frames arrived — the read
+// loop hands them and aborts on the error — or after, when OnStreamFrames
+// replays what was held on the caller's goroutine: Err reports the error,
+// and the peer reads INTERNAL_ERROR, or CRYPTO_ERROR for an error that
+// wraps a TLS alert (0x0100 + 80 for internal_error). The replay recorded
+// the error and then called Close, which sent NO_ERROR: the peer read a
+// clean goodbye for a refusal of what it sent.
+func TestACallbackErrorClosesAlikeLiveOrReplayed(t *testing.T) {
+	refused := errors.New("the layer above refused the bytes")
+	for _, r := range []struct {
+		name string
+		err  error
+		code uint64
+	}{
+		{"an error of its own", refused, transportInternalError},
+		{"a TLS alert", fmt.Errorf("the layer above failed: %w", tls.AlertError(80)), transportCryptoErrorBase + 80},
+	} {
+		for _, replayed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/replayed=%v", r.name, replayed), func(t *testing.T) {
+				refuse := func([]Frame) error { return r.err }
+				client, server := plainPair(t)
+				if !replayed {
+					server.OnStreamFrames(CreditOnDelivery, refuse)
+				}
+				s, err := client.OpenStreamsTo(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.WriteFinal([]byte("hello")); err != nil {
+					t.Fatal(err)
+				}
+				if replayed {
+					waitFor(t, "the server to hold the frames for a later callback", func() bool {
+						server.deliverMu.Lock()
+						defer server.deliverMu.Unlock()
+						return len(server.pending) > 0
+					})
+					server.OnStreamFrames(CreditOnDelivery, refuse)
+				}
+				select {
+				case <-client.Done():
+				case <-time.After(10 * time.Second):
+					t.Fatal("the client never saw the server's close")
+				}
+				ce, ok := errors.AsType[*ConnectionError](client.Err())
+				if !ok || ce.Application || ce.Code != r.code {
+					t.Fatalf("client Err = %v, want the peer's transport close with code %#x", client.Err(), r.code)
+				}
+				if err := server.Err(); !errors.Is(err, r.err) {
+					t.Errorf("server Err = %v, want the callback's error, %v", err, r.err)
+				}
+			})
+		}
 	}
 }

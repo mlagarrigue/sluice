@@ -71,9 +71,11 @@ import (
 //
 // The handshake runs under ctx. It ends when ctx is cancelled — promptly,
 // with an error that wraps both [ErrQUIC] and the context's cause — or at
-// ctx's deadline; a ctx without a deadline gives up after
-// [DefaultHandshakeTimeout]. Once Dial has returned, ctx no longer has any
-// hold on the connection.
+// ctx's deadline, with the same error; a ctx without a deadline gives up
+// after [DefaultHandshakeTimeout], with an error matching both [ErrQUIC]
+// and [os.ErrDeadlineExceeded], or with the socket's own error when the
+// socket refused a send or a read and nothing was heard from the peer.
+// Once Dial has returned, ctx no longer has any hold on the connection.
 func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Config, quicCfg Config) (*Conn, error) {
 	c, err := newClientConn(ctx, pc, addr, tlsCfg, quicCfg, false)
 	if err != nil {

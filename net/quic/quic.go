@@ -59,7 +59,15 @@ import (
 // allow it. errors.Is(err, ErrQUIC) tells them from a context's and the
 // socket's own errors; the message says which, and [Conn.Err] whether the
 // connection ended. Nothing is gained by retrying the same call. The error
-// of a call on a closed connection matches [net.ErrClosed] too.
+// of a call on a closed connection matches [net.ErrClosed] too, and that
+// of a handshake past the deadline this package sets, from
+// [DefaultHandshakeTimeout] or [ListenerConfig.HandshakeTimeout],
+// [os.ErrDeadlineExceeded]; past its context's deadline, the context's
+// cause instead. Past this package's deadline, a handshake whose socket
+// refused a send or a read, with nothing heard from the peer beyond a
+// listener's first Initial, ends with the socket's own error, which does
+// not match ErrQUIC: the refusal is the better diagnosis.
+//
 // [ErrEarlyDataRejected] stands apart: a refused 0-RTT is no misuse, and
 // sending again on a new stream is its remedy.
 var ErrQUIC = errors.New("quic: invalid use or encoding")
