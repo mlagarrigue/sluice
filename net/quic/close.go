@@ -48,6 +48,9 @@ const (
 	// crypto/tls sends the first.
 	alertHandshakeFailure     = 40
 	alertInsufficientSecurity = 71
+	// alertDecryptError is the TLS alert crypto/tls sends for a PSK binder
+	// it cannot verify: CRYPTO_ERROR 0x0133 on the wire.
+	alertDecryptError = 51
 )
 
 // transportError carries the CONNECTION_CLOSE code a violation deserves

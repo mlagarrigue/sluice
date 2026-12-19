@@ -361,20 +361,32 @@ func closedByTheServer(t *testing.T, c *Conn, accepted chan *Conn) (tls.Connecti
 }
 
 // A HelloRetryRequest is the cause of the server's close only when it met a
-// 0-RTT offer crypto/tls made and the handshake had not completed: the
-// second ClientHello's binders are then the ones crypto/tls got wrong. A
-// retry of a ClientHello without 0-RTT — its binders right — and a close
-// after a completed handshake keep the server's ConnectionError alone.
+// 0-RTT offer crypto/tls made, the handshake had not completed, and the
+// close is decrypt_error, the alert a server sends for the second
+// ClientHello's binders crypto/tls got wrong. A retry of a ClientHello
+// without 0-RTT, whose binders are right, a close after a completed
+// handshake, and any other close (another alert, a transport code, an
+// application's close) keep the server's ConnectionError alone. Before,
+// every close before the handshake completed was named the
+// HelloRetryRequest once one had met a 0-RTT offer.
 func TestAHelloRetryRequestIsNamedOnlyWhenItMetAZeroRTTOffer(t *testing.T) {
-	const decryptError = transportCryptoErrorBase + 51
+	const (
+		decryptError          = transportCryptoErrorBase + 51
+		noApplicationProtocol = transportCryptoErrorBase + 120
+	)
 	for _, tt := range []struct {
 		name               string
 		offered, completed bool
+		frame              byte
+		code               uint64
 		named              bool
 	}{
-		{"a 0-RTT offer, before the handshake completed", true, false, true},
-		{"no 0-RTT offered", false, false, false},
-		{"a 0-RTT offer, after the handshake completed", true, true, false},
+		{"a 0-RTT offer, before the handshake completed", true, false, frameConnectionClose, decryptError, true},
+		{"no 0-RTT offered", false, false, frameConnectionClose, decryptError, false},
+		{"a 0-RTT offer, after the handshake completed", true, true, frameConnectionClose, decryptError, false},
+		{"a 0-RTT offer, closed with another alert", true, false, frameConnectionClose, noApplicationProtocol, false},
+		{"a 0-RTT offer, closed with a transport code", true, false, frameConnectionClose, transportConnectionRefused, false},
+		{"a 0-RTT offer, closed by the application", true, false, frameConnectionClose | 1, decryptError, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := assembleConn(newTap(&fuzzSink{addr: "retried:self"}), fakeFuzzAddr("retried:peer"), []byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, true, DefaultConfig())
@@ -385,10 +397,10 @@ func TestAHelloRetryRequestIsNamedOnlyWhenItMetAZeroRTTOffer(t *testing.T) {
 				close(c.hsComplete)
 			}
 			c.mu.Unlock()
-			c.handlePeerClose(Frame{Type: frameConnectionClose, value: decryptError})
+			c.handlePeerClose(Frame{Type: tt.frame, value: tt.code})
 			err := c.Err()
-			if ce, ok := errors.AsType[*ConnectionError](err); !ok || ce.Code != decryptError {
-				t.Fatalf("the connection ended with %v; want the server's ConnectionError %#x", err, decryptError)
+			if ce, ok := errors.AsType[*ConnectionError](err); !ok || ce.Code != tt.code {
+				t.Fatalf("the connection ended with %v; want the server's ConnectionError %#x", err, tt.code)
 			}
 			named := errors.Is(err, ErrEarlyDataRejected) && errors.Is(err, errEarlyHelloRetry)
 			if named != tt.named {

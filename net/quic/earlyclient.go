@@ -377,7 +377,8 @@ func clientHelloGroups(curves []tls.CurveID) []tls.CurveID {
 // cannot verify, and the server closes with decrypt_error. [Conn.Err]
 // wraps [ErrEarlyDataRejected] and names the HelloRetryRequest, over
 // the server's [ConnectionError]; dial again with Dial, which offers no
-// 0-RTT and resumes through a HelloRetryRequest unharmed.
+// 0-RTT and resumes through a HelloRetryRequest unharmed. A close of
+// another code after the retry is the server's ConnectionError alone.
 //
 // A server that does not know the ticket (restarted, with other ticket
 // keys) checks no binder: the handshake completes in full, the 0-RTT
