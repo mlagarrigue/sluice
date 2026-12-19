@@ -346,8 +346,13 @@ whichever way the [exit conditions](exit-conditions.md) go.
     run a full handshake (Appendix C.4);
 
   - a `DialEarly` client that offers 0-RTT does not survive a
-    HelloRetryRequest, which it avoids by offering the group kept with the
-    ticket alone whenever the server chooses that group again.
+    HelloRetryRequest from a server that knows the ticket, which it
+    avoids by offering the group kept with the ticket alone whenever
+    `crypto/tls` resumes that ticket with 0-RTT; the group then holds
+    from one `DialEarly` to the next: a server that came to prefer
+    another group is never offered it by a `DialEarly` that resumes
+    the ticket with 0-RTT, and a `Dial`, or a full handshake once no
+    ticket is left, offers the client's groups again.
 - **Secrets**: a secret or key is forgotten by becoming
   unreachable, never by being overwritten. RFC 9846 §6 has endpoints
   "forget" the keys of a failed connection and §7 would have each secret

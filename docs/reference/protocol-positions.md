@@ -444,33 +444,65 @@ again, and no 0-RTT — until each resumed connection has handed back a ticket
 of its own; the same appendix recommends that a server offer as many
 tickets as a client might open connections.
 
-A `DialEarly` client that
-offers 0-RTT does not survive a HelloRetryRequest — the answer of a server
-that wants a key share the ClientHello did not carry: `crypto/tls` computes
-the PSK binders of its second ClientHello before it drops `early_data` from
-it, and the server closes with decrypt_error. To avoid it, the ticket
-keeps the key exchange group the server chose, and `DialEarly` offers that
-group alone when it resumes with 0-RTT: a server that makes the same
-choice from one connection to the next — a server set to P-256 alone,
-facing a client with the default groups — has no reason left to ask for
-another. What remains is a ticket stored before this version, which names
-no group, or a client whose `CurvePreferences` leave the ticket's group
-out: `DialEarly` then offers the client's own groups, and a server that
-asks for a retry ends the connection, not only its 0-RTT; its error wraps
-`ErrEarlyDataRejected` and names the HelloRetryRequest, and `Dial`, which
-offers no 0-RTT, resumes through a HelloRetryRequest unharmed.
+A `DialEarly` client that offers 0-RTT does not survive a
+HelloRetryRequest from a server that knows the ticket — the answer
+of a server that wants a key share the ClientHello did not carry:
+`crypto/tls` computes the PSK binders of its second ClientHello before it
+drops `early_data` from it, and the server closes with decrypt_error. A
+server that does not know the ticket — restarted, with other ticket
+keys — checks no binder: the handshake completes in full, its 0-RTT
+refused, and the connection carries on in 1-RTT.
 
-A server that no longer takes the ticket's group cannot ask for a retry of
-a ClientHello that offers that group alone: it refuses it with
-handshake_failure (CRYPTO_ERROR 0x0128), as `crypto/tls` does, or with
-insufficient_security (0x0147), the other alert RFC 9846 §4.2.1 allows.
-That connection is lost as well; its error wraps `ErrEarlyDataRejected`
-and says the ticket's group was refused, whichever of the two the server
-sent. The ticket goes with the failure, so the next `DialEarly` runs a
-full handshake and succeeds wherever `Dial` would. When this end's own
-settings no longer offer the group — GODEBUG or FIPS 140-3 mode took it
-out of `crypto/tls`'s groups after the ticket was stored — `DialEarly`
-does not narrow to it and resumes as `Dial` does, without 0-RTT.
+To avoid the retry, the ticket keeps the key exchange group the server
+chose, and `DialEarly` offers that group alone — it narrows the
+ClientHello to it — when `crypto/tls` resumes the ticket with 0-RTT:
+a server that makes the same choice from one connection to the next —
+a server set to P-256 alone, facing a client with the default groups —
+has no reason left to ask for another. `crypto/tls` decides whether it
+resumes a ticket, and with 0-RTT, only once the ClientHello is built,
+so `DialEarly` builds that ClientHello first, in memory, and asks:
+a ticket past its lifetime, or one whose ALPN (the TLS extension that
+names the application protocol) the client no longer offers, leaves
+the client's groups as `Dial` would offer them.
+
+What remains is a ticket stored before this version, which names no
+group, or a client whose `CurvePreferences` leave the ticket's group
+out: `DialEarly` then offers the client's own groups, and a server
+that knows the ticket and asks for a retry ends the connection,
+not only its 0-RTT; its error wraps `ErrEarlyDataRejected` and
+names the HelloRetryRequest, and `Dial`, which offers no 0-RTT,
+resumes through a HelloRetryRequest unharmed.
+
+The group then holds from one `DialEarly` to the next: the ticket a
+narrowed connection receives names the group it offered alone, and
+`crypto/tls` reads no `supported_groups` from the EncryptedExtensions
+— a `crypto/tls` server sends none, another server's goes unread —
+so nothing tells the client the server would rather have another. A
+server that comes to prefer another group — a post-quantum hybrid
+it added — is offered it by a `Dial`, which offers the client's
+groups and leaves a ticket naming the server's new choice, or by
+a full handshake once no ticket is left. Recording no group after
+a narrowed connection would leave the next `DialEarly` to offer the
+client's groups with 0-RTT, and lose the connection, at a server that
+knows the ticket and asks for a retry.
+
+A server that no longer takes the ticket's group cannot ask for a
+retry of a ClientHello that offers that group alone: it refuses it
+with handshake_failure (CRYPTO_ERROR 0x0128), as `crypto/tls` does,
+or with insufficient_security (0x0147), the other alert RFC 9846
+§4.2.1 allows. That connection is lost as well; its error wraps
+`ErrEarlyDataRejected` and says the ticket's group was refused,
+whichever of the two the server sent. The ticket goes with the failure,
+so the next `DialEarly` runs a full handshake and succeeds wherever
+`Dial` would. Another `Dial` on the same session cache can also take the
+ticket before the handshake, which then runs in full, without 0-RTT,
+over the one group: `DialEarly` itself returns that refusal, whose
+error matches `ErrEarlyDataRejected` and says that no 0-RTT was sent.
+
+When this end's own settings no longer offer the group — GODEBUG
+or FIPS 140-3 mode took it out of `crypto/tls`'s groups after the
+ticket was stored — `DialEarly` does not narrow to it and resumes
+as `Dial` does, without 0-RTT.
 
 Rewriting the TLS stack is out of the question (ADR 0002:
 the standard library owns the sensitive ground); these follow the Go

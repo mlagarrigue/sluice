@@ -1,7 +1,7 @@
 # ADR 0014 — TLS stays in front of the transport
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-19 (the handshake's positions are listed in the protocol positions reference); 6 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-19 (the handshake's positions are listed in the protocol positions reference; `DialEarly` narrows to the ticket's group only for a ticket resumed with 0-RTT); 6 earlier, from 2026-10-15, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -26,7 +26,7 @@ inherited as they are and listed in the protocol positions reference
 ([TLS, in detail](../../reference/protocol-positions.md#tls-in-detail));
 `net/quic` only adds, never reimplements: it refuses its own chain with a
 SHA-1 signature or a leaf without digitalSignature, and `DialEarly` offers
-only the group a resumed ticket names.
+only the group a ticket names when it resumes that ticket with 0-RTT.
 
 ## Rationale
 

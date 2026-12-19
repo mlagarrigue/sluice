@@ -593,17 +593,3 @@ func TestRefusedZeroRTTGatheredPacketDoesNotLeaveInOneRTT(t *testing.T) {
 			sent, queued, b.ID(), oldID)
 	}
 }
-
-// frozenTicket is a session cache that holds one ticket and ignores every
-// Put: a dial that resumes from it offers that ticket whatever tickets the
-// server hands out meanwhile.
-type frozenTicket struct {
-	key string
-	cs  *tls.ClientSessionState
-}
-
-func (f frozenTicket) Get(key string) (*tls.ClientSessionState, bool) {
-	return f.cs, key == f.key
-}
-
-func (frozenTicket) Put(string, *tls.ClientSessionState) {}

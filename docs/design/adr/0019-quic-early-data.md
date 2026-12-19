@@ -1,7 +1,7 @@
 # ADR 0019 — 0-RTT: accepted once, delivered early, acted on when allowed
 
 - **Created:** 2026-10-23
-- **Revised:** 2026-11-03 (the ticket entered later told as the road not taken; subheadings); 2 earlier, from 2026-10-27, in its `git log`
+- **Revised:** 2026-12-19 (the two refusals a `DialEarly` connection does not survive); 3 earlier, from 2026-10-27, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -107,6 +107,15 @@ with the ticket (RFC 9000 §7.4.1) and applies them to what it sends in
 `ErrEarlyDataRejected` and the connection continues in 1-RTT: the caller
 replays, because RFC 9001 §4.6.2 requires resetting the application state
 bound to those streams, which the transport does not know.
+
+Two refusals end the connection instead, as the godoc of `DialEarly`
+says. A server that knows the ticket and answers the 0-RTT offer with a
+HelloRetryRequest closes on the second ClientHello, whose PSK binders
+`crypto/tls` computes before it drops `early_data`; and a server that
+no longer takes the key exchange group the ticket names refuses the
+ClientHello `DialEarly` narrowed to that group. Either error matches
+`ErrEarlyDataRejected` and names its cause: the caller dials again —
+with `Dial` after a HelloRetryRequest.
 
 ### Three positions around it
 

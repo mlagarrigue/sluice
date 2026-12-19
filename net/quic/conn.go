@@ -610,9 +610,12 @@ type Conn struct {
 	remembered       TransportParameters
 	earlySealer      *packetSealer
 	paramsRemembered bool
-	// earlyOffered says this client's ClientHello offers 0-RTT; earlyHRR
-	// that the server answered it with a HelloRetryRequest, which the
-	// connection does not survive (errEarlyHelloRetry, handlePeerClose).
+	// earlyOffered says this client's ClientHello offers 0-RTT, as
+	// crypto/tls tells by handing out the 0-RTT write secret
+	// (installEarlySealer); earlyHRR that the server answered the
+	// ClientHello with a HelloRetryRequest, which a 0-RTT offer does not
+	// survive when the server knows the ticket (errEarlyHelloRetry,
+	// earlyCauseLocked, which reads the two together).
 	// earlyNarrowed says the ClientHello offers the ticket's group alone
 	// (earlyTLSConfig), which a server that dropped it refuses
 	// (errEarlyGroupRefused).

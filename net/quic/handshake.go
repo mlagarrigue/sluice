@@ -617,7 +617,10 @@ func (c *Conn) handleTLSEvent(e tls.QUICEvent) (done bool, err error) {
 		// DialEarly, and only with the server's parameters remembered
 		// beside the ticket: they are what 0-RTT must be sent under (RFC
 		// 9000 §7.4.1). Dial offers none, so its ticket costs the server
-		// no 0-RTT admission.
+		// no 0-RTT admission. Admitted here is not offered yet: crypto/tls
+		// still leaves early_data out of a ClientHello whose ALPN or suite
+		// is not the ticket's, and it says it offered by handing out the
+		// 0-RTT write secret (installEarlySealer).
 		if e.SessionState.EarlyData {
 			p, ok := rememberedParams(e.SessionState.Extra)
 			if !c.wantsEarly || !ok {
@@ -625,7 +628,6 @@ func (c *Conn) handleTLSEvent(e tls.QUICEvent) (done bool, err error) {
 			} else {
 				c.mu.Lock()
 				c.remembered = p
-				c.earlyOffered = true
 				c.mu.Unlock()
 			}
 		}

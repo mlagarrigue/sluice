@@ -139,6 +139,9 @@ func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *t
 // the ticket's remembered parameters as the server's, and lets DialEarly
 // return: streams may open and write from here, in 0-RTT packets, each
 // sharing the flag the server's refusal will set (Conn.earlyRefusal).
+// crypto/tls hands out these keys right after a ClientHello that offers
+// 0-RTT, and only then, so this is where the offer is recorded
+// (earlyOffered), before any answer to that ClientHello is read.
 func (c *Conn) installEarlySealer(suiteID uint16, secret []byte) error {
 	s, err := suiteFor(suiteID)
 	if err != nil {
@@ -150,6 +153,7 @@ func (c *Conn) installEarlySealer(suiteID uint16, secret []byte) error {
 	}
 	c.mu.Lock()
 	c.earlySealer = sealer
+	c.earlyOffered = true
 	c.earlyRefusal = new(atomic.Bool)
 	c.applyRememberedLocked(c.remembered)
 	c.mu.Unlock()

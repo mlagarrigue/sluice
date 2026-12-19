@@ -1778,7 +1778,7 @@ func (c *Conn) handleCrypto(space int, f Frame) error {
 		window = unprovenCryptoBuffer
 	}
 	delta, err := sp.crypto.addThenTakeWithin(window, f.offset, f.Data, nil)
-	if space == spaceInitial && atStart && c.isClient && c.earlyOffered && isHelloRetryRequest(delta) {
+	if space == spaceInitial && atStart && c.isClient && isHelloRetryRequest(delta) {
 		c.earlyHRR = true
 	}
 	c.mu.Unlock()
@@ -2387,40 +2387,56 @@ func (c *Conn) handlePeerClose(f Frame) {
 	c.mu.Lock()
 	c.enterDrainingLocked()
 	var err error = &ConnectionError{Code: f.value, Application: f.Type == frameConnectionClose|1, Reason: string(f.Data)}
-	if c.earlyHRR {
-		// The server's close answers the second ClientHello whose
-		// binders crypto/tls got wrong (errEarlyHelloRetry): the
-		// refused 0-RTT is the cause, the peer's code the symptom.
-		err = fmt.Errorf("%w: %w: %w", ErrEarlyDataRejected, errEarlyHelloRetry, err)
-	} else if c.refusedNarrowedLocked(f) {
-		err = fmt.Errorf("%w: %w: %w", ErrEarlyDataRejected, errEarlyGroupRefused, err)
+	if cause := c.earlyCauseLocked(f); cause != nil {
+		// DialEarly's doing is the cause, the peer's code the
+		// symptom. A narrowed ClientHello that left without 0-RTT
+		// matches the sentinel all the same, under a text that does
+		// not speak of streams none were opened on.
+		head := ErrEarlyDataRejected
+		if !c.earlyOffered {
+			head = errNoEarlySent
+		}
+		err = fmt.Errorf("%w: %w: %w", head, cause, err)
 	}
 	c.failLocked(err)
 	c.mu.Unlock()
 	_ = c.Close()
 }
 
-// refusedNarrowedLocked reports whether the peer's close f is a server's
-// refusal of the groups offered — handshake_failure or
-// insufficient_security (RFC 9846 §4.2.1), CRYPTO_ERROR 0x0128 or 0x0147
-// (RFC 9001 §4.8) — to a 0-RTT resumption whose ClientHello offered the
-// ticket's group alone, before the handshake completed
-// (errEarlyGroupRefused). Called under mu.
-func (c *Conn) refusedNarrowedLocked(f Frame) bool {
-	if !c.isClient || !c.earlyOffered || !c.earlyNarrowed || f.Type != frameConnectionClose {
-		return false
-	}
-	switch f.value {
-	case transportCryptoErrorBase + alertHandshakeFailure, transportCryptoErrorBase + alertInsufficientSecurity:
-	default:
-		return false
+// earlyCauseLocked is what DialEarly did to the peer's close f, or nil.
+// Only a close before the handshake completed can be its doing, and on a
+// client one of two ways. A 0-RTT offer crypto/tls made (earlyOffered) that
+// the server answered with a HelloRetryRequest (earlyHRR): the server
+// closes the second ClientHello whose binders crypto/tls got wrong
+// (errEarlyHelloRetry). A ClientHello that offered the ticket's group alone
+// (earlyNarrowed), refused with handshake_failure or insufficient_security
+// (RFC 9846 §4.2.1), CRYPTO_ERROR 0x0128 or 0x0147 (RFC 9001 §4.8): the
+// narrowing is the cause whether 0-RTT left with it or not, since the
+// ticket earlyTLSConfig looked at may be gone — another Dial on the cache
+// took it — before the handshake asks for one (errEarlyGroupRefused). A
+// connection whose handshake completed survived both — a server that did
+// not know the ticket checked no binder — and any close of it is the
+// peer's alone. Called under mu.
+func (c *Conn) earlyCauseLocked(f Frame) error {
+	if !c.isClient {
+		return nil
 	}
 	select {
 	case <-c.hsComplete:
-		return false
+		return nil
 	default:
-		return true
 	}
+	if c.earlyOffered && c.earlyHRR {
+		return errEarlyHelloRetry
+	}
+	if !c.earlyNarrowed || f.Type != frameConnectionClose {
+		return nil
+	}
+	switch f.value {
+	case transportCryptoErrorBase + alertHandshakeFailure, transportCryptoErrorBase + alertInsufficientSecurity:
+		return errEarlyGroupRefused
+	}
+	return nil
 }
 
 func (c *Conn) noteDiscard() {

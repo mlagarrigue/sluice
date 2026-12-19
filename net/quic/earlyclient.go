@@ -18,8 +18,10 @@ import (
 // application at the other end, and the stream is gone. The connection
 // continues in 1-RTT; whoever opened the stream decides whether to send the
 // same again on a new one (RFC 9001 §4.6.2, ADR 0019). It also opens the
-// error of a connection that a HelloRetryRequest, or the server's refusal
-// of the ticket's group, ended after its 0-RTT offer (see DialEarly).
+// error of a connection that a HelloRetryRequest ended after its 0-RTT
+// offer, or that the server's refusal of the ticket's group ended (see
+// DialEarly); a refusal that came with no 0-RTT sent matches it under a
+// text of its own, which says so.
 var ErrEarlyDataRejected = errors.New("quic: the server refused 0-RTT; the stream's data was not delivered")
 
 // helloRetryRequestRandom is the Random of a ServerHello that is a
@@ -43,10 +45,13 @@ func isHelloRetryRequest(b []byte) bool {
 }
 
 // errEarlyHelloRetry is what a DialEarly connection ends with when the
-// server answered its 0-RTT offer with a HelloRetryRequest. crypto/tls
-// (Go 1.26 and 1.27) computes the PSK binders of its second ClientHello
-// before it drops early_data from it, so the server cannot verify them and
-// closes with decrypt_error: the connection is lost, not only its 0-RTT.
+// server answered its 0-RTT offer with a HelloRetryRequest and closed it
+// before the handshake completed. crypto/tls (Go 1.26 and 1.27) computes
+// the PSK binders of its second ClientHello before it drops early_data
+// from it, so a server that knows the ticket cannot verify them and closes
+// with decrypt_error: the connection is lost, not only its 0-RTT. A server
+// that does not know the ticket checks no binder, and the connection
+// completes its handshake in full.
 // Nothing outside crypto/tls can mend the binders, and DialEarly has
 // returned by then, so the error says what happened and what to do — dial
 // again with Dial, which offers no 0-RTT and resumes through a
@@ -61,13 +66,21 @@ var errEarlyHelloRetry = errors.New("the server sent a HelloRetryRequest, which 
 
 // errEarlyGroupRefused is what a DialEarly connection ends with when the
 // server refused with handshake_failure or insufficient_security (RFC 9846
-// §4.2.1) the ClientHello that offered, with 0-RTT, the ticket's key
-// exchange group alone (earlyTLSConfig): a server that no longer takes
-// that group. The ticket went with the failure — the
-// session cache hands it out once, and crypto/tls drops a ticket whose
-// resumption failed — so dialing again runs a full handshake over the
-// caller's groups.
-var errEarlyGroupRefused = errors.New("the server refused the key exchange group the ticket names, which DialEarly offered alone with 0-RTT; dial again, the ticket is dropped")
+// §4.2.1) the ClientHello that offered the ticket's key exchange group
+// alone (earlyTLSConfig): a server that no longer takes that group. 0-RTT
+// left with that ClientHello, or did not: the ticket earlyTLSConfig looked
+// at can be taken by another Dial on the same cache before the handshake
+// asks for it, and the narrowed ClientHello then runs a full handshake.
+// Either way the ticket is gone — the session cache hands it out once, and
+// crypto/tls drops a ticket whose resumption failed — so dialing again runs
+// a full handshake over the caller's groups.
+var errEarlyGroupRefused = errors.New("the server refused the key exchange group the ticket names, which DialEarly offered alone; dial again, the ticket is dropped")
+
+// errNoEarlySent opens the error of a DialEarly connection whose refusal
+// of the ticket's group came with no 0-RTT sent: it matches
+// ErrEarlyDataRejected, as every refusal DialEarly's godoc names does, but
+// says what happened rather than what the sentinel says of streams.
+var errNoEarlySent = &markedError{"quic: DialEarly sent no 0-RTT", []error{ErrEarlyDataRejected}}
 
 // rememberedMagic opens the SessionState.Extra entry a client keeps with a
 // ticket: the server's transport parameters as they arrived on the
@@ -129,18 +142,23 @@ func rememberedGroup(extra [][]byte) (tls.CurveID, bool) {
 	return 0, false
 }
 
-// earlyTLSConfig is cfg as DialEarly offers it: when the ticket crypto/tls
-// will resume carries 0-RTT and names the group the server chose last
-// time, a copy whose ClientHello offers that group alone, so that its key
-// share is the one the server wants. A server that answers 0-RTT with a
-// HelloRetryRequest loses the connection (errEarlyHelloRetry), and a
-// server's choice of group is the one thing that sends one back to a
-// resuming client: crypto/tls shares a key for its first group only and,
-// since Go 1.24, takes the order of CurvePreferences from its own list, so
-// a server that keeps P-256 alone retried every resumption by a client
-// with the default groups. Offering the group the server took is no
-// downgrade — it is the one that connection used — and a group cfg no
-// longer lists is not offered.
+// earlyTLSConfig is cfg as DialEarly offers it: when crypto/tls will
+// resume the ticket with 0-RTT, and the ticket names the group the server
+// chose last time, a copy whose ClientHello offers that group alone, so
+// that its key share is the one the server wants. A server that answers
+// 0-RTT with a HelloRetryRequest loses the connection (errEarlyHelloRetry),
+// and a server's choice of group is the one thing that sends one back to a
+// resuming client: crypto/tls shares a key for one group, two with the
+// default groups — the post-quantum hybrid and a classical group beside
+// it, X25519 in Go 1.26 and P-384 in Go 1.27 — and never for the rest,
+// and since Go 1.24 it takes the order of CurvePreferences from its own
+// list, so a server that keeps P-256 alone retried every resumption by a
+// client with the default groups. The group offered is the one the last
+// connection used, and a group cfg no longer lists is not offered; but the
+// ticket a narrowed connection receives names that group again, so the
+// group holds from one DialEarly to the next, and a server that comes to
+// prefer another is offered it by a Dial, or by a full handshake once no
+// ticket is left (DialEarly's godoc says so).
 //
 // Nor is a group crypto/tls would not offer for cfg: GODEBUG (tlsmlkem=0,
 // tlssecpmlkem=0) and FIPS 140-3 mode take groups out of its defaults, and
@@ -151,6 +169,16 @@ func rememberedGroup(extra [][]byte) (tls.CurveID, bool) {
 // says what it offers, so offeredGroups asks its ClientHello. early is
 // false then: DialEarly resumes as Dial does, without 0-RTT, since the
 // narrowing is what keeps a HelloRetryRequest from meeting the 0-RTT offer.
+//
+// Whether crypto/tls resumes the ticket, and with 0-RTT, it decides after
+// it has built the ClientHello, and so after the groups are set: a ticket
+// past its lifetime, or its certificate's, under cfg.Time, is dropped for a
+// full handshake, and early_data is left out when the ticket's ALPN is not
+// in NextProtos. A copy narrowed for such a ticket offers one group to a
+// full handshake, which a server that dropped that group refuses where
+// Dial connects. offersEarly asks crypto/tls the question on the narrowed
+// copy itself, and a no leaves cfg as it is; so does a ticket without the
+// server's parameters, under which no 0-RTT is sent (handleTLSEvent).
 //
 // The ticket is read from the cache under the key crypto/tls files it
 // under, cfg.ServerName, and put back for the handshake to take. Anything
@@ -173,6 +201,9 @@ func earlyTLSConfig(cfg *tls.Config) (own *tls.Config, early bool) {
 	if err != nil || state == nil || !state.EarlyData {
 		return cfg, true
 	}
+	if _, ok := rememberedParams(state.Extra); !ok {
+		return cfg, true
+	}
 	group, ok := rememberedGroup(state.Extra)
 	if !ok || (len(cfg.CurvePreferences) > 0 && !slices.Contains(cfg.CurvePreferences, group)) {
 		return cfg, true
@@ -182,8 +213,56 @@ func earlyTLSConfig(cfg *tls.Config) (own *tls.Config, early bool) {
 	}
 	own = cfg.Clone()
 	own.CurvePreferences = []tls.CurveID{group}
+	if !offersEarly(own, cs) {
+		return cfg, true
+	}
 	return own, true
 }
+
+// offersEarly reports whether crypto/tls, building cfg's ClientHello with
+// the ticket cs, offers 0-RTT in it: it hands out the 0-RTT write secret
+// right after such a ClientHello, and after no other. The ClientHello is
+// built in memory, as clientHelloGroups builds one, and nothing leaves
+// the process: the ticket comes from a cache of its own, which keeps it
+// whatever crypto/tls does with it, and the copy does not draw on cfg's
+// source of randomness, which the real ClientHello draws from. cfg's key
+// log stays as it is: crypto/tls writes to it once the server has answered,
+// which this ClientHello never is. The question costs a ClientHello and
+// its key share for the ticket's group (about 150 µs and 54 KB on a
+// laptop for X25519MLKEM768, 75 µs for P-256), paid by every DialEarly
+// that narrows, before its first packet leaves; unlike offeredGroups's,
+// the answer cannot be kept, since a ticket serves one connection.
+func offersEarly(cfg *tls.Config, cs *tls.ClientSessionState) bool {
+	probe := cfg.Clone()
+	probe.ClientSessionCache = frozenTicket{key: cfg.ServerName, cs: cs}
+	probe.Rand = nil
+	client := tls.QUICClient(&tls.QUICConfig{TLSConfig: probe, EnableSessionEvents: true})
+	defer func() { _ = client.Close() }()
+	client.SetTransportParameters(nil)
+	if client.Start(context.Background()) != nil {
+		return false
+	}
+	for e := client.NextEvent(); e.Kind != tls.QUICNoEvent; e = client.NextEvent() {
+		if e.Kind == tls.QUICSetWriteSecret && e.Level == tls.QUICEncryptionLevelEarly {
+			return true
+		}
+	}
+	return false
+}
+
+// frozenTicket is a session cache that holds one ticket and ignores every
+// Put: a handshake that resumes from it offers that ticket whatever
+// tickets arrive or are dropped meanwhile.
+type frozenTicket struct {
+	key string
+	cs  *tls.ClientSessionState
+}
+
+func (f frozenTicket) Get(key string) (*tls.ClientSessionState, bool) {
+	return f.cs, key == f.key
+}
+
+func (frozenTicket) Put(string, *tls.ClientSessionState) {}
 
 // lastGroups is offeredGroups's last answer, for the GODEBUG and the
 // curves it was read under: building a ClientHello costs its key shares
@@ -291,35 +370,60 @@ func clientHelloGroups(curves []tls.CurveID) []tls.CurveID {
 // the transport cannot know is what else in the application depended on
 // those streams.
 //
-// One refusal the connection does not survive: a server that answers the
-// 0-RTT offer with a HelloRetryRequest — one that wants a key share the
-// ClientHello did not carry. crypto/tls (Go 1.26 and 1.27) then sends a
-// second ClientHello whose PSK binders the server cannot verify, and the
-// server closes with decrypt_error. [Conn.Err] wraps [ErrEarlyDataRejected]
-// and names the HelloRetryRequest, over the server's [ConnectionError];
-// dial again with Dial, which offers no 0-RTT and resumes through a
-// HelloRetryRequest unharmed. To keep that from happening, the ticket
-// records the key exchange group the server chose, and DialEarly offers
-// that group alone when it resumes with 0-RTT — on a copy of tlsCfg, whose
-// CurvePreferences it narrows only when they list the group or are empty,
-// and only when crypto/tls would offer the group for tlsCfg. The retry is
-// left to a ticket stored without a group, or naming one tlsCfg leaves
-// out.
+// One refusal the connection does not survive: a server that knows the
+// ticket and answers the 0-RTT offer with a HelloRetryRequest — one that
+// wants a key share the ClientHello did not carry. crypto/tls (Go 1.26
+// and 1.27) then sends a second ClientHello whose PSK binders the server
+// cannot verify, and the server closes with decrypt_error. [Conn.Err]
+// wraps [ErrEarlyDataRejected] and names the HelloRetryRequest, over
+// the server's [ConnectionError]; dial again with Dial, which offers no
+// 0-RTT and resumes through a HelloRetryRequest unharmed.
 //
-// A group crypto/tls would not offer — GODEBUG or FIPS 140-3 mode took it
-// out of its defaults after the ticket was stored — leaves DialEarly to
-// resume as Dial does, without 0-RTT: the narrowing never offers a group
-// the process's settings withdrew. The ticket that connection receives
-// names a group still offered, and the next DialEarly sends 0-RTT under
-// it. A server that no longer takes the ticket's group, which the client
+// A server that does not know the ticket (restarted, with other ticket
+// keys) checks no binder: the handshake completes in full, the 0-RTT
+// refused, and the connection continues in 1-RTT like any other. To keep
+// the retry from happening, the ticket records the key exchange group the
+// server chose, and DialEarly offers that group alone — it narrows the
+// ClientHello to it — when crypto/tls resumes the ticket with 0-RTT:
+// on a copy of tlsCfg, whose CurvePreferences it narrows only when they
+// list the group or are empty, and only when crypto/tls would offer
+// the group for tlsCfg. A ticket crypto/tls does not resume (past its
+// lifetime under tlsCfg.Time, say) or resumes without 0-RTT (its ALPN,
+// the application protocol, not in NextProtos) leaves tlsCfg as it is,
+// as Dial would have it. The retry is left to a ticket stored without
+// a group, or naming one tlsCfg leaves out.
+//
+// The group then holds from one DialEarly to the next: the ticket a
+// narrowed connection receives names the group it offered alone. A server
+// that comes to prefer another group — a post-quantum hybrid it added
+// — is never offered it by a DialEarly that resumes the ticket with
+// 0-RTT; a Dial, or a full handshake once no ticket is left, offers
+// tlsCfg's groups, and the ticket that connection receives names the
+// server's new choice, which the next DialEarly follows.
+//
+// A group crypto/tls would not offer — GODEBUG or FIPS 140-3 mode
+// took it out of its defaults after the ticket was stored — leaves
+// DialEarly to resume as Dial does, without 0-RTT: the narrowing
+// never offers a group the process's settings withdrew. The ticket
+// that connection receives names a group still offered, and the next
+// DialEarly sends 0-RTT under it.
+//
+// A server that no longer takes the ticket's group, which the client
 // cannot foresee, refuses the narrowed ClientHello with handshake_failure
 // or insufficient_security (CRYPTO_ERROR 0x128 or 0x147, RFC 9846 §4.2.1;
-// crypto/tls sends the first): that connection is lost, the ticket with
-// it, and the next DialEarly runs a full handshake. [Conn.Err] wraps
-// [ErrEarlyDataRejected] and says the ticket's group was refused, over the
-// server's [ConnectionError]; dial again. A session cache that keeps
-// tickets it hands out keeps the refused one too, and has every DialEarly
-// to that server refused until it expires.
+// crypto/tls sends the first): that connection is lost, the ticket
+// with it, and the next DialEarly runs a full handshake. [Conn.Err]
+// wraps [ErrEarlyDataRejected] and says the ticket's group was refused,
+// over the server's [ConnectionError]; dial again. A session cache that
+// keeps tickets it hands out keeps the refused one too, and has every
+// DialEarly to that server refused until it expires.
+//
+// Another Dial on the same session cache can take the ticket between
+// DialEarly's look at it and its handshake: the ClientHello, narrowed
+// already, then runs a full handshake without 0-RTT, and DialEarly itself
+// returns the refusal, which is still the narrowing's doing. Its error
+// matches [ErrEarlyDataRejected] and says no 0-RTT was sent and the ticket's
+// group was refused, over the server's [ConnectionError]; dial again.
 //
 // ctx bounds DialEarly's own wait, as it bounds Dial's handshake. Once
 // DialEarly has returned early, the rest of the handshake runs under
@@ -452,10 +556,11 @@ const maxStoredTickets = 4
 // needs to send 0-RTT under it: the parameters this connection's handshake
 // brought (rememberedParams), and the group the server chose, which
 // DialEarly offers alone so that no HelloRetryRequest meets its 0-RTT
-// (earlyTLSConfig). Session events being on, crypto/tls stores nothing
-// itself. A ticket that fails to store is one resumption less, not a
-// reason to end this connection. Past maxStoredTickets on one connection,
-// a ticket is dropped unstored.
+// (earlyTLSConfig) — on a narrowed connection, the group it offered alone,
+// which DialEarly's godoc says holds. Session events being on, crypto/tls
+// stores nothing itself. A ticket that fails to store is one resumption
+// less, not a reason to end this connection. Past maxStoredTickets on one
+// connection, a ticket is dropped unstored.
 func (c *Conn) storeSession(s *tls.SessionState) {
 	if c.ticketsStored >= maxStoredTickets {
 		return

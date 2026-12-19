@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,20 +145,100 @@ func earlySession(t *testing.T, group tls.CurveID) *tls.ClientSessionState {
 
 // DialEarly offers the remembered group when the caller named none, puts
 // back the ticket it looked at, and keeps the caller's groups when they
-// leave the remembered one out.
+// leave the remembered one out. The ticket is a server's, which crypto/tls
+// resumes with 0-RTT: only for such a ticket does DialEarly narrow.
 func TestEarlyConfigOffersTheRememberedGroup(t *testing.T) {
-	cache := takingCache{"h": earlySession(t, tls.X25519)}
-	cfg := &tls.Config{ServerName: "h", ClientSessionCache: cache}
-	got, early := earlyTLSConfig(cfg)
-	if got == cfg || !early || !slices.Equal(got.CurvePreferences, []tls.CurveID{tls.X25519}) {
-		t.Errorf("with no groups named: %v", got.CurvePreferences)
+	_, landed, ticketCache, _, group := earlyTicketFromADial(t, ServerTLSForTest(t), nil)
+	ticket, ok := ticketCache.Get(landed.ServerName)
+	if !ok || ticket == nil {
+		t.Fatal("setup: no ticket in the cache")
 	}
-	if _, ok := cache["h"]; !ok {
+	cache := takingCache{landed.ServerName: ticket}
+	cfg := ClientTLSForTest()
+	cfg.ClientSessionCache = cache
+	got, early := earlyTLSConfig(cfg)
+	if got == cfg || !early || !slices.Equal(got.CurvePreferences, []tls.CurveID{group}) {
+		t.Errorf("with no groups named: %v, want %v", got.CurvePreferences, group)
+	}
+	if _, ok := cache[cfg.ServerName]; !ok {
 		t.Error("the ticket looked at was not put back")
 	}
 	cfg.CurvePreferences = []tls.CurveID{tls.CurveP256}
 	if got, early := earlyTLSConfig(cfg); got != cfg || !early {
 		t.Errorf("a group the caller left out was offered: %v", got.CurvePreferences)
+	}
+}
+
+// A ticket without the server's parameters sends no 0-RTT (handleTLSEvent
+// declines it), so DialEarly does not narrow its ClientHello for it: the
+// caller's groups go out as Dial would send them. The ticket is a server's,
+// which crypto/tls resumes with 0-RTT, its parameters entry taken out.
+func TestEarlyConfigKeepsTheGroupsForATicketWithoutTheServersParameters(t *testing.T) {
+	_, landed, ticketCache, _, _ := earlyTicketFromADial(t, ServerTLSForTest(t), nil)
+	cs, ok := ticketCache.Get(landed.ServerName)
+	if !ok || cs == nil {
+		t.Fatal("setup: no ticket in the cache")
+	}
+	ticket, state, err := cs.ResumptionState()
+	if err != nil || state == nil || !state.EarlyData {
+		t.Fatalf("setup: the ticket allows no 0-RTT: %v", err)
+	}
+	if _, ok := rememberedParams(state.Extra); !ok {
+		t.Fatal("setup: the ticket carries no parameters to take out, the test proves nothing")
+	}
+	state.Extra = slices.DeleteFunc(state.Extra, func(e []byte) bool { return bytes.HasPrefix(e, rememberedMagic) })
+	if cs, err = tls.NewResumptionState(ticket, state); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ClientTLSForTest()
+	cfg.ClientSessionCache = takingCache{landed.ServerName: cs}
+	if got, early := earlyTLSConfig(cfg); got != cfg || !early {
+		t.Errorf("a ticket without the server's parameters narrowed the ClientHello to %v (0-RTT %v); want the caller's groups, with 0-RTT left to the handshake", got.CurvePreferences, early)
+	}
+}
+
+// countingKeyLog counts the lines crypto/tls writes to a key log.
+type countingKeyLog struct{ writes atomic.Int64 }
+
+func (k *countingKeyLog) Write(p []byte) (int, error) {
+	k.writes.Add(1)
+	return len(p), nil
+}
+
+// countingRand counts the reads crypto/tls makes of a Config's Rand.
+type countingRand struct{ reads atomic.Int64 }
+
+func (r *countingRand) Read(p []byte) (int, error) {
+	r.reads.Add(1)
+	return rand.Read(p)
+}
+
+// The ClientHello offersEarly builds to ask crypto/tls about 0-RTT never
+// leaves the process, so nothing of it reaches the caller's Config: no
+// read of its source of randomness, which the real ClientHello draws from
+// (offersEarly clears Rand), and no line in its key log, for a secret no
+// connection uses — crypto/tls (Go 1.26 and 1.27) writes the key log only
+// once the server has answered, so offersEarly leaves KeyLogWriter as it
+// is; a release that logs the 0-RTT secret on the ClientHello turns this
+// red, and offersEarly then clears KeyLogWriter too.
+func TestOffersEarlyLeavesTheCallersKeyLogAndRandAlone(t *testing.T) {
+	_, landed, ticketCache, _, group := earlyTicketFromADial(t, ServerTLSForTest(t), nil)
+	cs, ok := ticketCache.Get(landed.ServerName)
+	if !ok || cs == nil {
+		t.Fatal("setup: no ticket in the cache")
+	}
+	keyLog, random := &countingKeyLog{}, &countingRand{}
+	cfg := ClientTLSForTest()
+	cfg.CurvePreferences = []tls.CurveID{group}
+	cfg.KeyLogWriter, cfg.Rand = keyLog, random
+	if !offersEarly(cfg, cs) {
+		t.Fatal("setup: crypto/tls offers no 0-RTT under the ticket, the test proves nothing")
+	}
+	if n := keyLog.writes.Load(); n != 0 {
+		t.Errorf("the caller's key log took %d lines from the ClientHello offersEarly built", n)
+	}
+	if n := random.reads.Load(); n != 0 {
+		t.Errorf("the caller's Rand was read %d times for the ClientHello offersEarly built", n)
 	}
 }
 
