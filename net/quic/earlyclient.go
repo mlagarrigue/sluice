@@ -124,7 +124,10 @@ func rememberedGroup(extra [][]byte) (tls.CurveID, bool) {
 // a server that keeps P-256 alone retried every resumption by a client
 // with the default groups. Offering the group the server took is no
 // downgrade — it is the one that connection used — and a group cfg no
-// longer lists is not offered. The ticket is read from the cache under
+// longer lists is not offered. Nor is a group crypto/tls no longer offers,
+// which it reads off its defaults of the moment, with no API to ask: the
+// copy then fails to start the handshake, and start goes back to cfg,
+// without 0-RTT. The ticket is read from the cache under
 // the key crypto/tls files it under, cfg.ServerName, and put back for the
 // handshake to take. Anything else leaves cfg as it is.
 func earlyTLSConfig(cfg *tls.Config) *tls.Config {
@@ -195,7 +198,11 @@ func earlyTLSConfig(cfg *tls.Config) *tls.Config {
 // that group alone when it resumes with 0-RTT — on a copy of tlsCfg, whose
 // CurvePreferences it narrows only when they list the group or are empty.
 // The retry is left to a server that changed its group since, or to a
-// ticket stored without one.
+// ticket stored without one. A group crypto/tls no longer offers — GODEBUG
+// or FIPS 140-3 mode took it out of its defaults after the ticket was
+// stored — leaves DialEarly to resume as Dial does, without 0-RTT; the
+// ticket that connection receives names a group still offered, and the
+// next DialEarly sends 0-RTT under it.
 //
 // ctx bounds DialEarly's own wait, as it bounds Dial's handshake. Once
 // DialEarly has returned early, the rest of the handshake runs under

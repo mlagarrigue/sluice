@@ -48,12 +48,33 @@ func (c *Conn) installInitialKeys(s secrets, opener *packetOpener) error {
 	return nil
 }
 
+// start sends the client's first flight. A DialEarly whose ClientHello
+// crypto/tls cannot build on the copy narrowed to the ticket's group starts
+// again on the caller's Config, without 0-RTT, as Dial would: crypto/tls
+// keeps only the groups its defaults hold, which GODEBUG (tlsmlkem=0,
+// tlssecpmlkem=0) and FIPS 140-3 mode shrink, and a ticket stored before
+// may name a group taken out since. The narrowing is what keeps a
+// HelloRetryRequest from meeting the 0-RTT offer (errEarlyHelloRetry), so
+// without it none is offered; the ticket this connection receives names a
+// group still offered, and the next DialEarly sends 0-RTT under it.
 func (c *Conn) start() error {
-	c.tls.SetTransportParameters(appendParameters(nil, c.params.TransportParameters))
-	if err := c.tls.Start(context.Background()); err != nil {
+	err := c.startTLS()
+	if err != nil && c.wideTLS != nil {
+		c.endTLS()
+		c.tls = quicClient(c.wideTLS)
+		c.wantsEarly = false
+		err = c.startTLS()
+	}
+	c.wideTLS = nil
+	if err != nil {
 		return fmt.Errorf("quic: starting the handshake: %w", err)
 	}
 	return nil
+}
+
+func (c *Conn) startTLS() error {
+	c.tls.SetTransportParameters(appendParameters(nil, c.params.TransportParameters))
+	return c.tls.Start(context.Background())
 }
 
 // endTLS stops crypto/tls's handshake goroutine. Start runs the handshake on

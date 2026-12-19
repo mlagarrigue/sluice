@@ -127,10 +127,17 @@ func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *t
 	}
 	if early {
 		c.wantsEarly = true
-		cfg = earlyTLSConfig(cfg)
+		if own := earlyTLSConfig(cfg); own != cfg {
+			c.wideTLS, cfg = cfg, own
+		}
 	}
-	c.tls = tls.QUICClient(&tls.QUICConfig{TLSConfig: clientTLSConfig(cfg), EnableSessionEvents: true})
+	c.tls = quicClient(cfg)
 	return c, nil
+}
+
+// quicClient is the crypto/tls client of a connection dialed under cfg.
+func quicClient(cfg *tls.Config) *tls.QUICConn {
+	return tls.QUICClient(&tls.QUICConfig{TLSConfig: clientTLSConfig(cfg), EnableSessionEvents: true})
 }
 
 // installEarlySealer installs a DialEarly client's 0-RTT write keys, takes

@@ -615,6 +615,10 @@ type Conn struct {
 	// connection does not survive (errEarlyHelloRetry, handlePeerClose).
 	earlyOffered bool
 	earlyHRR     bool
+	// wideTLS is the caller's tls.Config when DialEarly narrowed a copy of
+	// it to the ticket's group (earlyTLSConfig), for a start that fails
+	// on the copy (start); nil otherwise, and once the handshake started.
+	wideTLS *tls.Config
 	// limitsHeld says the server's flow-control and stream limits arrived
 	// while this end was still writing 0-RTT packets, so they wait for the
 	// first 1-RTT one (§7.4.1, applyPeerLimitsLocked).
