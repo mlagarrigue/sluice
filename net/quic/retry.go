@@ -239,9 +239,19 @@ func verifyRetryToken(token []byte, key [32]byte, ttl time.Duration, peer net.Ad
 	if err != nil {
 		return retryToken{}, err
 	}
-	expires := time.UnixMilli(int64(issued)).Add(ttl) //nolint:gosec // G115: a Unix millisecond count from a clock holding this key
+	issuedAt := time.UnixMilli(int64(issued)) //nolint:gosec // G115: a Unix millisecond count from a clock holding this key
+	expires := issuedAt.Add(ttl)
 	if !now.Before(expires) {
 		return retryToken{}, fmt.Errorf("%w: an expired Retry token", ErrQUIC)
+	}
+	// A time of issue ahead of now is admitted, up to one TTL: instances
+	// sharing RetryTokenKey on clocks a little apart honour each other's
+	// tokens. Further ahead, nothing is lost by refusing — the instance
+	// behind already finds tokens from the other direction expired — and a
+	// token from a clock set wrong would otherwise outlive its TTL by the
+	// whole error, its entry in the spent register with it.
+	if issuedAt.Sub(now) > ttl {
+		return retryToken{}, fmt.Errorf("%w: a Retry token issued more than its TTL ahead of this clock", ErrQUIC)
 	}
 	if len(rest) < sha256.Size {
 		return retryToken{}, ErrTruncated

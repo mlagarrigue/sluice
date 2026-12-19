@@ -98,6 +98,35 @@ func TestRetryTokenExpires(t *testing.T) {
 	}
 }
 
+// A token dated ahead of this clock comes from an instance sharing the key
+// on a clock a little ahead: admitted up to one TTL ahead, refused beyond,
+// where it would otherwise outlive its TTL by the whole skew.
+func TestRetryTokenFromTheFutureIsAdmittedUpToOneTTL(t *testing.T) {
+	const ttl = 10 * time.Second
+	key := [32]byte{1}
+	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}
+	now := time.UnixMilli(1_800_000_000_000)
+
+	for _, c := range []struct {
+		ahead time.Duration
+		ok    bool
+	}{
+		{time.Second, true},
+		{ttl, true},
+		{ttl + time.Millisecond, false},
+		{time.Hour, false},
+	} {
+		tok := appendRetryTokenAt(nil, key, now.Add(c.ahead), peer, []byte("odcid"), []byte("scid"))
+		_, err := verifyRetryToken(tok, key, ttl, peer, now)
+		if c.ok && err != nil {
+			t.Errorf("a token issued %v ahead was refused: %v", c.ahead, err)
+		}
+		if !c.ok && (!errors.Is(err, ErrQUIC) || errors.Is(err, errForeignToken)) {
+			t.Errorf("a token issued %v ahead: err = %v, want a refusal of a token this listener issued", c.ahead, err)
+		}
+	}
+}
+
 // A spent token stays spent for its TTL, then forgets itself; past the cap
 // the oldest admission is dropped first, so memory stays bounded and a
 // replay is only limited, never a leak.
@@ -310,13 +339,17 @@ func TestARetryTokenAdmitsOneConnection(t *testing.T) {
 	})
 
 	t.Run("replayed after the clock was set back", func(t *testing.T) {
+		// Stamped one TTL ahead, the most a token from the future is
+		// accepted at: it expires two TTLs from now, and the replay comes
+		// past one TTL after the admission, before that expiry.
 		now := time.Now()
-		admitted := admits(now.Add(time.Minute))
+		admitted := admits(now.Add(ttl))
 		if !admitted(now) {
 			t.Fatal("setup: a fresh token was not admitted")
 		}
-		if admitted(now.Add(2 * ttl)) {
-			t.Errorf("a token still valid was admitted a second time, %v after the first", 2*ttl)
+		later := ttl + ttl/2
+		if admitted(now.Add(later)) {
+			t.Errorf("a token still valid was admitted a second time, %v after the first", later)
 		}
 	})
 }

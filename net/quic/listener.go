@@ -280,7 +280,10 @@ type AdvancedListenerConfig struct {
 	// for one round trip, short enough that a captured token is useless
 	// shortly after. A token presented later is refused with INVALID_TOKEN
 	// (RFC 9000 §8.1.2). A token's age is read on the wall clock, and a
-	// token already used stays refused whatever steps that clock takes.
+	// token already used stays refused whatever steps that clock takes. A
+	// token issued ahead of this clock, by an instance sharing
+	// RetryTokenKey on a clock a little ahead, is accepted up to one TTL
+	// ahead and refused with INVALID_TOKEN beyond.
 	// The price is paid when the clock is set back by more than the TTL:
 	// a token issued after the step cannot be told from one used before
 	// it, and is refused with INVALID_TOKEN for up to the step less the
