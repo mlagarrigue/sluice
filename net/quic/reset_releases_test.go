@@ -22,7 +22,7 @@ func TestAResetReleasesTheBytesParkedOutOfOrder(t *testing.T) {
 		if err := s.rasm.add(1, data); err != nil {
 			t.Fatal(err)
 		}
-		if _, never, err := s.abandon(0x10c, 1+parked); err != nil || never != 1+parked {
+		if _, never, _, err := s.abandon(0x10c, 1+parked); err != nil || never != 1+parked {
 			t.Fatalf("stream %d: abandon = %d never consumed, %v; want %d", i, never, err, 1+parked)
 		}
 		held += s.rasm.held + len(s.rasm.chunks)

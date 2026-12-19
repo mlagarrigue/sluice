@@ -268,7 +268,10 @@ func (s *Stream) endForRead() {
 // sender gave up" hands a truncated body to whoever asked for it. What it
 // reports *first*, though, is whatever had already arrived in order: the
 // bytes are real and were delivered before the sender changed its mind. Read
-// to the error.
+// to the error. A reset that arrives once Read has returned the last byte of
+// a finished stream, or [io.EOF], changes nothing: the stream was complete
+// and delivered (RFC 9000 §3.2, "Data Read"), and later Reads still return
+// [io.EOF].
 //
 // Without a deadline ([Stream.SetReadDeadline]) the wait is unbounded: the
 // connection's idle timeout is what bounds a peer that went away, and a
@@ -736,30 +739,42 @@ func (s *Stream) StopSending(code uint64) error {
 // abandon records a RESET_STREAM that arrived, releasing whoever is reading.
 // It returns how far the peer's declared final size moved this stream's
 // high-water mark, and how many bytes the application will now never consume
-// — both owed to the connection-level flow-control account.
-func (s *Stream) abandon(code, finalSize uint64) (highGrowth, neverConsumed uint64, err error) {
+// — both owed to the connection-level flow-control account — and whether
+// the reset was recorded: a copy of one already recorded is not, nor is a
+// reset of a stream whose end the application has taken.
+func (s *Stream) abandon(code, finalSize uint64) (highGrowth, neverConsumed uint64, recorded bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// §4.5: a RESET_STREAM that changes a known final size, or declares one
 	// below bytes already received, is FINAL_SIZE_ERROR like deliver's two.
 	if s.fin && finalSize != s.finAt {
-		return 0, 0, &transportError{
+		return 0, 0, false, &transportError{
 			code: transportFinalSize,
 			err:  fmt.Errorf("%w: stream %d reset to a different final size", ErrQUIC, s.id),
 		}
 	}
 	if finalSize < s.recvQ.highest {
-		return 0, 0, &transportError{
+		return 0, 0, false, &transportError{
 			code: transportFinalSize,
 			err:  fmt.Errorf("%w: stream %d reset below bytes already received", ErrQUIC, s.id),
 		}
 	}
 	if s.readReset {
-		return 0, 0, nil
+		return 0, 0, false, nil
+	}
+	// Every byte up to the FIN was received and the application has taken
+	// the end: a Read returned the last byte or io.EOF — RFC 9000 §3.2's
+	// "Data Read", a terminal state — or StopSending gave the rest up, with
+	// every byte received, where the same section lets "a RESET_STREAM
+	// signal ... be suppressed". The final size was checked above and
+	// matched; recorded, the reset would turn the io.EOF a Read already
+	// returned into an error on the next.
+	if s.recvDone && s.endTaken {
+		return 0, 0, false, nil
 	}
 	oldHigh := s.recvQ.highest
 	if err := s.recvQ.receive(finalSize); err != nil {
-		return 0, 0, fmt.Errorf("stream %d: %w", s.id, err)
+		return 0, 0, false, fmt.Errorf("stream %d: %w", s.id, err)
 	}
 	// The reset's final size is the stream's final size from here on, held
 	// exactly as a FIN's: a later STREAM frame past it, a FIN elsewhere, or
@@ -784,7 +799,7 @@ func (s *Stream) abandon(code, finalSize uint64) (highGrowth, neverConsumed uint
 	// peer may open (deliver parks nothing once the stream is reset).
 	s.rasm.release()
 	s.signal()
-	return finalSize - oldHigh, neverConsumed, nil
+	return finalSize - oldHigh, neverConsumed, true, nil
 }
 
 // onStopSendingLocked records the peer's refusal to keep reading: this end's
@@ -829,6 +844,15 @@ func (s *Stream) onStopSendingLocked(code uint64) (stopped bool) {
 // RESET_STREAM. The sending one's, that of the peer's STOP_SENDING or of
 // this end's [Stream.Reset], is then in the text of the error [Stream.Write]
 // returns, and a STOP_SENDING's in [Frame.Code] under [Conn.OnStreamFrames].
+//
+// A reset that arrives after Read returned the last byte of a finished
+// stream, or [io.EOF] — or after [Stream.StopSending], once every byte had
+// arrived — is not recorded, and WasReset does not report it: see
+// [Stream.Read]. Under [Conn.OnStreamFrames], where no Read takes the end,
+// a reset after the FIN of a stream whose sending side is still open is
+// handed to the callback too, and WasReset reports it, unless StopSending
+// was called. Once both directions are done the FIN's hand-off retires the
+// stream: it has left the connection, and a later reset is ignored.
 func (s *Stream) WasReset() (uint64, bool) {
 	s.mu.Lock()
 	readReset, readCode := s.readReset, s.readCode
@@ -1340,8 +1364,11 @@ const (
 // The switch is one-way, and mixing the modes is not supported: register
 // before consuming anything, which is what ServeH3Conn does. A caller that
 // Reads first and registers after gets what no Read took, per stream, as
-// one delta each — arrival order across streams, resets and STOP_SENDING
-// are lost then.
+// one delta each, with the stream's end — its FIN, or a FrameResetStream —
+// when no Read took it either; arrival order across streams and
+// STOP_SENDING are lost then. A stream already retired by then — one this
+// end opened, done both ways — has left the connection, and what it holds
+// stays for its Read.
 //
 // # What arrived first is not lost
 //
@@ -1398,11 +1425,26 @@ func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 	// is either in held already or, when held was abandoned, about to be
 	// replayed from them. Nothing is credited for them here — the replay
 	// settles what it delivers, once.
+	//
+	// The end goes with them as the read side holds it: handed to it
+	// (readEnded) and not yet taken by a Read, a FIN marks the bytes — or an
+	// empty frame of its own, when a Read took every byte but not the end —
+	// and a reset follows them as a RESET_STREAM. readEnded, not recvDone:
+	// deliver sets recvDone before the last delta is dispatched, and the
+	// registration may run between the two, holding deliverMu; the delta is
+	// then handed after these frames, with its FIN, and a FIN here too would
+	// close the stream short of it (TestARegistrationBetweenDeliverAndDispatchHandsTheFINOnce).
+	// The frames carry no offset: frame.go keeps it for the transport, and
+	// the caller reads the deltas in order.
 	var leftovers []Frame
 	for _, s := range streams {
 		s.mu.Lock()
-		if len(s.buf) > 0 {
-			leftovers = append(leftovers, Frame{Type: frameStream, StreamID: s.id, Data: s.buf, Fin: s.recvDone, stream: s})
+		end := s.readEnded && !s.endTaken && !s.sendOnly() // a stream with no receive side is born ended
+		if fin := end && !s.readReset; len(s.buf) > 0 || fin {
+			leftovers = append(leftovers, Frame{Type: frameStream, StreamID: s.id, Data: s.buf, Fin: fin, stream: s})
+		}
+		if end && s.readReset {
+			leftovers = append(leftovers, Frame{Type: FrameResetStream, StreamID: s.id, value: s.readCode, stream: s})
 		}
 		s.buf = nil
 		s.mu.Unlock()
@@ -1412,7 +1454,8 @@ func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 	// Read already credited, and the buffers are the only faithful source.
 	if lost || c.readTaken.Load() {
 		c.pendingLost = true
-		slices.SortFunc(leftovers, func(a, b Frame) int { return cmp.Compare(a.StreamID, b.StreamID) })
+		// Stable: a stream's bytes stay ahead of its reset.
+		slices.SortStableFunc(leftovers, func(a, b Frame) int { return cmp.Compare(a.StreamID, b.StreamID) })
 		held = nil
 		if len(leftovers) > 0 {
 			held = [][]Frame{leftovers}
@@ -1427,6 +1470,25 @@ func (c *Conn) OnStreamFrames(credit CreditPolicy, f func([]Frame) error) {
 		}
 		c.settleBatchConsumption(batch)
 	}
+	// A stream whose end was just handed retires now, as the read loop
+	// retires one whose end it dispatches (framesIn): the end arrived in
+	// Read mode, where a stream the peer opened waits in the table for a
+	// Read to take its end, and nothing else would retire it — its
+	// MAX_STREAMS slot would never go back.
+	c.mu.Lock()
+	for _, batch := range held {
+		for _, fr := range batch {
+			if fr.Fin || fr.Type == FrameResetStream {
+				if s := c.streams[fr.StreamID]; s != nil {
+					c.maybeRemoveLocked(s)
+				}
+			}
+		}
+	}
+	if len(c.grants) > 0 {
+		c.flushControlLocked()
+	}
+	c.mu.Unlock()
 }
 
 // cloneFrames copies frames out of the buffers they borrow, which is what

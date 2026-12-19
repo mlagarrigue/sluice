@@ -3,6 +3,7 @@ package quic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 	"time"
@@ -82,7 +83,7 @@ func TestReadDrainsDeltasBeforeReportingReset(t *testing.T) {
 	s := newStream(c, 0)
 
 	delta, finished := deliverAs(t, s, 0, "partial", false)
-	if _, _, err := s.abandon(0x7, 7); err != nil {
+	if _, _, _, err := s.abandon(0x7, 7); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 64)
@@ -100,6 +101,216 @@ func TestReadDrainsDeltasBeforeReportingReset(t *testing.T) {
 	}
 	if _, err := s.Read(buf); err == nil || !errors.Is(err, ErrQUIC) {
 		t.Fatalf("second Read: %v, want the reset error", err)
+	}
+}
+
+// Once Read has returned io.EOF the receive side is in "Data Read", a
+// terminal state (RFC 9000 §3.2): a RESET_STREAM that arrives afterwards,
+// with the same final size, changes neither what a later Read returns nor
+// what WasReset reports. It used to: abandon recorded the reset, and the
+// next Read returned the reset error in place of io.EOF.
+func TestALateResetDoesNotTurnADeliveredEOFIntoAnError(t *testing.T) {
+	c, _ := newBenchConn(t)
+	defer c.Close()
+
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "req", true), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.AcceptStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(s)
+	if err != nil || string(got) != "req" {
+		t.Fatalf("ReadAll = %q, %v", got, err)
+	}
+	// Control: before the reset, a second Read still says EOF.
+	if _, err := s.Read(make([]byte, 8)); !errors.Is(err, io.EOF) {
+		t.Fatalf("control: second Read before the reset = %v, want io.EOF", err)
+	}
+	// The peer's RESET_STREAM, same final size, arriving after the EOF.
+	if err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, 3), time.Now()); err != nil {
+		t.Fatalf("late RESET_STREAM: %v", err)
+	}
+	if _, err := s.Read(make([]byte, 8)); !errors.Is(err, io.EOF) {
+		t.Errorf("Read after a late RESET_STREAM = %v, want io.EOF: the stream was already in Data Read", err)
+	}
+	if code, reset := s.WasReset(); reset {
+		t.Errorf("WasReset after a late RESET_STREAM = %#x, true; want false: the stream was already in Data Read", code)
+	}
+}
+
+// Batch mode is not Read: the callback is handed the RESET_STREAM that
+// arrives after a FIN it has already returned from, with the same final
+// size, and HTTP/3 depends on it — a peer resetting a complete request
+// cancels its handler's context, and the cancellation counts against the
+// reset allowance. "Data Read" ends the stream for a Read alone
+// (TestALateResetDoesNotTurnADeliveredEOFIntoAnError).
+func TestALateResetIsHandedToTheCallbackAfterTheFIN(t *testing.T) {
+	c, _ := newBenchConn(t)
+	defer c.Close()
+	var got []Frame
+	c.OnStreamFrames(CreditOnDelivery, func(fs []Frame) error {
+		got = append(got, fs...)
+		return nil
+	})
+
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "req", true), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[0].Fin || string(got[0].Data) != "req" {
+		t.Fatalf("setup: handed %+v, want one STREAM frame with its FIN", got)
+	}
+	if err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, 3), time.Now()); err != nil {
+		t.Fatalf("late RESET_STREAM: %v", err)
+	}
+	wantLateReset(t, got[1:])
+}
+
+// The same when the callback is registered after the FIN arrived and is
+// handed it then — with the frames held for a callback, or, once a Read
+// took bytes, with what its buffer kept.
+func TestALateResetIsHandedAfterAFINHandedAtRegistration(t *testing.T) {
+	for _, read := range []int{0, 2} {
+		t.Run(fmt.Sprintf("%d bytes read first", read), func(t *testing.T) {
+			c, _ := newBenchConn(t)
+			defer c.Close()
+			if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "req", true), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if read > 0 {
+				s, err := c.AcceptStream(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, err := s.Read(make([]byte, read)); n != read || err != nil {
+					t.Fatalf("setup: Read = %d, %v; want %d bytes", n, err, read)
+				}
+			}
+			var got []Frame
+			c.OnStreamFrames(CreditOnDelivery, func(fs []Frame) error {
+				got = append(got, fs...)
+				return nil
+			})
+			if len(got) != 1 || !got[0].Fin || string(got[0].Data) != "req"[read:] {
+				t.Fatalf("setup: handed %+v, want one STREAM frame with %q and its FIN", got, "req"[read:])
+			}
+			if err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, 3), time.Now()); err != nil {
+				t.Fatalf("late RESET_STREAM: %v", err)
+			}
+			wantLateReset(t, got[1:])
+		})
+	}
+}
+
+// The bound of the two tests above, as WasReset documents it: a stream done
+// both ways — here one the peer opened unidirectional, which this end never
+// writes — retires as its FIN is handed to the callback, and a RESET_STREAM
+// that follows names a stream the connection no longer has: it is handed to
+// nobody, and WasReset does not report it.
+func TestALateResetOfAStreamDoneBothWaysIsIgnoredInBatchMode(t *testing.T) {
+	c, _ := appConn(t)
+	var got []Frame
+	var s *Stream
+	c.OnStreamFrames(CreditOnDelivery, func(fs []Frame) error {
+		for _, f := range fs {
+			if f.Stream() != nil {
+				s = f.Stream()
+			}
+			got = append(got, Frame{Type: f.Type, StreamID: f.StreamID, Fin: f.Fin})
+		}
+		return nil
+	})
+	if err := c.frames(spaceApplication, streamFrame(nil, 2, 0, "abc", true), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[0].Fin || s == nil {
+		t.Fatalf("setup: handed %+v, want one STREAM frame on stream 2 with its FIN", got)
+	}
+	c.mu.Lock()
+	_, present := c.streams[2]
+	c.mu.Unlock()
+	if present {
+		t.Fatal("setup: stream 2 is still in the table after its FIN was handed")
+	}
+	if err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 2, 7, 3), time.Now()); err != nil {
+		t.Fatalf("late RESET_STREAM: %v", err)
+	}
+	if len(got) != 1 {
+		t.Errorf("handed %+v after the FIN, want nothing: the stream had left the connection", got[1:])
+	}
+	if code, reset := s.WasReset(); reset {
+		t.Errorf("WasReset = %#x, true; want false: the stream had left the connection", code)
+	}
+}
+
+// wantLateReset checks that what the callback was handed after the FIN is
+// the peer's RESET_STREAM on stream 0 with its code, 7, and nothing else.
+func wantLateReset(t *testing.T, after []Frame) {
+	t.Helper()
+	if len(after) != 1 || after[0].Type != FrameResetStream || after[0].StreamID != 0 || after[0].value != 7 {
+		t.Fatalf("handed %+v after the FIN, want the RESET_STREAM on stream 0 with code 7", after)
+	}
+}
+
+// A complete stream nobody has read yet is in "Data Recvd", not "Data
+// Read": a RESET_STREAM then is recorded, and Read hands over the bytes that
+// arrived and then the reset, as its documentation says — not io.EOF.
+func TestAResetOfACompleteUnreadStreamReachesRead(t *testing.T) {
+	c, _ := newBenchConn(t)
+	defer c.Close()
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "req", true), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.AcceptStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, 3), time.Now()); err != nil {
+		t.Fatalf("RESET_STREAM: %v", err)
+	}
+	got, err := io.ReadAll(s)
+	if string(got) != "req" || err == nil || !errors.Is(err, ErrQUIC) {
+		t.Fatalf("ReadAll = %q, %v; want the bytes, then the reset error", got, err)
+	}
+	if code, reset := s.WasReset(); !reset || code != 7 {
+		t.Errorf("WasReset = %#x, %v; want 0x7, true", code, reset)
+	}
+}
+
+// The application stops reading before the FIN, and the peer answers with
+// RESET_STREAM: the reset is recorded — it is the stream's end and final
+// size, and the credit for the bytes never sent goes back to the connection.
+// endTaken alone, without every byte received, must not make abandon pass
+// over it: the connection would lose that credit, and the peer the stream's
+// MAX_STREAMS slot.
+func TestAResetAfterStopSendingBeforeTheFINIsRecorded(t *testing.T) {
+	c, _ := newBenchConn(t)
+	defer c.Close()
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "abc", false), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.AcceptStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StopSending(0x10c); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	before := c.connRecv.consumed
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, 1000), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	released := c.connRecv.consumed - before
+	c.mu.Unlock()
+	handed, _ := s.endState()
+	code, reset := s.WasReset()
+	if !reset || code != 7 || !handed || released != 997 {
+		t.Fatalf("after STOP_SENDING and the peer's RESET_STREAM: WasReset %#x, %v; end handed %v; connection credit released %d, want 0x7, true; true; 997",
+			code, reset, handed, released)
 	}
 }
 
@@ -122,13 +333,13 @@ func TestResetFinalSizeIsHeldLikeAFin(t *testing.T) {
 
 	s := newStream(c, 0)
 	deliverAs(t, s, 0, "partial", false)
-	if _, _, err := s.abandon(0x7, 10); err != nil {
+	if _, _, _, err := s.abandon(0x7, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.abandon(0x7, 10); err != nil {
+	if _, _, _, err := s.abandon(0x7, 10); err != nil {
 		t.Fatalf("the same reset again: %v, want it tolerated", err)
 	}
-	_, _, err := s.abandon(0x7, 12)
+	_, _, _, err := s.abandon(0x7, 12)
 	finalSizeErr(t, err, "a second reset to a larger final size")
 	_, _, _, err = s.deliver(Frame{Type: frameStream, StreamID: s.id, offset: 10, Data: []byte("x")}, nil)
 	finalSizeErr(t, err, "data at the final size after a reset")

@@ -288,17 +288,24 @@ whichever way the [exit conditions](exit-conditions.md) go.
   the whole handshake deadline (`DefaultHandshakeTimeout`, 10 s, or the
   context's). A `PacketConn` that keeps the option on gets the early
   failure.
-- **Reassembly**: the bytes of a stream that arrive out of
-  order are kept until the gap before them fills, up to the flow-control
-  limit this end granted — and in at most `max(held / 1024, 256)` disjoint
-  fragments, 16,384 at the ceiling, `held` being the bytes parked. Past
-  that the connection closes with INTERNAL_ERROR, the reason naming the
-  bound. A conformant sender stays well under it: on a deep-buffered path
-  a 1.4 MB flight left 257 holes, each between whole packets, where the
-  bound by then allows 1,367. The bound is there for the peer that sends
-  one byte per frame, who would otherwise choose this end's bookkeeping
-  cost. In plain words: a stream may be delivered in any order, but not
-  as confetti.
+- **Reassembly**: the bytes of a stream that arrive out of order are kept
+  until the gap before them fills, up to the flow-control limit this end
+  granted — and in at most `max(held / 64, 256)` disjoint fragments,
+  16,384 at the ceiling, `held` being the bytes parked. Past that the
+  connection closes with INTERNAL_ERROR, the reason naming the bound. 64
+  bytes is the size of the slot each fragment takes in this end's table on
+  a 64-bit platform, so the slots cost at most the most bytes the stream
+  has parked — its window at most, 16 KiB under the floor — and their
+  array four times that. A sender whose STREAM frames carry 64 bytes or
+  more is held up to the ceiling however many of its packets are lost — a
+  deep-buffered path that loses every other packet leaves one hole per
+  packet, and so does a sender writing a hundred bytes per frame.
+  Past 256 holes, fragments averaging under 64 bytes close the connection:
+  that is the peer that sends one byte per frame, who would otherwise
+  choose this end's bookkeeping cost. The ceiling takes a mebibyte parked
+  behind a gap to reach; at the default stream window of 256 KiB a stream
+  holds at most 4,096 fragments. In plain words: a stream may be delivered
+  in any order, but not as confetti.
 - **Closing period**: a closed connection stays closing or
   draining for three probe timeouts (PTO, the delay after which a sender
   resends what was not acknowledged), as RFC 9000 §10.2 recommends, and

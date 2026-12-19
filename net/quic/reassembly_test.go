@@ -111,6 +111,30 @@ func TestReassemblyHoldsEveryOtherPacket(t *testing.T) {
 	}
 }
 
+// Past the floor, fragments must average the 64 bytes of the slot each takes
+// in the table (rchunk on a 64-bit platform), and no more is asked of them:
+// runs one byte short of it are refused at the floor, runs of exactly that
+// size are held well past it.
+func TestReassemblyBoundIsOneFragmentPerSlotOfBytesHeld(t *testing.T) {
+	const slot = 64
+	park := func(run, runs int) (kept int, err error) {
+		var r reassembly
+		data := make([]byte, run)
+		for i := range runs {
+			if err := r.add(uint64(i*(run+1)+1), data); err != nil {
+				return i, err
+			}
+		}
+		return runs, nil
+	}
+	if n, err := park(slot-1, reassemblyChunkFloor+1); !errors.Is(err, ErrQUIC) {
+		t.Errorf("%d runs of %d bytes held past the floor of %d: %v", n, slot-1, reassemblyChunkFloor, err)
+	}
+	if n, err := park(slot, 4*reassemblyChunkFloor); err != nil {
+		t.Errorf("run %d of %d bytes refused: %v", n+1, slot, err)
+	}
+}
+
 // Held bytes win over a retransmission that disagrees with itself.
 func TestReassemblyFirstBytesWin(t *testing.T) {
 	var r reassembly

@@ -1535,12 +1535,10 @@ func (c *Conn) handleResetStream(f Frame, space int) (s *Stream, growth, release
 	// A copy — a retransmission, or a peer repeating it — still has its
 	// final size checked by abandon, and is reported to nobody: once in the
 	// batch and in ended is what the reset means, and a packet of copies
-	// moved nothing (RFC 9000 §21.9). Only this goroutine sets readReset.
-	s.mu.Lock()
-	again := s.readReset
-	s.mu.Unlock()
-	growth, released, err = s.abandon(f.value, f.offset)
-	if err != nil || again {
+	// moved nothing (RFC 9000 §21.9). Nor is a reset abandon did not record
+	// because the application had taken the stream's end already.
+	growth, released, recorded, err := s.abandon(f.value, f.offset)
+	if err != nil || !recorded {
 		return nil, 0, 0, err
 	}
 	c.rxProgress = true

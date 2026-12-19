@@ -3,6 +3,8 @@ package httpstream
 import (
 	"context"
 	"errors"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,5 +182,70 @@ func TestH3ClientCancelCancelsTheContext(t *testing.T) {
 	}
 	if err := <-w.left; !errors.Is(err, context.Canceled) {
 		t.Fatalf("after STOP_SENDING on the request stream: %v, want context.Canceled", err)
+	}
+}
+
+// A client that resets the sending side of a complete request — its FIN
+// sent but not yet acknowledged, so RESET_STREAM may still leave (RFC 9000
+// §3.1, "Data Sent") — gives the request up as surely as one that resets it
+// half sent: the handler's context is cancelled. The server has the whole
+// request; the reset reaches the batch callback behind the FIN all the same.
+func TestH3ResetAfterACompleteRequestCancelsTheContext(t *testing.T) {
+	serverPC, clientPC := dgram.Pair()
+	defer func() { _ = serverPC.Close() }()
+	defer func() { _ = clientPC.Close() }()
+	w := newWaitingHandler(10 * time.Second)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := acceptOne(t, serverPC, h3ServerTLS(t), quic.DefaultConfig())
+		if err != nil {
+			return
+		}
+		_ = ServeH3Conn(t.Context(), conn, Config{}, w.handle)
+	}()
+	lossy := &inboundDropper{PacketConn: clientPC}
+	conn, err := quic.Dial(t.Context(), lossy, serverPC.LocalAddr(), h3ClientTLS(), quic.DefaultConfig())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.Close(); <-served }()
+	st, err := conn.OpenStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lossy.drop.Store(true) // the server's acknowledgement of the FIN never arrives
+	if _, err := st.WriteFinal(h3Request("GET", "/slow")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handler was never reached")
+	}
+	if err := st.Reset(h3RequestCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if _, reset := st.WasReset(); !reset {
+		t.Fatal("control: the client's Reset sent nothing, the FIN was acknowledged already")
+	}
+	if err := <-w.left; !errors.Is(err, context.Canceled) {
+		t.Fatalf("after RESET_STREAM on a complete request: %v, want context.Canceled", err)
+	}
+}
+
+// inboundDropper discards every datagram it would read once drop is set, so
+// nothing the peer sends — an acknowledgement above all — arrives.
+type inboundDropper struct {
+	net.PacketConn
+	drop atomic.Bool
+}
+
+func (d *inboundDropper) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, a, err := d.PacketConn.ReadFrom(p)
+		if err != nil || !d.drop.Load() {
+			return n, a, err
+		}
 	}
 }

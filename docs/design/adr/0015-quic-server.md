@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-16 (at most three challenges per probe timeout while the path in use is proven); 25 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-19 (a stream's fragments bounded at one per 64 bytes held, the size of a slot); 26 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -87,7 +87,7 @@ The amplification limit is always on — sends past three times receipts are
 dropped until a Handshake-level packet decrypts; `AlwaysRetry` adds
 stateless Retry with an HMAC token for deployments under attack. Within a
 connection, a stream's out-of-order bytes are bounded in fragments as well
-as in bytes — `max(held / 1024, 256)` disjoint runs, 16,384 at most — and
+as in bytes — `max(held / 64, 256)` disjoint runs, 16,384 at most — and
 the connection closes with INTERNAL_ERROR past it, the one code RFC 9000
 §20.1 gives an endpoint that cannot continue; the bound and its measure are
 in the limits guide.

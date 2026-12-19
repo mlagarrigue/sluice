@@ -2,6 +2,7 @@ package quic
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -25,19 +26,29 @@ import (
 // that overflows under a window-doubling sender loses every other packet of
 // a round: measured on the DeepBuffer path under Reno, a 1.4 MB flight left
 // 257 holes, each between full packets — a fixed bound of 256 closed a
-// healthy connection. So the bound is one chunk per reassemblyChunkBytes
-// held, below the smallest datagram a path carries (RFC 9000 §14: 1200),
-// with a floor for a stream that holds little — hundreds of disjoint
-// slivers is a peer working at it — and a ceiling, because every insert
-// moves the slice's tail: the ceiling caps that move at reassemblyMoveBound,
-// a mebibyte of 64-byte slots, which BenchmarkReassemblyHeadInsertAtTheCeiling
-// measures at a few microseconds. Reaching it takes 16 MiB parked behind a
-// gap, a stream window of that size; at the defaults the table stays under
-// a thousand chunks.
+// healthy connection. Nor are the packets always full: a sender that writes
+// a hundred bytes at a time, as they come, leaves the same holes between
+// runs of a hundred bytes. So the bound is one chunk per reassemblyChunkBytes
+// held, the size of the slot a chunk takes in the table (on a 64-bit
+// platform). A chunk is only ever added against the bound at the size the
+// table holds then, and the bytes held may fall afterwards — a large chunk
+// at the front delivered, slivers left behind it — so the chunks number at
+// most max(peak held / 64, floor): their slots cost no more than the most
+// bytes the stream has parked or, under the floor, 16 KiB — its window at
+// most — and the array they sit in, which append grows ahead of them and
+// trim lets go of, four times that. A sender whose frames carry 64 bytes or
+// more is held up to the ceiling however many packets it loses. The floor
+// is for a stream that holds little — hundreds of disjoint slivers of a few
+// bytes is a peer working at it — and the ceiling is there because every
+// insert moves the slice's tail: it caps that move at reassemblyMoveBound, a
+// mebibyte of 64-byte slots, which BenchmarkReassemblyHeadInsertAtTheCeiling
+// measures at a few microseconds. Reaching it takes a mebibyte parked behind
+// a gap, a stream window of that size; at the default window of 256 KiB the
+// table stays under 4,096 chunks.
 const (
 	reassemblyChunkFloor   = 256
 	reassemblyChunkCeiling = 1 << 14
-	reassemblyChunkBytes   = 1024
+	reassemblyChunkBytes   = 64
 	reassemblyMoveBound    = 1 << 20
 )
 
@@ -102,6 +113,11 @@ type reassembly struct {
 	consumed uint64 // how far the delivered prefix reaches
 	held     int    // bytes parked, kept so callers can observe the cost
 	chunks   []rchunk
+	// dead counts the slots in front of chunks[0] in its backing array:
+	// takeReady pops chunks off the front by reslicing, and the slots it
+	// leaves behind stay allocated, invisible to cap, until the array goes
+	// (see trim).
+	dead int
 	// ring and have are the CRYPTO storage: ring is a power of two long,
 	// offset o lives in ring[o&(len(ring)-1)], and bit i of have says
 	// ring[i] holds a parked byte.
@@ -113,7 +129,7 @@ type reassembly struct {
 // ends: the stream was reset, or the space's keys are gone, and nothing
 // parked will be delivered.
 func (r *reassembly) release() {
-	r.chunks, r.ring, r.have, r.held = nil, nil, nil, 0
+	r.chunks, r.ring, r.have, r.held, r.dead = nil, nil, nil, 0, 0
 }
 
 // fresh is the rule every arrival meets first, in either storage: bytes at
@@ -176,6 +192,9 @@ func (r *reassembly) add(off uint64, data []byte) error {
 	j := i + sort.Search(len(r.chunks)-i, func(k int) bool { return r.chunks[i+k].off > end })
 
 	if i == j { // touches nothing: a new hole's worth of bytes
+		if len(r.chunks) == cap(r.chunks) {
+			r.dead = 0 // append moves the chunks to a new array, with no dead slots
+		}
 		r.chunks = append(r.chunks, rchunk{})
 		copy(r.chunks[i+1:], r.chunks[i:])
 		r.chunks[i] = newChunk(off, data)
@@ -293,6 +312,34 @@ func (r *reassembly) takeReady(dst []byte) []byte {
 		// chunk's data reachable.
 		r.chunks[0] = rchunk{}
 		r.chunks = r.chunks[1:]
+		r.dead++
 	}
+	r.trim()
 	return dst
+}
+
+// trim lets the slot array go once the table has shrunk well below it. The
+// array grows to the table's peak — up to one slot per 64 bytes the stream
+// window allows, 4,096 at the default window, 256 KiB — and pops off the
+// front (takeReady) and merges (merge) shrink the table without shrinking
+// the array: kept, the peak would stay allocated for the life of the
+// stream, on every stream. So a table drained empty drops its array, and
+// one that occupies under a quarter of its array, past four times the
+// floor, moves to an array its own size. Four is twice the most append
+// grows an array by: an array just allocated, by append or by a move, is
+// at most twice its table, so a move follows the removal of at least half
+// that table, by pops or merges, and its cost is amortised over them. At a
+// factor of two, the array append had just doubled was moved back by the
+// next pop, and a lossy stream at a steady state — a hole filled at the
+// front, one opened at the back — moved its table on every cycle. A table
+// of bytes arriving in order has no array and costs one test.
+func (r *reassembly) trim() {
+	n := len(r.chunks)
+	switch {
+	case cap(r.chunks) == 0 && r.dead == 0:
+	case n == 0:
+		r.chunks, r.dead = nil, 0
+	case r.dead+cap(r.chunks) > 4*max(n, reassemblyChunkFloor):
+		r.chunks, r.dead = slices.Clone(r.chunks), 0
+	}
 }
