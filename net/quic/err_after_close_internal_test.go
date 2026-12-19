@@ -3,6 +3,7 @@ package quic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"testing"
@@ -85,5 +86,56 @@ func TestAClosedConnectionsErrorIsErrQUICAndErrClosed(t *testing.T) {
 		if err != nil && err.Error() != "quic: the connection is closed" {
 			t.Errorf("%s = %q, want the text unchanged", name, err)
 		}
+	}
+}
+
+// Err is nil after this end closed the connection, whatever the closing
+// state reads next. The peer's CONNECTION_CLOSE, sent before it read this
+// end's, arrives after Close: the socket-owning read loop processes a
+// datagram it had read before Close landed, and the listener-fed one may
+// pick its incoming queue over the close. Recorded, it turned Err into a
+// *ConnectionError on a connection the caller had closed. Every other end
+// that records a cause is held to the same rule; each is first shown to
+// record one on an open connection, so a nil there is the close's doing.
+func TestErrStaysNilWhateverEndsAConnectionThisEndClosed(t *testing.T) {
+	ends := []struct {
+		name string
+		end  func(c *Conn, peer *packetSealer, dcid []byte)
+	}{
+		{"the peer's CONNECTION_CLOSE", func(c *Conn, peer *packetSealer, dcid []byte) {
+			_ = c.receive(shortPacket(t, peer, 0, dcid, 0, closeFrameBytes()), c.peer)
+		}},
+		{"a stateless reset", func(c *Conn, _ *packetSealer, _ []byte) { _ = c.handleStatelessReset() }},
+		{"the idle timeout", func(c *Conn, _ *packetSealer, _ []byte) { c.idleExpired() }},
+		{"a protocol violation", func(c *Conn, _ *packetSealer, _ []byte) {
+			c.abort(&transportError{code: transportProtocolViolation, err: ErrQUIC})
+		}},
+		{"a failed migration", func(c *Conn, _ *packetSealer, _ []byte) {
+			c.mu.Lock()
+			c.endSilentlyLocked(ErrQUIC)
+			c.mu.Unlock()
+		}},
+		{"spent keys", func(c *Conn, _ *packetSealer, _ []byte) {
+			c.mu.Lock()
+			_ = c.atConfidentialityLimitLocked()
+			c.mu.Unlock()
+		}},
+	}
+	for i, e := range ends {
+		t.Run(e.name, func(t *testing.T) {
+			open, peer, _, dcid := drainingConn(t, fmt.Sprintf("errnil-open-%d", i))
+			e.end(open, peer, dcid)
+			if open.Err() == nil {
+				t.Fatal("witness: Err() = nil after this end on an open connection, want its cause")
+			}
+			c, peer, _, dcid := drainingConn(t, fmt.Sprintf("errnil-closed-%d", i))
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			e.end(c, peer, dcid)
+			if err := c.Err(); err != nil {
+				t.Errorf("Err() = %v after this end closed the connection, want nil", err)
+			}
+		})
 	}
 }

@@ -457,9 +457,13 @@ type Conn struct {
 	acceptQ     []*Stream
 	acceptReady chan struct{}
 	closed      chan struct{}
-	closeErr    error
-	closeSent   bool
-	draining    bool
+	// closeErr is what Err reports, recorded by failLocked alone.
+	// closedLocally is set under mu by the first close of this end
+	// (closeOnce): from then on closeErr no longer changes.
+	closeErr      error
+	closedLocally bool
+	closeSent     bool
+	draining      bool
 	// sendHalted is set under mu once this end must put nothing more on the
 	// wire: with draining (§10.2.2: the draining state "MUST NOT send any
 	// packets"), before the first CONNECTION_CLOSE of a local close leaves
@@ -927,14 +931,24 @@ func (c *Conn) Err() error {
 	return c.closeErr
 }
 
-// fail records why the connection is ending, keeping the first reason: what
-// follows a failure is usually caused by it, and the cause is the useful one.
+// fail records why the connection is ending (failLocked).
 func (c *Conn) fail(err error) {
 	c.mu.Lock()
-	if c.closeErr == nil {
+	c.failLocked(err)
+	c.mu.Unlock()
+}
+
+// failLocked records why the connection is ending, keeping the first reason:
+// what follows a failure is usually caused by it, and the cause is the
+// useful one. A close of this end's own decides too, with no reason: Err
+// stays nil after it, whatever the closing state reads next — the peer's
+// CONNECTION_CLOSE that crossed this end's, a stateless reset, a violation
+// in a late packet — or the idle timer ends. Every writer of closeErr goes
+// through here. Callers hold mu.
+func (c *Conn) failLocked(err error) {
+	if c.closeErr == nil && !c.closedLocally {
 		c.closeErr = err
 	}
-	c.mu.Unlock()
 }
 
 // LocalParameters reports the transport parameters this endpoint announced,

@@ -2204,9 +2204,7 @@ func (c *Conn) takeFreshPeerCIDLocked() (cid []byte, seq uint64, ok bool) {
 // keeps NO_VIABLE_PATH (a MAY) for a path that "exists but does not support
 // the required MTU", which silence does not prove. Callers hold mu.
 func (c *Conn) endSilentlyLocked(err error) {
-	if c.closeErr == nil {
-		c.closeErr = err
-	}
+	c.failLocked(err)
 	c.suppressCloseLocked() // the CONNECTION_CLOSE a Close would send
 	c.closeAsyncLocked()
 }

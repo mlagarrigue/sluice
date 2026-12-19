@@ -67,14 +67,9 @@ func (c *Conn) readLoop() {
 			if c.rebound(pc) {
 				continue // the error belongs to a socket this end has left
 			}
-			// A Close that ran first owns the ending: the caller may then
-			// close the socket, and its error is not the connection's —
-			// Err stays nil after this end closed it.
-			select {
-			case <-c.closed:
-				return
-			default:
-			}
+			// After a Close that ran first, the caller may close the
+			// socket: that error is not the connection's, and fail drops
+			// it — Err stays nil after this end closed it.
 			c.fail(err)
 			_ = c.Close()
 			return
@@ -2376,20 +2371,20 @@ type settledStream struct {
 // handlePeerClose acts on the peer's CONNECTION_CLOSE: record it as a
 // [ConnectionError] whatever its code — NO_ERROR included, since what a
 // code means is the caller's to judge — stop sending anything, including a
-// close of this end's own (§10.2.2), and end.
+// close of this end's own (§10.2.2), and end. A close that crossed this
+// end's own is read in the closing state and drains it, but Err stays nil
+// (failLocked).
 func (c *Conn) handlePeerClose(f Frame) {
 	c.mu.Lock()
 	c.enterDrainingLocked()
-	if c.closeErr == nil {
-		var err error = &ConnectionError{Code: f.value, Application: f.Type == frameConnectionClose|1, Reason: string(f.Data)}
-		if c.earlyHRR {
-			// The server's close answers the second ClientHello whose
-			// binders crypto/tls got wrong (errEarlyHelloRetry): the
-			// refused 0-RTT is the cause, the peer's code the symptom.
-			err = fmt.Errorf("%w: %w: %w", ErrEarlyDataRejected, errEarlyHelloRetry, err)
-		}
-		c.closeErr = err
+	var err error = &ConnectionError{Code: f.value, Application: f.Type == frameConnectionClose|1, Reason: string(f.Data)}
+	if c.earlyHRR {
+		// The server's close answers the second ClientHello whose
+		// binders crypto/tls got wrong (errEarlyHelloRetry): the
+		// refused 0-RTT is the cause, the peer's code the symptom.
+		err = fmt.Errorf("%w: %w: %w", ErrEarlyDataRejected, errEarlyHelloRetry, err)
 	}
+	c.failLocked(err)
 	c.mu.Unlock()
 	_ = c.Close()
 }

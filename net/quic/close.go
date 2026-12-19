@@ -66,9 +66,16 @@ func (e *transportError) Unwrap() error { return e.err }
 // was expected to speak — so [Conn.Err] is nil only while the connection
 // is open or after this end closed it.
 var (
-	// ErrIdleTimeout: neither end sent anything for the negotiated idle
-	// period (RFC 9000 §10.1). The peer is presumed gone; it was told
-	// nothing.
+	// ErrIdleTimeout: nothing arrived from the peer for the idle period
+	// (RFC 9000 §10.1). That period is the idle timeout the two ends
+	// agreed on — the smaller of the two they announced, or the only one
+	// when an end announced none — or three probe timeouts when those are
+	// longer, as on a slow path or with a peer that announced a long
+	// max_ack_delay. This end may have
+	// kept sending all along: the clock restarts at each packet received
+	// and at the first packet sent after it that asks for an answer, so
+	// the retransmissions and PINGs that follow into the same silence do
+	// not extend it. The peer is presumed gone; it was told nothing.
 	ErrIdleTimeout = errors.New("quic: idle timeout")
 	// ErrStatelessReset: the peer answered with a stateless reset (RFC 9000
 	// §10.3) — it once held this connection and holds no state for it any
@@ -356,10 +363,13 @@ func (c *Conn) flightEmptyLocked() bool {
 
 // closeOnce is the body Close and CloseWithError share: send the
 // CONNECTION_CLOSE (transport or application flavour), then release
-// everyone waiting on the connection. Only the first call does anything.
+// everyone waiting on the connection. Only the first call does anything; it
+// also fixes what Err reports (failLocked), under the same lock as the
+// closing state it enters, so nothing read in that state changes it.
 func (c *Conn) closeOnce(code uint64, app bool) {
 	c.once.Do(func() {
 		c.mu.Lock()
+		c.closedLocally = true
 		c.sendCloseLocked(code, app)
 		c.enterClosingLocked()
 		c.mu.Unlock()

@@ -940,9 +940,7 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	// own.
 	if sp.nextPN >= 1<<62-1 {
 		err := fmt.Errorf("%w: the packet-number space is exhausted", ErrQUIC)
-		if c.closeErr == nil {
-			c.closeErr = err
-		}
+		c.failLocked(err)
 		c.closeAsyncLocked()
 		return err
 	}
@@ -1107,9 +1105,7 @@ func (c *Conn) atConfidentialityLimitLocked() error {
 		code: transportAEADLimitReached,
 		err:  fmt.Errorf("%w: this key sealed its 2^23 packets and no key update was possible", ErrQUIC),
 	}
-	if c.closeErr == nil {
-		c.closeErr = err
-	}
+	c.failLocked(err)
 	c.sendCloseLocked(transportAEADLimitReached, false)
 	c.closeAsyncLocked()
 	return err
