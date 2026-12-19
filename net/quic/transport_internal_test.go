@@ -144,7 +144,7 @@ func TestDialReportsAHandshakeCloseAsItself(t *testing.T) {
 		frame = varint.Append(frame, 0)
 		frame = varint.Append(frame, 0)
 		const pnLen = 4
-		header := []byte{0xc0 | packetInitial<<4 | pnLen - 1, 0, 0, 0, 1}
+		header := []byte{0xc0 | packetInitial<<4 | (pnLen - 1), 0, 0, 0, 1}
 		header = append(header, byte(len(h.SCID)))
 		header = append(header, h.SCID...)
 		header = append(header, byte(len(h.DCID)))

@@ -510,14 +510,15 @@ func (c *Conn) idleExpired() {
 }
 
 // closingState holds the closing state (RFC 9000 §10.2.1) and the draining
-// one. Once this end's CONNECTION_CLOSE has left, the peer may still be sending: the close itself may have been
-// lost, or packets were in flight when it went. A connection that simply
-// vanished would answer those with a stateless reset (§10.3) — the listener
-// no longer routing its identifier — and the peer would learn that this end
-// lost its state, never the code it closed with. So a connection that holds
-// the state stays routable for three probe timeouts after its close, and
-// every datagram attributed to it in that time earns the same sealed
-// CONNECTION_CLOSE again, at a bounded rate.
+// one. Once this end's CONNECTION_CLOSE has left, the peer may still be
+// sending: the close itself may have been lost, or packets were in flight
+// when it went. A connection that simply vanished would answer those with a
+// stateless reset (§10.3) — the listener no longer routing its identifier —
+// and the peer would learn that this end lost its state, never the code it
+// closed with. So a connection that holds the state stays routable for
+// three probe timeouts after its close, ten seconds at most
+// (maxClosingPeriod), and every datagram attributed to it in that time
+// earns the same sealed CONNECTION_CLOSE again, at a bounded rate.
 //
 // The draining state (§10.2.2) is the same period entered the other way,
 // when the peer closed first — or reset the connection statelessly, which
@@ -525,14 +526,24 @@ func (c *Conn) idleExpired() {
 // sends nothing at all, and what arrives is absorbed so that the late
 // packet earns neither a reply nor a stateless reset.
 //
-// A [Listener]'s connections always hold these states: §10.2 asks servers
-// that keep their socket open not to end them early. A connection that
-// owns its socket ([Dial], the standalone accept) holds them only when
-// [Config.HoldClosing] asked: by default it gives the socket back to its
-// caller the moment Close returns — the caller may close it or dial again
-// on it — which §10.2 allows an endpoint able to close its socket. When it
-// holds them, its own read loop keeps reading the socket for the period,
-// and [Conn.Wait] tells the caller when the socket is free again.
+// A [Listener]'s connections always enter these states when a close is
+// sent or received — this end's CONNECTION_CLOSE, sent or kept back by the
+// amplification limit for the replies; the peer's, or its stateless
+// reset — and a connection that ends with no close on either side (an
+// idle timeout, a silent end) enters neither, since it has nothing to
+// repeat and nothing to absorb. §10.2 asks servers that keep their socket
+// open not to end the states early, and only a [Conn.Wait] whose context
+// ends cuts the period short, as its godoc says. [Listener.Close] closes
+// the socket, so that nothing more is answered or absorbed, but the period
+// runs to its end: a Wait called after it waits that long.
+//
+// A connection that owns its socket ([Dial], the standalone accept) holds
+// them only when [Config.HoldClosing] asked: by default it gives the
+// socket back to its caller the moment Close returns — the caller may
+// close it or dial again on it — which §10.2 allows an endpoint able to
+// close its socket. When it holds them, its own read loop keeps reading
+// the socket for the period, and [Conn.Wait] tells the caller when the
+// socket is free again.
 //
 // What is kept is what §10.2.1 says suffices — the sealed datagram(s) of
 // the close, where they went, and a count of what arrived — not the keys:
@@ -545,7 +556,10 @@ func (c *Conn) idleExpired() {
 // insurance against its own loss — and, because nothing received is
 // authenticated, no more than three times the bytes received from the
 // peer's address (§10.2.1's rule for an endpoint without keys), from the
-// peer's address only (a new address is unvalidated, and discarded).
+// peer's address only (a new address is unvalidated, and discarded). A
+// count the byte budget leaves unanswered is passed, not carried over: the
+// next reply waits for the next count of the series, so the budget only
+// ever makes the replies fewer.
 type closingState struct {
 	// active is read by Listener.dispatch on every datagram without
 	// taking the connection's mu: the hot path of every open connection

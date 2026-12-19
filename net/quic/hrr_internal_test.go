@@ -3,6 +3,8 @@ package quic
 import (
 	"context"
 	"crypto/tls"
+	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -87,5 +89,88 @@ func TestHandshakeSurvivesAHelloRetryRequest(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("control: %d Initial-only client datagrams before the Handshake flight, want exactly 1 without a HelloRetryRequest", n)
+	}
+}
+
+// The advice errEarlyHelloRetry and DialEarly give — dial again with Dial,
+// which "resumes through a HelloRetryRequest unharmed" — played: a 0-RTT
+// ticket from a server that takes P-256 alone, then Dial resuming it with
+// X25519 first, so that the first key share is refused. Dial offers no
+// 0-RTT, so the PSK binders crypto/tls recomputes for the second ClientHello
+// (RFC 9846 §4.2.2) are ones the server verifies: the handshake completes,
+// resumed, on P-256, after two hellos, and a stream crosses it.
+func TestDialResumesThroughAHelloRetryRequest(t *testing.T) {
+	serverPC, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCfg := ServerTLSForTest(t)
+	serverCfg.CurvePreferences = []tls.CurveID{tls.CurveP256}
+	l, err := NewListener(serverPC, serverCfg, DefaultConfig(), ListenerConfig{EarlyData: true})
+	if err != nil {
+		_ = serverPC.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go echoEachStream(l)
+
+	cache := &ticketLanded{ClientSessionCache: tls.NewLRUClientSessionCache(2), stored: make(chan struct{}, 1)}
+	clientCfg := ClientTLSForTest()
+	clientCfg.ClientSessionCache = cache
+	clientCfg.CurvePreferences = []tls.CurveID{tls.CurveP256}
+	listen := func() net.PacketConn {
+		pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pc.Close() })
+		return pc
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	first, err := Dial(ctx, listen(), l.Addr(), clientCfg, DefaultConfig())
+	if err != nil {
+		t.Fatalf("first handshake: %v", err)
+	}
+	select {
+	case <-cache.stored:
+	case <-ctx.Done():
+		t.Fatal("setup: no session ticket reached the client")
+	}
+	_ = first.Close()
+
+	clientCfg.CurvePreferences = []tls.CurveID{tls.X25519, tls.CurveP256}
+	tap := newTap(listen())
+	c, err := Dial(ctx, tap, l.Addr(), clientCfg, DefaultConfig())
+	if err != nil {
+		t.Fatalf("Dial resuming through a HelloRetryRequest: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	initialOnly := 0
+	for _, w := range tap.recorded() {
+		types := packetTypes(t, w.data)
+		if hasTypes(types, packetHandshake) {
+			break
+		}
+		if hasTypes(types, packetInitial) {
+			initialOnly++
+		}
+	}
+	if initialOnly < 2 {
+		t.Fatalf("setup: %d Initial-only client datagrams before the Handshake flight; no HelloRetryRequest happened, the test proves nothing", initialOnly)
+	}
+	if st := c.ConnectionState(); !st.DidResume || st.CurveID != tls.CurveP256 {
+		t.Errorf("after the HelloRetryRequest: resumed %v on %v, want resumed on P-256", st.DidResume, st.CurveID)
+	}
+	s, err := c.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteFinal([]byte("after HRR")); err != nil {
+		t.Fatalf("writing after the resumed handshake: %v", err)
+	}
+	if got, err := io.ReadAll(s); err != nil || string(got) != "after HRR" {
+		t.Errorf("the stream echoed %q, %v; want %q", got, err, "after HRR")
 	}
 }

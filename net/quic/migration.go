@@ -2001,10 +2001,11 @@ func (c *Conn) candidateChallengeLocked() []byte {
 	copy(a.challenge[:], data)
 	a.challenged = true
 	// The answer is expanded to 1200 bytes when the address's §8.1 budget
-	// allows (writePacketLocked), and the challenge rides in it.
-	if p := &c.offPath; p.addr != nil && sameAddr(p.addr, c.rxFrom) && 3*p.recv-p.sent >= 1200 {
-		a.full = true
-	}
+	// allows (writePacketLocked), and the challenge rides in it. The mark
+	// is this challenge's, set or cleared: only the latest one's echo
+	// validates the address.
+	p := &c.offPath
+	a.full = p.addr != nil && sameAddr(p.addr, c.rxFrom) && 3*p.recv-p.sent >= 1200
 	return append(varint.Append(nil, framePathChallenge), a.challenge[:]...)
 }
 

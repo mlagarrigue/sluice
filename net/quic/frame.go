@@ -200,13 +200,10 @@ func parseFrame(b []byte) (Frame, []byte, error) {
 
 	case f.Type == frameNewToken, f.Type == framePathChallenge, f.Type == framePathResponse:
 		if f.Type == frameNewToken {
-			f, rest, err = takeLengthPrefixed(f, rest)
-			if err == nil && len(f.Data) == 0 {
-				// §19.7: a zero-length token is FRAME_ENCODING_ERROR, which is
-				// the code the caller maps every parse failure here to.
-				return f, nil, fmt.Errorf("%w: a NEW_TOKEN frame with an empty token", ErrQUIC)
-			}
-			return f, rest, err
+			// An empty token parses: §19.7 makes it FRAME_ENCODING_ERROR for
+			// a client only, and a server refuses every NEW_TOKEN with
+			// PROTOCOL_VIOLATION (handleNewToken, which knows the role).
+			return takeLengthPrefixed(f, rest)
 		}
 		// PATH_CHALLENGE and PATH_RESPONSE carry exactly eight bytes, which
 		// is the one place the protocol writes a length nowhere.

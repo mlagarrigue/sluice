@@ -45,7 +45,7 @@ func guardClient(t *testing.T) *Conn {
 // the packet is not ignored for being unreadable, and the control shows the
 // same packet without version 1 is still acted on.
 func TestAVersionNegotiationListingVersionOneIsIgnored(t *testing.T) {
-	const otherVersion = 0x6b3343cf // RFC 9368's version 2, which this package does not speak
+	const otherVersion = 0x6b3343cf // RFC 9369's version 2, which this package does not speak
 	for name, versions := range map[string][]uint32{
 		"version 1 alone":          {version1},
 		"version 1 first":          {version1, otherVersion},

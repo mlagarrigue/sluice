@@ -83,9 +83,11 @@ func TestClientAckOnlyInitialIsPadded(t *testing.T) {
 	}
 }
 
-// RFC 9001 §6.6: a key that has sealed its 2^23 packets is spent, and with
-// key update out of scope the connection must end with AEAD_LIMIT_REACHED
-// rather than keep degrading the cipher.
+// RFC 9001 §6.6: a key that has sealed its 2^23 packets is spent. A 1-RTT
+// key is updated first when §6.1 permits (writePacketLocked); a key no
+// update can replace — the Initial one here, since key update is for 1-RTT
+// keys only — ends the connection with AEAD_LIMIT_REACHED rather than keep
+// degrading the cipher.
 func TestAEADConfidentialityLimitClosesTheConnection(t *testing.T) {
 	pcA, pcB := newLoopbackPair(t)
 	c := newConn(pcA, pcB.LocalAddr(), []byte("dcid0000"), []byte("scid0000"), false, DefaultConfig())
@@ -262,6 +264,34 @@ func TestHandshakeDoneInAnInitialIsRefused(t *testing.T) {
 	c.mu.Unlock()
 	if confirmed || discarded {
 		t.Error("the forged HANDSHAKE_DONE still confirmed the handshake")
+	}
+}
+
+// RFC 9000 §19.20: "A server MUST treat receipt of a HANDSHAKE_DONE frame as
+// a connection error of type PROTOCOL_VIOLATION." In a 1-RTT packet, where
+// every frame type is admitted, only handleHandshakeDone's own role check
+// refuses it; the control is a client, which takes the same frame and
+// confirms its handshake.
+func TestAServerRefusesAHandshakeDoneIn1RTT(t *testing.T) {
+	for _, isClient := range []bool{false, true} {
+		c := boundsConn(t, isClient)
+		err := c.framesIn(spaceApplication, false, []byte{frameHandshakeDone}, time.Now())
+		c.mu.Lock()
+		confirmed := c.handshakeConfirmed
+		c.mu.Unlock()
+		if isClient {
+			if err != nil || !confirmed {
+				t.Errorf("control: a client read HANDSHAKE_DONE in 1-RTT with %v, confirmed %v; want nil and confirmed", err, confirmed)
+			}
+			continue
+		}
+		te := &transportError{}
+		if !errors.As(err, &te) || te.code != transportProtocolViolation {
+			t.Errorf("a server read HANDSHAKE_DONE in 1-RTT and returned %v, want PROTOCOL_VIOLATION", err)
+		}
+		if confirmed {
+			t.Error("the server confirmed its handshake on a client's HANDSHAKE_DONE")
+		}
 	}
 }
 

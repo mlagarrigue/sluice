@@ -1469,7 +1469,7 @@ func (l *Listener) sendStatelessClose(from net.Addr, h longHeader, keys *initial
 	frame = varint.Append(frame, 0) // no reason phrase, deliberately
 
 	const pnLen = 4
-	header := []byte{0xc0 | packetInitial<<4 | pnLen - 1}
+	header := []byte{0xc0 | packetInitial<<4 | (pnLen - 1)}
 	header = append(header, 0, 0, 0, 1, byte(len(h.SCID))) //nolint:gosec // G115: a connection ID is at most 20 bytes; version 1, then the identifiers
 	header = append(header, h.SCID...)
 	header = append(header, byte(len(h.DCID))) //nolint:gosec // G115: a connection ID is at most 20 bytes

@@ -392,6 +392,30 @@ Accepted where the text asks for a refusal:
 - a `pre_shared_key` without `psk_key_exchange_modes`: the handshake
   continues without the PSK (§4.3.9).
 
+Three SHOULDs of RFC 9846 are not applied by default, and a conformant peer
+meets them. A server does not read the client's `certificate_authorities`
+(§4.3.4): `crypto/tls` skips the extension in the ClientHello and
+`ClientHelloInfo` does not carry it, so a server with several chains picks
+one by the SNI and the signature algorithms alone. A server's
+EncryptedExtensions has no `supported_groups` (§4.3.7), so a client never
+learns which group the server would rather it offered next time.
+`crypto/tls` has no setting for either.
+
+The third is the order of the key exchange groups (§4.3.8). The server
+ranks them itself — a post-quantum hybrid both ends support, then a group
+the client already sent a key share for, then `crypto/tls`'s own fixed
+order (`CurvePreferences` chooses the groups, never their order) — and
+not by the client's preference. The ranking costs a round trip only when
+a shared hybrid outranks a usable share the client sent and the client
+sent none for the hybrid: a client that sends X25519MLKEM768 and X25519
+shares gets the hybrid at once, and one that sends X25519 alone while
+listing the hybrid receives a HelloRetryRequest. A server can apply the
+SHOULD itself: a `GetConfigForClient` that narrows `CurvePreferences` to
+the first group of `ClientHelloInfo.SupportedCurves` it supports, a list
+in the client's order, has the client's choice, and `NewListener` hands
+the handshake the Config that callback returns, raising only a
+`MinVersion` below TLS 1.3.
+
 This end's own certificate chain is checked before a packet leaves, in
 `Dial`, `DialEarly` and `NewListener`: a leaf with a Key Usage that lacks
 digitalSignature, or a member signed with SHA-1, is refused (§4.5.1.2,

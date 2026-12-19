@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -448,6 +449,34 @@ func TestCandidateChallengeFullAtTheBudget(t *testing.T) {
 			t.Errorf("received %d, sent %d: full %v", tc.recv, tc.sent, got)
 		}
 		c.mu.Unlock()
+	}
+}
+
+// A candidate's full mark belongs to its latest challenge, the one whose
+// echo validates the address: a second challenge that leaves below full
+// size, once the first spent the address's budget, takes the mark away, or
+// a move there would skip the full-size validation (RFC 9000 §8.2.1) that
+// only the earlier, unanswered challenge had.
+func TestASmallerChallengeTakesTheCandidatesFullMarkAway(t *testing.T) {
+	c, _ := appConn(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	from := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
+	c.rxFrom = from
+	c.offPath.addr, c.offPath.recv, c.offPath.sent = from, 400, 0
+	if c.candidateChallengeLocked() == nil {
+		t.Fatal("no first challenge")
+	}
+	i := slices.IndexFunc(c.answered, c.answeredAtLocked(from, c.rxVia))
+	if i < 0 || !c.answered[i].full {
+		t.Fatal("setup: the first challenge, at the budget, is not full-size")
+	}
+	c.offPath.sent = 1200 // what the expanded datagram spent
+	if c.candidateChallengeLocked() == nil {
+		t.Fatal("no second challenge")
+	}
+	if c.answered[i].full {
+		t.Error("the second challenge left below full size, and the candidate still holds the first one's full mark")
 	}
 }
 

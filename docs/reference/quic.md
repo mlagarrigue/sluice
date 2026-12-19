@@ -318,9 +318,36 @@ whichever way the [exit conditions](exit-conditions.md) go.
   bound that. In plain words: a closed connection keeps its place ten
   seconds at most; an idle one, its idle timeout or three resend delays.
 - **TLS**: the handshake is `crypto/tls`'s, from the Go release `go.mod`
-  names as the floor; its departures from RFC 9846, none visible to a
-  conformant peer, are kept as Go ships them, and argued in
-  [TLS, in detail](protocol-positions.md#tls-in-detail).
+  names as the floor, and its departures from RFC 9846 are kept as Go
+  ships them, argued in [TLS, in detail](protocol-positions.md#tls-in-detail).
+  Most judge only what a conformant peer never sends. These a conformant
+  peer meets:
+
+  - a server ignores the client's `certificate_authorities` (§4.3.4), which
+    `crypto/tls` neither reads nor hands to `GetCertificate`: with several
+    chains configured, it serves the first that suits the SNI and the
+    signature algorithms, whichever authority issued it;
+
+  - a server's EncryptedExtensions carries no `supported_groups` (§4.3.7),
+    so a client cannot learn the group the server prefers for its next
+    connections;
+
+  - a server picks the key exchange group in its own order — a
+    post-quantum hybrid both ends support first, then a group the client
+    sent a key share for, then `crypto/tls`'s fixed order, which
+    `CurvePreferences` filters but never reorders — and not in the
+    client's (§4.3.8), unless a `GetConfigForClient` narrows the groups to
+    the client's first: with the default groups, a client that ranks
+    X25519 first, sends that share alone and also lists X25519MLKEM768
+    receives a HelloRetryRequest toward the hybrid, one round trip more;
+
+  - a server issues one ticket per connection, so of several connections
+    opened at once from one ticket only the first resumes, and the others
+    run a full handshake (Appendix C.4);
+
+  - a `DialEarly` client that offers 0-RTT does not survive a
+    HelloRetryRequest, which it avoids by offering the group kept with the
+    ticket alone whenever the server chooses that group again.
 - **Secrets**: a secret or key is forgotten by becoming
   unreachable, never by being overwritten. RFC 9846 §6 has endpoints
   "forget" the keys of a failed connection and §7 would have each secret

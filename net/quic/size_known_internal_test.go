@@ -3,7 +3,6 @@ package quic
 import (
 	"io"
 	"testing"
-	"time"
 )
 
 // Once a stream's final size is known — its FIN has arrived — the peer has
@@ -12,49 +11,62 @@ import (
 // Reading a finished body past the half-window used to queue one anyway:
 // a redundant frame the peer ignored. The body is read only once the FIN is
 // in, since a half-window crossed while the stream is still receiving earns
-// a grant the rules allow.
+// a grant the rules allow — the control, on a stream without its FIN.
+//
+// The connection has no 1-RTT keys, so what Read queues for the peer stays
+// in its grants, where the test reads it once Read has returned: the grant
+// is queued synchronously by Read, and nothing has to cross a socket.
 func TestNoMaxStreamDataOnceTheSizeIsKnown(t *testing.T) {
-	client, server := plainPair(t)
-	const body = 192 << 10 // over half the 256 KiB stream window, under the window
-	cs, err := client.OpenStream(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	const window = 1 << 18 // DefaultConfig's InitialMaxStreamDataBidiRemote
+	const body = 192 << 10 // over half the stream window, under the window
+	for _, tc := range []struct {
+		name      string
+		id        StreamID
+		fin       bool
+		wantGrant bool
+	}{
+		{"the FIN in, no grant", 0, true, false},
+		{"control: still receiving, a grant", 4, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := boundsConn(t, false)
+			in(t, c, streamFrame(nil, tc.id, 0, string(make([]byte, body)), tc.fin))
+			s := c.streamIfOpen(tc.id)
+			if s == nil {
+				t.Fatal("the STREAM frame opened no stream")
+			}
+			s.mu.Lock()
+			limit, fin := s.recvQ.window, s.fin
+			s.mu.Unlock()
+			if limit != window || fin != tc.fin {
+				t.Fatalf("setup: the stream window is %d with the FIN %v, the test assumes %d and %v", limit, fin, window, tc.fin)
+			}
+			if _, err := io.ReadFull(s, make([]byte, body)); err != nil {
+				t.Fatalf("reading the %d bytes received: %v", body, err)
+			}
+			c.mu.Lock()
+			granted := queuesFrame(t, c.grants, frameMaxStreamData)
+			c.mu.Unlock()
+			if granted != tc.wantGrant {
+				t.Errorf("MAX_STREAM_DATA queued %v after reading %d of a %d-byte window with the FIN %v, want %v",
+					granted, body, window, tc.fin, tc.wantGrant)
+			}
+		})
 	}
-	client.mu.Lock()
-	initial := cs.sendQ.max
-	client.mu.Unlock()
-	if initial != 1<<18 {
-		t.Fatalf("the peer's stream window is %d, the test assumes %d", initial, 1<<18)
-	}
-	if _, err := cs.WriteFinal(make([]byte, body)); err != nil {
-		t.Fatal(err)
-	}
-	ss, err := server.AcceptStream(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		ss.mu.Lock()
-		fin := ss.fin
-		ss.mu.Unlock()
-		if fin {
-			break
+}
+
+// queuesFrame reports whether the frames encoded in q hold one of type typ.
+func queuesFrame(t *testing.T, q []byte, typ byte) bool {
+	t.Helper()
+	for len(q) > 0 {
+		f, rest, err := parseFrame(q)
+		if err != nil {
+			t.Fatalf("the queue does not parse: %v", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the FIN never arrived")
+		if f.Type == typ {
+			return true
 		}
-		time.Sleep(time.Millisecond)
+		q = rest
 	}
-	if got, err := io.ReadAll(ss); err != nil || len(got) != body {
-		t.Fatalf("read %d bytes, err %v, want %d and nil", len(got), err, body)
-	}
-	// A MAX_STREAM_DATA would cross the loopback within a millisecond.
-	time.Sleep(50 * time.Millisecond)
-	client.mu.Lock()
-	limit := cs.sendQ.max
-	client.mu.Unlock()
-	if limit != initial {
-		t.Fatalf("the peer raised the stream's limit from %d to %d after its final size was known", initial, limit)
-	}
+	return false
 }

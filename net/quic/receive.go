@@ -1393,7 +1393,7 @@ frames:
 			}
 
 		case f.Type == frameNewToken:
-			if err := c.handleNewToken(); err != nil {
+			if err := c.handleNewToken(f); err != nil {
 				return err
 			}
 
@@ -1650,15 +1650,24 @@ func (c *Conn) handleHandshakeDone() error {
 	return nil
 }
 
-// handleNewToken checks a NEW_TOKEN's direction. §19.7: only a server hands
-// out tokens, and a server that receives one closes with
-// PROTOCOL_VIOLATION. A client stores nothing — this package never spends a
-// token — so the frame is legal and inert there.
-func (c *Conn) handleNewToken() error {
+// handleNewToken checks a NEW_TOKEN's direction, then its token. §19.7:
+// only a server hands out tokens, and a server that receives one closes with
+// PROTOCOL_VIOLATION — whatever the token, an empty one included, since the
+// FRAME_ENCODING_ERROR §19.7 names for an empty token is the client's rule.
+// A client refuses an empty token with that code, and otherwise stores
+// nothing — this package never spends a token — so the frame is legal and
+// inert there.
+func (c *Conn) handleNewToken(f Frame) error {
 	if !c.isClient {
 		return &transportError{
 			code: transportProtocolViolation,
 			err:  fmt.Errorf("%w: a client sent a NEW_TOKEN frame", ErrQUIC),
+		}
+	}
+	if len(f.Data) == 0 {
+		return &transportError{
+			code: transportFrameEncoding,
+			err:  fmt.Errorf("%w: a NEW_TOKEN frame with an empty token", ErrQUIC),
 		}
 	}
 	return nil

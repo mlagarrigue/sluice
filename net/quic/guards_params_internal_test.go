@@ -267,11 +267,13 @@ func TestADialEarlyClientHasItsZeroRTTRefusedByAHelloRetryRequest(t *testing.T) 
 				if tt.wantRejected {
 					// The toggle: crypto/tls now drops early_data before it
 					// computes the binders, and a DialEarly survives a
-					// HelloRetryRequest. The limit docs/guide/limits.md states
-					// ("does not survive a HelloRetryRequest") is gone; drop it,
-					// and this check with it, so that the assertions below
-					// hold the fixed behaviour.
-					t.Fatal("DialEarly survived a HelloRetryRequest: crypto/tls fixed the binder order; update docs/guide/limits.md and drop this toggle")
+					// HelloRetryRequest. The limit two pages state ("does not
+					// survive a HelloRetryRequest") is gone: "TLS, in detail"
+					// in docs/reference/protocol-positions.md and the "TLS"
+					// item of docs/reference/quic.md. Drop it from both, and
+					// this check with it, so that the assertions below hold
+					// the fixed behaviour.
+					t.Fatal("DialEarly survived a HelloRetryRequest: crypto/tls fixed the binder order; update docs/reference/protocol-positions.md and docs/reference/quic.md, and drop this toggle")
 				}
 			case <-c.Done():
 				// crypto/tls (Go 1.26.9 and 1.27.3 alike) computes the PSK

@@ -138,9 +138,12 @@ func TestChaChaPacketMatchesRFC9001AppendixA5(t *testing.T) {
 // server directions, each sealed from the published header and payload
 // and compared byte for byte with the published protected packet, then
 // opened back. Between them they pin, against every other implementation,
-// the Initial key derivation, the AES-128-GCM protection, the header
-// protection with a four-byte and a two-byte packet number, and the
-// padding of a client Initial to 1200 bytes.
+// the Initial key derivation, the AES-128-GCM protection, and the header
+// protection with a four-byte and a two-byte packet number. The client
+// payload's PADDING frames are the RFC's, appended here to its 1162 bytes:
+// the test seals a payload already padded, and how a client pads its
+// Initial to 1200 bytes is pinned by the padding tests
+// (TestInitialPaddingWithASmallClientHello, TestClientAckOnlyInitialIsPadded).
 func TestInitialPacketsMatchRFC9001AppendixA2A3(t *testing.T) {
 	dcid := unhex(t, "8394c8f03e515708")
 	secrets, err := initialSecrets(dcid)

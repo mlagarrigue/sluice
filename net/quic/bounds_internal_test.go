@@ -74,11 +74,15 @@ func TestInitialMaxStreamsOverTheVarintCeilingIsAParameterError(t *testing.T) {
 }
 
 // RFC 9000 §19.7: a server that receives NEW_TOKEN closes with
-// PROTOCOL_VIOLATION; a client reads the same frame without complaint.
+// PROTOCOL_VIOLATION — "receipt of a NEW_TOKEN frame", whatever its token,
+// so an empty one too: the FRAME_ENCODING_ERROR of an empty token is the
+// client's rule. A client reads a well-formed frame without complaint.
 func TestNewTokenReceivedByAServerIsAProtocolViolation(t *testing.T) {
 	newToken := []byte{frameNewToken, 0x01, 0xaa}
 	err := boundsConn(t, false).frames(spaceApplication, newToken, time.Now())
 	wantCode(t, err, transportProtocolViolation, "NEW_TOKEN at a server")
+	err = boundsConn(t, false).frames(spaceApplication, []byte{frameNewToken, 0x00}, time.Now())
+	wantCode(t, err, transportProtocolViolation, "an empty NEW_TOKEN at a server")
 	if err := boundsConn(t, true).frames(spaceApplication, newToken, time.Now()); err != nil {
 		t.Errorf("a client refused NEW_TOKEN: %v", err)
 	}

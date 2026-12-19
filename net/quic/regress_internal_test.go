@@ -260,8 +260,17 @@ func TestTransportParameterRefusals(t *testing.T) {
 	})
 
 	t.Run("client-sent preferred_address", func(t *testing.T) {
+		// Well formed — an IPv4 address and port, an eight-byte identifier —
+		// so that only the role check can refuse it, not the parser.
+		val := make([]byte, preferredAddressLen+8)
+		copy(val[0:6], []byte{192, 0, 2, 9, 0x11, 0x5c})
+		val[24] = 8
+		copy(val[25:33], "pacid000")
+		if _, err := parsePreferredAddress(val); err != nil {
+			t.Fatalf("setup: the parser refused the offer: %v", err)
+		}
 		raw := clientParams(func(b []byte) []byte {
-			return appendParam(b, paramPreferredAddress, make([]byte, 41))
+			return appendParam(b, paramPreferredAddress, val)
 		})
 		err := serverConn().handlePeerParameters(raw)
 		te := &transportError{}
@@ -277,13 +286,14 @@ func TestTransportParameterRefusals(t *testing.T) {
 	})
 }
 
-// RFC 9000 §19.7: a NEW_TOKEN frame with an empty token is a
-// FRAME_ENCODING_ERROR.
+// RFC 9000 §19.7: "A client MUST treat receipt of a NEW_TOKEN frame with an
+// empty Token field as a connection error of type FRAME_ENCODING_ERROR."
+// The rule is a client's: a server refuses every NEW_TOKEN, empty or not,
+// with PROTOCOL_VIOLATION (TestNewTokenReceivedByAServerIsAProtocolViolation).
 func TestEmptyNewTokenIsAFrameEncodingError(t *testing.T) {
-	if _, err := parseFrames(nil, []byte{frameNewToken, 0x00}); err == nil {
-		t.Error("a NEW_TOKEN frame with an empty token parsed")
-	}
-	if _, err := parseFrames(nil, []byte{frameNewToken, 0x01, 0xaa}); err != nil {
+	err := boundsConn(t, true).frames(spaceApplication, []byte{frameNewToken, 0x00}, time.Now())
+	wantCode(t, err, transportFrameEncoding, "an empty NEW_TOKEN at a client")
+	if err := boundsConn(t, true).frames(spaceApplication, []byte{frameNewToken, 0x01, 0xaa}, time.Now()); err != nil {
 		t.Errorf("a one-byte token was refused: %v", err)
 	}
 }
@@ -965,5 +975,77 @@ func TestRetryEchoingTheInitialDCIDIsDiscarded(t *testing.T) {
 	c.mu.Unlock()
 	if !retried {
 		t.Error("a well-formed Retry after the discarded one was not honoured")
+	}
+}
+
+// RFC 9000 §17.2.5.2: "Clients MUST discard Retry packets that have a Retry
+// Integrity Tag that cannot be validated." The tag below is computed over
+// another original destination identifier, so it fails against the one
+// this client sent; the Retry goes through Conn.receive like any datagram,
+// and the well-tagged one after it is still honoured.
+func TestARetryWithAWrongIntegrityTagIsDiscarded(t *testing.T) {
+	dcid, scid := []byte("dcid0000"), []byte("scid0000")
+	c := newConn(&fuzzSink{addr: "retry:self"}, fakeFuzzAddr("retry:peer"), dcid, scid, true, DefaultConfig())
+	defer c.Close()
+	c.initialDCID = dcid
+	if err := c.installInitial(dcid); err != nil {
+		t.Fatal(err)
+	}
+
+	forged := appendRetryPacket(nil, scid, []byte("srv-cid0"), []byte("other-odcid"), []byte("token"))
+	if err := c.receive(forged, c.peer); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	retried, token := c.retried, c.retryToken
+	c.mu.Unlock()
+	if retried || len(token) != 0 {
+		t.Errorf("retried = %v, token = %q after a Retry whose integrity tag fails; §17.2.5.2 says discard it", retried, token)
+	}
+	if n := discardedCount(c); n != 1 {
+		t.Errorf("discarded = %d, want 1", n)
+	}
+
+	good := appendRetryPacket(nil, scid, []byte("srv-cid0"), dcid, []byte("token"))
+	if err := c.receive(good, c.peer); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	retried = c.retried
+	c.mu.Unlock()
+	if !retried {
+		t.Error("control: the well-tagged Retry after the forged one was not honoured")
+	}
+}
+
+// RFC 9000 §17.2.5.2: "After the client has received and processed an
+// Initial or Retry packet from the server, it MUST discard any subsequent
+// Retry packets that it receives." The server's first authenticated packet
+// pins its identifier (pinPeerSCID), and a Retry after it is discarded,
+// though it would be honoured on a client that had processed nothing — the
+// control, on a second client.
+func TestARetryAfterAProcessedServerPacketIsDiscarded(t *testing.T) {
+	for _, processed := range []bool{true, false} {
+		dcid, scid := []byte("dcid0000"), []byte("scid0000")
+		c := newConn(&fuzzSink{addr: "retry:self"}, fakeFuzzAddr("retry:peer"), dcid, scid, true, DefaultConfig())
+		t.Cleanup(func() { _ = c.Close() })
+		c.initialDCID = dcid
+		if err := c.installInitial(dcid); err != nil {
+			t.Fatal(err)
+		}
+		if processed {
+			c.pinPeerSCID([]byte("srv-init")) // what the server's first Initial leaves
+		}
+
+		retry := appendRetryPacket(nil, scid, []byte("srv-cid0"), dcid, []byte("token"))
+		if err := c.receive(retry, c.peer); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		retried := c.retried
+		c.mu.Unlock()
+		if retried == processed {
+			t.Errorf("with a server packet processed %v, the Retry was honoured %v", processed, retried)
+		}
 	}
 }

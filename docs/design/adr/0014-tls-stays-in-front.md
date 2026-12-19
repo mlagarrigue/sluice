@@ -1,7 +1,7 @@
 # ADR 0014 — TLS stays in front of the transport
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-16 (the transport of the title is `net/httpstream`, supported; `net/quic`, under its HTTP/3, is experimental); 5 earlier, from 2026-10-15, in its `git log`
+- **Revised:** 2026-12-19 (the handshake's positions are listed in the protocol positions reference); 6 earlier, from 2026-10-15, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -22,8 +22,11 @@ exactly as it reads a plaintext one. HTTP/3 is unaffected: QUIC carries TLS
 1.3 inside the transport, and `net/quic` runs that handshake itself — with
 the same stack, `crypto/tls` through `tls.QUICClient` and `tls.QUICServer`,
 and the same consequence: the handshake's positions are the Go release's,
-inherited as they are and listed in the limits guide (`net/quic` TLS),
-never reimplemented here.
+inherited as they are and listed in the protocol positions reference
+([TLS, in detail](../../reference/protocol-positions.md#tls-in-detail));
+`net/quic` only adds, never reimplements: it refuses its own chain with a
+SHA-1 signature or a leaf without digitalSignature, and `DialEarly` offers
+only the group a resumed ticket names.
 
 ## Rationale
 

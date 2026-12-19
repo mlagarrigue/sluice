@@ -479,13 +479,14 @@ type Config struct {
 
 	// HoldClosing makes a connection that owns its socket — one from
 	// [Dial] — hold the closing and draining states of RFC 9000 §10.2
-	// after it closes, as a [Listener]'s connections always do: for three
-	// probe timeouts its read loop keeps reading the socket, answers a peer
-	// that missed this end's CONNECTION_CLOSE with the close again, and
-	// absorbs what arrives after the peer's own close. Without it — the
-	// zero value — the socket is the caller's again the moment Close
-	// returns, and a late packet meets whatever the caller does with it
-	// next, which §10.2 allows an endpoint able to close its socket.
+	// after a close sent or received, as a [Listener]'s connections do:
+	// for three probe timeouts, ten seconds at most, its read loop keeps
+	// reading the socket, answers a peer that missed this end's
+	// CONNECTION_CLOSE with the close again, and absorbs what arrives
+	// after the peer's own close. Without it — the zero value — the socket
+	// is the caller's again the moment Close returns, and a late packet
+	// meets whatever the caller does with it next, which §10.2 allows an
+	// endpoint able to close its socket.
 	//
 	// A caller that keeps the socket open to dial again on it should turn
 	// it on. While the state lasts the socket is not the caller's;
