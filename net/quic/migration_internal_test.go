@@ -3051,12 +3051,31 @@ func TestPathChallengeResendsCarryFreshData(t *testing.T) {
 	}
 }
 
+// loopFamily is one form a loopback address takes on the wire, beside
+// addresses off loopback of the same form: IPv4, IPv6's ::1, and IPv4 in
+// the IPv4-mapped form a dual-stack socket reports (::ffff:127.0.0.1). The
+// loopback guard tests run on each, so that a guard that knew
+// 127.0.0.0/8 alone, or one form of it, would be seen.
+type loopFamily struct {
+	name string
+	loop net.IP
+	// off returns an address off loopback, the n-th of a documentation
+	// range of the family (RFC 5737, RFC 3849).
+	off func(n byte) net.IP
+}
+
+var loopFamilies = []loopFamily{
+	{"IPv4", net.IPv4(127, 0, 0, 1).To4(), func(n byte) net.IP { return net.IPv4(192, 0, 2, n).To4() }},
+	{"IPv6", net.IPv6loopback, func(n byte) net.IP { return net.ParseIP(fmt.Sprintf("2001:db8::%d", n)) }},
+	{"IPv4-mapped", net.ParseIP("::ffff:127.0.0.1"), func(n byte) net.IP { return net.ParseIP(fmt.Sprintf("::ffff:192.0.2.%d", n)) }},
+}
+
 // RFC 9000 §21.5.6: a server does not follow its peer to a loopback address
-// it was not using — a forged source of 127.0.0.1 would otherwise draw up
-// to three times the received bytes toward a local service. Any other new
-// address is still followed, and a peer already on loopback may move within
-// it: that is not a service "previously available at a different
-// interface".
+// it was not using — a forged source of 127.0.0.1 or ::1 would otherwise
+// draw up to three times the received bytes toward a local service. Any
+// other new address is still followed, and a peer already on loopback
+// may move within it: that is not a service "previously available at
+// a different interface", in IPv4 or IPv6.
 func TestMigrationToLoopbackIsNotFollowed(t *testing.T) {
 	newServerAt := func(peer *net.UDPAddr) (*Conn, *recordingPC) {
 		return newConfirmedConnAt(t, "loop", peer, false)
@@ -3070,29 +3089,33 @@ func TestMigrationToLoopbackIsNotFollowed(t *testing.T) {
 		defer c.mu.Unlock()
 		return c.peer
 	}
-	global := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1).To4(), Port: 5000}
-	loop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 6000}
-	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7).To4(), Port: 6000}
+	for _, fam := range loopFamilies {
+		t.Run(fam.name, func(t *testing.T) {
+			global := &net.UDPAddr{IP: fam.off(1), Port: 5000}
+			loop := &net.UDPAddr{IP: fam.loop, Port: 6000}
+			other := &net.UDPAddr{IP: fam.off(7), Port: 6000}
 
-	c, pc := newServerAt(global)
-	if got := moveTo(c, loop); !sameAddr(got, global) {
-		t.Errorf("peer = %v after a non-probing packet from loopback, want %v kept (§21.5.6)", got, global)
-	}
-	for _, w := range pc.recorded() {
-		if sameAddr(w.to, loop) {
-			t.Fatalf("a datagram left for the loopback address %v", loop)
-		}
-	}
+			c, pc := newServerAt(global)
+			if got := moveTo(c, loop); !sameAddr(got, global) {
+				t.Errorf("peer = %v after a non-probing packet from loopback, want %v kept (§21.5.6)", got, global)
+			}
+			for _, w := range pc.recorded() {
+				if sameAddr(w.to, loop) {
+					t.Fatalf("a datagram left for the loopback address %v", loop)
+				}
+			}
 
-	// Controls against a false green: any other new address is followed,
-	// and loopback to loopback too.
-	c, _ = newServerAt(global)
-	if got := moveTo(c, other); !sameAddr(got, other) {
-		t.Errorf("peer = %v after a non-probing packet from %v, want it followed", got, other)
-	}
-	c, _ = newServerAt(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000})
-	if got := moveTo(c, loop); !sameAddr(got, loop) {
-		t.Errorf("peer = %v after a move within loopback, want %v followed", got, loop)
+			// Controls against a false green: any other new address is
+			// followed, and loopback to loopback too.
+			c, _ = newServerAt(global)
+			if got := moveTo(c, other); !sameAddr(got, other) {
+				t.Errorf("peer = %v after a non-probing packet from %v, want it followed", got, other)
+			}
+			c, _ = newServerAt(&net.UDPAddr{IP: fam.loop, Port: 5000})
+			if got := moveTo(c, loop); !sameAddr(got, loop) {
+				t.Errorf("peer = %v after a move within loopback, want %v followed", got, loop)
+			}
+		})
 	}
 }
 
@@ -3106,10 +3129,19 @@ func TestMigrationToLoopbackIsNotFollowed(t *testing.T) {
 // forged address, a loopback address the peer never used is still not
 // followed, nor the validated one reached through another local socket.
 func TestAReturnToTheValidatedLoopbackPathUndoesAForgedMove(t *testing.T) {
-	forged := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9).To4(), Port: 7000}
-	loop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000}
-	global := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7).To4(), Port: 5000}
-	newLoop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 6000}
+	for _, fam := range loopFamilies {
+		t.Run(fam.name, func(t *testing.T) { returnToTheValidatedLoopbackPath(t, fam) })
+	}
+}
+
+// returnToTheValidatedLoopbackPath is the test above on the addresses of
+// one family, the loopback and two off it.
+func returnToTheValidatedLoopbackPath(t *testing.T, fam loopFamily) {
+	t.Helper()
+	forged := &net.UDPAddr{IP: fam.off(9), Port: 7000}
+	loop := &net.UDPAddr{IP: fam.loop, Port: 5000}
+	global := &net.UDPAddr{IP: fam.off(7), Port: 5000}
+	newLoop := &net.UDPAddr{IP: fam.loop, Port: 6000}
 	for _, tc := range []struct {
 		name        string
 		orig, back  *net.UDPAddr
@@ -3173,10 +3205,6 @@ func TestAChallengeFromALoopbackSourceDrawsNothingThere(t *testing.T) {
 		"probing-only": challenge,
 		"non-probing":  append([]byte{framePing}, challenge...),
 	}
-	global := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1).To4(), Port: 5000}
-	loopPeer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 5000}
-	loop := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1).To4(), Port: 6000}
-	other := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7).To4(), Port: 6000}
 	sentTo := func(t *testing.T, peer, from net.Addr, isClient bool, payload []byte) int {
 		t.Helper()
 		c, pc := newConfirmedConnAt(t, "loopchal", peer, isClient)
@@ -3197,19 +3225,25 @@ func TestAChallengeFromALoopbackSourceDrawsNothingThere(t *testing.T) {
 		}
 		return n
 	}
-	for _, isClient := range []bool{false, true} {
-		for name, payload := range packets {
-			t.Run(fmt.Sprintf("%s/client=%v", name, isClient), func(t *testing.T) {
-				if n := sentTo(t, global, loop, isClient, payload); n != 0 {
-					t.Errorf("%d datagram(s) left for %v, a loopback address the peer at %v was not using", n, loop, global)
-				}
-				if sentTo(t, global, other, isClient, payload) == 0 {
-					t.Errorf("control: the challenge from %v drew no datagram there", other)
-				}
-				if sentTo(t, loopPeer, loop, isClient, payload) == 0 {
-					t.Errorf("control: the challenge from %v drew no datagram there, the peer being on loopback", loop)
-				}
-			})
+	for _, fam := range loopFamilies {
+		global := &net.UDPAddr{IP: fam.off(1), Port: 5000}
+		loopPeer := &net.UDPAddr{IP: fam.loop, Port: 5000}
+		loop := &net.UDPAddr{IP: fam.loop, Port: 6000}
+		other := &net.UDPAddr{IP: fam.off(7), Port: 6000}
+		for _, isClient := range []bool{false, true} {
+			for name, payload := range packets {
+				t.Run(fmt.Sprintf("%s/%s/client=%v", fam.name, name, isClient), func(t *testing.T) {
+					if n := sentTo(t, global, loop, isClient, payload); n != 0 {
+						t.Errorf("%d datagram(s) left for %v, a loopback address the peer at %v was not using", n, loop, global)
+					}
+					if sentTo(t, global, other, isClient, payload) == 0 {
+						t.Errorf("control: the challenge from %v drew no datagram there", other)
+					}
+					if sentTo(t, loopPeer, loop, isClient, payload) == 0 {
+						t.Errorf("control: the challenge from %v drew no datagram there, the peer being on loopback", loop)
+					}
+				})
+			}
 		}
 	}
 }

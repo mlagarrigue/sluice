@@ -47,15 +47,23 @@ func boundsConn(t *testing.T, isClient bool) *Conn {
 	return c
 }
 
-// RFC 9000 §4.6, §19.11: a MAX_STREAMS over 2^60 is FRAME_ENCODING_ERROR;
-// 2^60 itself is the ceiling and legal.
-func TestMaxStreamsOverTheVarintCeilingIsAFrameEncodingError(t *testing.T) {
-	for _, typ := range []byte{frameMaxStreams, frameMaxStreams | 1} {
+// RFC 9000 §4.6, §19.11, §19.14: a MAX_STREAMS or STREAMS_BLOCKED over 2^60
+// is FRAME_ENCODING_ERROR; 2^60 itself is the ceiling and legal.
+func TestAStreamCountOverTheVarintCeilingIsAFrameEncodingError(t *testing.T) {
+	for _, f := range []struct {
+		typ  byte
+		name string
+	}{
+		{frameMaxStreams, "MAX_STREAMS"},
+		{frameMaxStreams | 1, "MAX_STREAMS (uni)"},
+		{frameStreamsBlocked, "STREAMS_BLOCKED"},
+		{frameStreamsBlocked | 1, "STREAMS_BLOCKED (uni)"},
+	} {
 		c := boundsConn(t, false)
-		err := c.frames(spaceApplication, varint.Append([]byte{typ}, maxStreamsLimit+1), time.Now())
-		wantCode(t, err, transportFrameEncoding, "MAX_STREAMS 2^60+1")
-		if err := c.frames(spaceApplication, varint.Append([]byte{typ}, maxStreamsLimit), time.Now()); err != nil {
-			t.Errorf("MAX_STREAMS 2^60 was refused: %v", err)
+		err := c.frames(spaceApplication, varint.Append([]byte{f.typ}, maxStreamsLimit+1), time.Now())
+		wantCode(t, err, transportFrameEncoding, f.name+" 2^60+1")
+		if err := c.frames(spaceApplication, varint.Append([]byte{f.typ}, maxStreamsLimit), time.Now()); err != nil {
+			t.Errorf("%s 2^60 was refused: %v", f.name, err)
 		}
 	}
 }

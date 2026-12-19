@@ -140,6 +140,36 @@ func TestALateResetDoesNotTurnADeliveredEOFIntoAnError(t *testing.T) {
 	}
 }
 
+// A RESET_STREAM that arrives after the EOF with another final size, above
+// or below the one the FIN fixed, is FINAL_SIZE_ERROR (RFC 9000 §4.5):
+// "Data Read" spares the reader a reset that matches, not a peer that
+// changes the final size it gave with the FIN.
+func TestALateResetOfAnotherFinalSizeIsAFinalSizeError(t *testing.T) {
+	for _, finalSize := range []uint64{2, 5} {
+		t.Run(fmt.Sprintf("final size %d after 3", finalSize), func(t *testing.T) {
+			c, _ := newBenchConn(t)
+			defer c.Close()
+			if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "req", true), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			s, err := c.AcceptStream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(s); err != nil || string(got) != "req" {
+				t.Fatalf("setup: ReadAll = %q, %v", got, err)
+			}
+			err = c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, finalSize), time.Now())
+			if err == nil {
+				t.Fatalf("late RESET_STREAM to final size %d was taken, want FINAL_SIZE_ERROR (%#x)", finalSize, transportFinalSize)
+			}
+			if code := closeCodeFor(err); code != transportFinalSize {
+				t.Fatalf("late RESET_STREAM to final size %d = %v (code %#x), want FINAL_SIZE_ERROR (%#x)", finalSize, err, code, transportFinalSize)
+			}
+		})
+	}
+}
+
 // Batch mode is not Read: the callback is handed the RESET_STREAM that
 // arrives after a FIN it has already returned from, with the same final
 // size, and HTTP/3 depends on it — a peer resetting a complete request
