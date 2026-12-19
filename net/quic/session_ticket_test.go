@@ -108,6 +108,31 @@ func TestSessionTicketsResumeTheSession(t *testing.T) {
 	}
 }
 
+// RFC 9846 §4.7.1: resumption may be done while the original connection is
+// still open. The ticket is the cache's from the moment it lands, so a
+// second connection resumes it with the first one open, and the first
+// connection goes on carrying streams afterwards.
+func TestATicketResumesWhileItsConnectionIsOpen(t *testing.T) {
+	l, addr := newUDPListener(t, quic.ListenerConfig{SessionTickets: true})
+	echoListener(t, l)
+	cache := newTicketCache()
+
+	first := dialCached(t, addr, cache)
+	select {
+	case <-cache.stored:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no session ticket reached the client")
+	}
+
+	second := dialCached(t, addr, cache)
+	if !second.ConnectionState().DidResume {
+		t.Error("the second connection did not resume while the first was open")
+	}
+	if err := echoOnce(t, first, "still open"); err != nil {
+		t.Errorf("the first connection stopped carrying streams once its ticket was resumed: %v", err)
+	}
+}
+
 // Off by default: a listener not asked for tickets sends none, so the
 // client's cache stays empty even after a round trip on a stream, which
 // arrives after the ticket would have.
