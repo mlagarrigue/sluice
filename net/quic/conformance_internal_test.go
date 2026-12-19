@@ -239,6 +239,96 @@ func TestCryptoFarAheadIsRefused(t *testing.T) {
 	}
 }
 
+// RFC 9001 §4.1.3: data of a previous level that TLS has not consumed when
+// it provides the keys of a higher one is PROTOCOL_VIOLATION. The bytes
+// net/quic parks itself, past a gap that never fills, are such data
+// whether they came before the keys or after them: the handshake moved on
+// without them. A retransmission of what TLS consumed is not, nor is a
+// level that left nothing behind. Before, the parked bytes were dropped
+// with the space and the handshake went on as if nothing had been sent.
+func TestCryptoLeftPastAGapIsAViolation(t *testing.T) {
+	const suite = tls.TLS_AES_128_GCM_SHA256
+	keys := func(c *Conn, l tls.QUICEncryptionLevel) error {
+		return c.install(l, suite, make([]byte, 32), false)
+	}
+	pastAGap := func(c *Conn, space int) error {
+		return c.handleCrypto(space, Frame{Type: frameCrypto, offset: 100, Data: make([]byte, 10)})
+	}
+	for _, tt := range []struct {
+		name      string
+		run       func(*Conn) error
+		violation bool
+	}{
+		{"Initial bytes parked, then the Handshake keys", func(c *Conn) error {
+			if err := pastAGap(c, spaceInitial); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			return keys(c, tls.QUICEncryptionLevelHandshake)
+		}, true},
+		{"the Handshake keys, then Initial bytes parked", func(c *Conn) error {
+			if err := keys(c, tls.QUICEncryptionLevelHandshake); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			return pastAGap(c, spaceInitial)
+		}, true},
+		{"Initial bytes parked, then Initial discarded between the Handshake keys", func(c *Conn) error {
+			// A client's Handshake write key comes before its read key, and a
+			// probe sent between the two discards Initial (sealLocked).
+			if err := pastAGap(c, spaceInitial); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			if err := c.install(tls.QUICEncryptionLevelHandshake, suite, make([]byte, 32), true); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			c.mu.Lock()
+			c.discardSpaceLocked(spaceInitial)
+			c.mu.Unlock()
+			return keys(c, tls.QUICEncryptionLevelHandshake)
+		}, true},
+		{"Handshake bytes parked, then the 1-RTT keys", func(c *Conn) error {
+			if err := keys(c, tls.QUICEncryptionLevelHandshake); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			if err := pastAGap(c, spaceHandshake); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			return keys(c, tls.QUICEncryptionLevelApplication)
+		}, true},
+		{"a retransmission of consumed Initial bytes after the Handshake keys", func(c *Conn) error {
+			c.mu.Lock()
+			c.spaces[spaceInitial].crypto.consumed = 200 // what TLS took of the peer's flight
+			c.mu.Unlock()
+			if err := keys(c, tls.QUICEncryptionLevelHandshake); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			return c.handleCrypto(spaceInitial, Frame{Type: frameCrypto, offset: 0, Data: make([]byte, 200)})
+		}, false},
+		{"Handshake bytes parked at the level in use", func(c *Conn) error {
+			if err := keys(c, tls.QUICEncryptionLevelHandshake); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+			return pastAGap(c, spaceHandshake)
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pcA, pcB := newLoopbackPair(t)
+			c := newConn(pcA, pcB.LocalAddr(), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+			defer c.Close()
+			err := tt.run(c)
+			if !tt.violation {
+				if err != nil {
+					t.Fatalf("got %v, want nil", err)
+				}
+				return
+			}
+			te := &transportError{}
+			if !errors.As(err, &te) || te.code != transportProtocolViolation {
+				t.Fatalf("got %v, want PROTOCOL_VIOLATION (0x0a)", err)
+			}
+		})
+	}
+}
+
 // RFC 9000 §12.4: Initial and Handshake packets admit only PING, ACK,
 // CRYPTO, PADDING and the transport CONNECTION_CLOSE. Initial keys are
 // public, so a HANDSHAKE_DONE admitted there is a HANDSHAKE_DONE anyone can

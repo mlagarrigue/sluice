@@ -552,13 +552,21 @@ func (c *Conn) confirmLocked() {
 // discardSpaceLocked drops a space's keys and every timer and in-flight
 // packet with them (RFC 9001 §4.9): what was sent there is either implicitly
 // delivered — the handshake moved past it — or gone for good, and
-// retransmitting it under discarded keys would be garbage on the wire.
+// retransmitting it under discarded keys would be garbage on the wire. CRYPTO
+// bytes still parked there past a gap are noted (strandedCrypto) rather than
+// refused here, on a send path that cannot close: a client discards Initial
+// with its first Handshake packet, which a probe can send between the
+// Handshake write key and the read key, and the read key's arrival then ends
+// the connection (strandedCryptoLocked).
 func (c *Conn) discardSpaceLocked(space int) {
 	sp := &c.spaces[space]
 	if sp.discarded {
 		return
 	}
 	sp.discarded = true
+	if c.strandedCrypto == nil {
+		c.strandedCrypto = strandedCryptoErr(space, sp.crypto.held)
+	}
 	sp.sealer, sp.opener = nil, nil
 	_, inFlight := sp.sent.takeAll()
 	sp.retrans = payloadQueue{}
@@ -919,6 +927,49 @@ func (c *Conn) handlePeerParameters(raw []byte) error {
 	return nil
 }
 
+// strandedCryptoLocked is RFC 9001 §4.1.3 for the CRYPTO bytes this end
+// holds itself: once TLS has provided the read keys of a level, it has
+// consumed all the data of the levels below, and bytes parked there past a
+// gap (reassembly.held) it never will — they reach past the end of what the
+// peer had to send at that level. They are PROTOCOL_VIOLATION whether they
+// parked before the keys came (install) or after (handleCrypto), and so are
+// those a discard released before the read key came, which it noted
+// (discardSpaceLocked). A conformant peer never sends them: a retransmission
+// or a duplicate covers bytes already consumed, which fresh drops, and a
+// flight reordered fills its gaps before TLS can move past it. Callers hold
+// mu. The bytes crypto/tls holds unconsumed meet its own refusal instead,
+// unexpected_message, which this function leaves to it.
+func (c *Conn) strandedCryptoLocked() error {
+	if c.strandedCrypto != nil {
+		return c.strandedCrypto
+	}
+	top := spaceInitial
+	for s := spaceApplication; s > spaceInitial; s-- {
+		if c.spaces[s].opener != nil {
+			top = s
+			break
+		}
+	}
+	for s := spaceInitial; s < top; s++ {
+		if err := strandedCryptoErr(s, c.spaces[s].crypto.held); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// strandedCryptoErr is the PROTOCOL_VIOLATION of n CRYPTO bytes of space
+// left parked past a gap, or nil when n is zero.
+func strandedCryptoErr(space, n int) error {
+	if n == 0 {
+		return nil
+	}
+	return &transportError{
+		code: transportProtocolViolation,
+		err:  fmt.Errorf("%w: %d bytes of %v CRYPTO data past a gap the peer never filled, left behind by the handshake", ErrQUIC, n, levelFor(space)),
+	}
+}
+
 func (c *Conn) install(l tls.QUICEncryptionLevel, suiteID uint16, secret []byte, write bool) error {
 	s, err := suiteFor(suiteID)
 	if err != nil {
@@ -975,6 +1026,9 @@ func (c *Conn) install(l tls.QUICEncryptionLevel, suiteID uint16, secret []byte,
 		return err
 	}
 	c.spaces[space].opener = opener
+	if err := c.strandedCryptoLocked(); err != nil {
+		return err
+	}
 	held := c.deferred[space]
 	c.deferred[space] = nil
 	peer := c.peer

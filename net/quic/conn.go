@@ -191,6 +191,11 @@ type Conn struct {
 	retryToken []byte
 	retrySCID  []byte // what the Retry carried; retry_source_connection_id must echo it
 
+	// strandedCrypto is the violation of CRYPTO bytes a space was discarded
+	// with, parked past a gap, which the next read key reports
+	// (strandedCryptoLocked); nil while there were none.
+	strandedCrypto error
+
 	spaces   [3]space
 	rtt      rttEstimator
 	cc       congestionController

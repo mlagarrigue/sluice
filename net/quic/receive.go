@@ -1778,6 +1778,8 @@ func (c *Conn) abandonPending() {
 
 // handleCrypto reassembles handshake bytes — retransmissions overlap here
 // exactly as they do on streams — and feeds what is newly in order to TLS.
+// Bytes parked at a level TLS has moved past end the connection
+// (strandedCryptoLocked explains why a conformant peer never sends them).
 func (c *Conn) handleCrypto(space int, f Frame) error {
 	c.mu.Lock()
 	sp := &c.spaces[space]
@@ -1793,6 +1795,9 @@ func (c *Conn) handleCrypto(space int, f Frame) error {
 	delta, err := sp.crypto.addThenTakeWithin(window, f.offset, f.Data, nil)
 	if space == spaceInitial && atStart && c.isClient && isHelloRetryRequest(delta) {
 		c.earlyHRR = true
+	}
+	if err == nil {
+		err = c.strandedCryptoLocked()
 	}
 	c.mu.Unlock()
 	if err != nil {
