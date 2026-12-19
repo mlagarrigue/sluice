@@ -805,6 +805,79 @@ func TestAPreferredSocketThatIsTheMainSocketIsRefused(t *testing.T) {
 	}
 }
 
+// taggedConn is a net.PacketConn == cannot compare: a struct holding a
+// slice and passed by value, as a caller's own wrapper may be.
+type taggedConn struct {
+	net.PacketConn
+	tags []string
+}
+
+// tagged wraps pc in a taggedConn.
+func tagged(pc net.PacketConn) taggedConn {
+	return taggedConn{PacketConn: pc, tags: []string{"wrapped"}}
+}
+
+// Every entry point that takes a socket refuses one == cannot compare, with
+// an error that wraps ErrQUIC: the package tells its sockets apart with ==,
+// which panics on two values of one uncomparable type. Before, NewListener
+// panicked on such a socket passed twice, a Listener's read loop on its
+// close, and Dial, DialEarly and Rebind took it. A pointer to the same
+// struct is comparable, and taken.
+func TestAnUncomparableSocketIsRefused(t *testing.T) {
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel() // no handshake is attempted: the refusal comes first
+	listen := func(pc, preferred net.PacketConn) error {
+		l, err := NewListener(pc, ServerTLSForTest(t), DefaultConfig(),
+			ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: preferred}})
+		if err == nil {
+			_ = l.Close()
+		}
+		return err
+	}
+	for _, tt := range []struct {
+		name string
+		call func() error
+	}{
+		{"NewListener, the main socket", func() error {
+			return listen(tagged(loopbackSocket(t)), nil)
+		}},
+		{"NewListener, the preferred-address socket", func() error {
+			return listen(loopbackSocket(t), tagged(loopbackSocket(t)))
+		}},
+		{"NewListener, both", func() error {
+			return listen(tagged(loopbackSocket(t)), tagged(loopbackSocket(t)))
+		}},
+		{"Dial", func() error {
+			_, err := Dial(cancelled, tagged(loopbackSocket(t)), loopbackSocket(t).LocalAddr(), ClientTLSForTest(), DefaultConfig())
+			return err
+		}},
+		{"DialEarly", func() error {
+			_, err := DialEarly(cancelled, tagged(loopbackSocket(t)), loopbackSocket(t).LocalAddr(), ClientTLSForTest(), DefaultConfig())
+			return err
+		}},
+		{"Rebind", func() error {
+			c := assembleConn(loopbackSocket(t), fakeFuzzAddr("rebind:peer"), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+			defer c.Close()
+			return c.Rebind(tagged(loopbackSocket(t)))
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("panicked: %v", r)
+				}
+			}()
+			err := tt.call()
+			if !errors.Is(err, ErrQUIC) || errors.Is(err, context.Canceled) {
+				t.Errorf("got %v, want the refusal of a socket == cannot compare", err)
+			}
+		})
+	}
+	if err := listen(&taggedConn{PacketConn: loopbackSocket(t), tags: []string{"pointer"}}, nil); err != nil {
+		t.Errorf("NewListener on a pointer to the same struct: %v, want it taken", err)
+	}
+}
+
 // The preferred-address socket closing alone ends nothing: the main socket
 // still reaches every peer. The connection accepted on the main address
 // stays open with Err nil, and Accept still waits for the next one.

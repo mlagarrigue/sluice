@@ -1490,7 +1490,8 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 //
 // Passing the socket already in use is allowed and means "the address
 // behind this socket changed": the path is re-validated under a fresh
-// identifier without replacing anything.
+// identifier without replacing anything. pc is any comparable
+// [net.PacketConn], as [Dial] takes it.
 //
 // Refused before the handshake is confirmed — §9 forbids migrating
 // earlier — on a server, which never migrates, on a closed connection, and
@@ -1503,6 +1504,9 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 func (c *Conn) Rebind(pc net.PacketConn) error {
 	if pc == nil {
 		return errors.New("quic: Rebind to a nil socket")
+	}
+	if err := checkSocket("pc", pc); err != nil {
+		return err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

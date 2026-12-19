@@ -233,10 +233,11 @@ type AdvancedListenerConfig struct {
 	IPv4PrefixBits int
 	IPv6PrefixBits int
 
-	// PreferredSocket is a second socket, bound to the address clients
-	// should move to once their handshake confirms (RFC 9000 §9.6): a
-	// server reached through a shared or load-balanced address that would
-	// rather carry the connection directly, for instance. The listener
+	// PreferredSocket is a second socket, comparable as [NewListener]'s main
+	// one must be, bound to the address clients should move to once their
+	// handshake confirms (RFC 9000 §9.6): a server reached through a
+	// shared or load-balanced address that would rather carry the
+	// connection directly, for instance. The listener
 	// reads it alongside its main socket and announces its local address
 	// — which must therefore be a concrete IPv4 or IPv6 address, not the
 	// unspecified one, unless PreferredIPv4 or PreferredIPv6 name the
@@ -705,10 +706,12 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 }
 
 // NewListener starts demultiplexing pc. tlsCfg and quicCfg are what every
-// accepted connection's handshake uses. pc is any [net.PacketConn]. A
-// [*net.UDPConn] is given the socket options RFC 9000 asks for, as [Dial]
-// gives them, with the same effect on the path search where they cannot be
-// set. Its WriteTo must not wait: it is called with no deadline, some of the
+// accepted connection's handshake uses. pc is any comparable
+// [net.PacketConn], as [Dial] takes it, and so is
+// [AdvancedListenerConfig.PreferredSocket]. A [*net.UDPConn] is given the
+// socket options RFC 9000 asks for, as [Dial] gives them, with the same
+// effect on the path search where they cannot be set. Its WriteTo must not
+// wait: it is called with no deadline, some of the
 // time on the goroutine that reads the socket, and one that waits stops the
 // reading of every connection and holds [Listener.Close] until it returns.
 // tlsCfg's callbacks run on each connection's receive goroutine, and a slow
@@ -736,6 +739,12 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 // socket either, and [Listener.Accept] returns the socket's error. Closing
 // [AdvancedListenerConfig.PreferredSocket] alone ends none of them.
 func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listenerCfg ListenerConfig) (*Listener, error) {
+	if err := checkSocket("pc", pc); err != nil {
+		return nil, err
+	}
+	if err := checkSocket("PreferredSocket", listenerCfg.Advanced.PreferredSocket); err != nil {
+		return nil, err
+	}
 	if err := checkFIPSOnly(); err != nil {
 		return nil, err
 	}

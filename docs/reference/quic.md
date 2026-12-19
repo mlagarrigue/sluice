@@ -422,18 +422,20 @@ whichever way the [exit conditions](exit-conditions.md) go.
 
 ## The socket is the caller's
 
-Every entry point takes a `net.PacketConn` and never opens one. Two things
-RFC 9000 asks of the socket itself — the IPv4 Don't Fragment bit (§14) and
-RFC 6437 flow labels on IPv6 (§9.7) — are socket options with a different
-name on each operating system, so they live in the `net/quic/udp` helper:
-its `Listen` opens a UDP socket with them applied, its `Configure` applies
-them to one the caller already holds. When the socket given is a
-`net.UDPConn`, `Dial` and `NewListener` apply them themselves, best
-effort, as they ask it to report ECN; a plain `net.ListenPacket` socket
-therefore works as one from `udp.Listen`. A socket of any other type is
-used as it comes: the package cannot set DF on it, takes it as the caller
-configured it, and searches the path as on a configured socket — a socket
-that fragments makes that search's probes prove nothing.
+Every entry point takes a `net.PacketConn` and never opens one; it must
+be comparable with `==` (a pointer, typically), and one that is not is
+refused with an error matching `ErrQUIC`. Two things RFC 9000 asks of
+the socket itself — the IPv4 Don't Fragment bit (§14) and RFC 6437
+flow labels on IPv6 (§9.7) — are socket options with a different name
+on each operating system, so they live in the `net/quic/udp` helper:
+its `Listen` opens a UDP socket with them applied, its `Configure`
+applies them to one the caller already holds. When the socket given
+is a `net.UDPConn`, `Dial` and `NewListener` apply them themselves,
+best effort, as they ask it to report ECN; a plain `net.ListenPacket`
+socket therefore works as one from `udp.Listen`. A socket of any other
+type is used as it comes: the package cannot set DF on it, takes it as
+the caller configured it, and searches the path as on a configured socket
+— a socket that fragments makes that search's probes prove nothing.
 
 `WriteTo` must not wait: it is called with no deadline. A UDP socket's waits
 only for room in the kernel's send buffer, which empties whatever the peer

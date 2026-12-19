@@ -5,13 +5,16 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"reflect"
 	"sync/atomic"
 	"time"
 )
 
 // Dial opens a connection to addr and completes the handshake.
 //
-// pc is any [net.PacketConn]. A [*net.UDPConn] is given the socket options
+// pc is any comparable [net.PacketConn] — a pointer, typically: one ==
+// cannot compare, a struct holding a slice passed by value, is refused with
+// an error that wraps [ErrQUIC]. A [*net.UDPConn] is given the socket options
 // RFC 9000 asks for, Don't Fragment among them, as by
 // [github.com/mlagarrigue/sluice/net/quic/udp.Configure]; where that fails,
 // the connection does not search the path for a larger datagram and stays at
@@ -87,11 +90,27 @@ func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Con
 	return c, nil
 }
 
+// checkSocket refuses a socket == cannot compare. This package tells its
+// sockets apart with == — the main one from the preferred-address one, the
+// one a datagram came through from the one in use — and == panics on two
+// values of one dynamic type that holds a slice, a map or a function, at
+// any depth: a struct passed by value, typically. name says which argument
+// it is. A nil socket is left to the caller's own check.
+func checkSocket(name string, pc net.PacketConn) error {
+	if pc != nil && !reflect.ValueOf(pc).Comparable() {
+		return fmt.Errorf("%w: %s is a %T, which == cannot compare; pass a comparable net.PacketConn (a pointer, typically)", ErrQUIC, name, pc)
+	}
+	return nil
+}
+
 // newClientConn is what Dial and DialEarly share: the checks, the
 // identifiers, the Initial keys, and a crypto/tls client with session
 // events on, so that every ticket is stored with the server's parameters
 // and only DialEarly, which sets early, offers 0-RTT (handleTLSEvent).
 func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *tls.Config, params Config, early bool) (*Conn, error) {
+	if err := checkSocket("pc", pc); err != nil {
+		return nil, err
+	}
 	if err := checkFIPSOnly(); err != nil {
 		return nil, err
 	}
