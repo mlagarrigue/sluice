@@ -270,6 +270,29 @@ func TestEarlyConfigKeepsTheGroupsForATicketWithoutTheServersParameters(t *testi
 	}
 }
 
+// A ticket crypto/tls resumes without 0-RTT, its ALPN not in NextProtos
+// (crypto/tls offers early_data only for the application protocol the
+// ticket was issued under), leaves tlsCfg as it is, as Dial would have it:
+// DialEarly narrows only a ClientHello that offers 0-RTT. The same ticket
+// under its own ALPN is narrowed, so the answer comes from that branch
+// of earlyTLSConfig and from no other one.
+func TestEarlyConfigKeepsTheGroupsForATicketResumedWithoutZeroRTT(t *testing.T) {
+	_, landed, ticketCache, _, group := earlyTicketFromADial(t, ServerTLSForTest(t), nil)
+	ticket, ok := ticketCache.Get(landed.ServerName)
+	if !ok || ticket == nil {
+		t.Fatal("setup: no ticket in the cache")
+	}
+	cfg := ClientTLSForTest()
+	cfg.ClientSessionCache = takingCache{landed.ServerName: ticket}
+	if got, _ := earlyTLSConfig(cfg); got == cfg || !slices.Equal(got.CurvePreferences, []tls.CurveID{group}) {
+		t.Fatalf("setup: under the ticket's own ALPN the groups are %v, want %v alone; the test proves nothing", got.CurvePreferences, group)
+	}
+	cfg.NextProtos = []string{"hq"}
+	if got, early := earlyTLSConfig(cfg); got != cfg || !early {
+		t.Errorf("a ticket resumed without 0-RTT narrowed the ClientHello to %v (0-RTT %v); want tlsCfg as it is", got.CurvePreferences, early)
+	}
+}
+
 // countingKeyLog counts the lines crypto/tls writes to a key log.
 type countingKeyLog struct{ writes atomic.Int64 }
 

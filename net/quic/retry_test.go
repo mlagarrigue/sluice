@@ -301,15 +301,18 @@ func TestRetryPacketIntegrityTagVerifies(t *testing.T) {
 	}
 }
 
-// A Retry token admits one connection for as long as it verifies, and the
-// listener judges both at one reading of its clock, passed in here so no case
-// waits on the real one. Two ways to lose that: the register consulted at a
-// later reading than the token was verified at, where a replay verified a
-// millisecond before expiry finds its entry swept by then; and an entry kept
-// a TTL from its admission rather than until the token's own expiry, which a
-// token outlives once the wall clock is set back after its issue — read
-// younger than it is, the same as a token stamped ahead, which is how the
-// test builds it.
+// A Retry token admits one connection for as long as it verifies: at the
+// instant verifyRetryToken judged the token by, consumeRetryToken refuses a
+// replay of it until the token's own expiry. The instants are passed in, so
+// no case waits on the real clock. Two ways to lose that: an entry swept
+// before its token expires, where a replay verified a millisecond before
+// expiry is admitted a second time; and an entry kept a TTL from its
+// admission rather than until the token's own expiry, which a token
+// outlives once the wall clock is set back after its issue — read younger
+// than it is, the same as a token stamped ahead, which is how the test
+// builds it. The test calls both functions itself, with the same instant;
+// it does not check that handleRetryFlow takes one reading of its clock
+// for the two: a second reading there would leave it green.
 func TestARetryTokenAdmitsOneConnection(t *testing.T) {
 	key := [32]byte{1}
 	peer := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4242}

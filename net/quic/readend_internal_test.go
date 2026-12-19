@@ -170,6 +170,23 @@ func TestALateResetOfAnotherFinalSizeIsAFinalSizeError(t *testing.T) {
 	}
 }
 
+// A RESET_STREAM whose final size is below the bytes already received, on
+// a stream no FIN has ended, is FINAL_SIZE_ERROR (RFC 9000 §20.1: "a final
+// size that was lower than the size of stream data that was already
+// received"). The final size a FIN fixed is the test above's branch; this
+// is the one where only the bytes received bound it.
+func TestAResetBelowTheBytesReceivedIsAFinalSizeError(t *testing.T) {
+	c, _ := newBenchConn(t)
+	defer c.Close()
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "request", false), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	err := c.frames(spaceApplication, appendStreamFrame(nil, FrameResetStream, 0, 7, 3), time.Now())
+	if code := closeCodeFor(err); err == nil || code != transportFinalSize {
+		t.Fatalf("RESET_STREAM to final size 3 after 7 bytes = %v (code %#x), want FINAL_SIZE_ERROR (%#x)", err, code, transportFinalSize)
+	}
+}
+
 // Batch mode is not Read: the callback is handed the RESET_STREAM that
 // arrives after a FIN it has already returned from, with the same final
 // size, and HTTP/3 depends on it — a peer resetting a complete request
