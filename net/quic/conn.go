@@ -328,12 +328,12 @@ type Conn struct {
 	connRecv recvQuota
 	control  []byte // small control frames waiting to ride the next packet
 	// controlRetires holds the sequence of each RETIRE_CONNECTION_ID in
-	// control, in queue order, and controlNewCIDs counts its
+	// control, in queue order, and controlNewCIDs that of each of its
 	// NEW_CONNECTION_ID frames — the two control frames a peer can make this
-	// end queue at will; see queueRetireLocked and issueLocalCIDsLocked. The
-	// retirements leave from the front as the queue does (takeQueuedLocked).
+	// end queue at will; see queueRetireLocked and issueLocalCIDsLocked. Both
+	// leave from the front as the queue does (takeQueuedLocked).
 	controlRetires []uint64
-	controlNewCIDs int
+	controlNewCIDs []uint64
 	// grants holds the flow-control credit frames — MAX_DATA, MAX_STREAM_DATA,
 	// MAX_STREAMS — queued apart from control because they alone may exceed
 	// the congestion window when flushed: a grant is how a blocked peer
@@ -642,13 +642,17 @@ type Conn struct {
 	// (Conn.HandshakeComplete).
 	hsComplete chan struct{}
 	// localCIDs are the identifiers this end currently answers to, sequence
-	// 0 being scid; nextLocalSeq numbers the next one issued.
+	// 0 being scid; nextLocalSeq numbers the next one issued, and
+	// sentLocalSeq is one past the highest the peer was sent: in a
+	// NEW_CONNECTION_ID that left (takeQueuedLocked, appendChallengeLocked),
+	// or in the handshake for sequences 0 and 1 (the preferred address's).
 	// localRetirePrior is the Retire Prior To this end has asked for: the
 	// entries below it wait on the peer's RETIRE_CONNECTION_ID and no
 	// longer count as active. peerLocalSeq is the highest local sequence
 	// an authenticated packet of the peer's arrived under.
 	localCIDs        []localCID
 	nextLocalSeq     uint64
+	sentLocalSeq     uint64
 	localRetirePrior uint64
 	peerLocalSeq     uint64
 	// peerCIDs pools the identifiers the peer issued for itself;

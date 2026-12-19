@@ -269,7 +269,7 @@ func TestNewIdentifiersDoNotWaitForTheWindow(t *testing.T) {
 					client.resendChallenge()
 				}
 				client.c.mu.Lock()
-				if n := client.c.controlNewCIDs; n != 0 {
+				if n := len(client.c.controlNewCIDs); n != 0 {
 					t.Errorf("%d identifiers wait in the control queue as well", n)
 				}
 				client.c.mu.Unlock()
@@ -313,7 +313,7 @@ func TestNewIdentifiersPastADatagramGoByTheQueue(t *testing.T) {
 		t.Errorf("Retire Prior To %v, want %v", got, want)
 	}
 	client.c.mu.Lock()
-	if n, queued := client.c.controlNewCIDs, len(client.c.control); n != 0 || queued != 0 {
+	if n, queued := len(client.c.controlNewCIDs), len(client.c.control); n != 0 || queued != 0 {
 		t.Errorf("%d identifiers counted in a queue of %d bytes, want an empty one", n, queued)
 	}
 	client.c.mu.Unlock()

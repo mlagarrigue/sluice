@@ -220,12 +220,14 @@ func TestRetireConnectionIDHandling(t *testing.T) {
 	c := newConn(&fuzzSink{addr: "retire:self"}, fakeFuzzAddr("retire:peer"),
 		[]byte("peercid0"), []byte("selfcid0"), false, DefaultConfig())
 	defer c.Close()
+	installAppSealer(t, c)
 	c.mu.Lock()
 	c.registrar = reg
 	c.handshakeConfirmed = true
 	c.hasPeerParams = true
 	c.peerParams.ActiveConnIDLimit = 4
 	c.issueLocalCIDsLocked()
+	c.flushControlLocked() // 1..3 leave: the peer may retire them
 	var seq1CID []byte
 	for _, e := range c.localCIDs {
 		if e.seq == 1 {
@@ -311,7 +313,7 @@ func TestAPeerOnTheNewestIdentifierStillHasSpares(t *testing.T) {
 	c.hasPeerParams = true
 	c.peerParams.ActiveConnIDLimit = 4
 	c.issueLocalCIDsLocked()
-	c.control, c.controlNewCIDs = nil, 0
+	c.control, c.controlNewCIDs = nil, nil
 	var seq3 []byte
 	for _, e := range c.localCIDs {
 		if e.seq == 3 {
@@ -348,7 +350,7 @@ func TestAPeerOnItsLastIdentifierIsGivenASpare(t *testing.T) {
 	c.hasPeerParams = true
 	c.peerParams.ActiveConnIDLimit = 2
 	c.issueLocalCIDsLocked()
-	c.control, c.controlNewCIDs = nil, 0
+	c.control, c.controlNewCIDs = nil, nil
 	cidOf := func(seq uint64) []byte {
 		for _, e := range c.localCIDs {
 			if e.seq == seq {
@@ -1998,6 +2000,56 @@ func TestAMoveToAValidatedAddressEndsTheProbeOfTheMoveBefore(t *testing.T) {
 	}
 }
 
+// §19.16 bounds a retirement by what was sent, not by what was issued: a
+// sequence whose NEW_CONNECTION_ID still waits on the control queue is one
+// the peer cannot know, and retiring it is PROTOCOL_VIOLATION, the
+// identifier left in place. Once the frame has left, the same retirement
+// is legal. Before, the bound was the next sequence issued, and retiring a
+// queued one dropped an identifier the queued frame then announced anyway.
+func TestRetiringAnIdentifierNotYetSentIsAViolation(t *testing.T) {
+	reg := newTestRegistrar()
+	c := newConn(&fuzzSink{addr: "unsent:self"}, fakeFuzzAddr("unsent:peer"),
+		[]byte("peercid0"), []byte("selfcid0"), false, DefaultConfig())
+	defer c.Close()
+	c.mu.Lock()
+	c.registrar = reg
+	c.handshakeConfirmed = true
+	c.hasPeerParams = true
+	c.peerParams.ActiveConnIDLimit = 4
+	c.issueLocalCIDsLocked() // 1..3 queued; no sealer, so none leaves
+	var seq1CID []byte
+	for _, e := range c.localCIDs {
+		if e.seq == 1 {
+			seq1CID = e.cid
+		}
+	}
+	c.mu.Unlock()
+	if seq1CID == nil {
+		t.Fatal("setup: sequence 1 was not issued")
+	}
+
+	err := c.frames(spaceApplication, appendFrame(nil, frameRetireConnectionID, 1), time.Now())
+	wantViolation(t, err, transportProtocolViolation, "retiring a sequence still queued")
+	if !reg.has(seq1CID) {
+		t.Error("the refused retirement dropped the identifier from routing")
+	}
+
+	installAppSealer(t, c)
+	c.mu.Lock()
+	c.flushControlLocked()
+	queued := len(c.control)
+	c.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("setup: %d bytes still queued after the flush", queued)
+	}
+	if err := c.frames(spaceApplication, appendFrame(nil, frameRetireConnectionID, 1), time.Now()); err != nil {
+		t.Fatalf("retiring a sequence that was sent: %v", err)
+	}
+	if reg.has(seq1CID) {
+		t.Error("the retired identifier still routes")
+	}
+}
+
 // §5.1.2: NEW_CONNECTION_ID with Retire Prior To equal to its own sequence,
 // sent over and over, makes this end queue one RETIRE_CONNECTION_ID per
 // frame. While nothing drains the control queue — here no 1-RTT sealer, on
@@ -2083,10 +2135,10 @@ func openAppPackets(t *testing.T, c *Conn, pc *recordingPC) [][]Frame {
 // Four hundred RETIRE_CONNECTION_ID frames fit one 1200-byte packet, each
 // legal when read — the sequences are predictable — and each used to queue
 // a 29-byte NEW_CONNECTION_ID: the control queue grew ten times faster
-// than the peer's line. Now at most the active limit of replacements wait
-// on the queue; past it a retirement drops the identifier without one, so
-// nextLocalSeq stops growing and the next invented sequence is the §19.16
-// violation. The registrar's table never holds more than the limit either.
+// than the peer's line. Now the flood stops at the first replacement still
+// queued, a sequence never sent (§19.16), and at most the active limit
+// of replacements wait on the queue. The registrar's table never holds
+// more identifiers than the limit either.
 func TestRetirementChainIsBounded(t *testing.T) {
 	reg := newTestRegistrar()
 	pc := &recordingPC{addr: fakeFuzzAddr("chain:self")}
@@ -2111,7 +2163,7 @@ func TestRetirementChainIsBounded(t *testing.T) {
 	wantViolation(t, err, transportProtocolViolation, "retiring past what was issued")
 
 	c.mu.Lock()
-	queued, newCIDs, nextSeq, locals := len(c.control), c.controlNewCIDs, c.nextLocalSeq, len(c.localCIDs)
+	queued, newCIDs, nextSeq, locals := len(c.control), len(c.controlNewCIDs), c.nextLocalSeq, len(c.localCIDs)
 	c.mu.Unlock()
 	const limit = 4
 	var issued int
@@ -2135,10 +2187,12 @@ func TestRetirementChainIsBounded(t *testing.T) {
 	openAppPackets(t, c, pc) // nothing that left exceeded maxDatagram
 }
 
-// Once the queue drains, the deficit a bounded retirement left is made up:
+// Once the queue drains, the deficit a bounded issuance left is made up:
 // the flush after the next processed packet issues the missing
-// identifiers, so a conformant peer that retires at the pace of the
-// replacements never runs short.
+// identifiers. The queue reaches its bound only with replacements the peer
+// no longer counts as active, those a Retire Prior To asked back while
+// they waited, as a Rebind's renewal does (renewLocalCIDsLocked): a
+// retirement of one still queued is refused (§19.16).
 func TestRetirementDeficitIsMadeUpOnFlush(t *testing.T) {
 	reg := newTestRegistrar()
 	pc := &recordingPC{addr: fakeFuzzAddr("deficit:self")}
@@ -2155,22 +2209,23 @@ func TestRetirementDeficitIsMadeUpOnFlush(t *testing.T) {
 	c.flushControlLocked()
 	c.mu.Unlock()
 
-	// Retire 1..7: 4 replacements (4..7) fill the queue, then 5, 6 and 7
-	// go without one.
+	// Retire 1..3, sent: their replacements 4..6 wait on the queue.
 	var retire []byte
-	for seq := uint64(1); seq <= 7; seq++ {
+	for seq := uint64(1); seq <= 3; seq++ {
 		retire = appendFrame(retire, frameRetireConnectionID, seq)
 	}
 	if err := c.frames(spaceApplication, retire, time.Now()); err != nil {
-		t.Fatalf("retiring what was issued: %v", err)
+		t.Fatalf("retiring what was sent: %v", err)
 	}
 	c.mu.Lock()
-	before := len(c.localCIDs)
+	c.localRetirePrior = c.nextLocalSeq // 0 and 4..6 asked back
+	c.issueLocalCIDsLocked()            // 7 fills the queue to its bound
+	before := c.activeLocalCIDsLocked()
 	c.flushControlLocked()
-	after, pending := len(c.localCIDs), c.controlNewCIDs
+	after, pending := c.activeLocalCIDsLocked(), len(c.controlNewCIDs)
 	c.mu.Unlock()
 	if before != 1 {
-		t.Errorf("%d identifiers active after the queue filled, want 1 (sequence 0)", before)
+		t.Errorf("%d identifiers active after the queue filled, want 1 (sequence 7)", before)
 	}
 	if after != 4 || pending != 0 {
 		t.Errorf("after the flush: %d active, %d replacements still queued, want 4 and 0", after, pending)

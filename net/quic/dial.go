@@ -403,7 +403,7 @@ func assembleConnOn(pc net.PacketConn, opts socketOptions, peer net.Addr, dcid, 
 	// Sequence 0 is this connection's original identifier; alternatives a
 	// registrar issues later are numbered from 1.
 	c.localCIDs = []localCID{{seq: 0, cid: scid}}
-	c.nextLocalSeq = 1
+	c.nextLocalSeq, c.sentLocalSeq = 1, 1
 	if !isClient {
 		// A server knows the peer's identifier (the client's SCID) at
 		// construction; a client learns it from the server's first

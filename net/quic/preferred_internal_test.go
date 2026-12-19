@@ -319,6 +319,47 @@ func TestPreferredSocketRefusalsNameTheField(t *testing.T) {
 	}
 }
 
+// The preferred address's identifier, sequence 1, reaches the client in the
+// handshake's transport parameters, before any NEW_CONNECTION_ID: a client
+// may retire it as soon as the handshake confirms (§19.16 bounds the
+// retirement by what was sent), and the identifier then leaves the
+// listener's routing. Counted as sent only once a NEW_CONNECTION_ID left,
+// it would be PROTOCOL_VIOLATION while the queue still holds them all.
+func TestThePreferredAddressIdentifierIsRetirableBeforeAnyNewOne(t *testing.T) {
+	main, pref := loopbackSocket(t), loopbackSocket(t)
+	l, err := NewListener(main, ServerTLSForTest(t), DefaultConfig(), ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: pref}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	c := newConn(main, fakeFuzzAddr("pref:peer"), []byte("peercid0"), []byte("selfcid0"), false, DefaultConfig())
+	defer c.Close()
+	if err := l.prepareConn(c); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.handshakeConfirmed = true
+	c.hasPeerParams = true
+	c.peerParams.ActiveConnIDLimit = 4
+	cid := c.params.preferredAddress.cid
+	c.mu.Unlock()
+	l.mu.Lock()
+	routed := l.byDCID[string(cid)] == c
+	l.mu.Unlock()
+	if !routed {
+		t.Fatal("setup: the preferred address's identifier does not route to the connection")
+	}
+	if err := c.frames(spaceApplication, appendFrame(nil, frameRetireConnectionID, 1), time.Now()); err != nil {
+		t.Fatalf("retiring the preferred address's identifier, sent in the handshake: %v", err)
+	}
+	l.mu.Lock()
+	_, routed = l.byDCID[string(cid)]
+	l.mu.Unlock()
+	if routed {
+		t.Error("the retired identifier still routes")
+	}
+}
+
 // The whole §9.6 exchange over loopback: a listener on 127.0.0.1 whose
 // preferred socket is bound to 127.0.0.2. The client dials the first, is
 // told about the second in the handshake, probes it, and moves; the

@@ -297,17 +297,19 @@ func (c *Conn) localCIDSeqFor(dcid []byte) (uint64, bool) {
 // a test built by hand with no registrar at all.
 //
 // At most limit NEW_CONNECTION_ID frames wait on the queue at once. Each
-// RETIRE_CONNECTION_ID the peer sends costs it two bytes and would make
-// this end queue a 29-byte replacement, and the sequences are predictable,
-// so one 1200-byte packet could retire four hundred identifiers, and the
-// control queue would grow at ten times the rate of the peer's line. Once the
-// queue holds its limit, a retirement drops the identifier without a
-// replacement (§5.1.1 only asks that one SHOULD follow, and lets an endpoint
-// limit what it issues); nextLocalSeq stops growing, so the next invented
-// sequence is the §19.16 violation handleRetireConnectionID refuses, and a
-// conformant peer, which can only retire what it was sent, never meets the
-// bound. The deficit is made up when the queue drains: flushControlLocked
-// tops up after every processed packet.
+// RETIRE_CONNECTION_ID the peer sends costs it two bytes and makes this end
+// queue a 29-byte replacement, and the sequences are predictable. A
+// sequence still on the queue was not sent, and retiring it is the §19.16
+// violation handleRetireConnectionID refuses (sentLocalSeq): a packet of
+// retirements stops at the first replacement it would have to guess, where
+// one of 1200 bytes could otherwise retire four hundred identifiers and
+// grow the control queue at ten times the rate of the peer's line. Once the
+// queue holds its limit all the same, a retirement drops the identifier
+// without a replacement (§5.1.1 only asks that one SHOULD follow, and lets
+// an endpoint limit what it issues); a conformant peer, which can only
+// retire what it was sent, never meets the bound. The deficit is made
+// up when the queue drains: flushControlLocked tops up after every
+// processed packet, once the frames waiting have left.
 //
 // The peer is also kept with a spare when it holds on to identifiers it has
 // stopped using. Once it has sent under every active identifier, with the
@@ -343,13 +345,13 @@ func (c *Conn) issueLocalCIDsLocked() {
 			c.localRetirePrior = c.peerLocalSeq
 		}
 	}
-	for c.activeLocalCIDsLocked() < limit && uint64(c.controlNewCIDs) < limit { //nolint:gosec // G115: a count, never negative
+	for c.activeLocalCIDsLocked() < limit && uint64(len(c.controlNewCIDs)) < limit {
 		queue, ok := c.appendLocalCIDLocked(c.control)
 		if !ok {
 			return // a full table or a dying listener; the connection works without
 		}
 		c.control = queue
-		c.controlNewCIDs++
+		c.controlNewCIDs = append(c.controlNewCIDs, c.nextLocalSeq-1)
 	}
 }
 
@@ -438,9 +440,13 @@ const pathChallengeLen = 1 + 8
 // identifiers a client's unanswered Rebind has renewed, the same frames each
 // time: the same sequences, the same tokens (§19.15). They come first, for
 // the peer to have them when it answers. They are probing frames like the
-// challenge (§9.1), and take the place of padding. Callers hold mu.
+// challenge (§9.1), and take the place of padding. Each counts as sent from
+// here (sentLocalSeq). Callers hold mu.
 func (c *Conn) appendChallengeLocked(dst []byte, data [8]byte) []byte {
 	for _, e := range c.localCIDs {
+		if e.frame != nil {
+			c.sentLocalSeq = max(c.sentLocalSeq, e.seq+1)
+		}
 		dst = append(dst, e.frame...)
 	}
 	dst = varint.Append(dst, framePathChallenge)
@@ -473,13 +479,14 @@ func (c *Conn) activeLocalCIDsLocked() uint64 {
 // handleRetireConnectionID acts on the peer retiring one of this end's
 // identifiers (§19.16): the entry is dropped from the demux table and a
 // replacement issued, keeping the active count — within the bound
-// issueLocalCIDsLocked explains. The two violations the
-// section names are checked first — a sequence this end never issued, and
-// the identifier the frame's own packet arrived under (retiring the thing
-// you are using to say so proves the sender confused, and §5.1.2 forbids
-// honouring it). The second holds for an identifier this end asked back too:
-// the peer known to do it, lsquic (4.13.0) on a path it was validating, never
-// gives that path another, and would go on under one that routes nowhere.
+// issueLocalCIDsLocked explains. The two violations the section names are
+// checked first — a sequence past any this end sent (one issued but still
+// queued included), and the identifier the frame's own packet arrived under
+// (retiring the thing you are using to say so proves the sender confused,
+// and §5.1.2 forbids honouring it). The second holds for an identifier this
+// end asked back too: the peer known to do it, lsquic (4.13.0) on a path it
+// was validating, never gives that path another, and would go on under one
+// that routes nowhere.
 // It reports whether it moved anything, which the frame loop turns into
 // rxProgress. That field is the receive goroutine's alone (conn.go), and
 // every handler runs on it, so setting it under the lock, as
@@ -489,10 +496,10 @@ func (c *Conn) activeLocalCIDsLocked() uint64 {
 func (c *Conn) handleRetireConnectionID(seq uint64) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if seq >= c.nextLocalSeq {
+	if seq >= c.sentLocalSeq {
 		return false, &transportError{
 			code: transportProtocolViolation,
-			err:  fmt.Errorf("%w: the peer retired connection identifier %d, which was never issued", ErrQUIC, seq),
+			err:  fmt.Errorf("%w: the peer retired connection identifier %d, which this end has not sent", ErrQUIC, seq),
 		}
 	}
 	if seq == c.rxLocalCIDSeq {

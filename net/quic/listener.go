@@ -1694,7 +1694,7 @@ func (l *Listener) prepareConn(c *Conn) error {
 		cid: cid, statelessResetToken: l.resetTokenFor(cid),
 	}
 	c.localCIDs = append(c.localCIDs, localCID{seq: 1, cid: cid})
-	c.nextLocalSeq = 2
+	c.nextLocalSeq, c.sentLocalSeq = 2, 2
 	return nil
 }
 

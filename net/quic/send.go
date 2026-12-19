@@ -476,7 +476,9 @@ func (c *Conn) packetOverhead(space int) int {
 // congestion window (carried is what the packet already holds, counted
 // against the window with them): refused, they stay queued and the grants
 // still go. Both queues are this end's own encoding, so cutting them is a
-// walk with the one frame parser. Callers hold mu.
+// walk with the one frame parser. A NEW_CONNECTION_ID lifted counts as
+// sent from here (sentLocalSeq): its packet lost, loss recovery sends the
+// frame again under the same sequence. Callers hold mu.
 func (c *Conn) takeQueuedLocked(room, carried int) []byte {
 	var out []byte
 	if n, _, _ := cutFrames(c.grants, room); n > 0 {
@@ -490,10 +492,17 @@ func (c *Conn) takeQueuedLocked(room, carried int) []byte {
 	if n, retires, newCIDs := cutFrames(c.control, room); n > 0 && c.canSendLocked(carried+len(out)+n+64) {
 		out = append(out, c.control[:n]...)
 		c.control = c.control[n:]
-		c.controlRetires = c.controlRetires[retires:]
-		c.controlNewCIDs -= newCIDs
 		if len(c.control) == 0 {
-			c.control, c.controlRetires, c.controlNewCIDs = nil, nil, 0
+			retires, newCIDs = len(c.controlRetires), len(c.controlNewCIDs)
+		}
+		if newCIDs > 0 {
+			// Queued in the order issued, so the last to leave is the highest.
+			c.sentLocalSeq = max(c.sentLocalSeq, c.controlNewCIDs[newCIDs-1]+1)
+		}
+		c.controlRetires = c.controlRetires[retires:]
+		c.controlNewCIDs = c.controlNewCIDs[newCIDs:]
+		if len(c.control) == 0 {
+			c.control, c.controlRetires, c.controlNewCIDs = nil, nil, nil
 		}
 	}
 	return out
