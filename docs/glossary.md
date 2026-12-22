@@ -219,14 +219,14 @@ places is.
   the server, through which one program or several read a stream: it
   remembers what was delivered and what was acknowledged (`nats.Consumer`
   reads through one). A pull consumer hands messages over only when a
-  program asks for a batch of them. In Redis, a **consumer group** plays
-  the JetStream consumer's part, sharing a stream among several named
-  readers, its consumers: each entry goes to one of them and stays
-  pending with it until acknowledged. Outside those, a consumer is
-  whatever code reads a stream, and so sets its pace (a connector that
-  receives batches is one, under Source); reading a JetStream consumer, a
-  Redis group or a replication stream, it is also the code that
-  acknowledges what it handled.
+  program asks for a batch of them, and the name also goes to the program
+  that asks. In Redis, a **consumer group** plays the JetStream consumer's
+  part, sharing a stream among several named readers, its consumers: each
+  entry goes to one of them and stays pending with it until acknowledged.
+  In the general sense, a consumer is whatever code reads a stream, and so
+  sets its pace (a connector that receives batches is one, under Source);
+  reading a JetStream consumer, a Redis group or a replication stream, it
+  is also the code that acknowledges what it handled.
 - **Acknowledgement** — what a receiver sends back about what it got; what
   it vouches for depends on who speaks. A transport's (QUIC's ACK): the
   bytes arrived, whatever becomes of them. A JetStream stream's, to a
