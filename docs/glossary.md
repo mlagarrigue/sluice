@@ -8,9 +8,15 @@ places is.
 ## Streams and batches
 
 - **Stream** — a sequence of batches of values, produced only when someone
-  reads it.
+  reads it. Two other senses meet it in the documents: in HTTP/2, HTTP/3
+  and QUIC, one independent flow of bytes inside a connection, one request
+  and its response in HTTP; in JetStream and in Redis, the log of messages
+  (entries, in Redis) the server keeps.
 - **Batch** — a slice of values processed together; the unit of transport
   of the whole library, a thousand by default.
+- **Element** — one value of a stream; a batch carries several, and the
+  library moves and hands over whole batches, never a lone element — even
+  when the function given to `Map` or `Filter` looks at one at a time.
 - **Operator** — a function that takes a stream and returns another
   (`Filter`, `Map`, a join).
 - **Stage** — one step of a pipeline, written one of two ways: as an
@@ -21,43 +27,80 @@ places is.
   the source sends it when it has it. Sluice is pull-based.
 - **Back-pressure** — what slows a source down when the reader cannot keep
   up; in pull, it follows from the very shape of the type.
-- **Iterator** — in Go, a function that `for range` can walk; `iter.Seq` is
-  its standard type.
 - **Terminal** — a function that reads a stream to its end and returns a
   result (`Collect`, `Count`); it is what makes the stream flow.
 - **Source, sink, provider, consumer** — two pairs for one picture: what a
-  stream comes from is its source (or provider), what reads it to the end
-  is its sink (or consumer). The documents use the first pair for a
-  pipeline and the second for a connector's two sides. `Source`, the type,
+  stream comes from is its source, what reads it to the end its sink, at a
+  pipeline's ends as at a connector's; a connector is a provider when it
+  produces batches and a consumer when it receives them (the JetStream
+  consumer, further down, is something else). `Source`, the type,
   is a stream paired with the errors that cannot travel inside it (the
   connection refused, the final flush short), read with `Err` once the
   stream is consumed.
 - **Coalesce** — the core operator that regroups small batches into full
   ones; it holds at most one batch.
+- **Split** — the core operator that routes each batch to one or more of
+  several branches, as the function it is given chooses from the batch:
+  to partition, to balance, or to broadcast.
+- **Core** — the root package, `sluice`: `Stream`, `Batch`, and the
+  functions that build, transform and consume a stream; it retains nothing
+  beyond one batch between two batches, and everything else (joins,
+  connectors, HTTP) is built on top of it without it knowing.
+
+## Go, for a newcomer
+
+- **Iterator** — in Go, a function that `for range` can walk; `iter.Seq` is
+  its standard type.
+- **yield** — the function an iterator calls to hand over a value; it
+  returns false when the reader has stopped, and the iterator then stops
+  too.
+- **Coroutine** — a function that can pause and resume where it stopped;
+  `iter.Pull` runs a stream as one, so a reader takes its batches one at a
+  time.
 - **Goroutine** — one of Go's lightweight threads; several run at once on
   the available cores.
+- **Channel** — Go's typed pipe between goroutines (`chan T`): one sends a
+  value, another receives it, and a channel of depth n holds up to n
+  values before a sender has to wait.
+- **Context** — Go's `context.Context`: what a call receives, first among
+  its arguments, to learn that it should stop (cancelled by its caller, or
+  past its deadline), and passes on to the calls it makes.
+- **Data race** — two goroutines touching the same memory at once, one of
+  them writing, with nothing ordering them; Go's `-race` detector finds one
+  when a test makes it happen.
 - **Allocation** — reserving memory for a new value; expensive to repeat
   per element, which is what buffer reuse avoids.
+- **`defer`** — Go's statement that runs a call when the surrounding
+  function returns, whichever way it returns.
+- **panic** — Go's way of stopping on an error that cannot be returned: the
+  goroutine unwinds its calls, running each `defer`, and the program ends
+  unless a deferred `recover` stops it.
+- **Zero value** — what a Go variable or field holds when nothing was put in
+  it: `0`, `""`, `false`, `nil`. The settings tables say, under "Zero", what
+  a setting left that way means, most often a default.
+- **Reflection** — a program reading the types and fields of its own values
+  while it runs (Go's `reflect` package): one piece of code for every type,
+  slower than code written for one.
 
 ## Bounds, errors and diagnostics
 
-- **Bound** — the limit an operator that retains state must receive as a
-  parameter; without it, memory can grow without end.
+- **Bound** — the stated limit on what a piece of code may hold or accept
+  (elements, bytes, streams); an operator that retains state must receive
+  its bound as a parameter, for without one memory can grow without end.
 - **Overflow policy (`Overflow`)** — what an operator does when its bound
   is reached: drop the oldest, the newest, or fail.
 - **Sentinel** — an exported error value, always the same one
   (`ErrOverflow`, `postgres.ErrAuth`), that code finds with `errors.Is`
   rather than by reading a message. The core's are also raised by panic,
   for lack of another channel in an iterator, and `Try` converts them back.
-- **`defer`** — Go's statement that runs a call when the surrounding
-  function returns, whichever way it returns.
-- **Zero value** — what a Go variable or field holds when nothing was put in
-  it: `0`, `""`, `false`, `nil`. The settings tables say, under "Zero", what
-  a setting left that way means, most often a default.
 - **Diagnostic** — what can be said about a value without stopping the
   stream: an error, a warning, where, for what reason.
 - **Affordance** — the remedy attached at the same place as a diagnostic:
   what the client can do to fix it.
+- **Probe** — a pair of counters set at a point of a pipeline (the `probe`
+  package): how many batches and elements that point has let through, and,
+  across a `parallel.Async`, which side is the slower. Not the *probe* side
+  of a join, which is the other side from the build side.
 - **S1 … S14** — the fourteen verifiable security guarantees listed in the
   [Security section](design/architecture.md#security--verifiable-properties)
   of the architecture, which refers to them by number.
@@ -67,7 +110,9 @@ places is.
 - **Join** — pairing the elements of two streams that share a key.
 - **Build side** — in a table join, the side loaded entirely into memory;
   the other is the *probe* side.
-- **Window** — a group of elements from one slice of time.
+- **Window** — a group of elements from one slice of time. In a transport
+  the word means something else: how many bytes may be in flight before an
+  acknowledgement or a credit lets more go.
 - **Pane** — what a time window hands over: its elements, with the start and
   end of the slice of time they belong to.
 - **Demand** — what a reader tells its source through `pushdown`: how much it
@@ -75,14 +120,8 @@ places is.
 - **Gateway** — the package that groups simultaneous calls (one per HTTP
   request, say) into one batch, so that a pipeline answers them together.
 
-## Time and concurrency
+## Time and long jobs
 
-- **Data race** — two goroutines touching the same memory at once, one of
-  them writing, with nothing ordering them; Go's `-race` detector finds one
-  when a test makes it happen.
-- **Coroutine** — a function that can pause and resume where it stopped;
-  `iter.Pull` runs a stream as one, so a reader takes its batches one at a
-  time.
 - **Event time** — the time an element says it happened, carried in the
   element, as opposed to the time it is processed; time windows group by
   it.
@@ -91,49 +130,96 @@ places is.
   it records to resume from.
 - **Idempotence** — the property of an operation that has the same effect
   done twice as done once; what makes a delivery that may repeat safe.
-- **yield** — the function an iterator calls to hand over a value; it
-  returns false when the reader has stopped, and the iterator then stops
-  too.
+- **Phase** — one step of a long job, recorded in a store once it finishes
+  (the `phase` package); a job run again skips a finished phase only when
+  its `Verify` check passes, and runs the rest.
+- **Lease** — a long job's lock, held while it runs (`phase.Lease`): the
+  job's record is read and written through it, so that a process that lost
+  the lock (expired, taken over, its connection gone) cannot write.
 
 ## Databases
 
 - **Connector** — the code that speaks an external system's protocol
   (PostgreSQL) to read it as a stream, or to write a stream into it.
-- **Hydration** — filling a Go struct from a result row.
 - **Wire protocol** — the exact shape of the bytes exchanged with a server.
-- **OID** — the number PostgreSQL gives each type (and every other catalog
-  object); a result describes its columns' types by OID.
-- **SQLSTATE** — PostgreSQL's standard five-character error code
-  (`23505`, a unique violation): what code compares, never the message.
-- **Prepared statement** — a query PostgreSQL has parsed and planned once,
-  run again with new parameters; the **plan** is how the server decided to
-  read the tables.
+- **Hydration** — filling a Go struct from a result row.
+- **Transaction** — statements a database applies together or not at all:
+  committed, all their changes stay; rolled back, none does.
+- **Savepoint** — a mark inside a transaction to return to: rolling back to
+  it undoes what followed, and the transaction carries on
+  (`tx.Savepoint`, `tx.RollbackTo`).
 - **Isolation level** — how much a transaction sees of the others running
   beside it: *read committed* (PostgreSQL's default: each statement sees
   what was committed before it began), *repeatable read*, *serializable*.
   `TxConfig.Isolation` chooses it.
-- **WAL** — PostgreSQL's write-ahead log: every change, written before the
-  data files; logical replication reads it as a stream of changes.
-- **LSN** — log sequence number: a position in the WAL, written like
-  `0/16B3748`; logical replication resumes from one.
+- **Pool** — a fixed number of open connections to a database, lent to the
+  calls that need several at once (`postgres.Pool`); a connection that
+  comes back inside a transaction is closed, not lent again.
+- **Pipelining** — sending several requests or protocol messages before
+  waiting for any answer: `database/postgres` sends a batch's queries that
+  way, `database/redis` a batch of commands in one write, and an HTTP/1.1
+  client may send requests ahead on its connection.
 - **ETL** — a job that extracts data from a source, transforms it and loads
   it elsewhere; the same chain of operators as a web request.
 - **TVP** — table-valued parameter: SQL Server's way of passing a whole
   table as one query parameter.
+
+## PostgreSQL
+
+- **PostgreSQL** — the open-source relational database server that
+  `database/postgres` speaks to directly, over its wire protocol, with no
+  driver in between.
+- **OID** — the number PostgreSQL gives each type (and every other catalog
+  object); a result describes its columns' types by OID.
+- **Codec** — how one PostgreSQL type travels in binary (`pgtype.Codec`):
+  its OID, the OID of its array, and the pair of functions that write and
+  read one value.
+- **SQLSTATE** — PostgreSQL's standard five-character error code
+  (`23505`, a unique violation): what code compares, never the message.
+- **Prepared statement** — a query PostgreSQL has parsed once and runs
+  again with new parameters; the **plan** is how the server decides to read
+  the tables, made anew at the first runs, then reused once a generic plan
+  proves about as cheap.
+- **Statement cache** — the prepared statements a connection keeps on the
+  server, with their SQL text, so that a query run again is not parsed
+  again; bounded once, when the connection is built
+  (`Config.StatementCacheSize`), the least recently used closed past it.
+- **COPY** — PostgreSQL's bulk transfer command: rows streamed in one
+  operation rather than one statement each; `Conn.CopyFrom` sends a batch
+  at a time, in binary.
 - **Advisory lock** — a lock the application names itself (a number),
   held by the PostgreSQL server for a session; it locks no row or table.
+- **WAL** — PostgreSQL's write-ahead log: every change, written before the
+  data files; logical replication reads it as a stream of changes.
+- **LSN** — log sequence number: a position in the WAL, written like
+  `0/16B3748`; logical replication resumes from one.
+- **Logical replication** — PostgreSQL's stream of the committed changes of
+  chosen tables (every insert, update and delete, in commit order), read
+  through a **replication slot**, the server object that remembers how far
+  its reader has got and keeps the WAL until then; `postgres.Replication`
+  reads it and tells the server what has been processed.
+- **Publication** — the PostgreSQL object, made by `CREATE PUBLICATION`,
+  that names the tables logical replication sends; like the slot, the
+  caller creates it in SQL, and it outlives any connection.
 
 ## Redis and NATS
 
+- **Redis** — the in-memory key-value server that `database/redis` speaks
+  to over one connection, sending a batch of commands in one write.
 - **RESP2** — version 2 of the protocol Redis speaks: commands and replies
   written as short lines and strings preceded by their length.
 - **Valkey** — the open-source fork of Redis; it speaks the same protocol,
   so `database/redis` connects to both.
+- **NATS** — the messaging server whose client protocol `messaging/nats`
+  speaks, over one connection.
 - **JetStream** — the part of the NATS messaging server that keeps messages
   in *streams* and delivers one again until it is acknowledged.
 - **Consumer, pull consumer** — in JetStream, a named reader of a stream,
-  whose position the server keeps; a pull consumer receives messages only
-  when the program asks for a batch of them.
+  whose position the server keeps (not the consumer side of a pipeline or
+  a connector, under Source); a pull consumer receives messages only when
+  the program asks for a batch of them. In Redis, a **consumer group**
+  shares a stream among several readers, each entry going to one of them
+  until it is acknowledged.
 
 ## Web and network
 
@@ -143,14 +229,29 @@ places is.
   where the two ends agree on keys and check certificates.
 - **ALPN** — the TLS extension by which the two ends agree, during the
   handshake, on the protocol they will speak (`h2`, `http/1.1`, `h3`).
+- **HTTP** — the web's protocol of requests and responses, in three versions
+  that Sluice serves natively: **HTTP/1.1** (RFC 9112), text over a TCP
+  connection, its requests answered in turn; **HTTP/2** (RFC 9113), binary
+  frames carrying many requests at once on one TCP connection; **HTTP/3**
+  (RFC 9114), the same over QUIC.
+- **Handler** — the code that answers requests, in two shapes: a `net/http`
+  handler answers one request; an `httpstream.Handler` answers a batch of
+  requests with a batch of responses, the nth answering the nth.
 - **Parser** — the code that reads bytes from the network and makes
   something of them (a request, a packet); where hostile input does its
   damage, so it is written once and bounded everywhere.
+- **origin-form, absolute-form** — two of the four shapes of an HTTP/1.1
+  request's target (RFC 9112 §3.2): origin-form is the path alone
+  (`GET /path`), what a client sends a server; absolute-form the whole URL
+  (`GET http://host/path`), what a client sends a proxy.
 - **Realm** — the name a 401 gives the protected space in its
   `WWW-Authenticate` field (`realm="orders"`), so that a client knows which
   credentials to send.
 - **Wildcard** — a segment of a route pattern written `{order}`, which
   matches any value of the path at that place; `PathInt64` reads it.
+- **Envoy, nginx** — two reverse proxies: servers that take the clients'
+  connections and pass their requests on to the service behind them, often
+  ending TLS on the way.
 - **File descriptor** — the number the operating system gives an open file
   or socket; a process has a limited supply.
 - **CDN** — content delivery network: servers in front of a service that
@@ -160,38 +261,89 @@ places is.
 
 - **QUIC** — the transport over UDP that HTTP/3 runs on (RFC 9000):
   encrypted, with several independent streams per connection.
+- **UDP** — the internet's datagram transport (RFC 768): each packet
+  travels alone, with no connection, order or retransmission; QUIC builds
+  those on top of it.
+- **Datagram** — one UDP packet, sent and received whole; a QUIC endpoint
+  puts one or more QUIC packets in each.
 - **Frame** — the unit HTTP/2, HTTP/3 and QUIC cut their bytes into, each
-  with a type (DATA, HEADERS, ACK). `END_STREAM` is the flag on the last
-  frame of a stream; `CONTINUATION` the frame that carries the rest of a
-  header block too large for one.
+  with a type (DATA, HEADERS, ACK). In HTTP/2, `END_STREAM` is the flag on
+  the last frame of a stream, and `CONTINUATION` the frame that carries the
+  rest of a header block too large for one.
+- **Transport parameters** — the settings each QUIC endpoint announces in
+  its handshake (RFC 9000 §18): the credit it grants, how many streams the
+  peer may open, how long an idle connection lives.
 - **HPACK** — HTTP/2's header compression (RFC 7541): each side keeps a
   table of the fields already sent, and later sends an index in place of
   the field.
-- **GOAWAY** — the HTTP/2 and HTTP/3 frame that says the connection takes
-  no new request; those in flight finish.
-- **RST_STREAM** — the HTTP/2 frame that ends one stream, and only it,
-  without closing the connection (RESET_STREAM in HTTP/3 and QUIC).
+- **QPACK** — HTTP/3's header compression (RFC 9204): HPACK redone for
+  streams that may arrive out of order.
 - **0-RTT** — early data: on a resumed connection, a client may send its
   first request with its first packet, before the handshake ends; a third
   party can replay it, so only a request a duplicate does not hurt should
   be accepted.
-- **QPACK** — HTTP/3's header compression (RFC 9204): HPACK redone for
-  streams that may arrive out of order.
-- **PATH_CHALLENGE, PATH_RESPONSE** — the QUIC frame that checks a path
-  reaches the peer, and the peer's answer echoing its data.
+- **AEAD** — authenticated encryption with associated data: a cipher that
+  encrypts a message and proves that neither it nor the clear bytes sent
+  beside it were changed (AES-GCM, ChaCha20-Poly1305); TLS 1.3 and QUIC
+  protect every record or packet with one.
+- **Key update** — changing a QUIC connection's encryption keys in the
+  middle of the connection (RFC 9001 §6); either end may start one, and an
+  end must before its cipher's packet budget runs out.
+- **Stateless reset** — what a QUIC endpoint sends for a connection it no
+  longer knows (RFC 9000 §10.3): a packet carrying a token the peer learnt
+  earlier, so that the peer closes at once instead of waiting for its
+  timeout.
 - **GREASE** — values a protocol reserves to be sent at random, so that a
   peer that chokes on unknown values is found before a real extension
   needs them.
+
+## Frames
+
+- **HEADERS, DATA** — the two HTTP/2 and HTTP/3 frames a request or a
+  response is made of: HEADERS carries its header block, compressed by
+  HPACK or QPACK (a request's method and path, a response's status, and
+  their fields); DATA the bytes of its body.
+- **RST_STREAM** — the HTTP/2 frame that ends one stream, and only it,
+  without closing the connection (RESET_STREAM in HTTP/3 and QUIC).
+- **GOAWAY** — the HTTP/2 and HTTP/3 frame that says the connection takes
+  no new request; those in flight finish.
+- **Flow control** — a receiver's limit on how much its peer may send
+  (bytes on the connection or on one stream, or streams opened), raised by
+  granting **credit** as the receiver consumes what came.
+- **ACK** — the QUIC frame by which a receiver acknowledges the packets it
+  has received, by ranges of packet numbers; data whose packet is not
+  acknowledged in time is sent again.
+- **MAX_DATA** — the QUIC frame that raises the connection's credit: how
+  many bytes the peer may send, all streams together.
+- **MAX_STREAM_DATA** — the QUIC frame that raises one stream's credit: how
+  many bytes the peer may send on it.
+- **MAX_STREAMS** — the QUIC frame that raises how many streams the peer may
+  open.
+- **STOP_SENDING** — the QUIC frame by which a receiver asks the peer to
+  stop sending on one stream; the peer answers with RESET_STREAM.
+- **NEW_CONNECTION_ID** — the QUIC frame that hands the peer a fresh
+  identifier for the connection, which the peer may put on its packets in
+  place of the current one, after a connection migration for instance.
+- **PATH_CHALLENGE, PATH_RESPONSE** — the QUIC frame that checks a path
+  reaches the peer, and the peer's answer echoing its data.
+- **CONNECTION_CLOSE** — the QUIC frame that closes the whole connection
+  at once, with an error code and a reason.
 
 ## The network path
 
 - **RTT** — round-trip time: how long a packet takes to reach the peer and
   its answer to come back.
+- **Loopback** — the network interface by which a machine talks to itself
+  (`127.0.0.1`, `::1`): its packets never reach a wire, so a benchmark over
+  it measures the software and none of the network.
 - **MTU** — the largest packet a link carries in one piece; a datagram
   larger than the path's MTU is fragmented or dropped.
 - **NAT** — network address translation: a router that rewrites the
   address and port of outgoing packets; a mobile one changes them without
-  warning, which QUIC follows as a migration.
+  warning. QUIC follows such a change, or a client's own move to another
+  address, as a **connection migration**: the connection carries on from
+  the new address while it checks that path, and falls back if the path
+  never answers.
 - **AQM** — active queue management: a router that marks or drops packets
   before its queue is full, so that senders slow down early.
 - **Congestion controller** — the part of a transport that decides how much
@@ -208,12 +360,20 @@ places is.
 - **Reno, NewReno** — the classic congestion controller: the window grows by
   one datagram per round trip and halves on each loss episode; NewReno
   (RFC 9002 §7) is the form QUIC describes, and `net/quic`'s default.
+- **CUBIC** — a congestion controller (RFC 9438): after a loss its window
+  shrinks less than Reno's, then grows back along a cubic curve, flat near
+  the size the loss happened at and steep away from it.
+- **BBR** — a congestion controller that keeps a model of the path, the
+  highest delivery rate and the lowest round trip seen recently, and sends
+  at that pace, reading a loss as a sign of how much the path holds rather
+  than as the signal to back off.
 
 ## Identity and credentials
 
 - **Principal** — who a request is, as authentication established it.
-- **Grant** — what a principal is allowed to do, as authorisation
-  established it.
+- **Grant** — what a principal may see, as authorisation established it:
+  the principal itself, which becomes part of the key requests are batched
+  by, and any other dimension that bounds the request.
 - **JWT** — JSON Web Token: a signed token carrying claims, sent as a
   bearer credential; `web` verifies those signed with HMAC or a public key.
 - **Claims** — the statements a token makes about its holder: who (`sub`),
@@ -241,10 +401,24 @@ places is.
 - **Nanoseconds per element (ns/element)** — the unit of the core's
   measurements; the ceiling is 0.219 ns, an operator's budget 1.5 ns per
   stage.
+- **Throughput** — how much work passes per unit of time, in bytes or
+  requests per second, as against the latency of one.
+- **Sign test** — the statistical test behind a benchmark's verdict: over
+  rounds run in pairs, before and after a change, did one side win enough
+  rounds that chance no longer explains it? It assumes nothing about the
+  noise.
 - **0dep** — "zero dependencies": the standard library and the recorded
   `golang.org/x` modules only (ADR 0002), nothing else.
 - **ADR** — Architecture Decision Record: one structural decision, its
   problem, the decision and why, in [design/adr](design/adr/).
+- **Experimental** — said of a package or a symbol outside the
+  compatibility promise: its code is tested and measured, but nothing
+  promises it keeps its shape.
+- **Responder** — in a multiplexed connection, the part between the reader
+  of the socket and its writer that frames, in order, the responses the
+  calls return; HTTP/3 has none.
+- **JSON Lines** — a text format with one JSON value per line, read and
+  written a value at a time.
 - **Fuzzing** — feeding a parser masses of generated inputs, mutated from a
   corpus, to find one that makes it crash or loop; Go runs it with
   `go test -fuzz`, and CI plays it on the parsers.
