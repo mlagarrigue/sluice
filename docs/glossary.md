@@ -9,9 +9,9 @@ places is.
 
 - **Stream** — a sequence of batches of values, produced only when someone
   reads it. Two other senses meet it in the documents: in HTTP/2, HTTP/3
-  and QUIC, one independent flow of bytes inside a connection, one request
-  and its response in HTTP; in JetStream and in Redis, the log of messages
-  (entries, in Redis) the server keeps.
+  and QUIC, one independent flow of bytes inside a connection, in HTTP
+  most often one request and its response; in JetStream and in Redis, a
+  named log of messages (entries, in Redis) the server keeps.
 - **Batch** — a slice of values processed together; the unit of transport
   of the whole library, a thousand by default.
 - **Element** — one value of a stream; a batch carries several, and the
@@ -194,10 +194,11 @@ places is.
 - **LSN** — log sequence number: a position in the WAL, written like
   `0/16B3748`; logical replication resumes from one.
 - **Logical replication** — PostgreSQL's stream of the committed changes of
-  chosen tables (every insert, update and delete, in commit order), read
-  through a **replication slot**, the server object that remembers how far
-  its reader has got and keeps the WAL until then; `postgres.Replication`
-  reads it and tells the server what has been processed.
+  chosen tables (every insert, update, delete and truncate, in commit
+  order), read through a **replication slot**, the server object that
+  remembers how far its reader has got and keeps the WAL until then;
+  `postgres.Replication` reads it and tells the server what has been
+  processed.
 - **Publication** — the PostgreSQL object, made by `CREATE PUBLICATION`,
   that names the tables logical replication sends; like the slot, the
   caller creates it in SQL, and it outlives any connection.
@@ -214,12 +215,25 @@ places is.
   speaks, over one connection.
 - **JetStream** — the part of the NATS messaging server that keeps messages
   in *streams* and delivers one again until it is acknowledged.
-- **Consumer, pull consumer** — in JetStream, a named reader of a stream,
-  whose position the server keeps (not the consumer side of a pipeline or
-  a connector, under Source); a pull consumer receives messages only when
-  the program asks for a batch of them. In Redis, a **consumer group**
-  shares a stream among several readers, each entry going to one of them
-  until it is acknowledged.
+- **Consumer, pull consumer** — in JetStream, the named object, kept by
+  the server, through which one program or several read a stream: it
+  remembers what was delivered and what was acknowledged (`nats.Consumer`
+  reads through one). A pull consumer hands messages over only when a
+  program asks for a batch of them. In Redis, a **consumer group** plays
+  the JetStream consumer's part, sharing a stream among several named
+  readers, its consumers: each entry goes to one of them and stays
+  pending with it until acknowledged. Outside those, a consumer is
+  whatever code reads a stream, and so sets its pace (a connector that
+  receives batches is one, under Source); reading a JetStream consumer, a
+  Redis group or a replication stream, it is also the code that
+  acknowledges what it handled.
+- **Acknowledgement** — what a receiver sends back about what it got; what
+  it vouches for depends on who speaks. A transport's (QUIC's ACK): the
+  bytes arrived, whatever becomes of them. A JetStream stream's, to a
+  publisher: the message is stored. That of the code that handled a
+  JetStream message, a Redis entry or a replicated change: it is
+  processed and need not come again; until then the server keeps it and
+  may deliver it again.
 
 ## Web and network
 
@@ -297,6 +311,35 @@ places is.
   peer that chokes on unknown values is found before a real extension
   needs them.
 
+## The life of a connection
+
+- **Peer** — the other end of a connection, seen from the end being
+  described: a server's peer is its client, a client's its server. Also
+  said of another implementation Sluice is tested against (quic-go, curl),
+  which plays that other end.
+- **Connection ID (connection identifier)** — the label a QUIC packet
+  carries to name its connection: each end chooses the ones its peer must
+  put on the packets it sends, and a server finds a datagram's connection
+  by that label, not by the address it came from — which is what lets a
+  connection outlive a change of address.
+- **Retry** — the QUIC packet a server may answer a client's first packet
+  with, before any handshake, to make the client prove its address: it
+  carries a token, and the client starts again with that token in its
+  first packet, one round trip later (`ListenerConfig.AlwaysRetry` asks
+  it of every client).
+- **1-RTT** — the keys a QUIC handshake ends with, and the packets they
+  protect: all that follows the handshake travels in them. The name says
+  when a client can first use them, one round trip after its first packet;
+  a connection whose 0-RTT data is refused carries on in 1-RTT, where
+  what was sent early has to be sent again.
+- **Drain** — to finish what is already there and take nothing new: a
+  server that shuts down drains its connections, taking no new request,
+  letting those in flight finish, and cutting what remains only when the
+  wait it was given runs out. To drain a source, a result or a body is to
+  read what is left of it to the end, often only to discard it. Not QUIC's
+  *draining* state, where a connection its peer has closed sends nothing
+  more and only waits for late packets to pass.
+
 ## Frames
 
 - **HEADERS, DATA** — the two HTTP/2 and HTTP/3 frames a request or a
@@ -322,8 +365,8 @@ places is.
 - **STOP_SENDING** — the QUIC frame by which a receiver asks the peer to
   stop sending on one stream; the peer answers with RESET_STREAM.
 - **NEW_CONNECTION_ID** — the QUIC frame that hands the peer a fresh
-  identifier for the connection, which the peer may put on its packets in
-  place of the current one, after a connection migration for instance.
+  connection ID to keep in reserve: the peer puts it on its packets in
+  place of the current one when the connection migrates, for instance.
 - **PATH_CHALLENGE, PATH_RESPONSE** — the QUIC frame that checks a path
   reaches the peer, and the peer's answer echoing its data.
 - **CONNECTION_CLOSE** — the QUIC frame that closes the whole connection
@@ -339,11 +382,10 @@ places is.
 - **MTU** — the largest packet a link carries in one piece; a datagram
   larger than the path's MTU is fragmented or dropped.
 - **NAT** — network address translation: a router that rewrites the
-  address and port of outgoing packets; a mobile one changes them without
-  warning. QUIC follows such a change, or a client's own move to another
-  address, as a **connection migration**: the connection carries on from
-  the new address while it checks that path, and falls back if the path
-  never answers.
+  address and port of outgoing packets; a mobile network's changes them
+  without warning. QUIC follows such a change, or a client's own move to
+  another address, as a **connection migration**: the connection carries
+  on from the new address while it checks that path.
 - **AQM** — active queue management: a router that marks or drops packets
   before its queue is full, so that senders slow down early.
 - **Congestion controller** — the part of a transport that decides how much
