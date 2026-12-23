@@ -105,8 +105,8 @@ places is.
   spends something: a CPU profile names the functions that took the time,
   a mutex profile the code that held a lock others waited for. In the
   path benchmarks, a profile is also one emulated network path: a named
-  set of the path's conditions (delay, loss, reordering, link rate,
-  queue).
+  set of the path's conditions, among them delay, loss, reordering, link
+  rate and queue.
 - **S1 … S14** — the fourteen verifiable security guarantees listed in the
   [Security section](design/architecture.md#security--verifiable-properties)
   of the architecture, which refers to them by number.
@@ -522,10 +522,10 @@ places is.
   (WSL2). On Windows the scripts need it, and several published figures
   were measured under it.
 - **CI** — continuous integration: what a service runs on its own (the
-  build, the tests, the checks) when code is pushed or proposed, on a
-  machine that is not its author's; the project's runs on GitHub, on each
-  push to `main` and each pull request, and on a timer for the longer
-  runs.
+  build, the tests, the checks) when code is pushed or proposed, or at
+  set times, on a machine that is not its author's; the project's runs on
+  GitHub, on each push to `main` and each pull request, and, for some
+  runs, on a timer.
 - **Dependabot** — GitHub's service that watches a repository's
   dependencies and opens a pull request to update one: a security update
   when an advisory names it, a version update when a newer version
