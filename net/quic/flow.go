@@ -80,10 +80,12 @@ func (q *recvQuota) receive(newHighest uint64) error {
 // consume releases bytes to the application and reports whether the peer
 // should be granted more: once half the window is spent, the announcement is
 // renewed rather than letting the sender drain it to zero and stall a round
-// trip (§4.2 leaves the policy open; half-window is the usual one).
+// trip (§4.2 leaves the policy open; half-window is the usual one). Once max
+// has saturated at varint.Max it cannot rise, so a renewal would repeat the
+// last announcement: consume asks for none.
 func (q *recvQuota) consume(n uint64) (grant bool) {
 	q.consumed += n
-	return q.max-q.consumed < q.window/2
+	return q.max < varint.Max && q.max-q.consumed < q.window/2
 }
 
 // nextMax is the announcement consume asked for. It raises max here, as
@@ -97,8 +99,9 @@ func (q *recvQuota) consume(n uint64) (grant bool) {
 // returnStreamSlotLocked makes the same choice for MAX_STREAMS (§19.11).
 //
 // The announcement saturates at varint.Max: a MAX_DATA or MAX_STREAM_DATA
-// carries a variable-length integer, and no offset past 2^62-1 exists
-// (§4.5, §19.9, §19.10). Config.Validate accepts windows up to that value,
+// carries a variable-length integer, whose range ends at 2^62-1 (§16), and
+// no offset past 2^62-1 can be delivered on a stream, as no flow control
+// credit can cover it (§19.8). Config.Validate accepts windows up to that value,
 // so consumed + window can pass it; the comparison below also keeps the
 // sum from wrapping a uint64 whatever the two operands.
 func (q *recvQuota) nextMax() uint64 {

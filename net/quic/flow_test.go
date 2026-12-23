@@ -171,3 +171,42 @@ func TestResetStreamUnderMaximalWindowsGrantsEncodableCredit(t *testing.T) {
 	}
 	_ = c.Close()
 }
+
+func TestRecvQuotaAtVarintMaximumAsksForNoFurtherGrant(t *testing.T) {
+	q := newRecvQuota(varint.Max)
+	q.consumed = varint.Max - 10
+	q.nextMax()
+	if q.max != varint.Max {
+		t.Fatalf("max = %d, want the varint maximum", q.max)
+	}
+	for i := range 5 {
+		if q.consume(1) {
+			t.Fatalf("consumption %d asked for a grant identical to the one announced: max cannot rise past %d", i+1, uint64(varint.Max))
+		}
+	}
+}
+
+func TestSaturatedConnectionWindowQueuesNoRepeatedMaxData(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.InitialMaxData = varint.Max
+	cfg.InitialMaxStreamDataBidiRemote = varint.Max
+	cfg.InitialMaxStreamDataBidiLocal = varint.Max
+	cfg.InitialMaxStreamDataUni = varint.Max
+	c := newConn(&fuzzSink{addr: "flow:self"}, fakeFuzzAddr("flow:peer"),
+		[]byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, false, cfg)
+
+	f := varint.Append(nil, FrameResetStream)
+	f = appendStreamID(f, 0)
+	f = varint.Append(f, 0)
+	f = varint.Append(f, 1<<61+1)
+	if err := c.frames(spaceApplication, f, time.Now()); err != nil {
+		t.Fatalf("frames: %v", err)
+	}
+	for range 5 {
+		c.release(4, 0, 1)
+	}
+	if got := len(c.grants); got != 0 {
+		t.Errorf("grant bytes queued: %d, want none: the peer already holds the maximal credit and each release re-queued it", got)
+	}
+	_ = c.Close()
+}
