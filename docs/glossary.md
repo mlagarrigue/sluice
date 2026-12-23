@@ -105,7 +105,7 @@ places is.
   spends something: a CPU profile names the functions that took the time,
   a mutex profile the code that held a lock others waited for. In the
   path benchmarks, a profile is also one emulated network path: a named
-  set of delay, loss, reordering and queue.
+  set of delay, loss, reordering, link rate and queue.
 - **S1 … S14** — the fourteen verifiable security guarantees listed in the
   [Security section](design/architecture.md#security--verifiable-properties)
   of the architecture, which refers to them by number.
@@ -363,7 +363,8 @@ places is.
   once); they describe their sender, and nothing in them is negotiated.
 - **RST_STREAM** — the HTTP/2 frame that ends one stream, and only it,
   without closing the connection; HTTP/3 has no such frame and uses
-  QUIC's RESET_STREAM, by which the sending end abandons a stream.
+  QUIC's RESET_STREAM, by which the sending end abandons a stream, and
+  STOP_SENDING, by which the receiving end asks it to.
 - **GOAWAY** — the HTTP/2 and HTTP/3 frame that says the connection takes
   no new request; those in flight finish.
 - **PING** — the HTTP/2 and QUIC frame that only makes the peer answer (in
@@ -464,17 +465,18 @@ places is.
 ## The project's own words
 
 - **Nanoseconds per element (ns/element)** — the unit of the core's
-  measurements: the ceiling is what a native `for range` loop costs
-  (0.219 ns), the least any operator could cost, and a core operator's
+  measurements: every figure is given as a multiple of the ceiling, what
+  a native `for range` loop costs (0.219 ns), and a core operator's
   budget is about 1.5 ns per stage.
 - **Throughput** — how much work passes per unit of time, in bytes or
   requests per second, as against the latency of one.
 - **Hot path** — the code that runs once per unit of work (an element, a
   packet, a request), so that its cost is multiplied by their number.
 - **Sign test** — the statistical test behind a benchmark's verdict: over
-  paired rounds that run the code before a change and the code after it
-  in turn, did one side win enough rounds that chance no longer explains
-  it? It assumes nothing about the noise.
+  paired rounds that run the two sides in turn (the code before a change
+  and the code after it, or two libraries), did one side win enough
+  rounds that chance no longer explains it? It assumes nothing about the
+  noise.
 - **0dep** — "zero dependencies": the standard library and the recorded
   `golang.org/x` modules only (ADR 0002), nothing else.
 - **ADR** — Architecture Decision Record: one structural decision, its
@@ -511,20 +513,22 @@ places is.
   two against each other, and the HTTP/3 benchmarks drive Sluice's server
   with its client.
 - **pgx** — a widely used PostgreSQL driver written in Go, with its own
-  connection pool; not Sluice's driver, but one its benchmarks set beside
-  it, with lib/pq and `database/sql`.
+  connection pool; not Sluice's driver, but the reference its benchmarks
+  measure the connector against (lib/pq, and pgx behind `database/sql`,
+  appear on a few rows).
 - **WSL** — Windows Subsystem for Linux: the part of Windows that runs
   Linux programs beside it, on a real Linux kernel since its version 2
   (WSL2). On Windows the scripts need it, and several published figures
   were measured under it.
-- **CI** — continuous integration: what a service replays on its own on
-  each pushed commit and each pull request (the build, the tests, the
-  checks), on a machine that is not their author's; the project's runs
-  on GitHub.
+- **CI** — continuous integration: what a service replays on its own (the
+  build, the tests, the checks) on each pushed commit and each pull
+  request, and on a timer for the longer runs, on a machine that is not
+  their author's; the project's runs on GitHub.
 - **Dependabot** — GitHub's service that watches a repository's
   dependencies and opens a pull request to update one: a security update
   when an advisory names it, a version update when a newer version
   appears.
 - **govulncheck** — the Go team's tool that checks a module's code against
-  the public Go vulnerability database and reports a vulnerability only
-  when the code reaches it.
+  the public Go vulnerability database and fails only on a vulnerability
+  the code reaches; one in a dependency the code never calls is mentioned
+  without failing the check.
