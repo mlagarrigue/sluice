@@ -1263,8 +1263,14 @@ func (c *Conn) framesIn(space int, early bool, payload []byte, now time.Time) er
 
 	// peerClosed says the packet carried the peer's CONNECTION_CLOSE: the
 	// frames after it are not acted on, but the packet's own last pass
-	// still runs. See the frame's case below.
+	// still runs, and the connection closes only once it has, on every way
+	// out. See the frame's case below.
 	peerClosed := false
+	defer func() {
+		if peerClosed {
+			_ = c.Close()
+		}
+	}()
 
 frames:
 	for _, f := range frames {
@@ -1372,22 +1378,8 @@ frames:
 		case f.Type == frameConnectionClose || f.Type == frameConnectionClose|1:
 			c.rxProgress = true
 			c.handlePeerClose(f)
-			// Out of the loop, not out of the function: the packet's
-			// fourth pass still has to run. Returning here, the STREAM
-			// bytes of the same packet would be reassembled, acknowledged
-			// — so the peer counts them received — and then dropped,
-			// because the pass that moves them to the read buffers or to
-			// the batch callback (dispatchDeltas) would be skipped; the
-			// same two frames in two packets are delivered normally, so
-			// whether the application saw the bytes would depend on how
-			// the peer had filled its packets. No text requires the delivery — §10.2 lets an
-			// endpoint treat streams as implicitly reset — but this
-			// package's own contract announces it: Read serves s.buf
-			// first, and dispatchDeltas is written around "the bytes the
-			// peer did send are read first".
-			//
-			// Nothing leaves for the frames that follow: the connection is
-			// draining (§10.2.2) and writePacketLocked refuses them.
+			// Out of the loop, not out of the function, and the close
+			// left to the deferred call above: handlePeerClose says why.
 			peerClosed = true
 			break frames
 
@@ -2397,10 +2389,28 @@ type settledStream struct {
 
 // handlePeerClose acts on the peer's CONNECTION_CLOSE: record it as a
 // [ConnectionError] whatever its code — NO_ERROR included, since what a
-// code means is the caller's to judge — stop sending anything, including a
-// close of this end's own (§10.2.2), and end. A close that crossed this
-// end's own is read in the closing state and drains it, but Err stays nil
-// (failLocked).
+// code means is the caller's to judge — and stop sending anything, including
+// a close of this end's own (§10.2.2). A close that crossed this end's own is
+// read in the closing state and drains it, but Err stays nil (failLocked).
+//
+// It does not close the connection: framesIn does, once the packet that
+// carried the frame has had its fourth pass. Without that pass the STREAM
+// bytes of the same packet would be reassembled, acknowledged — so the peer
+// counts them received — and then dropped, never moved to the read buffers or
+// to the batch callback (dispatchDeltas); the same two frames in two packets
+// are delivered normally, so whether the application saw the bytes would
+// depend on how the peer had filled its packets. No text requires the
+// delivery — §10.2 lets an endpoint treat open streams as implicitly reset —
+// but this package's own contract announces it: Read serves s.buf first, and
+// dispatchDeltas is written around "the bytes the peer did send are read
+// first". The close waits for that pass too: a Read already parked wakes on
+// the closed channel, and were that channel closed before the bytes reach
+// s.buf, the Read would find the buffer still empty and report the close in
+// their place, where a Read that came later gets the bytes.
+//
+// Nothing leaves for the frames that follow, nor meanwhile: the connection
+// is draining, where an endpoint "MUST NOT send any packets" (§10.2.2), and
+// writePacketLocked refuses them.
 func (c *Conn) handlePeerClose(f Frame) {
 	c.mu.Lock()
 	c.enterDrainingLocked()
@@ -2418,7 +2428,6 @@ func (c *Conn) handlePeerClose(f Frame) {
 	}
 	c.failLocked(err)
 	c.mu.Unlock()
-	_ = c.Close()
 }
 
 // earlyCauseLocked is what DialEarly did to the peer's close f, or nil.

@@ -280,7 +280,9 @@ func (s *Stream) endForRead() {
 // to the error. A reset that arrives once Read has returned the last byte of
 // a finished stream, or [io.EOF], changes nothing: the stream was complete
 // and delivered (RFC 9000 §3.2, "Data Read"), and later Reads still return
-// [io.EOF].
+// [io.EOF]. A connection that closes is reported the same way, after what
+// had arrived: the bytes and the end carried by the packet that closed it
+// come first, whether the Read was already waiting or came later.
 //
 // Without a deadline ([Stream.SetReadDeadline]) the wait is unbounded: the
 // connection's idle timeout is what bounds a peer that went away, and a
@@ -301,6 +303,12 @@ func (s *Stream) Read(p []byte) (int, error) {
 	if s.sendOnly() {
 		return 0, fmt.Errorf("%w: stream %d is unidirectional and this end opened it: nothing to read", ErrQUIC, s.id)
 	}
+	// closed is the connection's close seen once in the select below. The
+	// close is reported only after one more look at the buffer and the end:
+	// with s.ready and the close both pending, select picks at random, and
+	// what the packet that closed the connection carried is already in
+	// s.buf — framesIn closes only once that packet is dispatched.
+	closed := false
 	for {
 		if s.refused() {
 			return 0, ErrEarlyDataRejected
@@ -347,10 +355,13 @@ func (s *Stream) Read(p []byte) (int, error) {
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			return 0, os.ErrDeadlineExceeded
 		}
+		if closed {
+			return 0, errClosed
+		}
 		select {
 		case <-s.ready:
 		case <-s.conn.closed:
-			return 0, errClosed
+			closed = true
 		}
 	}
 }

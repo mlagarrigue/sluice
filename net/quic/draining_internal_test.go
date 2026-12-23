@@ -181,6 +181,60 @@ func TestStreamBytesSurviveACloseInTheSamePacket(t *testing.T) {
 	})
 }
 
+// A Read already parked when the packet with the stream's last bytes and a
+// CONNECTION_CLOSE arrives gets those bytes, then the end of the stream, as a
+// Read that starts after the packet does: what Read returns does not depend
+// on when the reader parked.
+//
+// The close used to be made while the packet's frames were still being
+// read, before its STREAM bytes reached the read buffer: the parked Read
+// woke on the closed channel, found the buffer empty and reported the close.
+// Many rounds, since each one is a fresh ordering of the two goroutines.
+func TestAParkedReadGetsTheBytesOfThePacketThatCloses(t *testing.T) {
+	type result struct {
+		got string
+		err error
+	}
+	for round := range 50 {
+		c := boundsConn(t, false)
+		if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "he", false), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		s := c.streamIfOpen(0)
+		if s == nil {
+			t.Fatal("stream 0 was never opened by the peer's STREAM frame")
+		}
+		p := make([]byte, 32)
+		if n, err := s.Read(p); n != 2 || err != nil {
+			t.Fatalf("setup: the first Read returned %d, %v; want the 2 bytes", n, err)
+		}
+		done := make(chan result, 1)
+		go func() {
+			q := make([]byte, 32)
+			n, err := s.Read(q)
+			done <- result{string(q[:n]), err}
+		}()
+		WaitReadParked(t)
+		payload := streamFrame(nil, 0, 2, "llo", true)
+		payload = append(payload, closeFrameBytes()...)
+		if err := c.frames(spaceApplication, payload, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var r result
+		select {
+		case r = <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the parked Read never returned")
+		}
+		if r.got != "llo" || r.err != nil {
+			t.Fatalf("round %d: the parked Read returned %q, %v; want %q then the end", round, r.got, r.err, "llo")
+		}
+		if _, err := s.Read(p); !errors.Is(err, io.EOF) {
+			t.Fatalf("round %d: the Read after the bytes returned %v; want io.EOF, the stream's FIN coming before the close", round, err)
+		}
+	}
+}
+
 // RFC 9000 §10.2.2: "While otherwise identical to the closing state, an
 // endpoint in the draining state MUST NOT send any packets." A peer may
 // coalesce its handshake-time close behind an ack-eliciting packet: the
