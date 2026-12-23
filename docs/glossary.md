@@ -101,6 +101,11 @@ places is.
   package): how many batches and elements that point has let through, and,
   across a `parallel.Async`, which side is the slower. Not the *probe* side
   of a join, which is the other side from the build side.
+- **Profile** — a record, sampled while a program runs, of where it
+  spends something: a CPU profile names the functions that took the time,
+  a mutex profile the code that held a lock others waited for. In the
+  path benchmarks, a profile is also one emulated network path: a named
+  set of delay, loss, reordering and queue.
 - **S1 … S14** — the fourteen verifiable security guarantees listed in the
   [Security section](design/architecture.md#security--verifiable-properties)
   of the architecture, which refers to them by number.
@@ -167,8 +172,9 @@ places is.
 ## PostgreSQL
 
 - **PostgreSQL** — the open-source relational database server that
-  `database/postgres` speaks to directly, over its wire protocol, with no
-  driver in between.
+  `database/postgres` speaks to directly, over its wire protocol: it is
+  its own driver, with neither `database/sql` nor a third-party driver in
+  between.
 - **OID** — the number PostgreSQL gives each type (and every other catalog
   object); a result describes its columns' types by OID.
 - **Codec** — how one PostgreSQL type travels in binary (`pgtype.Codec`):
@@ -226,14 +232,16 @@ places is.
   In the general sense, a consumer is whatever code reads a stream, and so
   sets its pace (a connector that receives batches is one, under Source);
   reading a JetStream consumer, a Redis group or a replication stream, it
-  is also the code that acknowledges what it handled.
+  is also the code that acknowledges what it handled. In the design
+  records and the benchmarks, a consumer is also an application or a
+  module built on Sluice, outside this repository.
 - **Acknowledgement** — what a receiver sends back about what it got; what
   it vouches for depends on who speaks. A transport's (QUIC's ACK): the
   bytes arrived, whatever becomes of them. A JetStream stream's, to a
   publisher: the message is stored. That of the code that handled a
   JetStream message, a Redis entry or a replicated change: it is
-  processed and need not come again; until then the server keeps it and
-  may deliver it again.
+  processed and need not come again; until then the server keeps it
+  pending and may deliver it again.
 
 ## Web and network
 
@@ -349,12 +357,13 @@ places is.
 - **Trailers** — the fields a request or a response sends after its body
   (a checksum, a final status): in HTTP/2 and HTTP/3 a second HEADERS
   frame, after the last DATA; in HTTP/1.1 the lines after the last chunk.
-- **SETTINGS** — the HTTP/2 and HTTP/3 frame each end sends first, to
-  announce its own limits for the connection (how many streams at once,
-  how large a header list); they describe their sender, and nothing in
-  them is negotiated.
+- **SETTINGS** — the HTTP/2 and HTTP/3 frame each end sends first (in
+  HTTP/3, first on its control stream), to announce its own limits for
+  the connection (how large a header list; in HTTP/2, how many streams at
+  once); they describe their sender, and nothing in them is negotiated.
 - **RST_STREAM** — the HTTP/2 frame that ends one stream, and only it,
-  without closing the connection (RESET_STREAM in HTTP/3 and QUIC).
+  without closing the connection; HTTP/3 has no such frame and uses
+  QUIC's RESET_STREAM, by which the sending end abandons a stream.
 - **GOAWAY** — the HTTP/2 and HTTP/3 frame that says the connection takes
   no new request; those in flight finish.
 - **PING** — the HTTP/2 and QUIC frame that only makes the peer answer (in
@@ -455,17 +464,17 @@ places is.
 ## The project's own words
 
 - **Nanoseconds per element (ns/element)** — the unit of the core's
-  measurements; the ceiling is 0.219 ns, an operator's budget 1.5 ns per
-  stage.
+  measurements: the ceiling is what a native `for range` loop costs
+  (0.219 ns), the least any operator could cost, and a core operator's
+  budget is about 1.5 ns per stage.
 - **Throughput** — how much work passes per unit of time, in bytes or
   requests per second, as against the latency of one.
 - **Hot path** — the code that runs once per unit of work (an element, a
-  packet, a request), so that its cost is multiplied by their number; a
-  change that touches one comes with a benchmark.
+  packet, a request), so that its cost is multiplied by their number.
 - **Sign test** — the statistical test behind a benchmark's verdict: over
-  rounds run in pairs, before and after a change, did one side win enough
-  rounds that chance no longer explains it? It assumes nothing about the
-  noise.
+  paired rounds that run the code before a change and the code after it
+  in turn, did one side win enough rounds that chance no longer explains
+  it? It assumes nothing about the noise.
 - **0dep** — "zero dependencies": the standard library and the recorded
   `golang.org/x` modules only (ADR 0002), nothing else.
 - **ADR** — Architecture Decision Record: one structural decision, its
@@ -491,6 +500,8 @@ places is.
 
 - **h2spec** — a public test suite that sends an HTTP/2 server the cases of
   RFC 9113 and checks each answer.
+- **h3spec** — a public test suite that sends an HTTP/3 and QUIC server
+  the cases of their RFCs and checks each answer.
 - **Interop runner (QUIC Interop Runner)** — the public test suite that
   pairs QUIC implementations two by two, one as the client and the other
   as the server, across a simulated network, and judges each test case (a
@@ -500,9 +511,20 @@ places is.
   two against each other, and the HTTP/3 benchmarks drive Sluice's server
   with its client.
 - **pgx** — a widely used PostgreSQL driver written in Go, with its own
-  connection pool; not Sluice's driver, but the one its benchmarks set
-  beside it.
+  connection pool; not Sluice's driver, but one its benchmarks set beside
+  it, with lib/pq and `database/sql`.
 - **WSL** — Windows Subsystem for Linux: the part of Windows that runs
   Linux programs beside it, on a real Linux kernel since its version 2
   (WSL2). On Windows the scripts need it, and several published figures
   were measured under it.
+- **CI** — continuous integration: what a service replays on its own on
+  each pushed commit and each pull request (the build, the tests, the
+  checks), on a machine that is not their author's; the project's runs
+  on GitHub.
+- **Dependabot** — GitHub's service that watches a repository's
+  dependencies and opens a pull request to update one: a security update
+  when an advisory names it, a version update when a newer version
+  appears.
+- **govulncheck** — the Go team's tool that checks a module's code against
+  the public Go vulnerability database and reports a vulnerability only
+  when the code reaches it.
