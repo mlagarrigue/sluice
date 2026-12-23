@@ -281,9 +281,9 @@ places is.
 - **Datagram** — one UDP packet, sent and received whole; a QUIC endpoint
   puts one or more QUIC packets in each.
 - **Frame** — the unit HTTP/2, HTTP/3 and QUIC cut their bytes into, each
-  with a type (DATA, HEADERS, ACK). In HTTP/2, `END_STREAM` is the flag on
-  the last frame of a stream, and `CONTINUATION` the frame that carries the
-  rest of a header block too large for one.
+  with a type (DATA, HEADERS, ACK). In HTTP/2, `END_STREAM` is the flag by
+  which a sender ends its side of a stream, and `CONTINUATION` the frame
+  that carries the rest of a header block too large for one.
 - **Transport parameters** — the settings each QUIC endpoint announces in
   its handshake (RFC 9000 §18): the credit it grants, how many streams the
   peer may open, how long an idle connection lives.
@@ -346,13 +346,27 @@ places is.
   response is made of: HEADERS carries its header block, compressed by
   HPACK or QPACK (a request's method and path, a response's status, and
   their fields); DATA the bytes of its body.
+- **Trailers** — the fields a request or a response sends after its body
+  (a checksum, a final status): in HTTP/2 and HTTP/3 a second HEADERS
+  frame, after the last DATA; in HTTP/1.1 the lines after the last chunk.
+- **SETTINGS** — the HTTP/2 and HTTP/3 frame each end sends first, to
+  announce its own limits for the connection (how many streams at once,
+  how large a header list); they describe their sender, and nothing in
+  them is negotiated.
 - **RST_STREAM** — the HTTP/2 frame that ends one stream, and only it,
   without closing the connection (RESET_STREAM in HTTP/3 and QUIC).
 - **GOAWAY** — the HTTP/2 and HTTP/3 frame that says the connection takes
   no new request; those in flight finish.
+- **PING** — the HTTP/2 and QUIC frame that only makes the peer answer (in
+  HTTP/2 with a PING echoing its eight bytes, in QUIC by acknowledging its
+  packet): its sender learns that the connection still lives, and how long
+  a round trip takes. Not the `PING` command of Redis.
 - **Flow control** — a receiver's limit on how much its peer may send
   (bytes on the connection or on one stream, or streams opened), raised by
   granting **credit** as the receiver consumes what came.
+
+## QUIC frames
+
 - **ACK** — the QUIC frame by which a receiver acknowledges the packets it
   has received, by ranges of packet numbers; data whose packet is not
   acknowledged in time is sent again.
@@ -445,6 +459,9 @@ places is.
   stage.
 - **Throughput** — how much work passes per unit of time, in bytes or
   requests per second, as against the latency of one.
+- **Hot path** — the code that runs once per unit of work (an element, a
+  packet, a request), so that its cost is multiplied by their number; a
+  change that touches one comes with a benchmark.
 - **Sign test** — the statistical test behind a benchmark's verdict: over
   rounds run in pairs, before and after a change, did one side win enough
   rounds that chance no longer explains it? It assumes nothing about the
@@ -469,5 +486,23 @@ places is.
   which attack it stops.
 - **SemVer** — semantic versioning: major.minor.patch, where a major
   version may break what the previous offered; in v0, a minor one may.
+
+## Tools and other implementations
+
 - **h2spec** — a public test suite that sends an HTTP/2 server the cases of
   RFC 9113 and checks each answer.
+- **Interop runner (QUIC Interop Runner)** — the public test suite that
+  pairs QUIC implementations two by two, one as the client and the other
+  as the server, across a simulated network, and judges each test case (a
+  handshake, a transfer, a migration) passed or failed.
+- **quic-go** — another implementation of QUIC and HTTP/3 written in Go,
+  which shares no code with Sluice: the interoperability tests play the
+  two against each other, and the HTTP/3 benchmarks drive Sluice's server
+  with its client.
+- **pgx** — a widely used PostgreSQL driver written in Go, with its own
+  connection pool; not Sluice's driver, but the one its benchmarks set
+  beside it.
+- **WSL** — Windows Subsystem for Linux: the part of Windows that runs
+  Linux programs beside it, on a real Linux kernel since its version 2
+  (WSL2). On Windows the scripts need it, and several published figures
+  were measured under it.
