@@ -1502,8 +1502,8 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 // to the preferred address that server offered: the parameter forbids a
 // new local address only towards the address the handshake used.
 func (c *Conn) Rebind(pc net.PacketConn) error {
-	if pc == nil {
-		return errors.New("quic: Rebind to a nil socket")
+	if err := requireSocket("pc", pc); err != nil {
+		return err
 	}
 	if err := checkSocket("pc", pc); err != nil {
 		return err

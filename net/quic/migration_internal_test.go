@@ -1415,8 +1415,8 @@ func TestRebindRefusals(t *testing.T) {
 	if err := client.Rebind(&recordingPC{}); err == nil {
 		t.Error("a client accepted Rebind before its handshake confirmed")
 	}
-	if err := client.Rebind(nil); err == nil {
-		t.Error("Rebind(nil) was accepted")
+	if err := client.Rebind(nil); !errors.Is(err, ErrQUIC) {
+		t.Errorf("Rebind(nil) = %v, want an error matching ErrQUIC", err)
 	}
 	client.mu.Lock()
 	client.handshakeConfirmed = true
