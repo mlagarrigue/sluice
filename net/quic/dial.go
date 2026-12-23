@@ -95,10 +95,21 @@ func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Con
 // one a datagram came through from the one in use — and == panics on two
 // values of one dynamic type that holds a slice, a map or a function, at
 // any depth: a struct passed by value, typically. name says which argument
-// it is. A nil socket is left to the caller's own check.
+// it is. A nil socket passes: requireSocket refuses it where one is mandatory.
 func checkSocket(name string, pc net.PacketConn) error {
 	if pc != nil && !reflect.ValueOf(pc).Comparable() {
 		return fmt.Errorf("%w: %s is a %T, which == cannot compare; pass a comparable net.PacketConn (a pointer, typically)", ErrQUIC, name, pc)
+	}
+	return nil
+}
+
+// requireSocket refuses a nil socket for an argument the caller must give,
+// here, where the caller sees it, rather than as a panic in a goroutine that
+// reads it later. Entry points call it after their other checks, so that a
+// bad configuration is still named first; checkSocket does the rest.
+func requireSocket(name string, pc net.PacketConn) error {
+	if pc == nil {
+		return fmt.Errorf("%w: %s is nil; pass the net.PacketConn to use", ErrQUIC, name)
 	}
 	return nil
 }
@@ -121,6 +132,9 @@ func newClientConn(ctx context.Context, pc net.PacketConn, addr net.Addr, cfg *t
 		return nil, err
 	}
 	if err := checkOwnCertificates(cfg); err != nil {
+		return nil, err
+	}
+	if err := requireSocket("pc", pc); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {

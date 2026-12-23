@@ -423,8 +423,8 @@ whichever way the [exit conditions](exit-conditions.md) go.
 ## The socket is the caller's
 
 Every entry point takes a `net.PacketConn` and never opens one; it must
-be comparable with `==` (a pointer, typically), and one that is not is
-refused with an error matching `ErrQUIC`. Two things RFC 9000 asks of
+be non-nil and comparable with `==` (a pointer, typically), and one that
+is not is refused with an error matching `ErrQUIC`. Two things RFC 9000 asks of
 the socket itself — the IPv4 Don't Fragment bit (§14) and RFC 6437
 flow labels on IPv6 (§9.7) — are socket options with a different name
 on each operating system, so they live in the `net/quic/udp` helper:

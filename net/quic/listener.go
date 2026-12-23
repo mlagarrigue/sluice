@@ -770,6 +770,9 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 			return nil, err
 		}
 	}
+	if err := requireSocket("pc", pc); err != nil {
+		return nil, err
+	}
 	var preferredV4, preferredV6 *net.UDPAddr
 	if listenerCfg.Advanced.PreferredSocket != nil {
 		if listenerCfg.Advanced.PreferredSocket == pc {
