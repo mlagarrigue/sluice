@@ -1,6 +1,10 @@
 package quic
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/mlagarrigue/sluice/internal/varint"
+)
 
 // Flow control, RFC 9000 §4. Two directions, two levels.
 //
@@ -91,8 +95,18 @@ func (q *recvQuota) consume(n uint64) (grant bool) {
 // is about to receive, and a second bound (sent, computed) would double
 // the hot path's accounting to refuse a peer the next grant covers anyway.
 // returnStreamSlotLocked makes the same choice for MAX_STREAMS (§19.11).
+//
+// The announcement saturates at varint.Max: a MAX_DATA or MAX_STREAM_DATA
+// carries a variable-length integer, and no offset past 2^62-1 exists
+// (§4.5, §19.9, §19.10). Config.Validate accepts windows up to that value,
+// so consumed + window can pass it; the comparison below also keeps the
+// sum from wrapping a uint64 whatever the two operands.
 func (q *recvQuota) nextMax() uint64 {
-	q.max = q.consumed + q.window
+	if q.window > varint.Max-min(q.consumed, varint.Max) {
+		q.max = varint.Max
+	} else {
+		q.max = q.consumed + q.window
+	}
 	return q.max
 }
 

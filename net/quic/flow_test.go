@@ -125,3 +125,49 @@ func TestStreamGrowthDoesNotWrapTheConnectionCredit(t *testing.T) {
 		wantCode(t, err, transportFlowControl, "five streams grown past InitialMaxData")
 	})
 }
+
+// A grant is a variable-length integer on the wire, so it saturates at
+// varint.Max instead of running past it, whatever the window.
+func TestRecvQuotaNextMaxSaturatesAtVarintMax(t *testing.T) {
+	q := newRecvQuota(varint.Max)
+	q.consumed = 1<<61 + 1
+	if got := q.nextMax(); got != varint.Max {
+		t.Errorf("nextMax = %d, want %d", got, uint64(varint.Max))
+	}
+	if q.max != varint.Max {
+		t.Errorf("max = %d, want %d: the enforced bound must match the grant", q.max, uint64(varint.Max))
+	}
+}
+
+// Under windows of 2^62-1, a RESET_STREAM whose final size is past half of
+// them is within both limits and is credited back; the renewed MAX_DATA must
+// be encodable, not panic the read path.
+func TestResetStreamUnderMaximalWindowsGrantsEncodableCredit(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.InitialMaxData = varint.Max
+	cfg.InitialMaxStreamDataBidiRemote = varint.Max
+	cfg.InitialMaxStreamDataBidiLocal = varint.Max
+	cfg.InitialMaxStreamDataUni = varint.Max
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("2^62-1 windows must stay a valid configuration: %v", err)
+	}
+	c := newConn(&fuzzSink{addr: "flow:self"}, fakeFuzzAddr("flow:peer"),
+		[]byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, false, cfg)
+
+	f := varint.Append(nil, FrameResetStream)
+	f = appendStreamID(f, 0)
+	f = varint.Append(f, 0)
+	f = varint.Append(f, 1<<61+1)
+
+	// No Cleanup closing c: a panic unwinds with c.mu held and Close would
+	// wait on it for ever.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a RESET_STREAM within both flow-control limits panicked: %v", r)
+		}
+	}()
+	if err := c.frames(spaceApplication, f, time.Now()); err != nil {
+		t.Fatalf("frames: %v", err)
+	}
+	_ = c.Close()
+}
