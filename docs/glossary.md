@@ -201,9 +201,9 @@ places is.
   (PostgreSQL) to read it as a stream, or to write a stream into it.
 - **Recipe (connection recipe)** — the function a connector's `Connect`
   takes in place of a socket, and that opens one (`DialTCP`, `DialTLS`
-  where the connector has one, or the caller's own); the PostgreSQL
-  connector calls it again to cancel a statement, on a connection of its
-  own.
+  or `DialTLSDirect` where the connector has one, or the caller's own);
+  the PostgreSQL connector calls it again to cancel a statement, on a
+  connection of its own.
 - **Wire protocol** — the exact shape of the bytes exchanged with a server.
 - **Driver** — the library that speaks a database server's wire protocol on
   a program's behalf, so that the program sends queries and reads results
@@ -353,9 +353,10 @@ places is.
 - **ALPN** — the TLS extension by which the two ends agree, during the
   handshake, on the protocol they will speak (`h2`, `http/1.1`, `h3`).
 - **HelloRetryRequest** — the answer of a TLS server whose client's first
-  message, the ClientHello, carries no key share for the key exchange
-  group it wants: the client starts again with a second ClientHello, one
-  round trip later.
+  message, the ClientHello, carries no **key share** (the client's half of
+  a key exchange, sent with the ClientHello) for the key exchange group
+  (the kind of exchange) it wants: the client starts again with a second
+  ClientHello, one round trip later.
 - **PSK** — pre-shared key: in TLS, a key both ends hold before the
   handshake begins; the one a session ticket, further down, leaves a
   client is what a later connection resumes with. The **binder** is the
@@ -552,10 +553,10 @@ places is.
 - **ACK** — the QUIC frame by which a receiver acknowledges the packets it
   has received, by ranges of packet numbers; data whose packet is not
   acknowledged in time is sent again. It also carries the **ACK delay**,
-  how long the receiver held back the acknowledgement of the latest of
-  those packets, which the sender takes out of its measure of the round
-  trip; the transport parameter `max_ack_delay` is the longest an endpoint
-  means to hold one back.
+  how long the receiver held back the acknowledgement of the
+  highest-numbered of those packets, which the sender takes out of its
+  measure of the round trip; the transport parameter `max_ack_delay` is
+  the longest an endpoint means to hold one back.
 - **CRYPTO** — the QUIC frame that carries the TLS handshake's messages, in
   an ordered flow of its own, outside any stream.
 - **PADDING** — the QUIC frame that carries nothing and only makes its
@@ -694,7 +695,8 @@ places is.
   (ADR 0020): every exported identifier of a stable package, but those
   its documentation marks experimental, keeps its name, its shape and the
   behavior its documentation describes, and the strings a client compares
-  (diagnostic codes, message identifiers, JSON field names) do not change.
+  (diagnostic codes, message identifiers, the JSON field names of
+  `Report`, `Problem` and `Remedy`) do not change.
 - **Stable package** — a package of the root module under the
   compatibility promise: one that is neither experimental, nor `internal`,
   nor under `example/`.
