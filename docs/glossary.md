@@ -403,8 +403,9 @@ places is.
   that carries the rest of a header block too large for one.
 - **Pseudo-header** — one of the fields, their names beginning with a
   colon, in which HTTP/2 and HTTP/3 carry what HTTP/1.1 writes on its
-  first line: `:method`, `:scheme`, `:authority` and `:path` for a
-  request, `:status` for a response.
+  first line, in its `Host` field or leaves to the connection: `:method`,
+  `:scheme`, `:authority` and `:path` for a request, `:status` for a
+  response.
 - **Control stream** — in HTTP/3, the stream each end opens for the
   connection itself rather than for a request: its SETTINGS and its
   GOAWAY travel there.
@@ -651,7 +652,7 @@ places is.
 - **Module** — in Go, a tree of packages versioned together under one
   `go.mod` file, which names its import path and the modules it requires.
 - **Nested module** — a module in a subdirectory of the repository, with a
-  `go.mod` of its own: it depends on Sluice, never the reverse, and is not
+  `go.mod` of its own: the root module never depends on it, and it is not
   published (`benchmarks/`, `interop/`).
 - **godoc** — the documentation Go builds from the comment written above a
   package or an exported identifier, read on pkg.go.dev or with `go doc`;
@@ -661,14 +662,16 @@ places is.
 - **Compatibility promise** — what Sluice commits to from v1 until v2
   (ADR 0020): every exported identifier of a stable package keeps its
   name, its shape and the behavior its documentation describes.
-- **Stable package** — a package under the compatibility promise: one that
-  is neither experimental, nor `internal`, nor under `example/`.
+- **Stable package** — a package of the root module under the
+  compatibility promise: one that is neither experimental, nor `internal`,
+  nor under `example/`.
 - **Experimental** — said of a package or a symbol outside the
   compatibility promise: its code is tested and measured, but nothing
   promises it keeps its shape; its **exit conditions**, checkable one by
   one, are what it must prove to enter the promise.
-- **Supported** — said of a package outside the experimental label and
-  under the compatibility promise: the opposite of experimental.
+- **Supported** — said of a package: it is a stable package, the opposite
+  of experimental. Said of anything else, the word keeps its everyday
+  sense.
 
 ## The project's own words
 
@@ -702,8 +705,8 @@ places is.
 - **JSON Lines** — a text format with one JSON value per line, read and
   written a value at a time.
 - **Fuzzing** — feeding a parser masses of generated inputs, mutated from a
-  corpus, to find one that makes it crash or loop; Go runs it with
-  `go test -fuzz`, and CI plays it on the parsers.
+  corpus, the sample inputs it starts from, to find one that makes it crash
+  or loop; Go runs it with `go test -fuzz`, and CI plays it on the parsers.
 - **CVE** — the public identifier of a known vulnerability
   (CVE-2023-44487, HTTP/2's "rapid reset"); a bound cited with its CVE says
   which attack it stops.
@@ -725,9 +728,9 @@ places is.
 - **curl** — the command-line HTTP client; the interoperability tests drive
   Sluice's HTTP/1.1, HTTP/2 and HTTP/3 servers with it.
 - **pgx** — a widely used PostgreSQL driver written in Go, with its own
-  connection pool; not Sluice's driver, but the reference its benchmarks
-  measure the connector against (lib/pq, and pgx behind `database/sql`,
-  appear on a few rows).
+  connection pool; Sluice does not build on it: it is the reference
+  Sluice's benchmarks measure the connector against (lib/pq, and pgx behind
+  `database/sql`, appear on a few rows).
 - **WSL** — Windows Subsystem for Linux: the part of Windows that runs
   Linux programs beside it, on a real Linux kernel since its version 2
   (WSL2). On Windows the scripts need it, and several published figures
