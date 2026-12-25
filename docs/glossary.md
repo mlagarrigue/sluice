@@ -28,8 +28,9 @@ places is.
   next, called once per batch — the native path's shape
   (`httpstream.Handler`, the `web/stream` stages).
 - **Pipeline** — a chain of stages read as one, from a source to the
-  terminal that makes it flow: a stream and the operators applied to it.
-  Not Pipelining, further down, nor the `Pipeline` methods of
+  terminal that makes it flow: a stream and the operators applied to it,
+  or, on the native path, the stages called in turn on each batch. Not
+  Pipelining, further down, nor the `Pipeline` methods of
   `database/postgres` and `database/redis`, which send several queries or
   commands that way.
 - **Pull / push** — in pull, the reader asks for the next batch; in push,
@@ -68,9 +69,11 @@ places is.
 - **Periphery** — the packages that speak to an external system, grouped
   by that system as the standard library's are (`database/postgres`,
   `net/httpstream`, `web`); the core knows none of them.
-- **Cross-cutting extension** — a package at the root of the module that
-  serves pipelines whatever external system they speak to, and belongs to
-  none (`diagnostics`, `gateway`, `probe`, `pushdown`, `phase`).
+- **Cross-cutting extension** — a package at the root of the module,
+  neither the core nor an operator package (`join`, `window`, `parallel`,
+  `distinct`), that serves pipelines whatever external system they speak
+  to, and belongs to none (`diagnostics`, `gateway`, `probe`, `pushdown`,
+  `phase`).
 
 ## Go, for a newcomer
 
@@ -128,8 +131,9 @@ places is.
   package): how many batches and elements that point has let through, and,
   across a `parallel.Async`, which side is the slower. Not the *probe* side
   of a join, which is the other side from the build side. Nor QUIC's
-  probe, a packet sent only to learn something of the path: whether it
-  reaches the peer, or how large a datagram it carries.
+  probe, a packet sent to learn something: whether what was sent arrived
+  (the PTO's, further down), whether it reaches the peer, or how large a
+  datagram it carries.
 - **Profile** — a record, sampled while a program runs, of where it
   spends something: a CPU profile names the functions that took the time,
   a mutex profile the code that held a lock others waited for. In the
@@ -195,16 +199,20 @@ places is.
 - **Connector** — the code that speaks an external system's protocol
   (PostgreSQL) to read it as a stream, or to write a stream into it.
 - **Recipe (connection recipe)** — the function a connector's `Connect`
-  takes in place of a socket, and that opens one (`DialTCP`, `DialTLS`, or
-  the caller's own); the connector calls it again whenever it needs
-  another connection to the same server.
+  takes in place of a socket, and that opens one (`DialTCP`, `DialTLS`
+  where the protocol has one, or the caller's own); the PostgreSQL
+  connector calls it again to cancel a statement, on a connection of its
+  own.
 - **Wire protocol** — the exact shape of the bytes exchanged with a server.
 - **Driver** — the library that speaks a database server's wire protocol on
   a program's behalf, so that the program sends queries and reads results
   without writing the bytes itself.
 - **Hydration** — filling a Go struct from a result row.
 - **Transaction** — statements a database applies together or not at all:
-  committed, all their changes stay; rolled back, none does.
+  committed, all their changes stay; rolled back, none does. In
+  PostgreSQL, a statement that fails inside one leaves it aborted: every
+  later statement is refused until it ends, and a commit then rolls it
+  back.
 - **Savepoint** — a mark inside a transaction to return to: rolling back to
   it undoes what followed, and the transaction carries on
   (`tx.Savepoint`, `tx.RollbackTo`).
@@ -246,8 +254,9 @@ places is.
   again; bounded once, when the connection is built
   (`Config.StatementCacheSize`), the least recently used closed past it.
 - **COPY** — PostgreSQL's bulk transfer command: rows streamed in one
-  operation rather than one statement each; `Conn.CopyFrom` opens one, in
-  binary, and its `Copier` sends a batch at a time.
+  operation rather than one statement each; `Conn.CopyFrom` returns a
+  `Copier`, which opens one in binary per transaction and sends a batch
+  at a time.
 - **Advisory lock** — a lock the application names itself (a number),
   held by the PostgreSQL server for a session; it locks no row or table.
 - **WAL** — PostgreSQL's write-ahead log: every change, written before the
@@ -273,9 +282,17 @@ places is.
 - **SSLRequest** — the message by which a PostgreSQL client, on a plain
   socket, asks the server to switch to TLS; the server accepts or refuses,
   and only then does the TLS handshake begin (`DialTLS`).
+- **Command tag** — the short word a PostgreSQL server returns when a
+  statement completes (`UPDATE 3`), with the row count for the commands
+  that have one.
 - **ReadyForQuery** — the message by which a PostgreSQL server ends its
   answer to a query, or to several sent together: it is ready for the
   next, and says whether a transaction is open.
+- **Sync** — the message that ends a run of requests sent together; the
+  server answers it with ReadyForQuery, and after an error skips
+  everything up to it.
+- **NULL** — SQL's mark for no value: not any value, the empty one
+  included; `-1` as a length on the wire.
 - **CopyData** — the PostgreSQL message that carries the bytes of a COPY:
   a chunk of the rows, cut wherever its sender chose, not row by row.
 - **LISTEN / NOTIFY** — PostgreSQL's built-in publish and subscribe: a
@@ -628,8 +645,9 @@ places is.
   and issues their tokens (an OpenID Connect service), signing them with
   a private key only it holds. It publishes the public keys that verify
   them, often as a JSON document called a **JWKS** (JSON Web Key Set).
-- **Dimension** — an axis on which a grant permits values (`region`), read
-  from a claim; `grant.Allows("region", "eu")` asks one.
+- **Dimension** — an axis on which a grant permits values (`region`), set
+  by the `Authorizer`, from a claim or elsewhere;
+  `grant.Allows("region", "eu")` asks one.
 - **HMAC** — a signature computed with a secret key both sides hold; a
   verifier with the key checks that a token was signed with it.
 - **PBKDF2** — a function that derives a key from a password slowly, by
@@ -660,15 +678,17 @@ places is.
 - **SemVer** — semantic versioning: major.minor.patch, where a major
   version may break what the previous offered; in v0, a minor one may.
 - **Compatibility promise** — what Sluice commits to from v1 until v2
-  (ADR 0020): every exported identifier of a stable package keeps its
-  name, its shape and the behavior its documentation describes.
+  (ADR 0020): every exported identifier of a stable package, but those
+  its documentation marks experimental, keeps its name, its shape and the
+  behavior its documentation describes.
 - **Stable package** — a package of the root module under the
   compatibility promise: one that is neither experimental, nor `internal`,
   nor under `example/`.
-- **Experimental** — said of a package or a symbol outside the
-  compatibility promise: its code is tested and measured, but nothing
-  promises it keeps its shape; its **exit conditions**, checkable one by
-  one, are what it must prove to enter the promise.
+- **Experimental** — said of a package or a symbol whose documentation
+  carries the label: outside the compatibility promise: its code is
+  tested and measured, but nothing promises it keeps its shape; its
+  **exit conditions**, checkable one by one, are what it must prove to
+  enter the promise.
 - **Supported** — said of a package: it is a stable package, the opposite
   of experimental. Said of anything else, the word keeps its everyday
   sense.
@@ -704,9 +724,10 @@ places is.
   calls return; HTTP/3 has none.
 - **JSON Lines** — a text format with one JSON value per line, read and
   written a value at a time.
-- **Fuzzing** — feeding a parser masses of generated inputs, mutated from a
-  corpus, the sample inputs it starts from, to find one that makes it crash
-  or loop; Go runs it with `go test -fuzz`, and CI plays it on the parsers.
+- **Fuzzing** — feeding code, a parser most often, masses of generated
+  inputs, mutated from a corpus, the sample inputs it starts from, to find
+  one that makes it crash, loop or answer wrongly; Go runs it with
+  `go test -fuzz`, and CI plays every fuzz target each night.
 - **CVE** — the public identifier of a known vulnerability
   (CVE-2023-44487, HTTP/2's "rapid reset"); a bound cited with its CVE says
   which attack it stops.
