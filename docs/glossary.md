@@ -27,12 +27,12 @@ places is.
   operator, over the whole stream, or as a function from one batch to the
   next, called once per batch — the native path's shape
   (`httpstream.Handler`, the `web/stream` stages).
-- **Pipeline** — a chain of stages read as one, from a source to the
-  terminal that makes it flow: a stream and the operators applied to it,
-  or, on the native path, the stages called in turn on each batch. Not
-  Pipelining, further down, nor the `Pipeline` methods of
-  `database/postgres` and `database/redis`, which send several queries or
-  commands that way.
+- **Pipeline** — a chain of stages read as one: a stream and the operators
+  applied to it, from a source to the terminal that makes it flow, or, on
+  the native path, the stages called in turn on each batch of requests the
+  server reads. Not Pipelining, further down, nor the `Pipeline` methods
+  of `database/postgres` and `database/redis`, which send several queries
+  or commands that way.
 - **Pull / push** — in pull, the reader asks for the next batch; in push,
   the source sends it when it has it. Sluice is pull-based.
 - **Back-pressure** — what slows a source down when the reader cannot keep
@@ -133,7 +133,8 @@ places is.
   of a join, which is the other side from the build side. Nor QUIC's
   probe, a packet sent to learn something: whether what was sent arrived
   (the PTO's, further down), whether it reaches the peer, or how large a
-  datagram it carries.
+  datagram it carries. Nor the probe of BBR, further down, a stretch in
+  which the sender raises its rate to learn whether the path holds more.
 - **Profile** — a record, sampled while a program runs, of where it
   spends something: a CPU profile names the functions that took the time,
   a mutex profile the code that held a lock others waited for. In the
@@ -200,7 +201,7 @@ places is.
   (PostgreSQL) to read it as a stream, or to write a stream into it.
 - **Recipe (connection recipe)** — the function a connector's `Connect`
   takes in place of a socket, and that opens one (`DialTCP`, `DialTLS`
-  where the protocol has one, or the caller's own); the PostgreSQL
+  where the connector has one, or the caller's own); the PostgreSQL
   connector calls it again to cancel a statement, on a connection of its
   own.
 - **Wire protocol** — the exact shape of the bytes exchanged with a server.
@@ -211,8 +212,8 @@ places is.
 - **Transaction** — statements a database applies together or not at all:
   committed, all their changes stay; rolled back, none does. In
   PostgreSQL, a statement that fails inside one leaves it aborted: every
-  later statement is refused until it ends, and a commit then rolls it
-  back.
+  later statement is refused until it ends or rolls back to a savepoint,
+  the next entry, and committing it while aborted rolls it back.
 - **Savepoint** — a mark inside a transaction to return to: rolling back to
   it undoes what followed, and the transaction carries on
   (`tx.Savepoint`, `tx.RollbackTo`).
@@ -255,7 +256,7 @@ places is.
   (`Config.StatementCacheSize`), the least recently used closed past it.
 - **COPY** — PostgreSQL's bulk transfer command: rows streamed in one
   operation rather than one statement each; `Conn.CopyFrom` returns a
-  `Copier`, which opens one in binary per transaction and sends a batch
+  `Copier`, which opens one in binary per transaction and takes a batch
   at a time.
 - **Advisory lock** — a lock the application names itself (a number),
   held by the PostgreSQL server for a session; it locks no row or table.
@@ -351,6 +352,14 @@ places is.
   where the two ends agree on keys and check certificates.
 - **ALPN** — the TLS extension by which the two ends agree, during the
   handshake, on the protocol they will speak (`h2`, `http/1.1`, `h3`).
+- **HelloRetryRequest** — the answer of a TLS server whose client's first
+  message, the ClientHello, carries no key share for the key exchange
+  group it wants: the client starts again with a second ClientHello, one
+  round trip later.
+- **PSK** — pre-shared key: in TLS, a key both ends hold before the
+  handshake begins; the one a session ticket, further down, leaves a
+  client is what a later connection resumes with. The **binder** is the
+  proof, in the ClientHello, that the client holds the PSK it offers.
 - **HTTP** — the web's protocol of requests and responses, in three versions
   that Sluice serves natively: **HTTP/1.1** (RFC 9112), text over a TCP
   connection, its requests answered in turn; **HTTP/2** (RFC 9113), binary
@@ -542,7 +551,11 @@ places is.
 
 - **ACK** — the QUIC frame by which a receiver acknowledges the packets it
   has received, by ranges of packet numbers; data whose packet is not
-  acknowledged in time is sent again.
+  acknowledged in time is sent again. It also carries the **ACK delay**,
+  how long the receiver held back the acknowledgement of the latest of
+  those packets, which the sender takes out of its measure of the round
+  trip; the transport parameter `max_ack_delay` is the longest an endpoint
+  means to hold one back.
 - **CRYPTO** — the QUIC frame that carries the TLS handshake's messages, in
   an ordered flow of its own, outside any stream.
 - **PADDING** — the QUIC frame that carries nothing and only makes its
@@ -680,7 +693,8 @@ places is.
 - **Compatibility promise** — what Sluice commits to from v1 until v2
   (ADR 0020): every exported identifier of a stable package, but those
   its documentation marks experimental, keeps its name, its shape and the
-  behavior its documentation describes.
+  behavior its documentation describes, and the strings a client compares
+  (diagnostic codes, message identifiers, JSON field names) do not change.
 - **Stable package** — a package of the root module under the
   compatibility promise: one that is neither experimental, nor `internal`,
   nor under `example/`.
@@ -727,7 +741,7 @@ places is.
 - **Fuzzing** — feeding code, a parser most often, masses of generated
   inputs, mutated from a corpus, the sample inputs it starts from, to find
   one that makes it crash, loop or answer wrongly; Go runs it with
-  `go test -fuzz`, and CI plays every fuzz target each night.
+  `go test -fuzz`, and CI runs it each night.
 - **CVE** — the public identifier of a known vulnerability
   (CVE-2023-44487, HTTP/2's "rapid reset"); a bound cited with its CVE says
   which attack it stops.
