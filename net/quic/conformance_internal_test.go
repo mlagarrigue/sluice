@@ -167,11 +167,11 @@ func TestCloseCodeForTLSAlerts(t *testing.T) {
 // RFC 9001 §6 wants a TLS KeyUpdate message closed as 0x010a
 // (unexpected_message); after the handshake crypto/tls sends that alert on
 // a record layer QUIC does not have and returns an error without it, and
-// the close is 0x0150 (internal_error) — what the package's godoc says, the
-// deviation it records. The godoc used to promise 0x010a. Here the server
-// sends the client one, in a 1-RTT CRYPTO frame, and reads the code of the
-// client's CONNECTION_CLOSE. This test turns red the day crypto/tls
-// surfaces the alert: the godoc is then to be corrected the other way.
+// the close is 0x0150 (internal_error) — the deviation "TLS, in detail" in
+// docs/reference/protocol-positions.md records. Here the server sends the
+// client one, in a 1-RTT CRYPTO frame, and reads the code of the client's
+// CONNECTION_CLOSE. This test turns red the day crypto/tls surfaces the
+// alert: that document is then to be corrected the other way.
 func TestAPostHandshakeKeyUpdateClosesAsInternalError(t *testing.T) {
 	client, server := plainPair(t)
 	// A TLS KeyUpdate handshake message: type 24, length 1, update_not_requested.
