@@ -447,3 +447,105 @@ func TestSealedZeroRTTPacketLeavesBeforeTheOneRTTSealerIsInstalled(t *testing.T)
 		t.Fatalf("%d datagram(s) carried a 0-RTT packet after the 1-RTT sealer was installed", n)
 	}
 }
+
+// refusalWatch counts the datagrams that carry a 0-RTT packet and, among
+// them, those written after the server's refusal of 0-RTT was taken
+// (earlyRejected). A datagram is written under the connection's mu, so the
+// flag read here is the one in force when it left.
+type refusalWatch struct {
+	net.PacketConn
+	c    *Conn
+	all  atomic.Int32
+	late atomic.Int32
+}
+
+func (w *refusalWatch) WriteTo(p []byte, addr net.Addr) (int, error) {
+	for d := p; len(d) > 0 && d[0]&0x80 != 0; {
+		h, rest, err := parseLongHeader(d)
+		if err != nil {
+			break
+		}
+		if h.Type == packetZeroRTT {
+			w.all.Add(1)
+			if w.c != nil && w.c.earlyRejected {
+				w.late.Add(1)
+			}
+			break
+		}
+		d = rest
+	}
+	return w.PacketConn.WriteTo(p, addr)
+}
+
+// refuse plays the server's refusal of 0-RTT as crypto/tls reports it, and
+// the end of the gathering that pump runs under, with the second writer gone.
+func refuse(t *testing.T, c *Conn) {
+	t.Helper()
+	if _, err := c.handleTLSEvent(tls.QUICEvent{Kind: tls.QUICRejectedEarlyData}); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	rejected := c.earlyRejected
+	c.gatherLocked(false)
+	c.mu.Unlock()
+	c.writersIn.Add(-1)
+	if !rejected {
+		t.Fatal("precondition lost: the refusal was not taken")
+	}
+}
+
+// Two 0-RTT packets are gathered: the second sealed the first into the
+// datagram and is the pending one. The refusal then arrives (RFC 9001 §5.6:
+// "A client SHOULD stop sending 0-RTT data if it receives an indication that
+// 0-RTT data has been rejected."). What is sealed in the datagram already
+// counts as sent and leaves before the refusal is taken, as the packet that
+// has not been sealed yet does not leave at all (sealLocked): one 0-RTT
+// packet is written, and none after the refusal.
+func TestSealedZeroRTTPacketLeavesBeforeTheRefusalIsTaken(t *testing.T) {
+	var watch *refusalWatch
+	c, _ := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn {
+		watch = &refusalWatch{PacketConn: tp}
+		return watch
+	}, "refusal")
+	watch.c = c
+	second, err := c.OpenUniStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Write(bytes.Repeat([]byte{0xA5}, 300)); err != nil {
+		t.Fatalf("0-RTT write: %v", err)
+	}
+	c.mu.Lock()
+	c.gatherLocked(true) // pump's
+	sealed := len(c.dgram) > 0
+	pending := c.dgramPend != nil && c.dgramPend.early
+	c.mu.Unlock()
+	if !sealed || !pending {
+		t.Fatalf("precondition lost: sealed bytes in the datagram %v, pending 0-RTT %v", sealed, pending)
+	}
+	refuse(t, c)
+	if n := watch.all.Load(); n != 1 {
+		t.Fatalf("%d datagram(s) carried a 0-RTT packet; want the one holding the packet sealed before the refusal", n)
+	}
+	if n := watch.late.Load(); n > 0 {
+		t.Fatalf("%d datagram(s) carried a 0-RTT packet after the refusal was taken", n)
+	}
+}
+
+// With a single 0-RTT packet, pending when the refusal arrives, nothing is
+// sealed: sealLocked drops it and nothing leaves.
+func TestPendingZeroRTTPacketIsDroppedWhenTheRefusalIsTaken(t *testing.T) {
+	var watch *refusalWatch
+	c, _ := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn {
+		watch = &refusalWatch{PacketConn: tp}
+		return watch
+	}, "refusalone")
+	watch.c = c
+	c.mu.Lock()
+	c.gatherLocked(true) // pump's
+	c.mu.Unlock()
+	refuse(t, c)
+	if n := watch.all.Load(); n > 0 {
+		t.Fatalf("%d datagram(s) carried a 0-RTT packet after the refusal", n)
+	}
+}
