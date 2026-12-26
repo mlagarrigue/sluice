@@ -9,7 +9,9 @@ import (
 
 // A typed nil socket — (*net.UDPConn)(nil) — passes an interface nil check
 // and would fail at its first read or write, out of the caller's reach: every
-// entry point that requires a socket refuses it up front.
+// entry point that takes one refuses it up front, the optional
+// PreferredSocket included: an interface left nil is "none", a typed nil is
+// a fault of the caller.
 func TestATypedNilSocketIsRefusedByEveryEntryPoint(t *testing.T) {
 	var pc *net.UDPConn
 	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
@@ -29,6 +31,16 @@ func TestATypedNilSocketIsRefusedByEveryEntryPoint(t *testing.T) {
 			return err
 		},
 		"Rebind": func() error { return client.Rebind(pc) },
+		"NewListener PreferredSocket": func() error {
+			main, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer main.Close()
+			var preferred *net.UDPConn
+			_, err = NewListener(main, ServerTLSForTest(t), DefaultConfig(), ListenerConfig{Advanced: AdvancedListenerConfig{PreferredSocket: preferred}})
+			return err
+		},
 	}
 	for name, call := range entries {
 		t.Run(name, func(t *testing.T) {

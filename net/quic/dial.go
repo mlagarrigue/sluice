@@ -95,7 +95,8 @@ func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Con
 // one a datagram came through from the one in use — and == panics on two
 // values of one dynamic type that holds a slice, a map or a function, at
 // any depth: a struct passed by value, typically. name says which argument
-// it is. A nil socket passes: requireSocket refuses it where one is mandatory.
+// it is. A nil socket passes, typed or not: requireSocket refuses it where
+// one is mandatory, and refuseTypedNilSocket where one is optional.
 func checkSocket(name string, pc net.PacketConn) error {
 	if pc != nil && !reflect.ValueOf(pc).Comparable() {
 		return fmt.Errorf("%w: %s is a %T, which == cannot compare; pass a comparable net.PacketConn (a pointer, typically)", ErrQUIC, name, pc)
@@ -103,23 +104,46 @@ func checkSocket(name string, pc net.PacketConn) error {
 	return nil
 }
 
+// isTypedNilSocket reports a socket that is an interface value holding a nil
+// pointer, map, slice, function or channel, such as a (*net.UDPConn)(nil): it
+// passes an interface comparison with nil but fails at the first use. A nil
+// interface is not one.
+func isTypedNilSocket(pc net.PacketConn) bool {
+	if pc == nil {
+		return false
+	}
+	switch v := reflect.ValueOf(pc); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	}
+	return false
+}
+
 // requireSocket refuses a nil socket for an argument the caller must give,
 // as an error the caller sees rather than as the panic of the first read or
 // write through it — in a Listener's read goroutine or in DialEarly's
-// handshake goroutine, out of the caller's reach. A typed nil, such as a
-// (*net.UDPConn)(nil), is nil too: it passes an interface comparison but
-// fails at the first use. NewListener, Dial, DialEarly and Rebind call it
-// after their other checks, so that a bad configuration is still named
-// first; checkSocket does the rest.
+// handshake goroutine, out of the caller's reach. A typed nil counts as nil
+// (isTypedNilSocket). NewListener, Dial, DialEarly and Rebind call it after
+// their other checks, so that a bad configuration is still named first;
+// checkSocket does the rest.
 func requireSocket(name string, pc net.PacketConn) error {
 	if pc == nil {
 		return fmt.Errorf("%w: %s is nil; pass the net.PacketConn to use", ErrQUIC, name)
 	}
-	switch v := reflect.ValueOf(pc); v.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
-		if v.IsNil() {
-			return fmt.Errorf("%w: %s is a nil %T; pass the net.PacketConn to use", ErrQUIC, name, pc)
-		}
+	if isTypedNilSocket(pc) {
+		return fmt.Errorf("%w: %s is a nil %T; pass the net.PacketConn to use", ErrQUIC, name, pc)
+	}
+	return nil
+}
+
+// refuseTypedNilSocket is what an optional socket is held to: a nil interface
+// means the caller gave none, and passes; a typed nil is refused, since it
+// reads as given and would panic at its first use. Most likely it is a
+// variable of a concrete type that was assigned under a condition, a fault of
+// the caller's that is named, not guessed to mean "absent".
+func refuseTypedNilSocket(name string, pc net.PacketConn) error {
+	if isTypedNilSocket(pc) {
+		return fmt.Errorf("%w: %s is a nil %T; pass the net.PacketConn to use, or leave the interface nil to give none", ErrQUIC, name, pc)
 	}
 	return nil
 }

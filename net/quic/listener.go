@@ -248,9 +248,11 @@ type AdvancedListenerConfig struct {
 	// sides), and its connection then sends from this socket (§8.2.2: the
 	// answer to a probe must leave by the path it arrived on, which is what
 	// this socket is for). A client that never validates it simply stays
-	// where it is. nil announces nothing, and the main socket itself is
-	// refused by [NewListener]. The listener owns the socket from here and
-	// closes it with [Listener.Close].
+	// where it is. A nil interface announces nothing; a typed nil, such as a
+	// (*net.UDPConn)(nil) left by a variable assigned only under a condition, is
+	// refused by [NewListener], which would otherwise take it for a socket. The
+	// main socket itself is refused by [NewListener] too. The listener owns
+	// the socket from here and closes it with [Listener.Close].
 	PreferredSocket net.PacketConn
 
 	// PreferredIPv4 and PreferredIPv6 name the addresses announced for
@@ -744,6 +746,9 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 		return nil, err
 	}
 	if err := checkSocket("PreferredSocket", listenerCfg.Advanced.PreferredSocket); err != nil {
+		return nil, err
+	}
+	if err := refuseTypedNilSocket("PreferredSocket", listenerCfg.Advanced.PreferredSocket); err != nil {
 		return nil, err
 	}
 	if err := checkFIPSOnly(); err != nil {
