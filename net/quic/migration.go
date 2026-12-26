@@ -693,15 +693,18 @@ func (c *Conn) giveUpPathProbeLocked(now time.Time) {
 // path other than the one in use, whatever the one in use sends under: the
 // path left while it is challenged (§9.3.3); the last path validated, which a
 // move that never validates returns to (§9.3.2), for as long as the path in
-// use is unproven; a probe in flight, toward an address or from the preferred
-// socket; the preferred candidate; or an address answered. This is the one
-// list of holders: peerCIDNeededLocked keeps what it names, pickPeerCIDLocked
-// ranks it last, and releaseHeldCIDLocked ends most of what it names when the
-// path in use takes the identifier: not the return to the last validated
-// path, which loses the identifier instead. Callers hold mu.
+// use is unproven and the return may go under it (returnOwnsLastSeqLocked); a
+// probe in flight, toward an address or from the preferred socket; the
+// preferred candidate; or an address answered. This is the one list of
+// holders: peerCIDNeededLocked keeps what it names, pickPeerCIDLocked ranks it
+// last, and releaseHeldCIDLocked ends most of what it names when the path in
+// use takes the identifier: not the return to the last validated path, which
+// loses the identifier instead, and with it the hold, unless the two paths
+// are a NAT rebinding. Callers hold mu.
 func (c *Conn) heldByAnotherPathLocked(e peerCID) bool {
 	p := &c.pathProbe
-	if (p.oldPending && e.seq == p.oldSeq) || (c.pathUnprovenLocked() && e.seq == c.lastValidatedSeq) {
+	if (p.oldPending && e.seq == p.oldSeq) ||
+		(c.pathUnprovenLocked() && e.seq == c.lastValidatedSeq && c.returnOwnsLastSeqLocked()) {
 		return true
 	}
 	return len(e.cid) > 0 && (bytes.Equal(e.cid, p.targetCID) ||
@@ -903,8 +906,9 @@ func (c *Conn) retireUnusedPeerCIDsLocked() {
 // peerCIDNeededLocked reports whether something may still be sent under the
 // peer identifier e: it is the one in use, or another path holds it
 // (heldByAnotherPathLocked): the last path proven, which a move that never
-// validates returns to (§9.3.2), for as long as the path in use is unproven;
-// the path left, while that path is challenged (§9.3.3); a path being
+// validates returns to (§9.3.2), for as long as the path in use is unproven
+// and the return may go under it; the path left, while that path is
+// challenged (§9.3.3); a path being
 // probed — the preferred address's, from either end — or an address
 // answered (Conn.answered). Callers hold mu.
 func (c *Conn) peerCIDNeededLocked(e peerCID) bool {
@@ -2393,17 +2397,24 @@ func (c *Conn) rebindingLocked() bool {
 	return c.lastValidatedPC == c.pc && c.lastValidatedLocalSeq == c.pathLocalSeq
 }
 
+// returnOwnsLastSeqLocked reports whether a return to the last validated path
+// may go under the identifier that path used (lastValidatedSeq): the path in
+// use has not taken it since, by a Retire Prior To that left only that one
+// (lastValidatedTaken), or the two paths share this end's identifier on the
+// same socket. Callers hold mu.
+func (c *Conn) returnOwnsLastSeqLocked() bool {
+	return !c.lastValidatedTaken || c.rebindingLocked()
+}
+
 // returnOwnCIDLocked chooses the pooled peer identifier a return to the last
 // validated path goes under without sharing the one in use, or -1: the one
-// that path used, unless the path in use has taken it since, by a Retire
-// Prior To that left only that one (lastValidatedTaken), and the two paths
-// do not share this end's identifier on the same socket; the one its address
+// that path used, when it may (returnOwnsLastSeqLocked); the one its address
 // was answered under since, from the same socket; or one never used on any
 // path. Callers hold mu.
 func (c *Conn) returnOwnCIDLocked() int {
 	at := func(match func(peerCID) bool) int { return slices.IndexFunc(c.peerCIDs, match) }
 	if i := at(func(e peerCID) bool {
-		return e.seq == c.lastValidatedSeq && (!c.lastValidatedTaken || c.rebindingLocked())
+		return e.seq == c.lastValidatedSeq && c.returnOwnsLastSeqLocked()
 	}); i >= 0 {
 		return i
 	}

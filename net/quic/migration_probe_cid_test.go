@@ -592,3 +592,76 @@ func TestARetirePriorToThatTakesTheIdentifierOfTheLastValidatedPathChallengesThe
 			c.pathProbe.owed)
 	}
 }
+
+// RFC 9000 §5.1.2, "Endpoints SHOULD retire connection IDs when they are no
+// longer actively using either the local or destination address for which
+// the connection ID was used". The identifier of the last validated path that
+// an unproven path took by a Retire Prior To no longer takes a return there
+// (§9.5), so nothing holds it once the connection has moved on: when the next
+// path fails to validate and no identifier may go back, it is retired, and the
+// peer, at its active_connection_id_limit, issues the replacement the return
+// then goes under. Held instead, the connection stayed on the failed path
+// until its idle timeout.
+func TestATakenIdentifierOfTheLastValidatedPathIsRetiredOnceAnotherPathFails(t *testing.T) {
+	c, _ := newMigratableServer(t, "taken-held")
+	a := fakeFuzzAddr("taken-held:peerA")
+	b, cAddr := fakeFuzzAddr("taken-held:peerB"), fakeFuzzAddr("taken-held:peerC")
+	tok := make([]byte, 16)
+	now := time.Now()
+	frames := func(payload []byte) {
+		t.Helper()
+		if err := c.frames(spaceApplication, payload, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moveTo := func(addr net.Addr, localSeq uint64) {
+		c.mu.Lock()
+		c.rxLocalCIDSeq = localSeq // another identifier of this end than the last path's: not a rebinding
+		c.mu.Unlock()
+		rxFromNewAddress(c, addr, 1200, true)
+		c.maybeMigrate([]Frame{{Type: framePing}}, now)
+	}
+	c.mu.Lock()
+	c.params.ActiveConnIDLimit = 2
+	c.mu.Unlock()
+	frames(ncidFrame(1, 0, []byte("cli-cid1"), tok))
+
+	moveTo(b, 1)
+	// Retire Prior To 1 takes A's identifier; the resent challenge of A takes
+	// sequence 2, which becomes the one a return to A goes under.
+	frames(ncidFrame(2, 1, []byte("cli-cid2"), tok))
+	c.mu.Lock()
+	c.oldPathDeadlineLocked(now.Add(time.Hour))
+	c.mu.Unlock()
+	// Retire Prior To 2 leaves B only that one.
+	frames(ncidFrame(2, 2, []byte("cli-cid2"), tok))
+	frames(ncidFrame(3, 2, []byte("cli-cid3"), tok))
+	moveTo(cAddr, 2)
+
+	c.mu.Lock()
+	if !sameAddr(c.peer, cAddr) || string(c.dcid) != "cli-cid3" || c.lastValidatedSeq != 2 || !c.lastValidatedTaken {
+		t.Fatalf("setup: on %v under %q, last validated sequence %d taken %v; want C under cli-cid3, sequence 2 taken",
+			c.peer, c.dcid, c.lastValidatedSeq, c.lastValidatedTaken)
+	}
+	for range pathProbeMaxRetransmits + 2 {
+		now = now.Add(time.Hour)
+		c.pathProbeDeadlineLocked(now)
+	}
+	if !retired(c, 2) {
+		t.Errorf("after the validation of C failed, sequence 2 is still pooled (%v): no return may go under it, and a peer at its limit issues no replacement",
+			c.peerCIDs)
+	}
+	c.mu.Unlock()
+
+	frames(ncidFrame(4, 2, []byte("cli-cid4"), tok))
+	moveTo(a, 0)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !sameAddr(c.peer, a) || string(c.dcid) != "cli-cid4" {
+		t.Errorf("after the peer's replacement and its packet from A: on %v under %q, want A under cli-cid4", c.peer, c.dcid)
+	}
+	if c.closeErr != nil {
+		t.Errorf("the connection ended with %v", c.closeErr)
+	}
+}
