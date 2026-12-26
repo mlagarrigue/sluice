@@ -400,7 +400,7 @@ func ackWithECN(t *testing.T, largest byte, ect0, ect1, ce byte) Frame {
 func TestECNValidationAtItsEdges(t *testing.T) {
 	c := &Conn{}
 	c.spaces[spaceApplication].ecnSent = 10
-	c.validateECNLocked(spaceApplication, ackWithECN(t, 5, 3, 0, 0), ackOutcome{newlyAckedECT0: 3})
+	c.validateECNLocked(spaceApplication, ackWithECN(t, 5, 3, 0, 0), ackOutcome{newlyAckedECT0: 3, newlyAckedECT0OnPath: 3})
 	if c.ecn.phase != ecnCapable {
 		t.Fatalf("phase = %v after a valid frame", c.ecn.phase)
 	}

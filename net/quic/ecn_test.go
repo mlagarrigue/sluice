@@ -118,7 +118,7 @@ func TestECNValidationOutcomes(t *testing.T) {
 		c.spaces[spaceApplication].ecnSent = sent
 		return c
 	}
-	acked := ackOutcome{newlyAckedECT0: 5}
+	acked := ackOutcome{newlyAckedECT0: 5, newlyAckedECT0OnPath: 5}
 
 	c := fresh(5)
 	if newCE := c.validateECNLocked(spaceApplication, ack(9, [3]uint64{5, 0, 0}, true), acked); newCE != 0 {
@@ -177,7 +177,7 @@ func TestECNValidationOutcomes(t *testing.T) {
 	for _, f := range []Frame{ack(9, [3]uint64{}, false), ack(9, [3]uint64{1, 1, 1}, true)} {
 		c = fresh(5)
 		c.spaces[spaceApplication].ecnLargest, c.spaces[spaceApplication].ecnSawAck = 20, true
-		c.validateECNLocked(spaceApplication, f, ackOutcome{newlyAckedECT0: 5})
+		c.validateECNLocked(spaceApplication, f, ackOutcome{newlyAckedECT0: 5, newlyAckedECT0OnPath: 5})
 		if c.ecn.phase != ecnTesting {
 			t.Fatalf("a frame that did not raise the largest acknowledged changed the phase to %d", c.ecn.phase)
 		}
@@ -216,10 +216,10 @@ func TestECNCountsOfAFailedPhaseAreNotNewAfterAPathChange(t *testing.T) {
 			c.ecn.reset(true)
 			sp := &c.spaces[spaceApplication]
 			sp.ecnSent = 5
-			c.validateECNLocked(spaceApplication, ack(9, [3]uint64{5, 0, 0}), ackOutcome{newlyAckedECT0: 5})
+			c.validateECNLocked(spaceApplication, ack(9, [3]uint64{5, 0, 0}), ackOutcome{newlyAckedECT0: 5, newlyAckedECT0OnPath: 5})
 			// Five more leave marked; two come back CE and three cleared.
 			sp.ecnSent = 10
-			c.validateECNLocked(spaceApplication, ack(10, [3]uint64{5, 0, 2}), ackOutcome{newlyAckedECT0: 5})
+			c.validateECNLocked(spaceApplication, ack(10, [3]uint64{5, 0, 2}), ackOutcome{newlyAckedECT0: 5, newlyAckedECT0OnPath: 5})
 			if c.ecn.phase != ecnFailed {
 				t.Fatalf("setup: phase %d after cleared marks, want failed", c.ecn.phase)
 			}
@@ -231,7 +231,7 @@ func TestECNCountsOfAFailedPhaseAreNotNewAfterAPathChange(t *testing.T) {
 			c.ecn.reset(true) // a path change
 			sp.ecnSent = 13
 			want := [3]uint64{last[0] + 3, 0, last[2]} // three more ECT(0), no new CE
-			if newCE := c.validateECNLocked(spaceApplication, ack(12, want), ackOutcome{newlyAckedECT0: 3}); newCE != 0 {
+			if newCE := c.validateECNLocked(spaceApplication, ack(12, want), ackOutcome{newlyAckedECT0: 3, newlyAckedECT0OnPath: 3}); newCE != 0 {
 				t.Errorf("the first valid ACK after the path change reported %d new CE marks, want 0", newCE)
 			}
 			if c.ecn.phase != ecnCapable {
@@ -355,5 +355,147 @@ func TestECNReadsACEIncreaseOnAFrameThatAcknowledgesOnlyAnACKOnlyPacket(t *testi
 	}
 	if newCE := c.validateECNLocked(spaceApplication, ackFrame(t, 4, [3]uint64{4, 0, 1}), outC); newCE != 0 {
 		t.Fatalf("frame C reports %d new CE marks for the one frame B already reported", newCE)
+	}
+}
+
+// ecnAfterMove is a confirmed server that sent three PINGs marked ECT(0),
+// then followed its client to a new address. The recording socket cannot
+// mark, so the state a markable socket gives is installed by hand where the
+// package arms it: the start of the connection and the path change
+// (ecnState.reset(true), what resetPathStateLocked does through
+// useSocketOptions on a socket that marks). It returns the connection and
+// the packet numbers of the three packets sent before the move.
+func ecnAfterMove(t *testing.T, name string, move bool) (c *Conn, first, last uint64) {
+	t.Helper()
+	c, _ = newMigratableServer(t, name)
+	now := time.Now()
+	if err := c.frames(spaceApplication, ncidFrame(1, 0, []byte("cli-cid1"), make([]byte, 16)), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.ecn.reset(true)
+	first = c.spaces[spaceApplication].nextPN
+	c.mu.Unlock()
+	ecnSendMarked(t, c, 3)
+	c.mu.Lock()
+	last = c.spaces[spaceApplication].nextPN - 1
+	c.mu.Unlock()
+	if !move {
+		return c, first, last
+	}
+	rxFromNewAddress(c, fakeFuzzAddr(name+":peerB"), 1200, true)
+	if err := c.frames(spaceApplication, []byte{framePing}, now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	moved := sameAddr(c.peer, fakeFuzzAddr(name+":peerB"))
+	c.ecn.reset(true)
+	c.mu.Unlock()
+	if !moved {
+		t.Fatal("the server did not follow its client to the new address")
+	}
+	return c, first, last
+}
+
+// ecnSendMarked sends n ack-eliciting packets on the current path and checks
+// they left marked.
+func ecnSendMarked(t *testing.T, c *Conn, n int) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	before := c.spaces[spaceApplication].ecnSent
+	for range n {
+		if err := c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := c.spaces[spaceApplication].ecnSent - before; got != uint64(n) {
+		t.Fatalf("%d packets left marked, want %d", got, n)
+	}
+}
+
+func ecnAck(t *testing.T, c *Conn, ranges []pnRange, counts *[3]uint64) ecnPhase {
+	t.Helper()
+	var frame []byte
+	if counts != nil {
+		frame = appendAckFrame(nil, ranges, 0, *counts)
+	} else {
+		frame = appendAckFrame(nil, ranges, 0, [3]uint64{})
+	}
+	if err := c.frames(spaceApplication, frame, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ecn.phase
+}
+
+// RFC 9000 §13.4.2: ECN is validated for each path. After a path change, an
+// ACK of packets sent before it says nothing of the new path: it neither
+// validates the path with the counts of the path left, nor fails it for
+// marks that path lost; the new path's own test packet still decides.
+func TestECNAckOfThePathLeftDoesNotJudgeTheNewPath(t *testing.T) {
+	tests := []struct {
+		name string
+		left *[3]uint64 // what the peer reports for the three packets of the path left
+		own  [3]uint64  // the cumulative counts once the new path's packet arrived
+	}{
+		{name: "matching counts do not validate", left: &[3]uint64{3, 0, 0}, own: [3]uint64{4, 0, 0}},
+		{name: "no counts do not fail", left: nil, own: [3]uint64{1, 0, 0}},
+		{name: "short counts do not fail", left: &[3]uint64{1, 0, 0}, own: [3]uint64{2, 0, 0}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, first, last := ecnAfterMove(t, "ecnleft", true)
+			if got := ecnAck(t, c, []pnRange{{first, last}}, tt.left); got != ecnTesting {
+				t.Fatalf("phase %d after an ACK of the path left, want testing (%d)", got, ecnTesting)
+			}
+			ecnSendMarked(t, c, 1)
+			c.mu.Lock()
+			own := c.spaces[spaceApplication].nextPN - 1
+			c.mu.Unlock()
+			if got := ecnAck(t, c, []pnRange{{own, own}}, &tt.own); got != ecnCapable {
+				t.Errorf("phase %d after an ACK of the new path's own packet, want capable (%d)", got, ecnCapable)
+			}
+		})
+	}
+}
+
+// A frame that acknowledges packets of both paths cannot say which one lost
+// the marks its counts fall short of: the path in use fails, since not
+// marking is the safe side.
+func TestECNMixedAckWithShortCountsFailsTheNewPath(t *testing.T) {
+	c, first, last := ecnAfterMove(t, "ecnmixed", true)
+	ecnSendMarked(t, c, 1)
+	c.mu.Lock()
+	own := c.spaces[spaceApplication].nextPN - 1
+	c.mu.Unlock()
+	if got := ecnAck(t, c, []pnRange{{own, own}, {first, last}}, &[3]uint64{3, 0, 0}); got != ecnFailed {
+		t.Errorf("phase %d after four marked packets acknowledged with three marks counted, want failed (%d)", got, ecnFailed)
+	}
+}
+
+// Without a path change the same ACK validates the path: the change is what
+// the tests above turn on.
+func TestECNAckOfThePathInUseValidatesIt(t *testing.T) {
+	c, first, last := ecnAfterMove(t, "ecnsame", false)
+	if got := ecnAck(t, c, []pnRange{{first, last}}, &[3]uint64{3, 0, 0}); got != ecnCapable {
+		t.Errorf("phase %d after a valid ACK on an unchanged path, want capable (%d)", got, ecnCapable)
+	}
+}
+
+// RFC 9000 §13.4.2: a path change hands the new path a fresh ECN test on
+// what its socket gives.
+func TestPathChangeRearmsECN(t *testing.T) {
+	c := newIdleServerConn(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sharedOptions = func(net.PacketConn) socketOptions {
+		return socketOptions{fragmentable: true, ecn: true}
+	}
+	c.ecn = ecnState{phase: ecnFailed, tested: 3}
+	c.resetPathStateLocked()
+	if c.ecn.phase != ecnTesting || c.ecn.tested != 0 {
+		t.Errorf("after a path change ecn = %+v, want a fresh test (phase %d)", c.ecn, ecnTesting)
 	}
 }

@@ -428,7 +428,15 @@ type ackOutcome struct {
 	lost            [][]byte // payloads to queue for retransmission
 	lateAcked       [][]byte // payloads queued for packets the frame acknowledged after their loss (sentTracker.lost)
 	sawAckEliciting bool     // any newly acked packet was ack-eliciting
-	newlyAckedECT0  int      // newly acked packets that left marked ECT(0), for ECN validation
+	// newlyAckedECT0 counts the newly acked packets that left marked ECT(0),
+	// whichever path sent them: the peer's counts are cumulative over paths, and
+	// the arithmetic of RFC 9000 §13.4.2.1 reads them against this total.
+	// newlyAckedECT0OnPath counts those the current path sent: the verdict is
+	// the current path's (§13.4.2, validation per path), and a frame that
+	// acknowledges none of its marked packets neither validates it nor fails it
+	// for what only the path left did.
+	newlyAckedECT0       int
+	newlyAckedECT0OnPath int
 	// latestLossSent is when the *newest* lost packet in this batch was
 	// sent, which is what gates a congestion event (RFC 9002 B.8): one
 	// pre-recovery straggler in a batch must not shield a genuinely new
@@ -568,6 +576,9 @@ func (out *ackOutcome) mark(p *sentPacket, onPath bool, largest uint64) {
 	out.newlyAckedCount++
 	if p.ect0 {
 		out.newlyAckedECT0++
+		if onPath {
+			out.newlyAckedECT0OnPath++
+		}
 	}
 	if onPath {
 		out.largestOnPath = max(out.largestOnPath, p.pn)

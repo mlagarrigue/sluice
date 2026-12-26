@@ -35,8 +35,11 @@ const (
 // an ACK proves the marks arrive and are reported, or nothing once one
 // proves they do not. It is reset with the rest of the path state on
 // every path change (resetPathStateLocked). The counts the peer reports
-// are validated per packet-number space, in validateECNLocked; the
-// verdict is the path's.
+// are cumulative per packet-number space, over every path, and validated
+// there, in validateECNLocked; the verdict is the path in use's, and only
+// a frame that acknowledges packets that path sent as ECT(0) gives one:
+// an ACK of packets sent before the change neither validates the new
+// path nor fails it for what the path left did.
 //
 // What A.4 does and this does not: notice that every test packet was
 // lost. The state then stays unknown, which marks nothing — the same
@@ -77,7 +80,9 @@ func (e *ecnState) mark() uint8 {
 
 // validateECNLocked checks the ECN counts of one ACK frame against what
 // this end sent in that space (§13.4.2.1), and moves the path to capable
-// or failed. out is what markAcked made of the frame. It returns how many
+// or failed. out is what markAcked made of the frame: the ECT(0) packets it
+// newly acknowledges in all, and those the current path sent (the verdict
+// reads the second, the arithmetic the first). It returns how many
 // more packets the frame reports as CE-marked than the last one read in
 // that space (§13.4.2.1's "increase in the ECN-CE count"): the congestion
 // signal the controller reads, zero when the counts fail validation or
@@ -107,7 +112,7 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 		// A peer that reports no counts for packets that left marked
 		// either cannot read the field or sits behind a path that
 		// clears it; either way the marks buy nothing.
-		if out.newlyAckedECT0 > 0 {
+		if out.newlyAckedECT0OnPath > 0 {
 			c.ecn.phase = ecnFailed
 		}
 		return 0
@@ -124,16 +129,21 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 	case counts[0] < prev[0] || counts[1] < prev[1] || counts[2] < prev[2]:
 		// Counts only grow; a decrease is a peer that lost track.
 		c.ecn.phase = ecnFailed
-	case counts[0]-prev[0]+counts[2]-prev[2] < uint64(out.newlyAckedECT0): //nolint:gosec // G115: a count of packets, positive
+	case counts[0]-prev[0]+counts[2]-prev[2] < uint64(out.newlyAckedECT0) && out.newlyAckedECT0OnPath > 0: //nolint:gosec // G115: a count of packets, positive
 		// Fewer ECT(0)-or-CE arrivals than packets that left ECT(0): the
-		// network cleared the mark on some of them.
+		// network cleared the mark on some of them. The shortfall fails
+		// the current path only when the frame acknowledges some of its
+		// packets: with none, it is the path left's, and the guard below
+		// still reads the counts. A frame mixing both paths cannot say whose
+		// marks went missing, and not marking is the safe side: it fails
+		// the current path.
 		c.ecn.phase = ecnFailed
 	case counts[1] != 0 || counts[0]+counts[2] > sp.ecnSent:
 		// A codepoint this end never applied, or more marked arrivals
 		// than departures: something on the path remarks packets.
 		c.ecn.phase = ecnFailed
 	default:
-		if out.newlyAckedECT0 > 0 {
+		if out.newlyAckedECT0OnPath > 0 {
 			c.ecn.phase = ecnCapable
 		}
 		// Bounded by ecnSent, a count of this end's packets: fits an int.
