@@ -339,7 +339,7 @@ challenge to 1200 bytes, as §8.2.1 asks, leaves room for both. Why
 dropped: a held answer would wait for more bytes from the peer anyway,
 and the peer's next challenge brings them and is answered in turn. To
 revisit if a conformant peer is seen left without an answer on such a
-path. Code: `Conn.withholdLocked` (`send.go`).
+path. Code: `withholdLocked` (`send.go`).
 
 Why one answer only: §8.2.3 validates a path on the response to *any*
 challenge sent on it, so the answer to the latest validates the path as
@@ -438,14 +438,14 @@ which lets an observer link the two paths.
 
 Why: keeping the retired identifier would break §5.1.2's MUST, and
 nothing else is left; one of the two paths is left or given up at that
-moment. A peer does not get there with the first delivery of its frames:
-the one that retires an identifier brings a new one. It takes a repeated
-frame — the same sequence number, with a Retire Prior To raised since
-its first delivery — at a time when its identifier and every other one
-left have already been used: still held by another path, or kept in the
-pool because this end caps the retirements waiting to be sent, and that
-cap refused theirs. To revisit if a conformant peer is seen reaching it.
-Code: `Conn.switchToFreshPeerCIDLocked` and `Conn.pickPeerCIDLocked`
+moment. A conformant peer does not get there with the first delivery of
+its frames: the one that retires an identifier brings a new one. It
+takes a repeated frame — the same sequence number, with a Retire Prior
+To raised since its first delivery — at a time when its identifier and
+every other one left have already been used: still held by another
+path, or kept in the pool because this end caps the retirements waiting
+to be sent, and that cap refused theirs. To revisit if a conformant peer
+is seen reaching it. Code: `Conn.switchToFreshPeerCIDLocked` and `Conn.pickPeerCIDLocked`
 (`migration.go`), and [ADR 0015](../design/adr/0015-quic-server.md).
 
 **A new address on the preferred socket is a migration** (RFC 9000
@@ -536,10 +536,15 @@ has a client refuse with unexpected_message, as `crypto/tls` does while
 the handshake runs —; a CertificateRequest on a client (§4.4,
 PROTOCOL_VIOLATION); and a NewSessionTicket — the message that hands
 the client a ticket, which lets it resume a later connection without a
-full handshake — whose early_data is not 0xffffffff (§4.6.1,
-PROTOCOL_VIOLATION), on a client that has a `tls.ClientSessionCache`:
-without one, `crypto/tls` drops the ticket before any check, and
-nothing closes.
+full handshake — whose early_data is neither 0 nor 0xffffffff (§4.6.1,
+PROTOCOL_VIOLATION).
+
+That last check is made only on a ticket `crypto/tls` means to keep. A
+client without a `tls.ClientSessionCache`, or with
+`SessionTicketsDisabled` set, has every ticket dropped unread; a ticket
+of lifetime 0 is dropped too; and an early_data of 0 passes, read as
+the extension left out. In those cases nothing closes, and no early
+data is ever sent under such a ticket.
 
 In these six refusals the connection closes all the same; only the
 code differs. The error is all `net/quic` sees, and the same alert
