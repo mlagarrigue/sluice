@@ -643,3 +643,13 @@ func TestRecvQuotaRenewsAOneByteWindow(t *testing.T) {
 		t.Errorf("announcement after the renewal = %d, want 2", got)
 	}
 }
+
+// A window of zero admits no byte, so there is nothing to renew: a read
+// that consumed nothing earns no announcement, which would only repeat the
+// limit already given.
+func TestRecvQuotaOfZeroGrantsNothing(t *testing.T) {
+	r := newRecvQuota(0)
+	if r.consume(0) {
+		t.Error("a zero window granted on an empty consumption")
+	}
+}
