@@ -106,12 +106,20 @@ func checkSocket(name string, pc net.PacketConn) error {
 // requireSocket refuses a nil socket for an argument the caller must give,
 // as an error the caller sees rather than as the panic of the first read or
 // write through it — in a Listener's read goroutine or in DialEarly's
-// handshake goroutine, out of the caller's reach. NewListener, Dial and
-// DialEarly call it after their other checks, so that a bad configuration
-// is still named first; checkSocket does the rest.
+// handshake goroutine, out of the caller's reach. A typed nil, such as a
+// (*net.UDPConn)(nil), is nil too: it passes an interface comparison but
+// fails at the first use. NewListener, Dial, DialEarly and Rebind call it
+// after their other checks, so that a bad configuration is still named
+// first; checkSocket does the rest.
 func requireSocket(name string, pc net.PacketConn) error {
 	if pc == nil {
 		return fmt.Errorf("%w: %s is nil; pass the net.PacketConn to use", ErrQUIC, name)
+	}
+	switch v := reflect.ValueOf(pc); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		if v.IsNil() {
+			return fmt.Errorf("%w: %s is a nil %T; pass the net.PacketConn to use", ErrQUIC, name, pc)
+		}
 	}
 	return nil
 }
