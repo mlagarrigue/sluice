@@ -264,8 +264,9 @@ A section number with no RFC named is RFC 9000's.
   affected.
 - **The latency spin bit** (§17.4), an optional signal that lets an
   observer on the path measure the round trip. The bit is drawn at random
-  per connection and per connection identifier, as the section asks of an
-  endpoint that does not spin, and the peer's bit is ignored. An operator
+  for each connection identifier the connection sends under, and for each
+  packet sent under another identifier (a path probe), as the section asks
+  of an endpoint that does not spin, and the peer's bit is ignored. An operator
   who asks to measure paths this way is the signal to add it.
 
 ## Limits it keeps
