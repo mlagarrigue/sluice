@@ -374,7 +374,12 @@ func ecnAfterMove(t *testing.T, name string, move bool) (c *Conn, first, last ui
 	}
 	c.mu.Lock()
 	c.ecn.reset(true)
-	first = c.spaces[spaceApplication].nextPN
+	// The number the sender leaves unused is drawn at random
+	// (sentTracker.skipNumber); pinned out of reach, so the ranges these
+	// tests acknowledge hold only numbers that were sent.
+	sp := &c.spaces[spaceApplication]
+	sp.sent.skipArmed, sp.sent.nextSkip = true, 1<<60
+	first = sp.nextPN
 	c.mu.Unlock()
 	ecnSendMarked(t, c, 3)
 	c.mu.Lock()
