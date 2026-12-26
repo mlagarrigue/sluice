@@ -1546,7 +1546,7 @@ func TestAPreferredProbeGivenUpIsNotStartedAgainByTheNextIdentifier(t *testing.T
 // peer MUST stop using the corresponding connection IDs and retire them [...]
 // before adding the newly provided connection ID". The probe due leaves under
 // the identifiers that remain once the frame's retirements are done, never
-// under one the frame retires itself.
+// under the identifier the frame's retirements then move the path in use onto.
 func TestThePreferredProbeDueWaitsForTheRetirementsOfTheFrameThatBringsTheIdentifier(t *testing.T) {
 	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
 	c, pc := newPreferredClient(t, "pref-due-order", pref)

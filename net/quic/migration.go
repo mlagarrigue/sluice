@@ -696,8 +696,9 @@ func (c *Conn) giveUpPathProbeLocked(now time.Time) {
 // use is unproven; a probe in flight, toward an address or from the preferred
 // socket; the preferred candidate; or an address answered. This is the one
 // list of holders: peerCIDNeededLocked keeps what it names, pickPeerCIDLocked
-// ranks it last, and releaseHeldCIDLocked ends what it names when the path in
-// use takes the identifier. Callers hold mu.
+// ranks it last, and releaseHeldCIDLocked ends most of what it names when the
+// path in use takes the identifier: not the return to the last validated
+// path, which loses the identifier instead. Callers hold mu.
 func (c *Conn) heldByAnotherPathLocked(e peerCID) bool {
 	p := &c.pathProbe
 	if (p.oldPending && e.seq == p.oldSeq) || (c.pathUnprovenLocked() && e.seq == c.lastValidatedSeq) {
@@ -716,8 +717,11 @@ func (c *Conn) heldByAnotherPathLocked(e peerCID) bool {
 // Prior To that leaves the path in use only that identifier does not leave
 // the two sharing it. So is the challenge of the path left (§9.3.3), which
 // the resends would send there under it. The return to the last validated
-// path (§9.3.2) is not ended but loses the identifier: returnCIDLocked does
-// not give it back, and the return waits for one of its own. Callers hold mu.
+// path (§9.3.2) is not ended but loses the identifier (lastValidatedTaken):
+// returnCIDLocked does not give it back, unless the two paths share this
+// end's identifier on the same socket, a NAT rebinding, where §9.5 lets the
+// return "continue to use the current connection ID"; otherwise the return
+// waits for one of its own. Callers hold mu.
 func (c *Conn) releaseHeldCIDLocked(now time.Time) {
 	cid := c.dcid
 	if c.pathUnprovenLocked() && c.currentPeerSeq == c.lastValidatedSeq {
@@ -791,7 +795,9 @@ func (c *Conn) queueRetireLocked(seq uint64) error {
 // (releaseHeldCIDLocked): a probe, a candidate, an address answered, the
 // challenge of the path left. The return to the last validated path is the
 // exception that is not ended but stripped: that path has no identifier of
-// its own until the peer issues one. Callers hold mu.
+// its own until the peer issues one, except across a NAT rebinding, where
+// the return goes on under the identifier in use (returnCIDLocked). Callers
+// hold mu.
 //
 // RFC 9000 §9.5 lets an endpoint change the identifier it sends under at
 // any time; this one changes it on a new path only. On the same path a
