@@ -1235,10 +1235,8 @@ func (c *Conn) framesIn(space int, early bool, payload []byte, now time.Time) er
 	// RFC 9000 §21.9: an ack-eliciting packet none of whose frames moved
 	// this end's state is counted (Stats.NonProductivePackets says what is
 	// done with the count); the handlers set rxProgress when they move it.
-	// Saved and restored because this function re-enters itself — a CRYPTO
-	// frame replaying a deferred packet — and the inner packet is counted
-	// on its own without erasing what the outer one achieved so far.
-	outerProgress := c.rxProgress
+	// Cleared here and read once the frames are done: one packet at a time
+	// goes through this function, so the flag is this packet's alone.
 	c.rxProgress = false
 	defer func() {
 		if eliciting && !c.rxProgress {
@@ -1246,7 +1244,6 @@ func (c *Conn) framesIn(space int, early bool, payload []byte, now time.Time) er
 			c.nonProductive++
 			c.mu.Unlock()
 		}
-		c.rxProgress = outerProgress
 	}()
 	if space == spaceApplication {
 		// The §9.3 decision point: a confirmed server whose client's
