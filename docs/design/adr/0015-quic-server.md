@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-26 (the return does not go under an identifier the path in use has taken); 27 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-26 (the return does not go under an identifier the path in use has taken; a Retire Prior To that leaves no unused identifier falls back on a used one); 27 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -231,6 +231,15 @@ names the identifier of this end the path already uses, on the socket in
 use — a NAT rebinding — is followed under the current identifier. A peer
 that wants to move issues a spare identifier first (§5.1.1); a real one
 found moving without any is the signal to revisit.
+
+One reuse is accepted against §9.5. When a Retire Prior To retires the
+identifier the path in use sends under and the peer has left none never
+used, the path takes one already used on another path: §5.1.2's "MUST stop
+using" wins, because keeping the retired identifier would break it and
+nothing else is left. A used identifier no other path holds comes before
+one that is held, and what held the latter is given up. A conformant peer
+does not get there with the first delivery of its frames: the one that
+retires an identifier brings a new one.
 
 The silence costs the peer only a failed validation, on the path it keeps. A
 client that called `Conn.Rebind` keeps none: from the second resend of its

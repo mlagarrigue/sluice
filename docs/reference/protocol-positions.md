@@ -330,6 +330,13 @@ that meets it is held until an acknowledgement makes room. The half of
 that bound, where the other sends the window governs level off, does not
 hold the answer back: it is not congestion control.
 
+On a path the connection has just moved to, the answer also counts
+against the amplification limit — no more than three times the bytes
+received from that address until it is validated (§8.1). This end's own
+challenge on that path draws on the same limit; when what is left cannot
+hold the answer, it is dropped, not held. A peer that expands its
+challenge to 1200 bytes, as §8.2.1 asks, leaves room for both.
+
 Why one answer only: §8.2.3 validates a path on the response to *any*
 challenge sent on it, so the answer to the latest validates the path as
 well as all of them would, and it is the one a peer that remembers only
@@ -415,6 +422,25 @@ peer is seen to leave the replacement unissued. Code:
 `Conn.revertToValidatedLocked` and `Conn.returnCIDLocked`
 (`migration.go`), and [ADR 0015](../design/adr/0015-quic-server.md).
 
+**A Retire Prior To that leaves no unused identifier puts the path in
+use on one already used** (RFC 9000 §5.1.2, §9.5). A NEW_CONNECTION_ID
+frame can ask for the earlier identifiers back through its Retire Prior
+To field, and §5.1.2 then has the endpoint stop using them. When that
+retires the identifier the path in use sends under, the connection takes
+one never used; when the peer has left none, it takes one already used
+on another path, as a rule toward another address: the reuse §9.5
+forbids. What the peer sees: one identifier toward two of its addresses,
+which lets an observer link the two paths. Why: keeping the retired
+identifier would break §5.1.2's MUST, and nothing else is left; one of
+the two paths is left or given up at that moment. A conformant peer does
+not get there with the first delivery of its frames: the one that
+retires an identifier brings a new one. It takes a repeated frame whose
+Retire Prior To was raised, or a used identifier still pooled because
+the bound of the control queue refused its retirement. To revisit if a
+conformant peer is seen reaching it. Code:
+`Conn.switchToFreshPeerCIDLocked` and `Conn.pickPeerCIDLocked`
+(`migration.go`), and [ADR 0015](../design/adr/0015-quic-server.md).
+
 **A new address on the preferred socket is a migration** (RFC 9000
 §9.6.2, §9.6.3). Until two things hold — a non-probing packet from
 the client at the preferred address, and its own validation of that path
@@ -495,14 +521,18 @@ once those keys are in (§4.1.3).
 
 After the handshake, `crypto/tls` gives no alert at all: its
 post-handshake path sends the alert on a record layer QUIC does not
-have and returns an error without it, so a KeyUpdate message (§6,
-which wants 0x010a), a CertificateRequest on a client (§4.4) and a
-NewSessionTicket — the message that hands the client a ticket, which
-lets it resume a later connection without a full handshake — whose
-early_data is not 0xffffffff (§4.6.1), the last two PROTOCOL_VIOLATION,
-close as internal_error, 0x0150.
+have and returns an error without it. Four messages then close as
+internal_error, 0x0150: a KeyUpdate (§6, which wants 0x010a); an
+EndOfEarlyData reaching a client — the message that ends early data in
+TLS over TCP, which QUIC does not use (§8.3) and which RFC 9846 §4.6
+has a client refuse with unexpected_message, as `crypto/tls` does while
+the handshake runs —; a CertificateRequest on a client (§4.4,
+PROTOCOL_VIOLATION); and a NewSessionTicket — the message that hands
+the client a ticket, which lets it resume a later connection without a
+full handshake — whose early_data is not 0xffffffff (§4.6.1,
+PROTOCOL_VIOLATION).
 
-In these five refusals the connection closes all the same; only the
+In these six refusals the connection closes all the same; only the
 code differs. The error is all `net/quic` sees, and the same alert
 serves other causes — an internal_error is also a real one — so no
 translation is made. To revisit when `crypto/tls` states the cause of
