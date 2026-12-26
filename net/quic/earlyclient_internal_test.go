@@ -601,3 +601,48 @@ func TestInitialDatagramStaysExpandedWhenTheRefusalDropsItsClosingPacket(t *test
 		t.Fatal("precondition lost: no datagram led by an Initial packet was written")
 	}
 }
+
+// A NEW_CONNECTION_ID whose Retire Prior To retires the identifier in use
+// moves the client to another (adoptPeerCIDAtLocked), and the handshake need
+// not be confirmed for it to arrive: the 1-RTT packets deferred for want of
+// keys are read under the pump's gathering when they land. A Handshake packet
+// gathered before the move leaves under the identifier it was built with,
+// since RFC 9000 §12.2 says "Senders MUST NOT coalesce QUIC packets with
+// different connection IDs into a single UDP datagram".
+func TestGatheredPacketLeavesBeforeANewConnectionIDMovesTheDestination(t *testing.T) {
+	tp := newTap(&fuzzSink{addr: fakeFuzzAddr("retire:self")})
+	c := assembleConn(tp, fakeFuzzAddr("retire:peer"), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.installInitial([]byte("dcid0000")); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.spaces[spaceHandshake].sealer = c.spaces[spaceInitial].sealer // stand-in handshake keys
+	c.gatherLocked(true)                                            // the pump's
+	err := c.writePacketLocked(&c.spaces[spaceHandshake], spaceHandshake, []byte{framePing}, nil, sendOpts{}, time.Now())
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("first Handshake packet: %v", err)
+	}
+	before := len(tp.recorded())
+
+	// Sequence 1, Retire Prior To 1: sequence 0, the identifier in use, goes.
+	if err := c.frames(spaceApplication, newConnectionIDFrame(1, 1, "peercid1", 7), time.Now()); err != nil {
+		t.Fatalf("NEW_CONNECTION_ID: %v", err)
+	}
+	c.mu.Lock()
+	moved := string(c.dcid) == "peercid1"
+	err = c.writePacketLocked(&c.spaces[spaceHandshake], spaceHandshake, []byte{framePing}, nil, sendOpts{}, time.Now())
+	c.gatherLocked(false)
+	c.mu.Unlock()
+	if !moved {
+		t.Fatal("precondition lost: the destination did not move")
+	}
+	if err != nil {
+		t.Fatalf("second Handshake packet: %v", err)
+	}
+	requireOneDestination(t, tp.recorded())
+	if n := len(tp.recorded()); n < before+2 {
+		t.Fatalf("%d datagram(s) written after the move; want the gathered one and the next", n-before)
+	}
+}

@@ -768,20 +768,20 @@ func (c *Conn) flushDatagramLocked() {
 	c.dgramPad = false
 }
 
-// setDCIDLocked changes the destination connection ID this end sends under
-// while it is still in its handshake: a Retry's, then the one the server's
-// first packet pins. The gathered datagram does not survive the change. A
-// packet in it was built under the old identifier, one built after goes out
-// under the new, and RFC 9000 §12.2 has it that "Senders MUST NOT coalesce
-// QUIC packets with different connection IDs into a single UDP datagram."
-// What was gathered leaves first, under the identifier it was built with.
-//
-// The identifier changes elsewhere only by adoptPeerCIDAtLocked, which
-// takes a pooled one after the handshake is confirmed (Rebind refuses
-// earlier, and the pool is empty before the first pin): by then the
-// 1-RTT keys have ended the 0-RTT packets and the Initial and Handshake
-// spaces are discarded, the only ones sendPacketLocked ever gathers. Callers
-// hold mu.
+// setDCIDLocked changes the destination connection ID this end sends under:
+// a Retry's, the one the server's first packet pins, or a pooled one a
+// migration, a rebind or a NEW_CONNECTION_ID's Retire Prior To moves to
+// (adoptPeerCIDAtLocked), which may come before the handshake is confirmed
+// — the pool fills from the peer's first 1-RTT packets, read under the
+// pump's gathering — while the Initial and Handshake spaces still gather.
+// The gathered datagram does not survive the change. A packet in it was
+// built under the old identifier, one built after goes out under the new,
+// and RFC 9000 §12.2 has it that "Senders MUST NOT coalesce QUIC packets
+// with different connection IDs into a single UDP datagram." What was
+// gathered leaves first, under the identifier it was built with; with
+// nothing gathered, which is the rule once the handshake is confirmed, this
+// writes nothing. This is the one place c.dcid is assigned after
+// construction. Callers hold mu.
 func (c *Conn) setDCIDLocked(cid []byte) {
 	c.flushDatagramLocked()
 	c.dcid = cid

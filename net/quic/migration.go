@@ -839,7 +839,7 @@ func (c *Conn) pickPeerCIDLocked(unusedOnly bool) int {
 func (c *Conn) adoptPeerCIDAtLocked(i int) {
 	e := &c.peerCIDs[i]
 	e.used = true
-	c.dcid = e.cid
+	c.setDCIDLocked(e.cid)
 	c.currentPeerSeq = e.seq
 	// A fresh identifier starts a fresh linkability epoch; a spin value
 	// carried across the rotation would tie the two (§17.4).
