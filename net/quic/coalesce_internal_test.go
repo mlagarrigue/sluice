@@ -351,3 +351,31 @@ func TestTheAmplificationLimitCountsTheGatheredPadding(t *testing.T) {
 		})
 	}
 }
+
+// A datagram's packets after the one that closed the connection are dropped,
+// not acted on: the close has ended the connection, and a frame read on after
+// it would open streams and deliver bytes on a connection that is over. Here
+// the second Initial would record its packet number if it were read.
+func TestCoalescedPacketAfterTheClosingOneIsNotRead(t *testing.T) {
+	dcid, scid := []byte("dcid0000"), []byte("scid0000")
+	c := newConn(&fuzzSink{addr: "coalclose:self"}, fakeFuzzAddr("coalclose:peer"), dcid, scid, true, DefaultConfig())
+	defer c.Close()
+	if err := c.installInitial(dcid); err != nil {
+		t.Fatal(err)
+	}
+	server := []byte("srv-cid0")
+	closing := []byte{frameConnectionClose, 0, 0, 0}
+	datagram := sealedInitialCarrying(t, true, dcid, scid, server, 0, closing, false)
+	datagram = append(datagram, sealedInitialFrom(t, true, dcid, scid, server, 5, false)...)
+	if err := c.receive(datagram, c.peer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-c.closed:
+	default:
+		t.Fatal("the peer's CONNECTION_CLOSE did not close the connection; the test is checking the wrong thing")
+	}
+	if n := initialRanges(c); n != 1 {
+		t.Errorf("Initial ranges = %d, want 1: the packet after the closing one was read", n)
+	}
+}

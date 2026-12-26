@@ -312,6 +312,15 @@ func (c *Conn) receiveAt(datagram []byte, from net.Addr, now time.Time) error {
 		if err := c.processPacket(pkt.space, pkt.early, pkt.pn, pkt.payload, now); err != nil {
 			return err
 		}
+		// The packet may have ended the connection — the peer's
+		// CONNECTION_CLOSE closes it once the packet's frames are done. What
+		// follows in the datagram is dropped, not acted on: its frames would
+		// open streams and deliver bytes on a connection that is over.
+		select {
+		case <-c.closed:
+			return nil
+		default:
+		}
 		datagram = pkt.rest
 	}
 	return nil
