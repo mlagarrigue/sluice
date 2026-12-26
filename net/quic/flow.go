@@ -80,12 +80,14 @@ func (q *recvQuota) receive(newHighest uint64) error {
 // consume releases bytes to the application and reports whether the peer
 // should be granted more: once half the window is spent, the announcement is
 // renewed rather than letting the sender drain it to zero and stall a round
-// trip (§4.2 leaves the policy open; half-window is the usual one). Once max
+// trip (§4.2 leaves the policy open; half-window is the usual one, and a
+// one-byte window, whose half is nothing, renews once its byte is spent).
+// Once max
 // has saturated at varint.Max it cannot rise, so a renewal would repeat the
 // last announcement: consume asks for none.
 func (q *recvQuota) consume(n uint64) (grant bool) {
 	q.consumed += n
-	return q.max < varint.Max && q.max-q.consumed < q.window/2
+	return q.max < varint.Max && q.max-q.consumed < max(q.window/2, 1)
 }
 
 // nextMax is the announcement consume asked for. It raises max here, as

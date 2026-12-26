@@ -630,3 +630,16 @@ func TestWriteLeavesNoWriterCounted(t *testing.T) {
 		t.Errorf("writersIn = %d after the write returned", n)
 	}
 }
+
+// A one-byte receive window is one Config.Validate admits: half of it is
+// zero bytes, and the announcement must still renew once the byte is spent,
+// or the sender stalls on it for good.
+func TestRecvQuotaRenewsAOneByteWindow(t *testing.T) {
+	r := newRecvQuota(1)
+	if !r.consume(1) {
+		t.Fatal("no grant after the only byte of a one-byte window was consumed")
+	}
+	if got := r.nextMax(); got != 2 {
+		t.Errorf("announcement after the renewal = %d, want 2", got)
+	}
+}
