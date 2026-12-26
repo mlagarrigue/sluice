@@ -500,8 +500,15 @@ type Conn struct {
 	// connection's lifetime, every key and level together (RFC 9001 §6.6).
 	failedOpens uint64
 	// suiteIntLimit is the integrity limit of the AEAD the handshake
-	// selected, set where the first keys of the negotiated suite arrive, the
-	// Handshake level's; zero before. The limit failedOpens is held to.
+	// selected, the limit failedOpens is held to. It is set (install) with
+	// the first read keys past the Initial level, the Handshake level's;
+	// zero before, and for any packet opened by Initial keys. A server that
+	// accepts 0-RTT opens its first packets with the early keys, which
+	// installEarly does not file here, and that is safe: crypto/tls accepts
+	// early data only under the ticket's own suite, the one it then selects,
+	// so the limit of the early key (the fallback of openPacket) is the same,
+	// and the early secret comes in the very flight, drained by one pump,
+	// that brings the Handshake secrets: no packet is opened between them.
 	suiteIntLimit uint64
 	// nonProductive counts the authenticated ack-eliciting packets none of
 	// whose frames moved this end's state (RFC 9000 §21.9).

@@ -638,11 +638,13 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		// connection, every level and key together, and past the
 		// integrity limit of the selected AEAD the bound is worn out.
 		// That AEAD is the negotiated suite's from the moment the
-		// Handshake keys are installed, whatever key refused the packet:
-		// an Initial's too, though it is AES-128-GCM under any suite.
-		// Until then it is the limit of the key that refused the packet,
-		// the Initial's. This is the only case where unauthenticated
-		// bytes end the connection, because tolerating more
+		// Handshake read keys are installed (suiteIntLimit), whatever key
+		// refused the packet: an Initial's too, though it is AES-128-GCM
+		// under any suite. Until then it is the limit of the key that
+		// refused the packet, the Initial's, or the early key's on a
+		// server that accepts 0-RTT, which is the selected suite's as well.
+		// This is the only case where unauthenticated bytes end the
+		// connection, because tolerating more
 		// forgeries would erode the AEAD's integrity bound. Closed
 		// with AEAD_LIMIT_REACHED, the way §6.6 recommends, rather
 		// than falling silent: the same reading as send.go's

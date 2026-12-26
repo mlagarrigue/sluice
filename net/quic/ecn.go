@@ -44,14 +44,15 @@ const (
 // tracked packets or not), or is a tracked packet sent off the path in use,
 // signals no CE rise to the congestion controller unless it also newly
 // acknowledges an ECT(0) packet the path in use sent (RFC 9000 §9.4; RFC 9002
-// §7). A largest acknowledged that is no longer tracked is taken for one the
-// path in use sent, whichever path it left on: an ACK-only packet, or a
-// packet sent off the path in use that was declared lost and is acknowledged
-// late (an earlier release dropped the lost from the record, so markAcked
-// cannot see them). Its rise is then counted as the path in use's, the safe
-// side. Two checks read the cumulative counts alone and still fail the path
-// without a packet of its own: counts that decrease, and a nonzero ECT(1)
-// count or more marked arrivals than departures in the space.
+// §7). A largest acknowledged at or above pathStartPN that is not tracked is
+// taken for one the path in use sent: an ACK-only packet, never recorded, or
+// a packet sent off the path in use, declared lost and acknowledged late,
+// which an earlier sentTracker.release removed from the record, so
+// ackOutcome.mark never sees it (markAcked reaches it through lateAcked). Its
+// rise is then counted as the path in use's, the safe side. Two checks read
+// the cumulative counts alone and still fail the path without a packet of its
+// own: counts that decrease, and a nonzero ECT(1) count or more marked
+// arrivals than departures in the space.
 //
 // What A.4 does and this does not: notice that every test packet was
 // lost. The state then stays unknown, which marks nothing — the same

@@ -11,7 +11,7 @@ import (
 // RFC 9000 §9.5: "An endpoint MUST NOT reuse a connection ID when sending
 // from more than one local address". A client at a new address Q probes
 // both the server's original address and its preferred one, as §9.6.3 asks
-// of a client that migrates before it has moved to the preferred address:
+// of a client that must migrate before it has gone to the preferred address:
 // the two PATH_RESPONSEs leave from two local sockets and must name two
 // different peer identifiers, whichever challenge comes first.
 func TestAnswersFromTwoSocketsUseTwoIdentifiers(t *testing.T) {
