@@ -2275,7 +2275,8 @@ func (c *Conn) adoptProbedCIDLocked() {
 func (c *Conn) adoptPeerCIDLocked(cid []byte) bool {
 	for i := range c.peerCIDs {
 		if e := &c.peerCIDs[i]; bytes.Equal(e.cid, cid) {
-			c.dcid, c.currentPeerSeq = e.cid, e.seq
+			c.setDCIDLocked(e.cid)
+			c.currentPeerSeq = e.seq
 			c.rollSpinLocked()
 			return true
 		}
