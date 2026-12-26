@@ -36,14 +36,16 @@ const (
 // proves they do not. It is reset with the rest of the path state on
 // every path change (resetPathStateLocked). The counts the peer reports
 // are cumulative per packet-number space, over every path, and validated
-// there, in validateECNLocked; the verdict is the path in use's, and only
-// a frame that acknowledges packets that path sent as ECT(0) gives one:
-// an ACK of packets sent before the change neither validates the new
-// path nor fails it for a shortfall of marks, a missing ECN section, or a
-// CE rise, and signals no congestion for it. The checks that read the
-// cumulative counts alone still fail it without a packet of its own: counts
-// that decrease, a nonzero ECT(1) count, or more marked arrivals than
-// departures in the space.
+// there, in validateECNLocked. The verdict is the path in use's, and only a
+// frame that newly acknowledges packets that path sent as ECT(0) gives one:
+// a frame without such a packet validates nothing and fails nothing for a
+// shortfall of marks or a missing ECN section. A frame whose largest
+// acknowledged number is below the path in use's first one (the path left's,
+// tracked packets or not) also signals no CE rise to the congestion
+// controller (RFC 9000 §9.4). Two checks read the cumulative counts alone and
+// still fail the path without a packet of its own: counts that decrease, and
+// a nonzero ECT(1) count or more marked arrivals than departures in the
+// space.
 //
 // What A.4 does and this does not: notice that every test packet was
 // lost. The state then stays unknown, which marks nothing — the same
@@ -89,8 +91,9 @@ func (e *ecnState) mark() uint8 {
 // reads the second, the arithmetic the first). It returns how many
 // more packets the frame reports as CE-marked than the last one read in
 // that space (§13.4.2.1's "increase in the ECN-CE count"): the congestion
-// signal the controller reads, zero when the counts fail validation or
-// the frame is old news. Callers hold mu.
+// signal the controller reads, zero when the counts fail validation, the
+// frame is of the path left (its largest acknowledged below pathStartPN),
+// or the frame is old news. Callers hold mu.
 // Appendix A.4's two extra failure cases — every marked packet lost, or
 // every one CE-marked — are not applied: they would fail ECN on a burst of
 // loss or on a queue fully congested, where the marks are doing their job;
@@ -137,7 +140,7 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 		// Fewer ECT(0)-or-CE arrivals than packets that left ECT(0): the
 		// network cleared the mark on some of them. The shortfall fails
 		// the current path only when the frame acknowledges some of its
-		// packets: with none, it is the path left's, and the guard below
+		// packets: with none, the counts say nothing of it, and the guard below
 		// still reads the counts. A frame mixing both paths cannot say whose
 		// marks went missing, and not marking is the safe side: it fails
 		// the current path.
@@ -149,14 +152,17 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 	default:
 		if out.newlyAckedECT0OnPath > 0 {
 			c.ecn.phase = ecnCapable
-		} else if out.newlyAckedECT0 > 0 {
-			// Every marked packet the frame newly acknowledges is the path
-			// left's (RFC 9000 §9.4: it does not contribute to congestion
-			// control for the new path): its CE rise is that path's. ecnLast
-			// already holds the counts, so the next frame does not read the
-			// rise as new. A frame mixing both paths keeps the whole rise for
-			// the path in use: it cannot be split, and reducing is the safe
-			// side.
+		}
+		if f.largest < sp.sent.pathStartPN {
+			// The frame's largest acknowledged number precedes the path in
+			// use's first one: it speaks of the path left only, tracked
+			// packets or not, ACK-only ones included (RFC 9000 §9.4: they do
+			// not contribute to congestion control for the new path). Its CE
+			// rise is that path's; ecnLast already holds the counts, so the
+			// next frame does not read the rise as new. A frame that reaches
+			// the path in use keeps the whole rise for it, mixed or not: the
+			// counts do not say whose packets were marked, and reducing is
+			// the safe side.
 			return 0
 		}
 		// Bounded by ecnSent, a count of this end's packets: fits an int.

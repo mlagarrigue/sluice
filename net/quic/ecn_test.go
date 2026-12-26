@@ -380,9 +380,17 @@ func ecnAfterMove(t *testing.T, name string, move bool) (c *Conn, first, last ui
 	c.mu.Lock()
 	last = c.spaces[spaceApplication].nextPN - 1
 	c.mu.Unlock()
-	if !move {
-		return c, first, last
+	if move {
+		ecnMove(t, c, name)
 	}
+	return c, first, last
+}
+
+// ecnMove makes c follow its client to a new address and arms the new path's
+// ECN test, as ecnAfterMove does.
+func ecnMove(t *testing.T, c *Conn, name string) {
+	t.Helper()
+	now := time.Now()
 	rxFromNewAddress(c, fakeFuzzAddr(name+":peerB"), 1200, true)
 	if err := c.frames(spaceApplication, []byte{framePing}, now); err != nil {
 		t.Fatal(err)
@@ -394,7 +402,6 @@ func ecnAfterMove(t *testing.T, name string, move bool) (c *Conn, first, last ui
 	if !moved {
 		t.Fatal("the server did not follow its client to the new address")
 	}
-	return c, first, last
 }
 
 // ecnSendMarked sends n ack-eliciting packets on the current path and checks
@@ -505,6 +512,64 @@ func TestECNCEMarkOfThePathLeftDoesNotSignalTheNewPath(t *testing.T) {
 	ecnAck(t, c, []pnRange{{own, own}}, &[3]uint64{2, 0, 2})
 	if got := marked(); got != 1 {
 		t.Fatalf("the controller heard %d CE signals after a mark on the new path's own packet, want 1", got)
+	}
+}
+
+// ecnSendAckOnly sends one ACK-only packet marked ECT(0), which the sender
+// does not track, and returns its number.
+func ecnSendAckOnly(t *testing.T, c *Conn) uint64 {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pn := c.spaces[spaceApplication].nextPN
+	before := c.spaces[spaceApplication].ecnSent
+	if err := c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{ackOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.spaces[spaceApplication].ecnSent - before; got != 1 {
+		t.Fatalf("%d ACK-only packets left marked, want 1", got)
+	}
+	return pn
+}
+
+// A frame that acknowledges packets of the path left and an ACK-only packet
+// of the new path, which the sender does not track, still reports the new
+// path's mark: the CE rise goes to the controller (it cannot be split).
+func TestECNCEMarkOnAnACKOnlyPacketOfTheNewPathIsHeardBesideTheOldPathsAcks(t *testing.T) {
+	c, first, last := ecnAfterMove(t, "ecnmixedackonly", true)
+	own := ecnSendAckOnly(t, c)
+	c.mu.Lock()
+	spy := &spyController{congestionController: c.cc}
+	c.cc = spy
+	c.mu.Unlock()
+
+	ecnAck(t, c, []pnRange{{own, own}, {first, last}}, &[3]uint64{3, 0, 1})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if spy.marked != 1 {
+		t.Fatalf("the controller heard %d CE signals for a mark on the new path's ACK-only packet, want 1", spy.marked)
+	}
+}
+
+// The same rise on a frame whose largest acknowledged number is below the
+// path in use's first one speaks of the path left only, ACK-only packets
+// included: the controller of the new path does not hear it, and the next
+// frame does not read it as new.
+func TestECNCEMarkOnAnACKOnlyPacketOfThePathLeftDoesNotSignalTheNewPath(t *testing.T) {
+	c, _, _ := ecnAfterMove(t, "ecnleftackonly", false)
+	left := ecnSendAckOnly(t, c)
+	ecnMove(t, c, "ecnleftackonly")
+	c.mu.Lock()
+	spy := &spyController{congestionController: c.cc}
+	c.cc = spy
+	c.mu.Unlock()
+
+	ecnAck(t, c, []pnRange{{left, left}}, &[3]uint64{3, 0, 1})
+	c.mu.Lock()
+	got := spy.marked
+	c.mu.Unlock()
+	if got != 0 {
+		t.Fatalf("the controller of the new path heard %d CE signals for a mark on an ACK-only packet of the path left, want 0", got)
 	}
 }
 
