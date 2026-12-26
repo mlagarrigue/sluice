@@ -679,6 +679,11 @@ type Conn struct {
 	// again.
 	peerRetiredSelf []uint64
 	pathProbe       pathProbe
+	// preferredDue is a client's probe of the server's preferred address
+	// that the confirmation could not start for want of an identifier never
+	// used: it leaves with the first NEW_CONNECTION_ID that brings one
+	// (probePreferredDueLocked), once.
+	preferredDue bool
 	// preferredCandidate is a client's second probe after a Rebind that
 	// interrupted its probe of the server's preferred address: that
 	// address, validated from the new socket beside the original

@@ -1437,6 +1437,64 @@ func TestARetirePriorToThatLeavesOnlyTheProbesIdentifierGivesTheProbeUp(t *testi
 	}
 }
 
+// RFC 9000 §9.6.1: "Once the handshake is confirmed, the client SHOULD select
+// one of the two addresses provided by the server and initiate path
+// validation", under "any previously unused active connection ID". A pool
+// with none at the confirmation (a Retire Prior To took the offered one
+// before it) leaves the probe due, not forgotten: it leaves, once, under the
+// first identifier that arrives, and never before the confirmation.
+func TestThePreferredProbeLeavesWithTheFirstIdentifierAfterTheConfirmation(t *testing.T) {
+	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
+	c, pc := newPreferredClient(t, "pref-due", pref)
+	now := time.Now()
+	token := make([]byte, 16)
+	toPreferred := func() []recordedWrite {
+		var out []recordedWrite
+		for _, w := range pc.recorded() {
+			if sameAddr(w.to, pref) {
+				out = append(out, w)
+			}
+		}
+		return out
+	}
+	// Sequences 0 and 1 retired before the confirmation: sequence 2, the one
+	// in use, is all the pool holds.
+	if err := c.frames(spaceApplication, ncidFrame(2, 2, []byte("srv-cid2"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(toPreferred()); n != 0 {
+		t.Fatalf("%d datagrams went to the preferred address before the confirmation", n)
+	}
+	c.mu.Lock()
+	c.confirmLocked() // nothing unused to probe under
+	c.mu.Unlock()
+	if n := len(toPreferred()); n != 0 {
+		t.Fatalf("%d datagrams went to the preferred address with no identifier to probe under", n)
+	}
+
+	if err := c.frames(spaceApplication, ncidFrame(3, 2, []byte("srv-cid3"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	sent := toPreferred()
+	if len(sent) != 1 || len(sent[0].data) < 1200 || string(sent[0].data[1:9]) != "srv-cid3" {
+		t.Fatalf("%d datagrams went to the preferred address after the identifier arrived, want one of 1200 bytes under srv-cid3", len(sent))
+	}
+	c.mu.Lock()
+	target, inUse := c.pathProbe.target, string(c.dcid)
+	c.mu.Unlock()
+	if !sameAddr(target, pref) || inUse != "srv-cid2" {
+		t.Errorf("probing %v with %q in use, want %v with srv-cid2", target, inUse, pref)
+	}
+
+	// Once: the next identifier starts nothing.
+	if err := c.frames(spaceApplication, ncidFrame(4, 2, []byte("srv-cid4"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(toPreferred()); n != 1 {
+		t.Errorf("%d datagrams to the preferred address after a second identifier, want still 1", n)
+	}
+}
+
 // The same for §9.6.3's preferred candidate, probed from a Rebind's new
 // socket under its own identifier: a Retire Prior To that takes it moves
 // the candidate onto a fresh one.

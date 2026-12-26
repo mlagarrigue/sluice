@@ -542,6 +542,7 @@ func (c *Conn) confirmLocked() {
 	// allows, and the connection keeps using the handshake's path until
 	// the answer arrives.
 	if c.isClient && c.preferred != nil && !sameAddr(c.preferred, c.peer) {
+		c.preferredDue = true
 		c.probePreferredAddressLocked(time.Now())
 	}
 	// DPLPMTUD's BASE state (RFC 9000 §14.3.1): the path may now be probed

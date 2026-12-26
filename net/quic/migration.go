@@ -594,6 +594,7 @@ func (c *Conn) handleNewConnectionID(f Frame, now time.Time) error {
 				ErrQUIC, len(c.peerCIDs), c.params.ActiveConnIDLimit),
 		}
 	}
+	c.probePreferredDueLocked(now)
 	return nil
 }
 
@@ -1372,6 +1373,7 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 	if !ok {
 		return // nothing to probe under
 	}
+	c.preferredDue = false
 	// The challenge goes to the target only. §8.2.2: a PATH_RESPONSE
 	// "validates the path on which the PATH_CHALLENGE was sent", and the
 	// answer does not say which path that was. The same data sent on the path
@@ -1384,6 +1386,22 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 	c.pathProbe.targetCID = cid
 	c.sendPathChallengeLocked()
 	c.kickTimer()
+}
+
+// probePreferredDueLocked starts the probe the confirmation could not
+// (preferredDue) once a NEW_CONNECTION_ID has brought an identifier never
+// used: §9.6.1 has the client probe once the handshake is confirmed, under
+// "any previously unused active connection ID" from a NEW_CONNECTION_ID as
+// well as from the parameter. It waits while another probe holds the path,
+// and is dropped for good by a migration — a Rebind, which probes the
+// address from its own socket, or the move to the preferred address
+// itself. Callers hold mu.
+func (c *Conn) probePreferredDueLocked(now time.Time) {
+	if !c.preferredDue || !c.handshakeConfirmed || c.migrations != 0 || c.preferred == nil ||
+		c.pathProbe.pending || c.preferredCandidate.pending {
+		return
+	}
+	c.probePreferredAddressLocked(now)
 }
 
 // adoptPreferredPathLocked completes a client's move to the server's
