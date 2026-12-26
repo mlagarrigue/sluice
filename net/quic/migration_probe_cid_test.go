@@ -395,3 +395,72 @@ func TestAPreferredAddressProbeNeverReusesTheIdentifierOfTheHandshakePath(t *tes
 		})
 	}
 }
+
+// RFC 9000 §9.5: "an endpoint MUST NOT reuse a connection ID when sending to
+// more than one destination address". A Retire Prior To that leaves the path
+// in use only the identifier the path it left is challenged under (§9.3.3),
+// and the one a return there would go under (§9.3.2), gives the path in use
+// that identifier (§5.1.2: the peer "MUST stop using" the retired one): the
+// challenge of the path left is ended rather than left sharing it, and the
+// return, which has no identifier of its own any more, goes nowhere.
+func TestARetirePriorToThatLeavesOnlyTheIdentifierOfThePathLeftEndsItsChallenge(t *testing.T) {
+	c, pc := newMigratableServer(t, "rpt-old")
+	a, b := fakeFuzzAddr("rpt-old:peerA"), fakeFuzzAddr("rpt-old:peerB")
+	tok := make([]byte, 16)
+	now := time.Now()
+	frames := func(payload []byte) {
+		t.Helper()
+		if err := c.frames(spaceApplication, payload, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fromB := func() {
+		c.mu.Lock()
+		c.rxLocalCIDSeq = 1 // another identifier of this end than A's: a new path, not a rebinding
+		c.mu.Unlock()
+	}
+	frames(ncidFrame(1, 0, []byte("cli-cid1"), tok))
+	frames(ncidFrame(2, 0, []byte("cli-cid2"), tok))
+
+	rxFromNewAddress(c, b, 1200, true)
+	fromB()
+	frames(append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1))
+	frames(ncidFrame(2, 1, []byte("cli-cid2"), tok))
+	rxFromNewAddress(c, b, 1200, true)
+	fromB()
+	frames([]byte{framePing})
+
+	c.mu.Lock()
+	if !sameAddr(c.peer, b) || string(c.dcid) != "cli-cid1" || !c.pathProbe.oldPending || c.pathProbe.oldSeq != 2 {
+		t.Fatalf("setup: on %v under %q, old path challenged %v under sequence %d; want B under cli-cid1, A challenged under sequence 2",
+			c.peer, c.dcid, c.pathProbe.oldPending, c.pathProbe.oldSeq)
+	}
+	c.mu.Unlock()
+	before := len(pc.recorded())
+
+	frames(ncidFrame(2, 2, []byte("cli-cid2"), tok))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if string(c.dcid) != "cli-cid2" {
+		t.Fatalf("sends name %q after sequence 1 was retired, want the only identifier left, \"cli-cid2\"", c.dcid)
+	}
+	if c.pathProbe.oldPending && c.pathProbe.oldSeq == c.currentPeerSeq {
+		t.Errorf("the challenge of the path left is pending under sequence %d, the identifier the path in use sends under; want it ended", c.pathProbe.oldSeq)
+	}
+	for range pathProbeMaxRetransmits + 2 {
+		now = now.Add(time.Hour)
+		c.pathProbeDeadlineLocked(now)
+	}
+	for _, w := range writesTo(pc.recorded()[before:], a) {
+		if cid := string(w.data[1:9]); cid == "cli-cid2" {
+			t.Errorf("a datagram left for A under %q, the identifier of the path in use at B", cid)
+		}
+	}
+	if sameAddr(c.peer, a) && string(c.dcid) == "cli-cid2" {
+		t.Errorf("the connection returned to A under %q, the identifier it had taken at B; want no return until A has an identifier of its own", c.dcid)
+	}
+	if c.closeErr != nil {
+		t.Errorf("the connection ended with %v", c.closeErr)
+	}
+}
