@@ -1032,7 +1032,9 @@ func isLoopback(a net.Addr) bool {
 // new address follows it there — but only on the highest-numbered packet
 // yet received, so a late straggler from an address the client already left
 // cannot drag the path backwards. A packet that carries a CONNECTION_CLOSE
-// never moves the path (RFC 9000 §10.2.2).
+// provokes nothing from here, whichever address it comes from (RFC 9000
+// §10.2.2): it neither moves the path nor resumes the validation the path in
+// use is owed (resumeValidationLocked).
 //
 // The same gate serves the server's own preferred address (§9.6): a packet
 // that arrives on the preferred-address socket rather than the main one is
@@ -1049,7 +1051,7 @@ func isLoopback(a net.Addr) bool {
 func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	defer c.resumeValidationLocked(now)
+	defer c.resumeValidationLocked(frames, now)
 	addrChanged := c.rxFrom != nil && !sameAddr(c.rxFrom, c.peer)
 	viaChanged := c.rxVia != nil && c.rxVia != c.pc
 	if !addrChanged && !viaChanged {
@@ -1065,6 +1067,8 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 		// A packet carrying a CONNECTION_CLOSE moves nothing either: the
 		// connection is ending, and §10.2.2 forbids any packet once this end
 		// drains, the validation challenges the move would send included.
+		// The deferred resumption of an owed validation abstains for the
+		// same packet, here and on the path in use.
 		//
 		// A probing packet from a new address moves nothing. Its
 		// challenge's answer carries this end's own toward the address
@@ -1780,9 +1784,12 @@ func (c *Conn) startPathChallengeLocked(now time.Time) {
 // resumeValidationLocked starts the validation the path in use is owed
 // (pathProbe.owed), on a packet of the peer's, wherever it came from: one
 // series of challenges a packet at most, and none toward a peer that is
-// gone, which the idle timeout ends. Callers hold mu.
-func (c *Conn) resumeValidationLocked(now time.Time) {
-	if c.pathProbe.owed && !c.pathProbe.pending {
+// gone, which the idle timeout ends. A packet that carries a
+// CONNECTION_CLOSE starts none (RFC 9000 §10.2.2): the frames are read only
+// in this rare state, never on the path in use's ordinary packet. Callers
+// hold mu.
+func (c *Conn) resumeValidationLocked(frames []Frame, now time.Time) {
+	if c.pathProbe.owed && !c.pathProbe.pending && !carriesClose(frames) {
 		c.startPathChallengeLocked(now)
 		c.kickTimer()
 	}

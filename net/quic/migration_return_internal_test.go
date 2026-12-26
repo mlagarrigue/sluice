@@ -376,3 +376,52 @@ func TestAnAnsweredIdentifierIsRetiredWithThePathReturnedTo(t *testing.T) {
 		t.Errorf("identifier %d, of the path left, is still pooled", onA)
 	}
 }
+
+// RFC 9000 §10.2.2: an endpoint that receives a CONNECTION_CLOSE "MUST NOT
+// send further packets" once draining. A server whose path in use is owed a
+// validation (no identifier let it return to the validated one) starts that
+// validation on the peer's next packet, but not on one that closes the
+// connection, whether it comes from the address in use or from another. The
+// witness is a PING from the address in use, which draws the owed challenge.
+func TestAConnectionCloseDrawsNoOwedValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		payload    []byte
+		from       fakeFuzzAddr
+		challenged bool
+	}{
+		{"ping from the address in use", []byte{framePing}, "stall:B", true},
+		{"close from the address in use", []byte{frameConnectionClose, 0, 0, 0}, "stall:B", false},
+		{"close from a new address", []byte{frameConnectionClose, 0, 0, 0}, "stall:C", false},
+		{"ping then close from the address in use", []byte{framePing, frameConnectionClose, 0, 0, 0}, "stall:B", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, pc, _ := stalled(t)
+			c.mu.Lock()
+			owed, pending := c.pathProbe.owed, c.pathProbe.pending
+			c.mu.Unlock()
+			if !owed || pending {
+				t.Fatalf("setup: owed %v, pending %v; want a validation owed and not under way", owed, pending)
+			}
+			before := len(pc.recorded())
+
+			rxFromNewAddress(c, tc.from, 1200, true)
+			c.mu.Lock()
+			c.rxVia, c.rxLocalCIDSeq = nil, 1
+			c.mu.Unlock()
+			_ = c.frames(spaceApplication, tc.payload, time.Now())
+
+			sent := pc.recorded()[before:]
+			challenges := challengesTo(t, pc, fakeFuzzAddr("stall:B")) - (1 + pathProbeMaxRetransmits)
+			if tc.challenged {
+				if challenges != 1 {
+					t.Errorf("%d challenges to B on a PING, want the owed one", challenges)
+				}
+				return
+			}
+			for _, w := range sent {
+				t.Errorf("wrote %d bytes to %v after the CONNECTION_CLOSE, want nothing", len(w.data), w.to)
+			}
+		})
+	}
+}
