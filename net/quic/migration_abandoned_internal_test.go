@@ -30,12 +30,18 @@ func abandonedSetup(t *testing.T, name string) *Conn {
 
 func issuePeerCID(t *testing.T, c *Conn, seq uint64) {
 	t.Helper()
+	if err := c.frames(spaceApplication, peerCIDFrame(seq, 0), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// peerCIDFrame is the NEW_CONNECTION_ID issuePeerCID delivers for seq, under
+// the Retire Prior To given: "cli-cid<seq>", its token led by seq.
+func peerCIDFrame(seq, retire uint64) []byte {
 	tok := make([]byte, 16)
 	tok[0] = byte(seq)
 	cid := []byte{'c', 'l', 'i', '-', 'c', 'i', 'd', '0' + byte(seq)}
-	if err := c.frames(spaceApplication, ncidFrame(seq, 0, cid, tok), time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	return ncidFrame(seq, retire, cid, tok)
 }
 
 // probeFrom is a PATH_CHALLENGE from addr under this end's identifier named,

@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
@@ -188,6 +189,66 @@ func TestARetirementRefusedByTheBoundIsMadeLater(t *testing.T) {
 	c.reclaimAnsweredLocked()
 	if !retired(c, 1) || !retired(c, 2) {
 		t.Errorf("identifiers %v still pooled once the queue drained", stranded(c))
+	}
+}
+
+// An identifier whose retirement the bound refused stays pooled, sent to an
+// address answered and held by nothing. When a Retire Prior To takes the one
+// the path in use goes under (RFC 9000 §5.1.2: "the peer MUST stop using the
+// corresponding connection IDs"), that path moves to one never used if any is
+// left (§9.5: "a value that has not been used on another path"). Failing
+// that it takes the refused one before one another path holds, which would
+// end that path, and it takes the refused one when nothing else is left.
+func TestARetirePriorToTakesARefusedRetirementOnlyWhenNoFreshOneIsLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		probes uint64   // addresses answered, under sequences 1 to probes
+		forget []uint64 // the sequences whose address is forgotten while the queue is full
+		seq    uint64   // the NEW_CONNECTION_ID that retires sequence 0, in use
+		retire uint64
+		want   uint64
+	}{
+		{"one never used is left", 2, []uint64{1}, 4, 1, 3},
+		{"only used ones are left", 3, []uint64{3}, 3, 1, 3},
+		{"it is the last one left", 3, []uint64{1, 2, 3}, 3, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := abandonedSetup(t, "refused-rpt")
+			for seq := uint64(1); seq <= tc.probes; seq++ {
+				probeFrom(t, c, fakeFuzzAddr("refused-rpt:"+strconv.FormatUint(seq, 10)), seq)
+			}
+			c.mu.Lock()
+			c.controlRetires = []uint64{90, 91, 92, 93, 94, 95, 96, 97}
+			for _, seq := range tc.forget {
+				c.answered = slices.DeleteFunc(c.answered, func(a answeredPath) bool {
+					s, ok := seqOf(c, a.cid)
+					return ok && s == seq
+				})
+				c.retireUnusedPeerCIDsLocked()
+			}
+			for _, seq := range tc.forget {
+				if s, ok := seqOf(c, fmt.Appendf(nil, "cli-cid%d", seq)); !ok || s != seq {
+					t.Fatalf("setup: sequence %d left the pool past the bound", seq)
+				}
+			}
+			c.controlRetires = nil // drained: the forced retirements fit
+			held := len(c.answered)
+			c.mu.Unlock()
+
+			if err := c.frames(spaceApplication, peerCIDFrame(tc.seq, tc.retire), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if want := fmt.Sprintf("cli-cid%d", tc.want); c.currentPeerSeq != tc.want || string(c.dcid) != want {
+				t.Errorf("the path in use went under sequence %d (%q), want %d (%q); pool %v",
+					c.currentPeerSeq, c.dcid, tc.want, want, c.peerCIDs)
+			}
+			if len(c.answered) != held {
+				t.Errorf("%d addresses answered kept their identifier, want %d: the move ended a path that held one",
+					len(c.answered), held)
+			}
+		})
 	}
 }
 

@@ -794,20 +794,30 @@ func (c *Conn) queueRetireLocked(seq uint64) error {
 	return nil
 }
 
-// switchToFreshPeerCIDLocked moves this end's sends to a pooled peer
-// identifier, preferring one never used on any path (§9.5) and the lowest
-// sequence among those, and falling back to a used one: its callers keep
-// the path — the local address and the peer's — where §9.5's MUST NOT does
-// not bite. A move to another peer address goes through mayFollowLocked
-// instead. A used identifier another path holds comes last, and when it is
-// all that is left it goes to the path in use, the one §5.1.2 has stop using
-// the identifier retired, and what held it is given up
-// (releaseHeldCIDLocked): a probe, a candidate, an address answered, the
-// challenge of the path left. The return to the last validated path is the
-// exception that is not ended but stripped: that path has no identifier of
-// its own until the peer issues one, except across a NAT rebinding, where
-// the return goes on under the identifier in use (returnCIDLocked). Callers
-// hold mu.
+// switchToFreshPeerCIDLocked moves this end's sends, on the path in use, to
+// a pooled peer identifier once a Retire Prior To has taken the one in use:
+// §5.1.2, "the peer MUST stop using the corresponding connection IDs". It
+// prefers one never used on any path, the lowest sequence among those, the
+// change §9.5 allows "at any time": "to a value that has not been used on
+// another path". Failing that it falls back to a used one, which has gone
+// out on another path, as a rule to another address: sending under it here
+// is the reuse §9.5 forbids, "an endpoint MUST NOT reuse a connection ID
+// when sending to more than one destination address", but keeping the
+// retired one breaks §5.1.2's MUST, and nothing else is left. The fallback
+// costs one identifier seen on two paths, one of which this end has left or
+// gives up now. Among used ones, one no other path holds comes first: a
+// retirement the bound on the control queue refused leaves it pooled
+// (retirePeerCIDLocked), and taking it ends nothing. One another path holds
+// comes last, and when it is all that is left it goes to the path in use,
+// and what held it is given up (releaseHeldCIDLocked): a probe, a
+// candidate, an address answered, the challenge of the path left. The
+// return to the last validated path is the exception that is not ended but
+// stripped: that path has no identifier of its own until the peer issues
+// one, except across a NAT rebinding, where the return goes on under the
+// identifier in use (returnCIDLocked). It reports false only when nothing
+// but the identifier in use is pooled, which its caller rules out. A move to
+// another peer address goes through mayFollowLocked instead. Callers hold
+// mu.
 //
 // RFC 9000 §9.5 lets an endpoint change the identifier it sends under at
 // any time; this one changes it on a new path only. On the same path a
@@ -827,7 +837,10 @@ func (c *Conn) switchToFreshPeerCIDLocked(now time.Time) bool {
 // to — never the current one; one never used on any path before one that
 // was, and a used one no other path holds before one that is held
 // (heldByAnotherPathLocked), the lowest sequence among equals — or -1 when
-// there is none. With unusedOnly, a used identifier is not a candidate:
+// there is none. Both used ranks have gone out on another path; the first
+// is a retirement the bound refused (retirePeerCIDLocked), which a switch
+// takes without ending anything, the second one that switch would take from
+// the path holding it. With unusedOnly, a used identifier is not a candidate:
 // Rebind sends from a new local address, where §9.5 forbids reusing one.
 // Callers hold mu.
 func (c *Conn) pickPeerCIDLocked(unusedOnly bool) int {
@@ -872,8 +885,11 @@ func (c *Conn) adoptPeerCIDAtLocked(i int) {
 // control queue's bound on retirements is the peer's budget, counted
 // against what its Retire Prior To forces; a retirement of this end's own
 // that would cross it is not queued, and the identifier stays pooled as
-// used — a Rebind never picks it — until the next path that ends retires it
-// (retireUnusedPeerCIDsLocked). Callers hold mu.
+// used until the next path that ends retires it (retireUnusedPeerCIDsLocked)
+// or a Retire Prior To does. Meanwhile a Rebind never picks it, and the
+// switch a Retire Prior To forces takes it only when no identifier never used
+// is left, before one another path holds (switchToFreshPeerCIDLocked).
+// Callers hold mu.
 func (c *Conn) retirePeerCIDLocked(seq uint64) {
 	if seq == c.currentPeerSeq {
 		return
