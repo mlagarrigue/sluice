@@ -44,10 +44,14 @@ const (
 // tracked packets or not), or is a tracked packet sent off the path in use,
 // signals no CE rise to the congestion controller unless it also newly
 // acknowledges an ECT(0) packet the path in use sent (RFC 9000 §9.4; RFC 9002
-// §7). Two checks read the cumulative counts alone and
-// still fail the path without a packet of its own: counts that decrease, and
-// a nonzero ECT(1) count or more marked arrivals than departures in the
-// space.
+// §7). A largest acknowledged that is no longer tracked is taken for one the
+// path in use sent, whichever path it left on: an ACK-only packet, or a
+// packet sent off the path in use that was declared lost and is acknowledged
+// late (an earlier release dropped the lost from the record, so markAcked
+// cannot see them). Its rise is then counted as the path in use's, the safe
+// side. Two checks read the cumulative counts alone and still fail the path
+// without a packet of its own: counts that decrease, and a nonzero ECT(1)
+// count or more marked arrivals than departures in the space.
 //
 // What A.4 does and this does not: notice that every test packet was
 // lost. The state then stays unknown, which marks nothing — the same
@@ -102,11 +106,17 @@ func (e *ecnState) mark() uint8 {
 // frame newly acknowledges an ECT(0) packet that path sent
 // (newlyAckedECT0OnPath > 0). That packet left on the path in use when its
 // number is not below pathStartPN and it is not a tracked packet sent off the
-// path (sentTracker.onPath); a number not tracked from pathStartPN on (an
-// ACK-only packet) counts as having left on it. In other cases the function
-// returns 0 and keeps ecnLast. A frame mixed in the first sense keeps the
-// whole rise: the cumulative counts do not say which packets were marked, and
-// reducing is the safe side. That is a choice, not a property. Callers hold mu.
+// path (sentTracker.onPath); a number not tracked from pathStartPN on counts
+// as having left on it: an ACK-only packet, or a packet sent off the path in
+// use that was declared lost and is acknowledged late, which release has
+// already removed from the record, so ackOutcome.mark never sees it. In other
+// cases the function returns 0 and keeps ecnLast. A frame mixed in the first
+// sense keeps the whole rise: the cumulative counts do not say which packets
+// were marked, and reducing is the safe side. The date the caller passes to
+// onMarked in such a frame is out.latestSentAt, the latest send time among
+// all the tracked packets it newly acknowledges, whichever path sent them, so
+// it can come from a packet off the path in use. That is a choice, not a
+// property. Callers hold mu.
 // Appendix A.4's two extra failure cases — every marked packet lost, or
 // every one CE-marked — are not applied: they would fail ECN on a burst of
 // loss or on a queue fully congested, where the marks are doing their job;

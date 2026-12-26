@@ -78,10 +78,13 @@ func (q *recvQuota) receive(newHighest uint64) error {
 }
 
 // consume releases bytes to the application and reports whether the peer
-// should be granted more: once half the window is spent, the announcement is
-// renewed rather than letting the sender drain it to zero and stall a round
-// trip (§4.2 leaves the policy open; half-window is the usual one, and a
-// one-byte window, whose half is nothing, renews once its byte is spent).
+// should be granted more: once less than half the window remains under the
+// announced limit, the announcement is renewed rather than letting the
+// sender drain it to zero and stall a round trip (§4.2 leaves the policy
+// open; half-window is the usual one). The threshold is window/2 rounded
+// down and at least one byte, so a window of one to three bytes, whose
+// half is at most one, renews only once everything announced is spent, and
+// a window of four renews when one byte or none remains.
 // A window of zero admits no byte and renews nothing. Once max has saturated
 // at varint.Max it cannot rise, so a renewal would repeat the last
 // announcement: consume asks for none.

@@ -189,8 +189,9 @@ type ListenerConfig struct {
 	// flight can send it again, and the server cannot tell until the
 	// client's Finished arrives. The listener accepts the 0-RTT of a
 	// ticket at most once (RFC 9846 §8), and only for a ticket it issued
-	// itself — another instance, or this one after a restart, resumes the
-	// connection in 1-RTT — less than Advanced.EarlyDataWindow ago. What remains is
+	// itself — another instance, or this one after a restart, resumes in
+	// 1-RTT when it shares the ticket keys (see SessionTickets) and runs a
+	// full handshake otherwise — less than Advanced.EarlyDataWindow ago. What remains is
 	// the application's to judge: a connection with 0-RTT accepted is
 	// handed to [Listener.Accept] before its handshake ends, and whatever
 	// it receives before [Conn.HandshakeComplete] is closed may be a

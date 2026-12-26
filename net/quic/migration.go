@@ -1538,8 +1538,12 @@ func (c *Conn) probesPreferredLocked(from net.Addr) bool {
 // probePreferredCandidateLocked starts the second of §9.6.3's two
 // validations from a client's new socket, toward the server's preferred
 // address. Without a second identifier never used — the first went to the
-// original address — nothing is probed: the original's validation alone
-// goes on, which the section's MAY allows. Callers hold mu.
+// original address, and an endpoint MUST NOT reuse a connection ID when
+// sending to more than one destination address (§9.5) — nothing is probed:
+// the original's validation alone goes on. That leaves §9.6.3's SHOULD, to
+// validate both addresses concurrently, unmet; the client stays on the
+// original address, where §9.6.1 keeps it unless a validation of the
+// preferred one succeeds. Callers hold mu.
 func (c *Conn) probePreferredCandidateLocked() {
 	c.preferredCandidate = preferredCandidate{}
 	if c.preferred == nil {
