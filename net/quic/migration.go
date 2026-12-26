@@ -182,7 +182,9 @@ type pathProbe struct {
 	// place: an answer at full size serves for both, and the end of that
 	// probe without one starts the path's own again when the address is
 	// proven and its size is not, and returns to the last validated path
-	// when the address is not either (abandonViaProbeLocked). Or its
+	// when the address is not either (abandonViaProbeLocked), unless the
+	// probe was given up for want of an identifier, which starts the path's
+	// own again either way (giveUpPathProbeLocked). Or its
 	// validation failed while no identifier of the peer's could go to the
 	// path to return to, and the peer's next packet starts it again
 	// (resumeValidationLocked).
@@ -645,9 +647,9 @@ func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64, now time.Time) error {
 // identifier, so a probe moved here is still the same probe. Given up, a
 // client's probe leaves the connection where it is (§9.6.1: when validation
 // fails, "the client MUST continue sending all future packets to the
-// server's original IP address"), and a server's is abandoned as its timer
-// abandons it, unless there is no identifier to fall back under yet. Callers
-// hold mu.
+// server's original IP address"), and so does a server's, which validates
+// anew an unproven migration whose challenge it had replaced
+// (giveUpPathProbeLocked). Callers hold mu.
 func (c *Conn) reaimProbesLocked(now time.Time) {
 	if p := &c.pathProbe; len(p.targetCID) > 0 && !c.pooledPeerCIDLocked(p.targetCID) {
 		if cid, _, ok := c.pickFreshPeerCIDLocked(); ok {
@@ -667,25 +669,26 @@ func (c *Conn) reaimProbesLocked(now time.Time) {
 
 // giveUpPathProbeLocked gives up the probe that holds an identifier of its
 // own (pathProbe.targetCID) once no identifier is left for it: a client's
-// leaves the connection where it is, a server's is abandoned as its timer
-// abandons it, unless there is no identifier to fall back under yet.
-// Callers hold mu.
+// leaves the connection where it is, and so does a server's, which validates
+// anew an unproven migration whose challenge it had replaced rather than
+// return to the last validated path as its timer would
+// (abandonViaProbeLocked). Callers hold mu.
 func (c *Conn) giveUpPathProbeLocked(now time.Time) {
 	p := &c.pathProbe
 	switch {
 	case p.via == nil:
 		p.pending = false
 		p.target, p.targetCID = nil, nil
-	case c.amplActive && c.returnOwnCIDLocked() < 0:
-		// The path in use is unproven and no identifier of its own may take
-		// the connection back to the last validated path. Without a NAT
-		// rebinding, falling back now could only wait for the peer's next
-		// packet (revertToValidatedLocked). Across one, the return could go
-		// under the identifier in use (returnCIDLocked), but §9.3.2 reverts
+	case c.amplActive:
+		// The path in use is an unproven migration whose own challenge the
+		// probe had replaced. §9.3.2 returns to the last validated path only
 		// "when validation of a new peer address fails", and a probe given
-		// up for want of an identifier says nothing of the path: it would
-		// leave the address the peer sends from for one its NAT has likely
-		// dropped. The path in use is validated anew at once instead.
+		// up because its identifier left the pool (Retire Prior To) or went
+		// to the path in use says nothing of the path: returning would send
+		// to an address the peer may have left. The path in use is validated
+		// anew instead, whether or not the return has an identifier of its
+		// own, and the failure of that validation is what returns
+		// (newPathDeadlineLocked).
 		c.startPathChallengeLocked(now)
 		c.kickTimer()
 	default:
@@ -2592,9 +2595,11 @@ func (c *Conn) dropProbeLocked() {
 
 // abandonViaProbeLocked gives up a server's probe from its preferred
 // socket: nothing moves, and the connection stays on the socket in use.
-// Unless the path in use is a migration still unproven: the probe replaced
-// the migration's own (preferredPathChallengeLocked starts one for a
-// challenge from the peer's new address), so its abandonment is that
+// Unless the path in use is a migration still unproven, a case only the
+// probe's timer brings here (newPathDeadlineLocked; a probe given up for want
+// of an identifier validates the path anew, giveUpPathProbeLocked): the probe
+// replaced the migration's own (preferredPathChallengeLocked starts
+// one for a challenge from the peer's new address), so its failure is that
 // migration's, and §9.3.2 falls back to the last validated path. Otherwise
 // the server would stay on the new address under the amplification limit with
 // no probe left to lift it. When that address has answered, and only the size

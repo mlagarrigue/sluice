@@ -1276,19 +1276,23 @@ func TestAMoveToAValidatedAddressEndsThePreferredProbeOfTheAddressLeft(t *testin
 }
 
 // The server's side of the next test: its probe from the preferred socket
-// (§9.6.2) holds an identifier of its own, and a Retire Prior To that
-// takes it with no fresh one left in the pool must stop the probe (§5.1.2)
-// the way its timer stops it — abandoned, and an unvalidated migration
-// reverted to the last validated path (§9.3.2). Clearing only the pending
-// flag left the probe's socket armed and the server held on B, under the
-// amplification limit, with nothing left to validate B.
-func TestRetirePriorToAbandonsTheServerProbeWithNoFreshIdentifier(t *testing.T) {
+// (§9.6.2) holds an identifier of its own, and a Retire Prior To that takes
+// it with no fresh one left in the pool must stop the probe (§5.1.2). The
+// probe had taken the place of the unproven migration's own challenge, and
+// its end for want of an identifier says nothing of the path: §9.3.2 reverts
+// only "when validation of a new peer address fails". So the server stays on
+// B and challenges B anew, and only that challenge's failure takes it back to
+// A, under A's identifier, left in the pool for the return. Clearing only the
+// pending flag once left the probe's socket armed and the server held on B,
+// under the amplification limit, with nothing left to validate B; reverting
+// at once sent the server to an address the client may have left.
+func TestRetirePriorToThatEndsTheServerProbeRevalidatesTheMigration(t *testing.T) {
 	c, _ := newMigratableServer(t, "rpt-via")
 	pref := &recordingPC{addr: fakeFuzzAddr("rpt-via:preferred")}
 	tok := make([]byte, 16)
 	// A runs under sequence 5, so that the Retire Prior To below can take
 	// the probe's identifier and leave the validated path's: the probe is
-	// then given up and the revert has an identifier to return under.
+	// then given up while a return would have an identifier to go under.
 	for _, f := range []struct {
 		seq uint64
 		cid string
@@ -1333,12 +1337,29 @@ func TestRetirePriorToAbandonsTheServerProbeWithNoFreshIdentifier(t *testing.T) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.pathProbe.via != nil || c.pathProbe.pending || len(c.pathProbe.targetCID) > 0 {
-		t.Errorf("after Retire Prior To 3: probe from pref %v, pending %v, under %q; want the probe abandoned",
-			c.pathProbe.via != nil, c.pathProbe.pending, c.pathProbe.targetCID)
+	if c.pathProbe.via != nil || len(c.pathProbe.targetCID) > 0 {
+		t.Errorf("after Retire Prior To 3: probe from pref %v under %q; want the probe from pref given up",
+			c.pathProbe.via != nil, c.pathProbe.targetCID)
+	}
+	if !sameAddr(c.peer, b) || string(c.dcid) != "cli-cid6" || !c.amplActive {
+		t.Fatalf("after the probe was given up: on %v under %q, under the amplification limit %v; want B %v under cli-cid6, still unproven",
+			c.peer, c.dcid, c.amplActive, b)
+	}
+	if !c.pathProbe.pending {
+		t.Fatal("after the probe was given up: no challenge of B in flight; want B validated anew")
+	}
+	if !slices.ContainsFunc(c.peerCIDs, func(e peerCID) bool { return e.seq == 5 }) {
+		t.Fatal("A's identifier, sequence 5, left the pool; want it kept for the return")
+	}
+
+	// B never answers: the failure of its validation takes the server back
+	// to A, under A's identifier (§9.3.2).
+	for range 1 + pathProbeMaxRetransmits {
+		now = now.Add(time.Hour) // past any backoff
+		c.pathProbeDeadlineLocked(now)
 	}
 	if !sameAddr(c.peer, a) || c.amplActive || string(c.dcid) != "cli-cid5" {
-		t.Errorf("after the probe was given up: on %v under %q, under the amplification limit %v; want the validated path %v under cli-cid5",
+		t.Errorf("after B's validation failed: on %v under %q, under the amplification limit %v; want the validated path %v under cli-cid5",
 			c.peer, c.dcid, c.amplActive, a)
 	}
 }
