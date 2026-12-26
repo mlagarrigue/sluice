@@ -1496,8 +1496,9 @@ var ErrNoFreshConnectionID = errors.New("quic: no connection identifier never us
 // would be linked to the old by its address alone).
 // Refused with [ErrMigrationDisabled] when the server announced
 // disable_active_migration (§18.2), unless the connection has since moved
-// to the preferred address that server offered: the parameter forbids a
-// new local address only towards the address the handshake used.
+// to a preferred address that server offered, other than the one the
+// handshake used: the parameter forbids a new local address only towards the
+// address the handshake used.
 func (c *Conn) Rebind(pc net.PacketConn) error {
 	if err := requireSocket("pc", pc); err != nil {
 		return err
@@ -1524,12 +1525,13 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 		// may.
 		return errors.New("quic: Rebind toward a peer that uses zero-length connection IDs (RFC 9000 §9.5)")
 	case c.hasPeerParams && c.peerParams.DisableActiveMigration &&
-		(c.preferred == nil || !sameAddr(c.preferred, c.peer)):
+		sameAddr(c.peer, c.handshakePeer):
 		// §18.2: "MUST NOT use a new local address when sending to the
-		// address that the peer used during the handshake" — and sending
-		// to the preferred address once the move is done (c.peer set to it
-		// by adoptPreferredPathLocked or adoptPreferredCandidateLocked) is
-		// not sending to that address.
+		// address that the peer used during the handshake". The test is
+		// where the connection sends now, not what the peer announced: a
+		// preferred address equal to the handshake's is no move, while one
+		// the connection has moved to (c.peer set by adoptPreferredPathLocked
+		// or adoptPreferredCandidateLocked) is not that address.
 		return ErrMigrationDisabled
 	}
 	select {

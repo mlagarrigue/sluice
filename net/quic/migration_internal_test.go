@@ -2418,6 +2418,20 @@ func TestRebindRefusedWhenMigrationIsDisabled(t *testing.T) {
 	if err := c.Rebind(fresh); !errors.Is(err, ErrMigrationDisabled) {
 		t.Fatalf("Rebind with a preferred address not yet adopted: %v, want ErrMigrationDisabled", err)
 	}
+	// A preferred address equal to the handshake's own is no move at all:
+	// the connection still sends to the address the handshake used.
+	c.mu.Lock()
+	c.preferred = c.handshakePeer
+	c.mu.Unlock()
+	if err := c.Rebind(fresh); !errors.Is(err, ErrMigrationDisabled) {
+		t.Fatalf("Rebind with a preferred address equal to the handshake's: %v, want ErrMigrationDisabled", err)
+	}
+	if n := len(fresh.recorded()); n != 0 {
+		t.Errorf("%d datagrams left on the new socket after a refused Rebind", n)
+	}
+	c.mu.Lock()
+	c.preferred = fakeFuzzAddr("dam:preferred")
+	c.mu.Unlock()
 	// Once adopted — the connection sends to the preferred address, as
 	// adoptPreferredPathLocked leaves it — §18.2's last sentence applies.
 	c.mu.Lock()
