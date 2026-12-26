@@ -367,15 +367,17 @@ type keyPhase struct {
 	// the previous keys, above it the next (§6.5).
 	lowest    uint64
 	hasLowest bool
-	// highestPrev is the largest packet number opened under the previous
-	// keys, before the rotation as after it: a number read under the
-	// current keys below it is KEY_UPDATE_ERROR (§6.4). The rotation sets
-	// it to the largest number received until then, and the previous keys
-	// raise it with what they open after (notePreviousPN). Always at or
-	// below lowest: the packet that rotates is refused below it, a lower
-	// number read under the current keys is refused below it, and the
-	// previous keys open nothing at or above lowest. Zero before the first
-	// rotation, where nothing is below it.
+	// highestPrev is the largest packet number older keys protected: the
+	// largest received before the rotation, raised by what the previous
+	// keys open after it (notePreviousPN). A number read under the current
+	// keys below it is KEY_UPDATE_ERROR (§6.4). Before the rotation the
+	// number came under the keys that become the previous or, on a server
+	// that has read no 1-RTT packet above it, under the 0-RTT keys, which
+	// share the space (RFC 9000 §12.3). Always at or below lowest: the
+	// packet that rotates is refused below it, a lower number read under
+	// the current keys is refused below it, and the previous keys open
+	// nothing at or above lowest. Zero before the first rotation, where
+	// nothing is below it.
 	highestPrev uint64
 }
 
@@ -400,17 +402,21 @@ const (
 // the connection (failedOpens), as §6.6 counts failures across all keys.
 //
 // largest is the largest packet number received in the space before this
-// one, and every such number was opened under the keys that become the
-// previous: the keys before them open only below lowest, which some
-// packet already received reaches, and 0-RTT numbers sit below every
-// 1-RTT number a conforming client sends. A pn below largest is the peer
-// protecting a lower number with newer keys, KEY_UPDATE_ERROR (§6.4), as
-// noteCurrentPN refuses for the packets after it.
+// one. Older keys protected it: the keys that become the previous — the
+// keys before them open only below lowest, which some packet already
+// received reaches — or, on a server that has read no 1-RTT packet above
+// it, the 0-RTT keys. A conforming peer's pn is above it either way: a
+// key update follows the handshake's confirmation (§6.1), and RFC 9000
+// §12.3 has it that "Subsequent packets sent in the same packet number
+// space MUST increase the packet number by at least one." A pn below
+// largest is the peer protecting a lower number with newer keys,
+// KEY_UPDATE_ERROR (§6.4), as noteCurrentPN refuses for the packets after
+// it.
 func (o *packetOpener) rotated(pn, largest uint64) (*packetOpener, error) {
 	if pn < largest {
 		return nil, &transportError{
 			code: transportKeyUpdateError,
-			err:  fmt.Errorf("%w: packet %d moved to the new keys, below packet %d opened under the old ones", ErrQUIC, pn, largest),
+			err:  fmt.Errorf("%w: packet %d moved to the new keys, below packet %d that older keys protected", ErrQUIC, pn, largest),
 		}
 	}
 	cur := o.k
@@ -430,9 +436,9 @@ func (o *packetOpener) rotated(pn, largest uint64) (*packetOpener, error) {
 // noteCurrentPN records a packet number read under the current keys:
 // lowest becomes the smallest such number, so that openPhased never tries
 // the previous keys on a number above one already read under the newer
-// ones (RFC 9001 §6.5). A number read under the current keys below one the
-// previous keys opened, before the rotation or after it, is the peer
-// protecting a lower number with newer keys: KEY_UPDATE_ERROR (§6.4),
+// ones (RFC 9001 §6.5). A number read under the current keys below one
+// older keys protected, before the rotation or after it (highestPrev), is
+// the peer protecting a lower number with newer keys: KEY_UPDATE_ERROR (§6.4),
 // checked only below lowest, since highestPrev is never above it. Callers
 // hold the connection's mu: the receive goroutine is the only reader of
 // lowest, outside the lock, but withoutPrevious, called from openPacket on
@@ -442,7 +448,7 @@ func (o *packetOpener) noteCurrentPN(pn uint64) error {
 		if pn < p.highestPrev {
 			return &transportError{
 				code: transportKeyUpdateError,
-				err:  fmt.Errorf("%w: packet %d read under the new keys, below packet %d opened under the old ones", ErrQUIC, pn, p.highestPrev),
+				err:  fmt.Errorf("%w: packet %d read under the new keys, below packet %d that older keys protected", ErrQUIC, pn, p.highestPrev),
 			}
 		}
 		p.lowest = pn
