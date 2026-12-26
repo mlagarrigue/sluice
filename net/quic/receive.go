@@ -655,14 +655,24 @@ func (c *Conn) afterOpen(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		c.noteDiscard()
 		return rxSkip, nil
 	}
-	if pkt.space == spaceApplication && used == usedCurrent {
+	if pkt.space == spaceApplication && used != usedNext {
 		// A number read under the current keys bounds what the previous
-		// keys may still open (RFC 9001 §6.5, noteCurrentPN).
+		// keys may still open (RFC 9001 §6.5), and must not fall below one
+		// they opened (§6.4, noteCurrentPN).
+		var err error
 		c.mu.Lock()
 		if c.spaces[pkt.space].opener == opener {
-			opener.noteCurrentPN(pn)
+			if used == usedCurrent {
+				err = opener.noteCurrentPN(pn)
+			} else {
+				opener.notePreviousPN(pn)
+			}
 		}
 		c.mu.Unlock()
+		if err != nil {
+			c.abort(err)
+			return rxStop, err
+		}
 	}
 	if used == usedNext {
 		// The peer moved to the next key phase (RFC 9001 §6.2): the

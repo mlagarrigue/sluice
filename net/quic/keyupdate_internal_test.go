@@ -393,3 +393,33 @@ func TestOldKeysNeverOpenAboveANumberReadUnderNewOnes(t *testing.T) {
 		t.Errorf("the connection ended with %v; nothing here is a violation", err)
 	}
 }
+
+// A packet read under the new keys below a number already opened under the
+// old ones is the peer protecting a lower number with newer keys (RFC 9001
+// §6.4): KEY_UPDATE_ERROR. Arrival order new 5, old 4, new 3.
+func TestNewKeysBelowANumberOpenedUnderOldOnesIsKeyUpdateError(t *testing.T) {
+	c, peer := newKeyedConn(t)
+	dcid := []byte("scid0000")
+	pad := []byte{framePadding}
+	old := peer
+
+	if err := c.receive(shortPacket(t, old, 0, dcid, 0, pad), c.peer); err != nil {
+		t.Fatal(err)
+	}
+	next, err := peer.k.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := &packetSealer{k: next}
+	if err := c.receive(shortPacket(t, fresh, keyPhaseBit, dcid, 5, pad), c.peer); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.receive(shortPacket(t, old, 0, dcid, 4, pad), c.peer); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.Stats().DiscardedPackets; n != 0 {
+		t.Fatalf("discarded = %d, want 0: 4 is below every number read under the new keys and opens under the old ones", n)
+	}
+	err = c.receive(shortPacket(t, fresh, keyPhaseBit, dcid, 3, pad), c.peer)
+	wantViolation(t, err, transportKeyUpdateError, "a new-phase 3 after an old-phase 4")
+}

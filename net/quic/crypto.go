@@ -338,10 +338,11 @@ type packetOpener struct {
 	k keys
 	// phase is the 1-RTT opener's key-update state (RFC 9001 §6); nil at
 	// the Initial and Handshake levels, whose keys never rotate. A rotation
-	// replaces the whole opener under the connection's lock, and the one
-	// field that moves between rotations, lowest, is written under that
-	// lock by noteCurrentPN and read by openPhased on the receive goroutine
-	// alone, so openPhased reads the phase without the lock.
+	// replaces the whole opener under the connection's lock, and the
+	// fields that move between rotations, lowest and highestPrev, are
+	// written under that lock by noteCurrentPN and notePreviousPN; only
+	// lowest is read by openPhased, on the receive goroutine alone, so
+	// openPhased reads the phase without the lock.
 	phase *keyPhase
 	// nonce and mask are openPhased's scratch, as the sealer's are Seal's:
 	// a local of either escaped, two allocations per packet received. No
@@ -366,6 +367,13 @@ type keyPhase struct {
 	// the previous keys, above it the next (§6.5).
 	lowest    uint64
 	hasLowest bool
+	// highestPrev is the largest packet number opened under the previous
+	// keys since the rotation, and hasHighestPrev whether any was: a
+	// number read under the current keys below it is KEY_UPDATE_ERROR
+	// (§6.4). Always below lowest, since the previous keys open nothing
+	// at or above it.
+	highestPrev    uint64
+	hasHighestPrev bool
 }
 
 // keyPhaseBit is the Key Phase bit of a short header (RFC 9000 §17.3.1),
@@ -405,15 +413,32 @@ func (o *packetOpener) rotated(pn uint64) (*packetOpener, error) {
 // noteCurrentPN records a packet number read under the current keys:
 // lowest becomes the smallest such number, so that openPhased never tries
 // the previous keys on a number above one already read under the newer
-// ones (RFC 9001 §6.5; the KEY_UPDATE_ERROR of §6.4 is for an endpoint
-// that does and succeeds — this one does not try, and the packet fails
-// under the next keys instead). Callers hold the connection's mu: the
-// receive goroutine is the only reader of lowest, outside the lock, but
-// withoutPrevious, called from openPacket on the same receive path, copies
-// the phase under it.
-func (o *packetOpener) noteCurrentPN(pn uint64) {
+// ones (RFC 9001 §6.5). The other order of arrival, a number opened under
+// the previous keys and then a lower one read under the current keys, is
+// the peer protecting a lower number with newer keys: KEY_UPDATE_ERROR
+// (§6.4), checked only below lowest, where highestPrev always is. Callers
+// hold the connection's mu: the receive goroutine is the only reader of
+// lowest, outside the lock, but withoutPrevious, called from openPacket on
+// the same receive path, copies the phase under it.
+func (o *packetOpener) noteCurrentPN(pn uint64) error {
 	if p := o.phase; p != nil && p.hasLowest && pn < p.lowest {
+		if p.hasHighestPrev && pn < p.highestPrev {
+			return &transportError{
+				code: transportKeyUpdateError,
+				err:  fmt.Errorf("%w: packet %d read under the new keys, below packet %d opened under the old ones", ErrQUIC, pn, p.highestPrev),
+			}
+		}
 		p.lowest = pn
+	}
+	return nil
+}
+
+// notePreviousPN records a packet number opened under the previous keys,
+// for noteCurrentPN's §6.4 check. Callers hold the connection's mu, as for
+// noteCurrentPN.
+func (o *packetOpener) notePreviousPN(pn uint64) {
+	if p := o.phase; p != nil && (!p.hasHighestPrev || pn > p.highestPrev) {
+		p.highestPrev, p.hasHighestPrev = pn, true
 	}
 }
 
