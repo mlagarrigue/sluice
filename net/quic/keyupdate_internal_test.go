@@ -81,7 +81,7 @@ func TestOpenerReadsAcrossAKeyUpdate(t *testing.T) {
 	if _, pn, used, err := opener.openPhased(fresh, 1+len(dcid), 0); err != nil || pn != 6 || used != usedNext {
 		t.Fatalf("the first packet of the new phase: pn %d, used %d, err %v; want 6, usedNext, nil", pn, used, err)
 	}
-	opener, err = opener.rotated(6)
+	opener, err = opener.rotated(6, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,4 +422,95 @@ func TestNewKeysBelowANumberOpenedUnderOldOnesIsKeyUpdateError(t *testing.T) {
 	}
 	err = c.receive(shortPacket(t, fresh, keyPhaseBit, dcid, 3, pad), c.peer)
 	wantViolation(t, err, transportKeyUpdateError, "a new-phase 3 after an old-phase 4")
+}
+
+// keyStep is one packet a key-update test sends: under the old keys, phase
+// 0, or under the new ones, phase keyPhaseBit.
+type keyStep struct {
+	fresh bool
+	pn    uint64
+}
+
+// receiveKeySteps feeds c the packets of steps, sealed under old or under
+// the keys that follow it, and returns the error of the first one refused.
+func receiveKeySteps(t *testing.T, c *Conn, old *packetSealer, steps []keyStep) (at int, err error) {
+	t.Helper()
+	next, err := old.k.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := &packetSealer{k: next}
+	for i, st := range steps {
+		s, phase := old, byte(0)
+		if st.fresh {
+			s, phase = fresh, keyPhaseBit
+		}
+		if err := c.receive(shortPacket(t, s, phase, []byte("scid0000"), st.pn, []byte{framePadding}), c.peer); err != nil {
+			return i, err
+		}
+	}
+	return len(steps), nil
+}
+
+// The numbers the old keys opened while they were still the current ones
+// bound the new keys too (RFC 9001 §6.4), the packet that rotates included:
+// each order below ends in KEY_UPDATE_ERROR at its last packet, and the
+// same number under both keys, not lower, ends in nothing.
+func TestNewKeysBelowANumberOpenedBeforeTheRotationIsKeyUpdateError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		steps   []keyStep
+		refused bool
+	}{
+		{"old 0, old 4, new 5, new 3", []keyStep{{false, 0}, {false, 4}, {true, 5}, {true, 3}}, true},
+		{"old 0, old 4, rotating new 3", []keyStep{{false, 0}, {false, 4}, {true, 3}}, true},
+		{"old 0, old 4, rotating new 4", []keyStep{{false, 0}, {false, 4}, {true, 4}}, false},
+		{"old 0, old 4, new 5, new 4", []keyStep{{false, 0}, {false, 4}, {true, 5}, {true, 4}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, peer := newKeyedConn(t)
+			at, err := receiveKeySteps(t, c, peer, tc.steps)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("packet %d returned %v, want nothing: no number under the new keys is lower than one under the old", at, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("all %d packets read, want KEY_UPDATE_ERROR at the last", len(tc.steps))
+			}
+			if at != len(tc.steps)-1 {
+				t.Fatalf("refused at packet %d (%v), want the last, %d", at, err, len(tc.steps)-1)
+			}
+			wantViolation(t, err, transportKeyUpdateError, tc.name)
+		})
+	}
+}
+
+// A conforming peer's packets reordered around its rotation, duplicates and
+// old-phase stragglers after the rotation among them, never read as the
+// §6.4 violation, and none is discarded as a forgery.
+func TestConformingReorderAroundTheRotationIsNoKeyUpdateError(t *testing.T) {
+	c, peer := newKeyedConn(t)
+	steps := []keyStep{
+		{false, 0},
+		{false, 2},
+		{true, 6},
+		{false, 4},
+		{true, 5},
+		{false, 3},
+		{false, 4},
+		{true, 5},
+		{true, 7},
+		{false, 1},
+	}
+	if at, err := receiveKeySteps(t, c, peer, steps); err != nil {
+		t.Fatalf("packet %d returned %v, want nothing: every new-phase number is above every old-phase one", at, err)
+	}
+	if n := c.Stats().DiscardedPackets; n != 0 {
+		t.Errorf("discarded = %d, want 0: every packet opens under the keys it was sealed with", n)
+	}
+	if err := c.Err(); err != nil {
+		t.Errorf("the connection ended with %v; nothing here is a violation", err)
+	}
 }

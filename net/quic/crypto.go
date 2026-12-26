@@ -368,12 +368,15 @@ type keyPhase struct {
 	lowest    uint64
 	hasLowest bool
 	// highestPrev is the largest packet number opened under the previous
-	// keys since the rotation, and hasHighestPrev whether any was: a
-	// number read under the current keys below it is KEY_UPDATE_ERROR
-	// (§6.4). Always below lowest, since the previous keys open nothing
-	// at or above it.
-	highestPrev    uint64
-	hasHighestPrev bool
+	// keys, before the rotation as after it: a number read under the
+	// current keys below it is KEY_UPDATE_ERROR (§6.4). The rotation sets
+	// it to the largest number received until then, and the previous keys
+	// raise it with what they open after (notePreviousPN). Always at or
+	// below lowest: the packet that rotates is refused below it, a lower
+	// number read under the current keys is refused below it, and the
+	// previous keys open nothing at or above lowest. Zero before the first
+	// rotation, where nothing is below it.
+	highestPrev uint64
 }
 
 // keyPhaseBit is the Key Phase bit of a short header (RFC 9000 §17.3.1),
@@ -395,7 +398,21 @@ const (
 // become the previous, the next the current, and a further next is derived
 // so the following rotation finds it ready. The forgery count lives on
 // the connection (failedOpens), as §6.6 counts failures across all keys.
-func (o *packetOpener) rotated(pn uint64) (*packetOpener, error) {
+//
+// largest is the largest packet number received in the space before this
+// one, and every such number was opened under the keys that become the
+// previous: the keys before them open only below lowest, which some
+// packet already received reaches, and 0-RTT numbers sit below every
+// 1-RTT number a conforming client sends. A pn below largest is the peer
+// protecting a lower number with newer keys, KEY_UPDATE_ERROR (§6.4), as
+// noteCurrentPN refuses for the packets after it.
+func (o *packetOpener) rotated(pn, largest uint64) (*packetOpener, error) {
+	if pn < largest {
+		return nil, &transportError{
+			code: transportKeyUpdateError,
+			err:  fmt.Errorf("%w: packet %d moved to the new keys, below packet %d opened under the old ones", ErrQUIC, pn, largest),
+		}
+	}
 	cur := o.k
 	next, err := o.phase.next.next()
 	if err != nil {
@@ -405,7 +422,7 @@ func (o *packetOpener) rotated(pn uint64) (*packetOpener, error) {
 		k: o.phase.next,
 		phase: &keyPhase{
 			bit: o.phase.bit ^ keyPhaseBit, next: next, prev: &cur,
-			lowest: pn, hasLowest: true,
+			lowest: pn, hasLowest: true, highestPrev: largest,
 		},
 	}, nil
 }
@@ -413,16 +430,16 @@ func (o *packetOpener) rotated(pn uint64) (*packetOpener, error) {
 // noteCurrentPN records a packet number read under the current keys:
 // lowest becomes the smallest such number, so that openPhased never tries
 // the previous keys on a number above one already read under the newer
-// ones (RFC 9001 §6.5). The other order of arrival, a number opened under
-// the previous keys and then a lower one read under the current keys, is
-// the peer protecting a lower number with newer keys: KEY_UPDATE_ERROR
-// (§6.4), checked only below lowest, where highestPrev always is. Callers
+// ones (RFC 9001 §6.5). A number read under the current keys below one the
+// previous keys opened, before the rotation or after it, is the peer
+// protecting a lower number with newer keys: KEY_UPDATE_ERROR (§6.4),
+// checked only below lowest, since highestPrev is never above it. Callers
 // hold the connection's mu: the receive goroutine is the only reader of
 // lowest, outside the lock, but withoutPrevious, called from openPacket on
 // the same receive path, copies the phase under it.
 func (o *packetOpener) noteCurrentPN(pn uint64) error {
 	if p := o.phase; p != nil && p.hasLowest && pn < p.lowest {
-		if p.hasHighestPrev && pn < p.highestPrev {
+		if pn < p.highestPrev {
 			return &transportError{
 				code: transportKeyUpdateError,
 				err:  fmt.Errorf("%w: packet %d read under the new keys, below packet %d opened under the old ones", ErrQUIC, pn, p.highestPrev),
@@ -437,8 +454,8 @@ func (o *packetOpener) noteCurrentPN(pn uint64) error {
 // for noteCurrentPN's §6.4 check. Callers hold the connection's mu, as for
 // noteCurrentPN.
 func (o *packetOpener) notePreviousPN(pn uint64) {
-	if p := o.phase; p != nil && (!p.hasHighestPrev || pn > p.highestPrev) {
-		p.highestPrev, p.hasHighestPrev = pn, true
+	if p := o.phase; p != nil && pn > p.highestPrev {
+		p.highestPrev = pn
 	}
 }
 
