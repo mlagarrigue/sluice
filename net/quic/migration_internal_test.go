@@ -4452,25 +4452,90 @@ func TestRepeatedNewConnectionIDRaisesRetirePriorTo(t *testing.T) {
 
 // Same §5.1.2 MUST, when the repeated frame's Retire Prior To takes every
 // identifier of the pool, the one in use included. Nothing is left to send
-// under: the connection stays open, sends on under the retired identifier,
-// and moves to the first identifier the peer issues afterwards, whose own
-// Retire Prior To is already honoured.
+// under: the connection stays open and sends on under the identifier in use,
+// whose RETIRE_CONNECTION_ID is held back — §19.16: the frame "MUST NOT refer
+// to the Destination Connection ID field of the packet in which the frame is
+// contained" — and goes out once the first identifier the peer issues
+// afterwards has taken over, whatever that frame's own Retire Prior To
+// (§19.15: "smaller values … have no effect").
 func TestRepeatedNewConnectionIDThatEmptiesThePoolWaitsForTheNext(t *testing.T) {
-	c, now := repeatedFrameConn(t, "rp28b")
-	if err := c.frames(spaceApplication, newConnectionIDFrame(5, 5, "peercid5", 0x15), now); err != nil {
-		t.Fatalf("repeated NEW_CONNECTION_ID that retires the whole pool: %v", err)
+	for _, nextRetire := range []uint64{5, 0} {
+		t.Run(fmt.Sprintf("next frame retires prior to %d", nextRetire), func(t *testing.T) {
+			c, now := repeatedFrameConn(t, "rp28b")
+			rec := &tokenRecorder{testRegistrar: newTestRegistrar()}
+			inUse := [16]byte{0xa0}
+			c.mu.Lock()
+			c.registrar = rec
+			c.peerCIDs[0].token = inUse
+			c.mu.Unlock()
+			if err := c.frames(spaceApplication, newConnectionIDFrame(5, 5, "peercid5", 0x15), now); err != nil {
+				t.Fatalf("repeated NEW_CONNECTION_ID that retires the whole pool: %v", err)
+			}
+			c.mu.Lock()
+			if c.peerRetirePrior != 5 {
+				t.Errorf("peerRetirePrior = %d, want 5", c.peerRetirePrior)
+			}
+			if len(c.peerCIDs) != 1 || c.peerCIDs[0].seq != c.currentPeerSeq {
+				t.Errorf("pool %v, want the identifier in use alone", c.peerCIDs)
+			}
+			if slices.Contains(c.controlRetires, c.currentPeerSeq) {
+				t.Errorf("RETIRE_CONNECTION_ID queued for sequence %d, the identifier sends go out under: %v",
+					c.currentPeerSeq, c.controlRetires)
+			}
+			if c.currentPeerSeq != 0 || !bytes.Equal(c.dcid, []byte("peercid0")) {
+				t.Errorf("sending under sequence %d (%q), want to go on under sequence 0", c.currentPeerSeq, c.dcid)
+			}
+			if slices.Contains(rec.retired, inUse) {
+				t.Errorf("the token of the identifier in use was lifted: %x", rec.retired)
+			}
+			c.mu.Unlock()
+
+			next := newConnectionIDFrame(6, nextRetire, "peercid6", 0x16)
+			if err := c.frames(spaceApplication, next, now); err != nil {
+				t.Fatalf("the next NEW_CONNECTION_ID: %v", err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.currentPeerSeq != 6 || !bytes.Equal(c.dcid, []byte("peercid6")) {
+				t.Errorf("sending under sequence %d (%q) after the next frame, want sequence 6", c.currentPeerSeq, c.dcid)
+			}
+			if !slices.Contains(c.controlRetires, 0) {
+				t.Errorf("no RETIRE_CONNECTION_ID queued for sequence 0 once sending left it: %v", c.controlRetires)
+			}
+			if len(c.peerCIDs) != 1 || c.peerCIDs[0].seq != 6 {
+				t.Errorf("pool %v, want sequence 6 alone", c.peerCIDs)
+			}
+			if !slices.Contains(rec.retired, inUse) {
+				t.Errorf("the token of sequence 0 was not lifted: %x", rec.retired)
+			}
+		})
 	}
-	c.mu.Lock()
-	if len(c.peerCIDs) != 0 || c.peerRetirePrior != 5 {
-		t.Errorf("pool %d entries, peerRetirePrior %d, want an empty pool and 5", len(c.peerCIDs), c.peerRetirePrior)
+}
+
+// A repeated NEW_CONNECTION_ID moves this end's state only when its Retire
+// Prior To does: the packet carrying it is productive then (§21.9), and is
+// not when the frame changes nothing.
+func TestRepeatedNewConnectionIDMarksProgressOnlyWhenItRetires(t *testing.T) {
+	c, now := repeatedFrameConn(t, "rp28c")
+	frame := func(seq, retire uint64, cid string, tok byte) bool {
+		t.Helper()
+		if err := c.frames(spaceApplication, newConnectionIDFrame(seq, retire, cid, tok), now); err != nil {
+			t.Fatalf("NEW_CONNECTION_ID sequence %d: %v", seq, err)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.rxProgress
 	}
-	c.mu.Unlock()
-	if err := c.frames(spaceApplication, newConnectionIDFrame(6, 5, "peercid6", 0x16), now); err != nil {
-		t.Fatalf("the next NEW_CONNECTION_ID: %v", err)
+	if !frame(5, 2, "peercid5", 0x15) {
+		t.Error("a frame for a retired sequence that raised Retire Prior To left rxProgress clear")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.currentPeerSeq != 6 || !bytes.Equal(c.dcid, []byte("peercid6")) {
-		t.Errorf("sending under sequence %d (%q) after the next frame, want sequence 6", c.currentPeerSeq, c.dcid)
+	if frame(5, 2, "peercid5", 0x15) {
+		t.Error("a frame for a retired sequence that changed nothing set rxProgress")
+	}
+	if frame(3, 0, "peercid3", 0x13) {
+		t.Error("a repeat of a pooled sequence that changed nothing set rxProgress")
+	}
+	if !frame(3, 3, "peercid3", 0x13) {
+		t.Error("a repeat of a pooled sequence that raised Retire Prior To left rxProgress clear")
 	}
 }

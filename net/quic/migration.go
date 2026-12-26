@@ -532,6 +532,9 @@ func (c *Conn) handleRetireConnectionID(seq uint64) (bool, error) {
 // honoured on every accepted frame, a repeated one or one for an identifier
 // this end retired included (§5.1.2: "Upon receipt of an increased Retire
 // Prior To field, the peer MUST stop using the corresponding connection IDs").
+// The identifier in use is retired only once sends have moved off it, so a
+// frame that leaves nothing to move to holds that retirement back until the
+// next frame (retirePeerCIDsBeforeLocked).
 //
 // Two MAYs are left aside: a stateless-reset token repeated under another
 // sequence (§10.3.2) and an identifier repeated under another sequence
@@ -608,47 +611,60 @@ func (c *Conn) handleNewConnectionID(f Frame, now time.Time) error {
 	return nil
 }
 
-// retirePeerCIDsBeforeLocked honours a Retire Prior To threshold: every
-// pooled sequence below it is answered with RETIRE_CONNECTION_ID (reliable —
-// the control queue rides retransmittable payloads) and dropped, and if the
-// identifier currently in use is among them, sending switches to a fresh one
-// immediately. The threshold of any accepted frame applies, whatever became
-// of its identifier: pooled, a duplicate, retired by either end. When it
-// takes the whole pool, which only a frame for an identifier this end
-// retired can do (any other leaves its own), sending goes on under the
-// retired one and moves to the first identifier a later frame brings:
-// the switch is tried again on every call while currentPeerSeq is below
-// peerRetirePrior. Callers hold mu.
+// retirePeerCIDsBeforeLocked honours a Retire Prior To threshold, the one of
+// every accepted frame whatever became of its identifier: pooled, a
+// duplicate, retired by either end. Every pooled sequence below it is
+// answered with RETIRE_CONNECTION_ID (reliable — the control queue rides
+// retransmittable payloads) and dropped, except the identifier in use. When
+// that one is below the threshold too, sending moves to a pooled identifier
+// and only then is the old one retired: a RETIRE_CONNECTION_ID "MUST NOT refer
+// to the Destination Connection ID field of the packet in which the frame is
+// contained" (§19.16). When nothing else is pooled — only a frame for an
+// identifier this end retired can take the rest of the pool — the identifier
+// in use stays pooled, its token noted, and sending goes on under it until
+// the next frame brings an identifier: the move is tried again on every call
+// while currentPeerSeq is below peerRetirePrior. It sets rxProgress when it
+// changed anything. Callers hold mu.
 func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64, now time.Time) error {
 	changed := false
 	if retire > c.peerRetirePrior {
 		changed = true
 		c.peerRetirePrior = retire
-		kept := c.peerCIDs[:0]
-		for _, e := range c.peerCIDs {
-			if e.seq < retire {
-				if err := c.queueRetireLocked(e.seq); err != nil {
-					return err
-				}
-				c.notePeerTokenLocked(e.token, false)
-				continue
-			}
-			kept = append(kept, e)
+		if err := c.dropPeerCIDsBelowLocked(retire, c.currentPeerSeq); err != nil {
+			return err
 		}
-		c.peerCIDs = kept
 	}
-	if c.currentPeerSeq < c.peerRetirePrior {
-		// The identifier in use is retired. A frame that pools its own
-		// identifier leaves it for the switch; a repeated one, or one for a
-		// sequence this end retired, may take the whole pool, and then
-		// sending goes on under the retired identifier (nothing else is
-		// left, as in switchToFreshPeerCIDLocked) until the next frame
-		// brings one: this test, run again on every frame, makes that move.
-		changed = c.switchToFreshPeerCIDLocked(now) || changed
+	if c.currentPeerSeq < c.peerRetirePrior && c.switchToFreshPeerCIDLocked(now) {
+		// The pool holds nothing else below the threshold, so the move went
+		// to an identifier at or above it, and the old one can go.
+		changed = true
+		if err := c.dropPeerCIDsBelowLocked(c.peerRetirePrior, c.currentPeerSeq); err != nil {
+			return err
+		}
 	}
 	if changed {
+		c.rxProgress = true
 		c.reaimProbesLocked(now)
 	}
+	return nil
+}
+
+// dropPeerCIDsBelowLocked answers every pooled sequence below limit, bar keep,
+// with RETIRE_CONNECTION_ID, lifts its stateless reset token and takes it
+// out of the pool. Callers hold mu.
+func (c *Conn) dropPeerCIDsBelowLocked(limit, keep uint64) error {
+	kept := c.peerCIDs[:0]
+	for _, e := range c.peerCIDs {
+		if e.seq < limit && e.seq != keep {
+			if err := c.queueRetireLocked(e.seq); err != nil {
+				return err
+			}
+			c.notePeerTokenLocked(e.token, false)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	c.peerCIDs = kept
 	return nil
 }
 
@@ -834,13 +850,13 @@ func (c *Conn) queueRetireLocked(seq uint64) error {
 // return to the last validated path is the exception that is not ended but
 // stripped: that path has no identifier of its own until the peer issues
 // one, except across a NAT rebinding, where the return goes on under the
-// identifier in use (returnCIDLocked). It reports false when nothing
-// but the identifier in use is pooled, or nothing at all: a Retire Prior To
-// repeated by a frame for an identifier this end retired can take the whole
-// pool, and sending goes on under the retired one until the next frame
-// brings an identifier (retirePeerCIDsBeforeLocked tries again). A move to
-// another peer address goes through mayFollowLocked instead. Callers hold
-// mu.
+// identifier in use (returnCIDLocked). It reports false when nothing but the
+// identifier in use is pooled: a Retire Prior To repeated by a frame for an
+// identifier this end retired can leave it so, and it then stays pooled, its
+// retirement held back (§19.16), until the next frame brings an identifier
+// (retirePeerCIDsBeforeLocked tries again). Retiring the identifier left is
+// that caller's, once the switch has moved sends off it. A move to another
+// peer address goes through mayFollowLocked instead. Callers hold mu.
 //
 // RFC 9000 §9.5 lets an endpoint change the identifier it sends under at
 // any time; this one changes it on a new path only. On the same path a
