@@ -475,6 +475,39 @@ func TestECNMixedAckWithShortCountsFailsTheNewPath(t *testing.T) {
 	}
 }
 
+// RFC 9000 §9.4: packets sent on the old path must not contribute to
+// congestion control for the new path. A CE mark the peer counted on a packet
+// of the path left is that path's congestion: the controller of the new path
+// does not hear it, and hears the next mark on a packet of its own, once.
+func TestECNCEMarkOfThePathLeftDoesNotSignalTheNewPath(t *testing.T) {
+	c, first, last := ecnAfterMove(t, "ecnleftce", true)
+	c.mu.Lock()
+	spy := &spyController{congestionController: c.cc}
+	c.cc = spy
+	c.mu.Unlock()
+	marked := func() int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return spy.marked
+	}
+
+	// Three packets of the path left, one of them counted CE.
+	ecnAck(t, c, []pnRange{{first, last}}, &[3]uint64{2, 0, 1})
+	if got := marked(); got != 0 {
+		t.Fatalf("the controller of the new path heard %d CE signals for a mark of the path left, want 0", got)
+	}
+
+	// The frame after it must not read that rise as new.
+	ecnSendMarked(t, c, 1)
+	c.mu.Lock()
+	own := c.spaces[spaceApplication].nextPN - 1
+	c.mu.Unlock()
+	ecnAck(t, c, []pnRange{{own, own}}, &[3]uint64{2, 0, 2})
+	if got := marked(); got != 1 {
+		t.Fatalf("the controller heard %d CE signals after a mark on the new path's own packet, want 1", got)
+	}
+}
+
 // Without a path change the same ACK validates the path: the change is what
 // the tests above turn on.
 func TestECNAckOfThePathInUseValidatesIt(t *testing.T) {

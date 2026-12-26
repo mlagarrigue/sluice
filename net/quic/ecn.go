@@ -39,7 +39,11 @@ const (
 // there, in validateECNLocked; the verdict is the path in use's, and only
 // a frame that acknowledges packets that path sent as ECT(0) gives one:
 // an ACK of packets sent before the change neither validates the new
-// path nor fails it for what the path left did.
+// path nor fails it for a shortfall of marks, a missing ECN section, or a
+// CE rise, and signals no congestion for it. The checks that read the
+// cumulative counts alone still fail it without a packet of its own: counts
+// that decrease, a nonzero ECT(1) count, or more marked arrivals than
+// departures in the space.
 //
 // What A.4 does and this does not: notice that every test packet was
 // lost. The state then stays unknown, which marks nothing — the same
@@ -145,6 +149,15 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 	default:
 		if out.newlyAckedECT0OnPath > 0 {
 			c.ecn.phase = ecnCapable
+		} else if out.newlyAckedECT0 > 0 {
+			// Every marked packet the frame newly acknowledges is the path
+			// left's (RFC 9000 §9.4: it does not contribute to congestion
+			// control for the new path): its CE rise is that path's. ecnLast
+			// already holds the counts, so the next frame does not read the
+			// rise as new. A frame mixing both paths keeps the whole rise for
+			// the path in use: it cannot be split, and reducing is the safe
+			// side.
+			return 0
 		}
 		// Bounded by ecnSent, a count of this end's packets: fits an int.
 		return int(counts[2] - prev[2]) //nolint:gosec // G115: see above
