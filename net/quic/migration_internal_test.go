@@ -2395,11 +2395,16 @@ func TestRebindRefusedWhenMigrationIsDisabled(t *testing.T) {
 	c.handshakeConfirmed = true
 	c.peerParams.DisableActiveMigration = true
 	c.hasPeerParams = true
+	// The identifier a preferred_address always brings (sequence 1, as
+	// handlePeerParameters keeps it) and nothing has used: a Rebind that got
+	// past the guard would send under it, so a refusal that failed to hold
+	// would show as a datagram on the new socket.
+	c.peerCIDs = append(c.peerCIDs, peerCID{seq: 1, cid: []byte("peercid1")})
 	c.mu.Unlock()
 
 	fresh := &recordingPC{addr: fakeFuzzAddr("dam:new")}
 	if err := c.Rebind(fresh); !errors.Is(err, ErrMigrationDisabled) {
-		t.Fatalf("Rebind under disable_active_migration: %v, want ErrMigrationDisabled", err)
+		t.Errorf("Rebind under disable_active_migration: %v, want ErrMigrationDisabled", err)
 	}
 	if n := len(fresh.recorded()); n != 0 {
 		t.Errorf("%d datagrams left on the new socket after a refused Rebind", n)
@@ -2416,7 +2421,7 @@ func TestRebindRefusedWhenMigrationIsDisabled(t *testing.T) {
 	c.preferred = fakeFuzzAddr("dam:preferred")
 	c.mu.Unlock()
 	if err := c.Rebind(fresh); !errors.Is(err, ErrMigrationDisabled) {
-		t.Fatalf("Rebind with a preferred address not yet adopted: %v, want ErrMigrationDisabled", err)
+		t.Errorf("Rebind with a preferred address not yet adopted: %v, want ErrMigrationDisabled", err)
 	}
 	// A preferred address equal to the handshake's own is no move at all:
 	// the connection still sends to the address the handshake used.
@@ -2424,7 +2429,7 @@ func TestRebindRefusedWhenMigrationIsDisabled(t *testing.T) {
 	c.preferred = c.handshakePeer
 	c.mu.Unlock()
 	if err := c.Rebind(fresh); !errors.Is(err, ErrMigrationDisabled) {
-		t.Fatalf("Rebind with a preferred address equal to the handshake's: %v, want ErrMigrationDisabled", err)
+		t.Errorf("Rebind with a preferred address equal to the handshake's: %v, want ErrMigrationDisabled", err)
 	}
 	if n := len(fresh.recorded()); n != 0 {
 		t.Errorf("%d datagrams left on the new socket after a refused Rebind", n)
@@ -2436,7 +2441,6 @@ func TestRebindRefusedWhenMigrationIsDisabled(t *testing.T) {
 	// adoptPreferredPathLocked leaves it — §18.2's last sentence applies.
 	c.mu.Lock()
 	c.setPeerLocked(c.preferred)
-	c.peerCIDs = append(c.peerCIDs, peerCID{seq: 1, cid: []byte("peercid1")}) // what Rebind sends under (§9.5)
 	c.mu.Unlock()
 	if err := c.Rebind(fresh); err != nil {
 		t.Fatalf("Rebind after acting on preferred_address: %v", err)
