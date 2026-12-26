@@ -480,3 +480,56 @@ func TestPaddingLeavesTheBytesAfterThePayloadAlone(t *testing.T) {
 		}
 	}
 }
+
+// The same for the Initial's own padding, which writePacketLocked adds when
+// the packet leaves alone.
+func TestInitialPaddingLeavesTheBytesAfterThePayloadAlone(t *testing.T) {
+	c := newIdleServerConn(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	backing := bytes.Repeat([]byte{0xAB}, 2048)
+	backing[0] = framePing
+	if err := c.writePacketLocked(&c.spaces[spaceInitial], spaceInitial, backing[:1], nil, sendOpts{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range backing[1:] {
+		if b != 0xAB {
+			t.Fatalf("padding overwrote byte %d past the payload with %#x", i+1, b)
+		}
+	}
+}
+
+// The same for the padding sealLocked adds to the packet that closes a
+// datagram: its payload is the head of a chunk whose tail may share the array.
+func TestSealPaddingLeavesTheBytesAfterThePayloadAlone(t *testing.T) {
+	c, _ := appConn(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	backing := bytes.Repeat([]byte{0xAB}, 2048)
+	backing[0] = framePing
+	sp := &c.spaces[spaceApplication]
+	p := &pendingPacket{sp: sp, space: spaceApplication, prefix: append([]byte{0x40}, c.dcid...), payload: backing[:1], pn: 1}
+	if out, err := c.sealLocked(nil, p, 20, 0); err != nil || len(out) == 0 {
+		t.Fatalf("sealLocked = %d bytes, %v; want a sealed packet", len(out), err)
+	}
+	for i, b := range backing[1:] {
+		if b != 0xAB {
+			t.Fatalf("padding overwrote byte %d past the payload with %#x", i+1, b)
+		}
+	}
+}
+
+// The head fitFrames returns is the part of a payload sent now, and the rest
+// lies in the same array right behind it: appending to the head — as padding
+// a packet does — must not reach the rest, whichever way the payload was cut.
+func TestTheHeadOfACutPayloadCannotGrowIntoItsRest(t *testing.T) {
+	pings := bytes.Repeat([]byte{framePing}, 3)
+	now, rest := fitFrames(pings, 2)
+	if len(now) != 2 || len(rest) != 1 {
+		t.Fatalf("fitFrames cut %d + %d bytes, want 2 + 1; the test is checking the wrong thing", len(now), len(rest))
+	}
+	_ = append(now, 0xEE)
+	if rest[0] != framePing {
+		t.Errorf("appending to the head overwrote the rest with %#x", rest[0])
+	}
+}

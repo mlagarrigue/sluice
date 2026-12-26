@@ -1910,7 +1910,9 @@ func fitFrames(payload []byte, room int) (now, rest []byte) {
 	if n == 0 {
 		return payload, nil
 	}
-	return payload[:n], payload[n:]
+	// Capped: the rest lies in the same array right behind, and a head that
+	// grew in place (padding does) would overwrite it.
+	return payload[:n:n], payload[n:]
 }
 
 // splitDataFrame re-encodes a STREAM or CRYPTO frame as two: the first no
