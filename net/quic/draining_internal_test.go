@@ -191,46 +191,57 @@ func TestStreamBytesSurviveACloseInTheSamePacket(t *testing.T) {
 // woke on the closed channel, found the buffer empty and reported the close.
 // Many rounds, since each one is a fresh ordering of the two goroutines.
 func TestAParkedReadGetsTheBytesOfThePacketThatCloses(t *testing.T) {
-	type result struct {
-		got string
-		err error
-	}
 	for round := range 50 {
-		c := boundsConn(t, false)
-		if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "he", false), time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		s := c.streamIfOpen(0)
-		if s == nil {
-			t.Fatal("stream 0 was never opened by the peer's STREAM frame")
-		}
-		p := make([]byte, 32)
-		if n, err := s.Read(p); n != 2 || err != nil {
-			t.Fatalf("setup: the first Read returned %d, %v; want the 2 bytes", n, err)
-		}
-		done := make(chan result, 1)
-		go func() {
-			q := make([]byte, 32)
-			n, err := s.Read(q)
-			done <- result{string(q[:n]), err}
-		}()
-		WaitReadParked(t)
+		c, s, wait := parkedRead(t)
 		payload := streamFrame(nil, 0, 2, "llo", true)
 		payload = append(payload, closeFrameBytes()...)
 		if err := c.frames(spaceApplication, payload, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		var r result
+		if got, err := wait(); got != "llo" || err != nil {
+			t.Fatalf("round %d: the parked Read returned %q, %v; want %q then the end", round, got, err, "llo")
+		}
+		if _, err := s.Read(make([]byte, 32)); !errors.Is(err, io.EOF) {
+			t.Fatalf("round %d: the Read after the bytes returned %v; want io.EOF, the stream's FIN coming before the close", round, err)
+		}
+	}
+}
+
+// parkedRead is a connection whose peer opened stream 0 with two bytes, read
+// since, and a second Read parked on that stream in its own goroutine. wait
+// returns what the parked Read did, and fails the test if it never returns.
+func parkedRead(t *testing.T) (c *Conn, s *Stream, wait func() (string, error)) {
+	t.Helper()
+	c = boundsConn(t, false)
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "he", false), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s = c.streamIfOpen(0)
+	if s == nil {
+		t.Fatal("stream 0 was never opened by the peer's STREAM frame")
+	}
+	if n, err := s.Read(make([]byte, 32)); n != 2 || err != nil {
+		t.Fatalf("setup: the first Read returned %d, %v; want the 2 bytes", n, err)
+	}
+	type result struct {
+		got string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		q := make([]byte, 32)
+		n, err := s.Read(q)
+		done <- result{string(q[:n]), err}
+	}()
+	WaitReadParked(t)
+	return c, s, func() (string, error) {
+		t.Helper()
 		select {
-		case r = <-done:
+		case r := <-done:
+			return r.got, r.err
 		case <-time.After(10 * time.Second):
 			t.Fatal("the parked Read never returned")
-		}
-		if r.got != "llo" || r.err != nil {
-			t.Fatalf("round %d: the parked Read returned %q, %v; want %q then the end", round, r.got, r.err, "llo")
-		}
-		if _, err := s.Read(p); !errors.Is(err, io.EOF) {
-			t.Fatalf("round %d: the Read after the bytes returned %v; want io.EOF, the stream's FIN coming before the close", round, err)
+			return "", nil
 		}
 	}
 }
@@ -245,45 +256,17 @@ func TestAParkedReadGetsTheBytesOfThePacketThatCloses(t *testing.T) {
 // did not take their signal": the close is then the only wake-up, so the
 // select takes the close branch every time, with no sleep and no draw.
 func TestAReadWokenByTheCloseTakesTheBufferedBytesFirst(t *testing.T) {
-	type result struct {
-		got string
-		err error
-	}
-	c := boundsConn(t, false)
-	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "he", false), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	s := c.streamIfOpen(0)
-	if s == nil {
-		t.Fatal("stream 0 was never opened by the peer's STREAM frame")
-	}
-	p := make([]byte, 32)
-	if n, err := s.Read(p); n != 2 || err != nil {
-		t.Fatalf("setup: the first Read returned %d, %v; want the 2 bytes", n, err)
-	}
-	done := make(chan result, 1)
-	go func() {
-		q := make([]byte, 32)
-		n, err := s.Read(q)
-		done <- result{string(q[:n]), err}
-	}()
-	WaitReadParked(t)
+	c, s, wait := parkedRead(t)
 	s.mu.Lock()
 	s.buf = append(s.buf, "llo"...)
 	s.mu.Unlock()
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	var r result
-	select {
-	case r = <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the parked Read never returned")
+	if got, err := wait(); got != "llo" || err != nil {
+		t.Fatalf("the Read woken by the close returned %q, %v; want %q and no error", got, err, "llo")
 	}
-	if r.got != "llo" || r.err != nil {
-		t.Fatalf("the Read woken by the close returned %q, %v; want %q and no error", r.got, r.err, "llo")
-	}
-	if _, err := s.Read(p); !errors.Is(err, errClosed) {
+	if _, err := s.Read(make([]byte, 32)); !errors.Is(err, errClosed) {
 		t.Fatalf("the Read after the bytes returned %v; want errClosed", err)
 	}
 }
