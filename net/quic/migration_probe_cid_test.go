@@ -234,16 +234,19 @@ func TestAServersProbeReplacedRetiresItsIdentifier(t *testing.T) {
 	}
 }
 
-// A Retire Prior To can leave the path in use no identifier but the one the
-// probe took. A move then replaces the probe while the path left still needs
-// that identifier: for its own challenge (RFC 9000 §9.3.3), and to return
-// there when the new address never answers (§9.3.2).
-func TestAProbeReplacedKeepsTheIdentifierOfThePathLeft(t *testing.T) {
-	c, _ := newMigratableServer(t, "probe-cid-shared")
-	a, b := fakeFuzzAddr("probe-cid-shared:peerA"), fakeFuzzAddr("probe-cid-shared:peerB")
-	pref := &recordingPC{addr: "probe-cid-shared:preferred"}
+// serverOnItsLastIdentifier brings a server to the state a Retire Prior To
+// leaves it in: the client's address A is on the handshake socket, the
+// client has challenged the server's preferred socket from A (the server
+// probes from that socket, under sequence 1), and the client then repeats
+// sequence 1 with a Retire Prior To that takes sequence 0, the identifier the
+// path in use sends under. Sequence 1 is all that is left in the pool.
+func serverOnItsLastIdentifier(t *testing.T, name string) (c *Conn, a net.Addr, now time.Time) {
+	t.Helper()
+	c, _ = newMigratableServer(t, name)
+	a = fakeFuzzAddr(name + ":peerA")
+	pref := &recordingPC{addr: fakeFuzzAddr(name + ":preferred")}
 	tok := make([]byte, 16)
-	now := time.Now()
+	now = time.Now()
 	frames := func(payload []byte) {
 		t.Helper()
 		if err := c.frames(spaceApplication, payload, now); err != nil {
@@ -257,14 +260,43 @@ func TestAProbeReplacedKeepsTheIdentifierOfThePathLeft(t *testing.T) {
 	frames(append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1))
 	c.mu.Lock()
 	c.rxVia = nil
+	probing := c.pathProbe.via == net.PacketConn(pref) && string(c.pathProbe.targetCID) == "cli-cid1"
 	c.mu.Unlock()
+	if !probing {
+		t.Fatal("setup: no probe from the preferred socket under sequence 1")
+	}
 	frames(ncidFrame(1, 1, []byte("cli-cid1"), tok))
-	frames(ncidFrame(2, 1, []byte("cli-cid2"), tok))
+	return c, a, now
+}
+
+// RFC 9000 §9.5: "An endpoint MUST NOT reuse a connection ID when sending
+// from more than one local address". A Retire Prior To that leaves only the
+// identifier a server's probe from its preferred socket goes out under gives
+// the path in use that identifier (§5.1.2: the peer "MUST stop using" the
+// retired one), and the probe, which would send from a second socket under
+// it, is given up rather than left sharing it.
+func TestARetirePriorToThatLeavesOnlyTheServersProbeIdentifierGivesTheProbeUp(t *testing.T) {
+	c, _, _ := serverOnItsLastIdentifier(t, "rpt-via")
 	c.mu.Lock()
-	shared := string(c.dcid) == "cli-cid1" && string(c.pathProbe.targetCID) == "cli-cid1"
-	c.mu.Unlock()
-	if !shared {
-		t.Fatal("setup: the path in use and the probe do not share their identifier")
+	defer c.mu.Unlock()
+	if string(c.dcid) != "cli-cid1" {
+		t.Fatalf("sends name %q after sequence 0 was retired, want the only identifier left, \"cli-cid1\"", c.dcid)
+	}
+	if c.pathProbe.pending || c.pathProbe.via != nil || c.pathProbe.targetCID != nil {
+		t.Errorf("the probe from the preferred socket stays (pending %v, from a socket %v) under %q, the identifier the path in use sends under; want it given up",
+			c.pathProbe.pending, c.pathProbe.via != nil, c.pathProbe.targetCID)
+	}
+}
+
+// The path in use after such a Retire Prior To keeps its identifier through a
+// move to another address: the path left is challenged under it (RFC 9000
+// §9.3.3) and the connection returns there, under it, when the new address
+// never answers (§9.3.2).
+func TestTheIdentifierOfThePathLeftOutlivesAMoveAfterARetirePriorTo(t *testing.T) {
+	c, a, now := serverOnItsLastIdentifier(t, "rpt-left")
+	b := fakeFuzzAddr("rpt-left:peerB")
+	if err := c.frames(spaceApplication, ncidFrame(2, 1, []byte("cli-cid2"), make([]byte, 16)), now); err != nil {
+		t.Fatal(err)
 	}
 
 	rxFromNewAddress(c, b, 1200, true)

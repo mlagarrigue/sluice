@@ -687,22 +687,24 @@ func (c *Conn) giveUpPathProbeLocked(now time.Time) {
 }
 
 // heldByAnotherPathLocked reports whether cid is set aside for a path other
-// than the one in use: the identifier of a client's probe in flight, of the
-// preferred candidate, or of an address answered. Callers hold mu.
+// than the one in use: the identifier of a probe in flight (toward an address
+// or from the preferred socket), of the preferred candidate, or of an address
+// answered. Callers hold mu.
 func (c *Conn) heldByAnotherPathLocked(cid []byte) bool {
-	return len(cid) > 0 && ((c.pathProbe.via == nil && bytes.Equal(cid, c.pathProbe.targetCID)) ||
+	return len(cid) > 0 && (bytes.Equal(cid, c.pathProbe.targetCID) ||
 		bytes.Equal(cid, c.preferredCandidate.cid) ||
 		slices.ContainsFunc(c.answered, func(a answeredPath) bool { return bytes.Equal(cid, a.cid) }))
 }
 
 // releaseHeldCIDLocked ends what held cid for another path, which the path in
 // use has just taken: §9.5, "an endpoint MUST NOT reuse a connection ID when
-// sending to more than one destination address". A server's probe from its
-// preferred socket is left alone: a Retire Prior To may leave the path in use
-// no other identifier (TestAProbeReplacedKeepsTheIdentifierOfThePathLeft).
-// Callers hold mu.
+// sending to more than one destination address" and, from a second socket,
+// "when sending from more than one local address". The probe a server sends
+// from its preferred socket is ended like any other: a Retire Prior To that
+// leaves the path in use only that identifier does not leave the two sharing
+// it. Callers hold mu.
 func (c *Conn) releaseHeldCIDLocked(cid []byte, now time.Time) {
-	if c.pathProbe.via == nil && len(c.pathProbe.targetCID) > 0 && bytes.Equal(cid, c.pathProbe.targetCID) {
+	if len(c.pathProbe.targetCID) > 0 && bytes.Equal(cid, c.pathProbe.targetCID) {
 		c.giveUpPathProbeLocked(now)
 	}
 	if len(c.preferredCandidate.cid) > 0 && bytes.Equal(cid, c.preferredCandidate.cid) {
