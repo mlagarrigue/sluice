@@ -78,8 +78,9 @@ import (
 // stream has at most one goroutine writing it: every write serialises on
 // the connection's lock, so writes on different streams may run from
 // different goroutines — the shape a server with per-stream response
-// writers uses — while two goroutines writing one stream would interleave
-// their bytes in an order neither chose.
+// writers uses. Outside that contract the result is undefined: two
+// goroutines writing one stream can send the same offset twice with
+// different bytes, which the peer may answer by closing the connection.
 //
 // A Conn prints by its peer's address and holds in its fields what a log must
 // not carry: its reset tokens, and application data in the clear, sent and
@@ -393,7 +394,7 @@ type Conn struct {
 	peerAddrValidated bool
 
 	// deferred holds packets that arrived before the keys for their level
-	// did. RFC 9000 §5.7 allows buffering them, and without it the race is
+	// did. RFC 9001 §5.7 allows buffering them, and without it the race is
 	// not rare but systematic: a peer finishes its handshake and writes
 	// immediately, and the other end has not installed its 1-RTT read keys
 	// yet. Bounded, because an unbounded buffer of things that may never

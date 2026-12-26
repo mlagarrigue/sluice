@@ -583,7 +583,7 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 	if opener == nil {
 		// The keys for this level have not arrived yet. Held rather than
 		// dropped: a peer that finishes its handshake and writes at once
-		// hits this every time rather than rarely (§5.7).
+		// hits this every time rather than rarely (RFC 9001 §5.7).
 		c.mu.Lock()
 		if len(c.deferred[pkt.space]) < 16 {
 			c.deferred[pkt.space] = append(c.deferred[pkt.space], deferredPacket{
@@ -1200,11 +1200,11 @@ func (c *Conn) framesIn(space int, early bool, payload []byte, now time.Time) er
 	// read-mode copies into stream buffers, and a parked batch goes through
 	// cloneFrames. Two slice allocations per packet, measured away.
 	//
-	// Taken and restored rather than borrowed in place, because this
-	// function re-enters itself on the same goroutine: a CRYPTO frame can
-	// hand TLS the keys a deferred packet was waiting on, and that packet
-	// replays from inside the handler. The nested call finds nil, allocates
-	// its own, and the unwind puts each level's slice back.
+	// Taken and restored rather than borrowed in place: the field is empty
+	// while the slice is in use, and putScratch refills it with the slice as
+	// parseFrames grew it, when keepScratch keeps it. This function is not
+	// re-entered: the packets held for want of keys are replayed by pump
+	// after it returns, never from a frame handler.
 	//
 	// A slice grown past maxKeptFrames is kept only while dense packets
 	// keep coming (keepScratch).

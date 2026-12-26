@@ -262,9 +262,9 @@ type keys struct {
 	hp        headerProtector
 	confLimit uint64
 	intLimit  uint64
-	// secret is what aead and iv were expanded from, kept only so the next
-	// phase can be derived from it (§6.1); nil for the Initial level, which
-	// never rotates.
+	// secret is what aead and iv were expanded from, kept at every level only
+	// so the next phase can be derived from it (§6.1); the 1-RTT keys alone
+	// rotate, so only they read it.
 	secret []byte
 	s      suite
 }

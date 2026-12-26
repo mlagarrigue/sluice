@@ -93,7 +93,7 @@ var (
 	// ErrVersionNegotiation: the server answered the first flight with a
 	// Version Negotiation packet that does not list version 1 (RFC 9000
 	// §6, RFC 8999 §6), the only version this package speaks — see
-	// "Versions other than 1" in the package documentation.
+	// "Versions other than 1" in docs/reference/quic.md.
 	ErrVersionNegotiation = errors.New("quic: the server does not speak QUIC version 1")
 )
 
@@ -138,8 +138,9 @@ func (e *ConnectionError) Error() string {
 // 0x0178 for ALPN failure (§8.1), 0x016d for missing transport parameters
 // (§8.2) — reach the wire without this package naming each alert; after
 // the handshake crypto/tls's errors carry internal_error alone, and a
-// KeyUpdate message (§6) closes as 0x0150, not 0x010a (the package's
-// godoc, "On the cryptography"); everything else is INTERNAL_ERROR.
+// KeyUpdate message (§6) closes as 0x0150, not 0x010a (see "TLS, in detail"
+// in docs/reference/protocol-positions.md); everything else is
+// INTERNAL_ERROR.
 func closeCodeFor(err error) uint64 {
 	if te, ok := errors.AsType[*transportError](err); ok {
 		return te.code

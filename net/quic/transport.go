@@ -140,8 +140,9 @@ type TransportParameters struct {
 	ActiveConnIDLimit uint64
 
 	// DisableActiveMigration announces that this endpoint cannot follow a
-	// peer that changes address (RFC 9000 §18.2, a zero-length value; §9
-	// says a deployment without connection continuity SHOULD announce it).
+	// peer that changes address (RFC 9000 §18.2, a zero-length value; §5.2.3
+	// says a server whose deployment cannot keep a connection across a change
+	// of client address SHOULD announce it).
 	// A client that reads it from its server refuses [Conn.Rebind] with
 	// [ErrMigrationDisabled] until it has moved to a preferred_address the
 	// same server offered — §18.2 forbids a new local address only towards
