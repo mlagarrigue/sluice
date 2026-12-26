@@ -1495,6 +1495,90 @@ func TestThePreferredProbeLeavesWithTheFirstIdentifierAfterTheConfirmation(t *te
 	}
 }
 
+// The probe due leaves once, not once per identifier: one the timer gave up
+// (newPathDeadlineLocked) is not started again by the next NEW_CONNECTION_ID.
+// §9.6.1 has the client "initiate path validation" once the handshake is
+// confirmed, and a probe that failed leaves the connection on the original
+// address (§9.6.1: "If path validation fails, the client MUST continue
+// sending all future packets to the server's original IP address").
+func TestAPreferredProbeGivenUpIsNotStartedAgainByTheNextIdentifier(t *testing.T) {
+	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
+	c, pc := newPreferredClient(t, "pref-due-once", pref)
+	now := time.Now()
+	token := make([]byte, 16)
+	if err := c.frames(spaceApplication, ncidFrame(2, 2, []byte("srv-cid2"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.confirmLocked() // nothing unused to probe under: the probe is due
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, ncidFrame(3, 2, []byte("srv-cid3"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	if !c.pathProbe.pending || !sameAddr(c.pathProbe.target, pref) {
+		t.Fatal("setup: no probe of the preferred address in flight")
+	}
+	at := c.pathProbe.sentAt
+	for range pathProbeMaxRetransmits + 2 {
+		at = at.Add(time.Hour)
+		c.pathProbeDeadlineLocked(at)
+	}
+	if c.pathProbe.pending || c.pathProbe.target != nil {
+		t.Fatal("setup: the probe was not given up")
+	}
+	c.mu.Unlock()
+	before := len(writesTo(pc.recorded(), pref))
+
+	if err := c.frames(spaceApplication, ncidFrame(4, 2, []byte("srv-cid4"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(writesTo(pc.recorded(), pref)); n != before {
+		t.Errorf("%d datagrams went to the preferred address after a probe given up and a new identifier, want none", n-before)
+	}
+}
+
+// RFC 9000 §5.1.2: "Upon receipt of an increased Retire Prior To field, the
+// peer MUST stop using the corresponding connection IDs and retire them [...]
+// before adding the newly provided connection ID". The probe due leaves under
+// the identifiers that remain once the frame's retirements are done, never
+// under one the frame retires itself.
+func TestThePreferredProbeDueWaitsForTheRetirementsOfTheFrameThatBringsTheIdentifier(t *testing.T) {
+	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
+	c, pc := newPreferredClient(t, "pref-due-order", pref)
+	now := time.Now()
+	token := make([]byte, 16)
+	if err := c.frames(spaceApplication, ncidFrame(2, 2, []byte("srv-cid2"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.confirmLocked()
+	c.mu.Unlock()
+
+	// Sequence 3 retires sequence 2, in use: the path moves onto sequence 3,
+	// which leaves nothing unused to probe under.
+	if err := c.frames(spaceApplication, ncidFrame(3, 3, []byte("srv-cid3"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(writesTo(pc.recorded(), pref)); n != 0 {
+		t.Fatalf("%d datagrams went to the preferred address from a frame that left no unused identifier, want none", n)
+	}
+	c.mu.Lock()
+	inUse := string(c.dcid)
+	c.mu.Unlock()
+	if inUse != "srv-cid3" {
+		t.Fatalf("sends name %q, want srv-cid3", inUse)
+	}
+
+	if err := c.frames(spaceApplication, ncidFrame(4, 3, []byte("srv-cid4"), token), now); err != nil {
+		t.Fatal(err)
+	}
+	sent := writesTo(pc.recorded(), pref)
+	if len(sent) != 1 || string(sent[0].data[1:9]) != "srv-cid4" {
+		t.Errorf("%d datagrams went to the preferred address after the next identifier, want one under srv-cid4", len(sent))
+	}
+}
+
 // The same for §9.6.3's preferred candidate, probed from a Rebind's new
 // socket under its own identifier: a Retire Prior To that takes it moves
 // the candidate onto a fresh one.

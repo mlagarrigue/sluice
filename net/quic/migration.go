@@ -1408,9 +1408,19 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 // used: §9.6.1 has the client probe once the handshake is confirmed, under
 // "any previously unused active connection ID" from a NEW_CONNECTION_ID as
 // well as from the parameter. It waits while another probe holds the path,
-// and is dropped for good by a migration — a Rebind, which probes the
-// address from its own socket, or the move to the preferred address
-// itself. Callers hold mu.
+// and is dropped for good by any migration (migrations != 0): while it waits
+// no probe of the preferred address is in flight, so a Rebind has none to
+// start again from its own socket and probes nothing there, and the client
+// has no probe to complete a move to the preferred address with.
+//
+// The probe leaves once: probePreferredAddressLocked clears the due at its
+// first launch. One abandoned for want of an identifier (reaimProbesLocked,
+// releaseHeldCIDLocked) or never answered (newPathDeadlineLocked) is not
+// started again by the next identifier, and the connection stays on the
+// original address: §9.6.1 asks the client to "initiate path validation"
+// once the handshake is confirmed, a SHOULD that one launch satisfies, and
+// "If path validation fails, the client MUST continue sending all future
+// packets to the server's original IP address". Callers hold mu.
 func (c *Conn) probePreferredDueLocked(now time.Time) {
 	if !c.preferredDue || !c.handshakeConfirmed || c.migrations != 0 || c.preferred == nil ||
 		c.pathProbe.pending || c.preferredCandidate.pending {
