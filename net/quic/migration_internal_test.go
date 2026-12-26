@@ -4384,3 +4384,93 @@ func TestConnectionCloseFromNewAddressDoesNotMigrate(t *testing.T) {
 		})
 	}
 }
+
+// repeatedFrameConn builds the state the two tests below start from: the
+// pool holds sequences 0 (in use) to 3, and this end retired sequence 5 of
+// its own accord (noteRetiredSelfLocked, what retirePeerCIDLocked records), so
+// a repeat of the peer's NEW_CONNECTION_ID for it is answered, not pooled.
+func repeatedFrameConn(t *testing.T, name string) (*Conn, time.Time) {
+	t.Helper()
+	c := newConn(&recordingPC{addr: fakeFuzzAddr(name + ":first")}, fakeFuzzAddr(name+":peer"),
+		[]byte("peercid0"), []byte("selfcid0"), true, DefaultConfig())
+	t.Cleanup(func() { c.Close() })
+	installAppSealer(t, c)
+	c.mu.Lock()
+	c.handshakeConfirmed = true
+	c.peerCIDs = []peerCID{{seq: 0, cid: []byte("peercid0"), used: true}}
+	limit := c.params.ActiveConnIDLimit
+	c.mu.Unlock()
+	if limit < 4 {
+		t.Fatalf("active_connection_id_limit %d is too small for this probe", limit)
+	}
+	now := time.Now()
+	for seq := uint64(1); seq <= 3; seq++ {
+		f := newConnectionIDFrame(seq, 0, "peercid"+string(rune('0'+seq)), byte(0x10+seq))
+		if err := c.frames(spaceApplication, f, now); err != nil {
+			t.Fatalf("NEW_CONNECTION_ID sequence %d: %v", seq, err)
+		}
+	}
+	c.mu.Lock()
+	c.noteRetiredSelfLocked(5)
+	c.mu.Unlock()
+	return c, now
+}
+
+// RFC 9000 §5.1.2: "Upon receipt of an increased Retire Prior To field, the
+// peer MUST stop using the corresponding connection IDs and retire them with
+// RETIRE_CONNECTION_ID frames." §13.3 fixes only the sequence number of a
+// retransmitted NEW_CONNECTION_ID, so the peer may resend sequence 5, which
+// this end retired, with a higher Retire Prior To. The frame was answered
+// with a RETIRE_CONNECTION_ID for sequence 5 and its Retire Prior To
+// dropped, so the identifiers below it stayed in the pool and in use.
+func TestRepeatedNewConnectionIDRaisesRetirePriorTo(t *testing.T) {
+	c, now := repeatedFrameConn(t, "rp28a")
+	if err := c.frames(spaceApplication, newConnectionIDFrame(5, 2, "peercid5", 0x15), now); err != nil {
+		t.Fatalf("repeated NEW_CONNECTION_ID of a retired sequence: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.peerRetirePrior != 2 {
+		t.Errorf("peerRetirePrior = %d after the repeated frame asked for 2", c.peerRetirePrior)
+	}
+	pooled := make([]uint64, 0, len(c.peerCIDs))
+	for _, e := range c.peerCIDs {
+		pooled = append(pooled, e.seq)
+	}
+	if !slices.Equal(pooled, []uint64{2, 3}) {
+		t.Errorf("pool %v after Retire Prior To 2, want [2 3]", pooled)
+	}
+	for _, seq := range []uint64{0, 1, 5} {
+		if !slices.Contains(c.controlRetires, seq) {
+			t.Errorf("no RETIRE_CONNECTION_ID queued for sequence %d: %v", seq, c.controlRetires)
+		}
+	}
+	if c.currentPeerSeq != 2 || !bytes.Equal(c.dcid, []byte("peercid2")) {
+		t.Errorf("sending under sequence %d (%q), want the pooled sequence 2", c.currentPeerSeq, c.dcid)
+	}
+}
+
+// Same §5.1.2 MUST, when the repeated frame's Retire Prior To takes every
+// identifier of the pool, the one in use included. Nothing is left to send
+// under: the connection stays open, sends on under the retired identifier,
+// and moves to the first identifier the peer issues afterwards, whose own
+// Retire Prior To is already honoured.
+func TestRepeatedNewConnectionIDThatEmptiesThePoolWaitsForTheNext(t *testing.T) {
+	c, now := repeatedFrameConn(t, "rp28b")
+	if err := c.frames(spaceApplication, newConnectionIDFrame(5, 5, "peercid5", 0x15), now); err != nil {
+		t.Fatalf("repeated NEW_CONNECTION_ID that retires the whole pool: %v", err)
+	}
+	c.mu.Lock()
+	if len(c.peerCIDs) != 0 || c.peerRetirePrior != 5 {
+		t.Errorf("pool %d entries, peerRetirePrior %d, want an empty pool and 5", len(c.peerCIDs), c.peerRetirePrior)
+	}
+	c.mu.Unlock()
+	if err := c.frames(spaceApplication, newConnectionIDFrame(6, 5, "peercid6", 0x16), now); err != nil {
+		t.Fatalf("the next NEW_CONNECTION_ID: %v", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.currentPeerSeq != 6 || !bytes.Equal(c.dcid, []byte("peercid6")) {
+		t.Errorf("sending under sequence %d (%q) after the next frame, want sequence 6", c.currentPeerSeq, c.dcid)
+	}
+}

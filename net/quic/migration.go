@@ -528,7 +528,10 @@ func (c *Conn) handleRetireConnectionID(seq uint64) (bool, error) {
 // handleNewConnectionID pools an identifier the peer issued for itself
 // (§19.15) and honours its Retire Prior To field — including switching this
 // end's sends to a fresh identifier when the one in use is among the
-// retired, which is the rotation a load balancer forces.
+// retired, which is the rotation a load balancer forces. The field is
+// honoured on every accepted frame, a repeated one or one for an identifier
+// this end retired included (§5.1.2: "Upon receipt of an increased Retire
+// Prior To field, the peer MUST stop using the corresponding connection IDs").
 //
 // Two MAYs are left aside: a stateless-reset token repeated under another
 // sequence (§10.3.2) and an identifier repeated under another sequence
@@ -577,7 +580,12 @@ func (c *Conn) handleNewConnectionID(f Frame, now time.Time) error {
 		// advertised, which closes the connection on a conformant peer.
 		// Answering with RETIRE_CONNECTION_ID again is what §19.16 asks of
 		// an identifier this end will not use, and queueRetireLocked drops
-		// a duplicate still waiting in the queue.
+		// a duplicate still waiting in the queue. Its Retire Prior To still
+		// counts: §13.3 fixes the sequence number of a retransmission, not
+		// that field, and §5.1.2 has an increased one obeyed.
+		if err := c.retirePeerCIDsBeforeLocked(retire, now); err != nil {
+			return err
+		}
 		return c.queueRetireLocked(seq)
 	}
 	c.peerCIDs = append(c.peerCIDs, peerCID{seq: seq, cid: append([]byte(nil), cid...), token: token})
@@ -604,31 +612,43 @@ func (c *Conn) handleNewConnectionID(f Frame, now time.Time) error {
 // pooled sequence below it is answered with RETIRE_CONNECTION_ID (reliable —
 // the control queue rides retransmittable payloads) and dropped, and if the
 // identifier currently in use is among them, sending switches to a fresh one
-// immediately. Callers hold mu.
+// immediately. The threshold of any accepted frame applies, whatever became
+// of its identifier: pooled, a duplicate, retired by either end. When it
+// takes the whole pool, which only a frame for an identifier this end
+// retired can do (any other leaves its own), sending goes on under the
+// retired one and moves to the first identifier a later frame brings:
+// the switch is tried again on every call while currentPeerSeq is below
+// peerRetirePrior. Callers hold mu.
 func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64, now time.Time) error {
-	if retire <= c.peerRetirePrior {
-		return nil
-	}
-	c.peerRetirePrior = retire
-	kept := c.peerCIDs[:0]
-	for _, e := range c.peerCIDs {
-		if e.seq < retire {
-			if err := c.queueRetireLocked(e.seq); err != nil {
-				return err
+	changed := false
+	if retire > c.peerRetirePrior {
+		changed = true
+		c.peerRetirePrior = retire
+		kept := c.peerCIDs[:0]
+		for _, e := range c.peerCIDs {
+			if e.seq < retire {
+				if err := c.queueRetireLocked(e.seq); err != nil {
+					return err
+				}
+				c.notePeerTokenLocked(e.token, false)
+				continue
 			}
-			c.notePeerTokenLocked(e.token, false)
-			continue
+			kept = append(kept, e)
 		}
-		kept = append(kept, e)
+		c.peerCIDs = kept
 	}
-	c.peerCIDs = kept
-	if c.currentPeerSeq < retire {
-		// The parse refused Retire Prior To above the frame's own sequence,
-		// so the frame that forced this always left at least its own
-		// identifier in the pool.
-		c.switchToFreshPeerCIDLocked(now)
+	if c.currentPeerSeq < c.peerRetirePrior {
+		// The identifier in use is retired. A frame that pools its own
+		// identifier leaves it for the switch; a repeated one, or one for a
+		// sequence this end retired, may take the whole pool, and then
+		// sending goes on under the retired identifier (nothing else is
+		// left, as in switchToFreshPeerCIDLocked) until the next frame
+		// brings one: this test, run again on every frame, makes that move.
+		changed = c.switchToFreshPeerCIDLocked(now) || changed
 	}
-	c.reaimProbesLocked(now)
+	if changed {
+		c.reaimProbesLocked(now)
+	}
 	return nil
 }
 
@@ -814,8 +834,11 @@ func (c *Conn) queueRetireLocked(seq uint64) error {
 // return to the last validated path is the exception that is not ended but
 // stripped: that path has no identifier of its own until the peer issues
 // one, except across a NAT rebinding, where the return goes on under the
-// identifier in use (returnCIDLocked). It reports false only when nothing
-// but the identifier in use is pooled, which its caller rules out. A move to
+// identifier in use (returnCIDLocked). It reports false when nothing
+// but the identifier in use is pooled, or nothing at all: a Retire Prior To
+// repeated by a frame for an identifier this end retired can take the whole
+// pool, and sending goes on under the retired one until the next frame
+// brings an identifier (retirePeerCIDsBeforeLocked tries again). A move to
 // another peer address goes through mayFollowLocked instead. Callers hold
 // mu.
 //
