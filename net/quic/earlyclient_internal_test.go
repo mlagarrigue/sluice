@@ -393,3 +393,57 @@ func TestGatheredZeroRTTPacketLeavesBeforeARetryChangesTheDestination(t *testing
 	}
 	requireOneDestination(t, tp.recorded()[before:])
 }
+
+// The order crypto/tls gives a client at the end of the handshake, under the
+// gathering pump runs with: the Finished to write at the Handshake level,
+// then the 1-RTT write secret. The Handshake packet seals the 0-RTT packet
+// that was pending into the gathered datagram and takes its place, so the
+// 0-RTT packet is no longer the pending one when the secret arrives; it
+// still leaves before the 1-RTT sealer is installed (RFC 9001 §5.6: "Once a
+// client has installed 1-RTT keys, it MUST NOT send any more 0-RTT
+// packets.").
+func TestSealedZeroRTTPacketLeavesBeforeTheOneRTTSealerIsInstalled(t *testing.T) {
+	var watch *oneRTTWatch
+	c, tp := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn {
+		watch = &oneRTTWatch{PacketConn: tp}
+		return watch
+	}, "sealed")
+	watch.c = c
+	c.mu.Lock()
+	c.gatherLocked(true) // pump's
+	c.mu.Unlock()
+
+	events := []tls.QUICEvent{
+		{Kind: tls.QUICSetWriteSecret, Level: tls.QUICEncryptionLevelHandshake, Suite: tls.TLS_AES_128_GCM_SHA256, Data: make([]byte, 32)},
+		{Kind: tls.QUICWriteData, Level: tls.QUICEncryptionLevelHandshake, Data: bytes.Repeat([]byte{0x14}, 36)}, // the Finished
+		{Kind: tls.QUICSetWriteSecret, Level: tls.QUICEncryptionLevelApplication, Suite: tls.TLS_AES_128_GCM_SHA256, Data: make([]byte, 32)},
+	}
+	for i, e := range events {
+		if _, err := c.handleTLSEvent(e); err != nil {
+			t.Fatalf("event %d: %v", i, err)
+		}
+	}
+	c.mu.Lock()
+	installed := c.spaces[spaceApplication].sealer != nil
+	c.gatherLocked(false)
+	c.mu.Unlock()
+	c.writersIn.Add(-1)
+	if !installed {
+		t.Fatal("precondition lost: the 1-RTT sealer is not installed")
+	}
+
+	zeroRTT := 0
+	for _, w := range tp.recorded() {
+		for _, ty := range packetTypes(t, w.data) {
+			if ty == packetZeroRTT {
+				zeroRTT++
+			}
+		}
+	}
+	if zeroRTT == 0 {
+		t.Fatal("precondition lost: no 0-RTT packet reached the wire")
+	}
+	if n := watch.late.Load(); n > 0 {
+		t.Fatalf("%d datagram(s) carried a 0-RTT packet after the 1-RTT sealer was installed", n)
+	}
+}

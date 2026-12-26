@@ -995,7 +995,12 @@ func (c *Conn) install(l tls.QUICEncryptionLevel, suiteID uint16, secret []byte,
 			// (RFC 9000 §13.3). It leaves before the 1-RTT sealer is set,
 			// in the same critical section: "once a client has installed
 			// 1-RTT keys, it MUST NOT send any more 0-RTT packets" (§5.6).
-			if p := c.dgramPend; p != nil && p.early {
+			//
+			// The datagram goes whatever its pending packet is: the
+			// Finished, written at the Handshake level just before this
+			// secret, seals the 0-RTT packet into the datagram and takes
+			// its place. While the 0-RTT keys are held, one may be there.
+			if c.earlySealer != nil {
 				c.flushDatagramLocked()
 			}
 			c.earlySealer = nil
