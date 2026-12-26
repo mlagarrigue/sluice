@@ -678,10 +678,14 @@ func (c *Conn) giveUpPathProbeLocked(now time.Time) {
 		p.target, p.targetCID = nil, nil
 	case c.amplActive && c.returnOwnCIDLocked() < 0:
 		// The path in use is unproven and no identifier of its own may take
-		// the connection back to the last validated path: falling back now
-		// could only wait for the peer's next packet
-		// (revertToValidatedLocked). The path in use is validated anew at
-		// once instead.
+		// the connection back to the last validated path. Without a NAT
+		// rebinding, falling back now could only wait for the peer's next
+		// packet (revertToValidatedLocked). Across one, the return could go
+		// under the identifier in use (returnCIDLocked), but §9.3.2 reverts
+		// "when validation of a new peer address fails", and a probe given
+		// up for want of an identifier says nothing of the path: it would
+		// leave the address the peer sends from for one its NAT has likely
+		// dropped. The path in use is validated anew at once instead.
 		c.startPathChallengeLocked(now)
 		c.kickTimer()
 	default:
