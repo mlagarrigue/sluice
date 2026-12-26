@@ -4329,3 +4329,58 @@ func TestARefusedOffPathAnswerTakesNoIdentifier(t *testing.T) {
 		t.Errorf("a refused off-path answer: unused peer identifiers %d → %d, answered addresses %d → %d; want both unchanged", before, after, answered, answeredAfter)
 	}
 }
+
+// RFC 9000 §10.2.2: an endpoint that receives a CONNECTION_CLOSE "MUST NOT
+// send further packets" once draining. A close arriving from a new address
+// (a NAT rebinding, then the client giving up) is not use of that path: the
+// server drains, writes nothing there or at the old address, and leaves the
+// path in service where it was. The witness is the same close from the
+// address in use.
+func TestConnectionCloseFromNewAddressDoesNotMigrate(t *testing.T) {
+	ping := []byte{framePing}
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		moved   bool
+	}{
+		{"transport close", []byte{frameConnectionClose, 0, 0, 0}, true},
+		{"application close", []byte{frameConnectionClose | 1, 0, 0}, true},
+		{"ping then close", append(slices.Clone(ping), frameConnectionClose, 0, 0, 0), true},
+		{"close from the address in use", []byte{frameConnectionClose, 0, 0, 0}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, pc := newMigratableServer(t, "closemig")
+			if err := c.frames(spaceApplication, ncidFrame(1, 0, []byte("cli-cid1"), make([]byte, 16)), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			peer := c.peer
+			c.mu.Unlock()
+			pc.mu.Lock()
+			before := len(pc.writes)
+			pc.mu.Unlock()
+
+			from := peer
+			if tc.moved {
+				from = fakeFuzzAddr("closemig:peerB")
+			}
+			rxFromNewAddress(c, from, 1200, true)
+			_ = c.frames(spaceApplication, tc.payload, time.Now())
+
+			c.mu.Lock()
+			draining, now := c.draining, c.peer
+			c.mu.Unlock()
+			if !draining {
+				t.Fatal("precondition lost: the server did not enter the draining state")
+			}
+			if !sameAddr(now, peer) {
+				t.Errorf("path in service moved to %v, want %v", now, peer)
+			}
+			pc.mu.Lock()
+			defer pc.mu.Unlock()
+			for _, w := range pc.writes[before:] {
+				t.Errorf("wrote %d bytes to %v after the CONNECTION_CLOSE, want nothing", len(w.data), w.to)
+			}
+		})
+	}
+}

@@ -978,6 +978,18 @@ func probingOnly(frames []Frame) bool {
 	return true
 }
 
+// carriesClose reports whether a packet carries a CONNECTION_CLOSE, of either
+// type. The connection ends on it: this end drains and "MUST NOT send further
+// packets" (RFC 9000 §10.2.2), so nothing is owed to the address it came from.
+func carriesClose(frames []Frame) bool {
+	for _, f := range frames {
+		if f.Type == frameConnectionClose || f.Type == frameConnectionClose|1 {
+			return true
+		}
+	}
+	return false
+}
+
 // loopbackMigration reports whether a move from addr from to addr to would
 // land on a loopback address the peer was not using: a *net.UDPAddr on
 // 127.0.0.0/8 or ::1 (IPv4-mapped forms unmapped, as sameAddr compares),
@@ -1019,7 +1031,8 @@ func isLoopback(a net.Addr) bool {
 // packet: a confirmed server whose peer's non-probing frames arrive from a
 // new address follows it there — but only on the highest-numbered packet
 // yet received, so a late straggler from an address the client already left
-// cannot drag the path backwards.
+// cannot drag the path backwards. A packet that carries a CONNECTION_CLOSE
+// never moves the path (RFC 9000 §10.2.2).
 //
 // The same gate serves the server's own preferred address (§9.6): a packet
 // that arrives on the preferred-address socket rather than the main one is
@@ -1048,7 +1061,11 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	if c.isClient || !c.handshakeConfirmed {
 		return
 	}
-	if !c.rxHighest || probingOnly(frames) {
+	if !c.rxHighest || probingOnly(frames) || carriesClose(frames) {
+		// A packet carrying a CONNECTION_CLOSE moves nothing either: the
+		// connection is ending, and §10.2.2 forbids any packet once this end
+		// drains, the validation challenges the move would send included.
+		//
 		// A probing packet from a new address moves nothing. Its
 		// challenge's answer carries this end's own toward the address
 		// (candidateChallengeLocked: RFC 9000 §9.6.3, a server SHOULD
