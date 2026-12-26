@@ -315,3 +315,51 @@ func TestARetirementAheadOfAChallengeCountsAgainstItsSize(t *testing.T) {
 			len(sent[len(sent)-1].data), c.pathProbe.pending, c.pathProbe.full)
 	}
 }
+
+// RFC 9000 §9.5: "an endpoint MUST NOT reuse a connection ID when sending to
+// more than one destination address." A server that offered a preferred
+// address may retire the handshake's identifier before the handshake is
+// confirmed, which moves the handshake's path onto the identifier offered for
+// the preferred address. The probe of that address then takes another one
+// never used, or is not sent when the pool holds none.
+func TestAPreferredAddressProbeNeverReusesTheIdentifierOfTheHandshakePath(t *testing.T) {
+	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
+	token := bytes.Repeat([]byte{9}, 16)
+	cases := []struct {
+		name      string
+		frames    []struct{ seq, retire uint64 }
+		wantProbe bool
+	}{
+		{"retire prior to 1 moves the path onto the preferred identifier", []struct{ seq, retire uint64 }{{2, 1}}, true},
+		{"sequence 1 left the pool and another identifier is free", []struct{ seq, retire uint64 }{{2, 2}, {3, 0}}, true},
+		{"no identifier is free", []struct{ seq, retire uint64 }{{2, 2}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, pc := newPreferredClient(t, "probe-cid-reuse", pref)
+			for _, f := range tc.frames {
+				cid := []byte(fmt.Sprintf("srv-cid%d", f.seq))
+				if err := c.frames(spaceApplication, ncidFrame(f.seq, f.retire, cid, token), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			inUse := append([]byte(nil), c.dcid...)
+			sent := len(pc.recorded())
+			c.confirmLocked()
+			probed := false
+			for _, w := range pc.recorded()[sent:] {
+				if sameAddr(w.to, pref) {
+					probed = true
+				}
+			}
+			if probed != tc.wantProbe {
+				t.Fatalf("challenge sent to the preferred address = %v, want %v", probed, tc.wantProbe)
+			}
+			if probed && bytes.Equal(inUse, c.pathProbe.targetCID) {
+				t.Errorf("identifier %q serves the handshake's address and the challenge to the preferred one", inUse)
+			}
+		})
+	}
+}

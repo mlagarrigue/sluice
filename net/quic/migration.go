@@ -1296,30 +1296,27 @@ func (c *Conn) mayChallengeProvenLocked(now time.Time) bool {
 }
 
 // probePreferredAddressLocked is the client half of §9.6.2: a PATH_CHALLENGE
-// to the server's preferred address under the identifier it offered for it,
-// while data keeps flowing on the handshake's path. handlePathResponse
-// completes the move; pathProbeDeadlineLocked abandons it. Callers hold mu.
+// to the server's preferred address while data keeps flowing on the
+// handshake's path. handlePathResponse completes the move;
+// pathProbeDeadlineLocked abandons it. Callers hold mu.
+//
+// The identifier is one never used on any path: normally the one offered with
+// the address, the lowest sequence pooled, but not when a Retire Prior To read
+// before the confirmation already moved the handshake's path onto it. §9.5:
+// "an endpoint MUST NOT reuse a connection ID when sending to more than one
+// destination address". With none left, nothing is probed.
 func (c *Conn) probePreferredAddressLocked(now time.Time) {
-	var e *peerCID
-	for i := range c.peerCIDs {
-		if c.peerCIDs[i].seq == 1 {
-			e = &c.peerCIDs[i]
-		}
-	}
-	if e == nil {
-		return // the pool lost sequence 1 to a Retire Prior To; nothing to probe under
-	}
 	data, err := randomID(8)
 	if err != nil {
 		return // no entropy to challenge with; the connection stays where it is
 	}
 	// The identifier is the preferred path's from the challenge on, answered
-	// or not: §9.5, "an endpoint MUST NOT reuse a connection ID when sending
-	// to more than one destination address". Marked used now, a Rebind or a
-	// Retire Prior To while the probe is in flight cannot take it for the
-	// address in use.
-	e.used = true
-	cid := e.cid
+	// or not: marked used by the pick, a Rebind or a Retire Prior To while the
+	// probe is in flight cannot take it for the address in use.
+	cid, _, ok := c.pickFreshPeerCIDLocked()
+	if !ok {
+		return // nothing to probe under
+	}
 	// The challenge goes to the target only. §8.2.2: a PATH_RESPONSE
 	// "validates the path on which the PATH_CHALLENGE was sent", and the
 	// answer does not say which path that was. The same data sent on the path
@@ -1336,7 +1333,7 @@ func (c *Conn) probePreferredAddressLocked(now time.Time) {
 
 // adoptPreferredPathLocked completes a client's move to the server's
 // preferred address once its probe is answered: sends go there, under the
-// offered identifier, with the path state reset (§9.4). Callers hold mu.
+// probed identifier, with the path state reset (§9.4). Callers hold mu.
 func (c *Conn) adoptPreferredPathLocked() {
 	target := c.pathProbe.target
 	moved := c.adoptPeerCIDLocked(c.pathProbe.targetCID)
