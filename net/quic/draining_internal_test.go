@@ -235,6 +235,59 @@ func TestAParkedReadGetsTheBytesOfThePacketThatCloses(t *testing.T) {
 	}
 }
 
+// A Read parked in its select that the connection's close wakes takes the
+// bytes already in the buffer before it reports the close. The packet that
+// closes a connection files its stream bytes first, so the buffer holds them
+// by the time the close channel is shut; with the stream's own wake-up also
+// pending, select picks at random, and a Read that answered the close at once
+// would drop bytes the peer did send. The buffer is filled here without
+// signalling s.ready, which is the state "the bytes arrived and the select
+// did not take their signal": the close is then the only wake-up, so the
+// select takes the close branch every time, with no sleep and no draw.
+func TestAReadWokenByTheCloseTakesTheBufferedBytesFirst(t *testing.T) {
+	type result struct {
+		got string
+		err error
+	}
+	c := boundsConn(t, false)
+	if err := c.frames(spaceApplication, streamFrame(nil, 0, 0, "he", false), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s := c.streamIfOpen(0)
+	if s == nil {
+		t.Fatal("stream 0 was never opened by the peer's STREAM frame")
+	}
+	p := make([]byte, 32)
+	if n, err := s.Read(p); n != 2 || err != nil {
+		t.Fatalf("setup: the first Read returned %d, %v; want the 2 bytes", n, err)
+	}
+	done := make(chan result, 1)
+	go func() {
+		q := make([]byte, 32)
+		n, err := s.Read(q)
+		done <- result{string(q[:n]), err}
+	}()
+	WaitReadParked(t)
+	s.mu.Lock()
+	s.buf = append(s.buf, "llo"...)
+	s.mu.Unlock()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the parked Read never returned")
+	}
+	if r.got != "llo" || r.err != nil {
+		t.Fatalf("the Read woken by the close returned %q, %v; want %q and no error", r.got, r.err, "llo")
+	}
+	if _, err := s.Read(p); !errors.Is(err, errClosed) {
+		t.Fatalf("the Read after the bytes returned %v; want errClosed", err)
+	}
+}
+
 // RFC 9000 §10.2.2: "While otherwise identical to the closing state, an
 // endpoint in the draining state MUST NOT send any packets." A peer may
 // coalesce its handshake-time close behind an ack-eliciting packet: the
