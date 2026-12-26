@@ -140,13 +140,13 @@ func TestSupersededCreditLeavesTheResendQueue(t *testing.T) {
 }
 
 // RFC 9000 §13.3: "New connection IDs are sent in NEW_CONNECTION_ID frames
-// and retransmitted if the packet containing them is lost. Retransmission
-// of this frame is essential for ensuring that the peer has a connection ID
-// available [...]. Similarly, retired connection IDs are sent in
-// RETIRE_CONNECTION_ID frames and retransmitted if the packet containing
-// them is lost." Neither frame is superseded by a later one, so the common
-// path of lost payloads (queueLostLocked, pruneStaleLocked) must hand each
-// back whole for resending.
+// and retransmitted if the packet containing them is lost.
+// Retransmissions of this frame carry the same sequence number value.
+// Likewise, retired connection IDs are sent in RETIRE_CONNECTION_ID frames
+// and retransmitted if the packet containing them is lost." Neither frame is
+// superseded by a later one, so the common path of lost payloads
+// (queueLostLocked, pruneStaleLocked) must hand each back whole for
+// resending.
 func TestALostConnectionIDFrameGoesBackOnTheResendQueue(t *testing.T) {
 	newConnectionID := appendFrame(nil, frameNewConnectionID, 3, 0)
 	newConnectionID = append(newConnectionID, 8)

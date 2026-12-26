@@ -932,12 +932,13 @@ func TestRebindDuringThePreferredProbeRefusesTheOfferedIdentifier(t *testing.T) 
 	}
 }
 
-// RFC 9000 §9.6.3: "a client that migrates before it has moved to the
-// preferred address SHOULD perform path validation to both the original
-// and preferred server address from the client's new address
-// concurrently", and "if path validation of the server's preferred address
-// succeeds, the client MUST abandon validation of the original address and
-// migrate to using the server's preferred address". A Rebind while the
+// RFC 9000 §9.6.3: "A client might need to perform a connection migration
+// before it has migrated to the server's preferred address. In this case,
+// the client SHOULD perform path validation to both the original and
+// preferred server address from the client's new address concurrently." And:
+// "If path validation of the server's preferred address succeeds, the client
+// MUST abandon validation of the original address and migrate to using the
+// server's preferred address." A Rebind while the
 // preferred address is probed challenges both from the new socket, each
 // under an identifier never used (§9.5: sequence 1 already left from the
 // old socket), and the preferred address's answer moves the client there.

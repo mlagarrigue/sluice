@@ -344,8 +344,8 @@ func TestDecodePacketNumber(t *testing.T) {
 		{256, 255, 1, 255, true},                  // and the one just before it
 		{1<<62 - 2, 0xffffffff, 4, 1<<62 - 1, true},
 		{1<<62 - 1, 0, 4, 0, false},          // §12.3: 2^62 is past the ceiling
-		{0, 200, 1, 200, true},               // §A.3 "candidate >= window": no window below the first
-		{1<<62 - 2, 0, 1, 1<<62 - 256, true}, // §A.3 "candidate+window < 1<<62": the next window is past the ceiling
+		{0, 200, 1, 200, true},               // §A.3 "candidate_pn >= pn_win": no window below the first
+		{1<<62 - 2, 0, 1, 1<<62 - 256, true}, // §A.3 "candidate_pn < (1 << 62) - pn_win": the next window is past the ceiling
 	}
 	for _, tt := range tests {
 		got, ok := decodePacketNumber(tt.largest, tt.truncated, tt.pnLen)

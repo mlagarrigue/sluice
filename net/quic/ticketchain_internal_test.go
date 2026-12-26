@@ -70,6 +70,7 @@ func TestResumingATicketReadsItsChainOrigin(t *testing.T) {
 			origin := now.Add(-tc.age)
 			c := newConn(&fuzzSink{addr: fakeFuzzAddr("chain:" + tc.name)}, fakeFuzzAddr("chain:peer"),
 				[]byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, false, DefaultConfig())
+			t.Cleanup(func() { _ = c.Close() })
 			ss := &tls.SessionState{Extra: [][]byte{ticketChainEntry(origin)}}
 			if _, err := c.handleTLSEvent(tls.QUICEvent{Kind: tls.QUICResumeSession, SessionState: ss}); err != nil {
 				t.Fatal(err)
