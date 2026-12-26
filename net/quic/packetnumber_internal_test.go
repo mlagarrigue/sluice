@@ -17,6 +17,8 @@ func FuzzDecodePacketNumber(f *testing.F) {
 	f.Add(uint64(1<<62-1), uint64(0), 4) // expected is 2^62: the bare candidate overflows
 	f.Add(uint64(1<<62-1), uint64(1), 1)
 	f.Add(uint64(1<<62-2), uint64(0xffffffff), 4)
+	f.Add(uint64(0), uint64(200), 1)     // below the first window: candidate-window would wrap
+	f.Add(uint64(1<<62-2), uint64(0), 1) // candidate+window would reach 2^62
 	f.Fuzz(func(t *testing.T, largest, truncated uint64, pnLen int) {
 		if pnLen < 1 || pnLen > 4 || largest > varint.Max || truncated >= 1<<(8*pnLen) {
 			return
@@ -32,6 +34,17 @@ func FuzzDecodePacketNumber(f *testing.F) {
 		if want >= 0 && want <= varint.Max && (!ok || got != uint64(want)) {
 			t.Fatalf("decode(largest=%d, truncated=%#x, len=%d) = %d, %v; want %d, the value in the window",
 				largest, truncated, pnLen, got, ok, want)
+		}
+		if want < 0 || want > varint.Max {
+			// No value of the window is a packet number: §A.3 keeps the bare
+			// candidate (its two guards stop the +window and -window
+			// branches), which is refused only when it is itself past the
+			// ceiling.
+			candidate := (largest+1)&^(uint64(window)-1) | truncated
+			if candidate <= varint.Max && (!ok || got != candidate) {
+				t.Fatalf("decode(largest=%d, truncated=%#x, len=%d) = %d, %v; want the bare candidate %d",
+					largest, truncated, pnLen, got, ok, candidate)
+			}
 		}
 		if !ok {
 			return
