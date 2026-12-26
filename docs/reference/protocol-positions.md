@@ -536,15 +536,16 @@ has a client refuse with unexpected_message, as `crypto/tls` does while
 the handshake runs —; a CertificateRequest on a client (§4.4,
 PROTOCOL_VIOLATION); and a NewSessionTicket — the message that hands
 the client a ticket, which lets it resume a later connection without a
-full handshake — whose early_data is neither 0 nor 0xffffffff (§4.6.1,
-PROTOCOL_VIOLATION).
+full handshake — whose early_data is not 0xffffffff (§4.6.1,
+PROTOCOL_VIOLATION), one of 0 excepted.
 
 That last check is made only on a ticket `crypto/tls` means to keep. A
 client without a `tls.ClientSessionCache`, or with
 `SessionTicketsDisabled` set, has every ticket dropped unread; a ticket
 of lifetime 0 is dropped too; and an early_data of 0 passes, read as
-the extension left out. In those cases nothing closes, and no early
-data is ever sent under such a ticket.
+the extension left out. §4.6.1 asks for the close whatever the case;
+in these four it is not made, and no early data is ever sent under
+such a ticket.
 
 In these six refusals the connection closes all the same; only the
 code differs. The error is all `net/quic` sees, and the same alert

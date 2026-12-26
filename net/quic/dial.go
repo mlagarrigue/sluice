@@ -51,9 +51,10 @@ import (
 // crypto/tls drops every NewSessionTicket unread, before any of its checks:
 // one whose early_data is not 0xffffffff, which RFC 9001 §4.6.1 has a client
 // treat as PROTOCOL_VIOLATION, closes nothing here. The ticket is never
-// kept, so nothing is ever sent under it; the check is made on a ticket
-// crypto/tls means to keep — one of a lifetime other than 0, which it
-// drops first — when there is a cache to keep it in.
+// kept, so nothing is ever sent under it. With a cache, crypto/tls drops a
+// ticket of lifetime 0 unchecked too, and refuses one whose early_data is
+// neither 0 nor 0xffffffff; an early_data of 0 passes, read as the
+// extension left out, and the ticket is kept without 0-RTT.
 //
 // crypto/tls files tickets under tlsCfg.ServerName alone — the empty string
 // when it is unset, since a QUIC handshake has no net.Conn whose address
