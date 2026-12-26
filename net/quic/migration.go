@@ -2276,15 +2276,12 @@ func (c *Conn) adoptProbedCIDLocked() {
 // given — one already set aside for the path being moved to — and reports
 // whether it is still in the pool. Callers hold mu.
 func (c *Conn) adoptPeerCIDLocked(cid []byte) bool {
-	for i := range c.peerCIDs {
-		if e := &c.peerCIDs[i]; bytes.Equal(e.cid, cid) {
-			c.setDCIDLocked(e.cid)
-			c.currentPeerSeq = e.seq
-			c.rollSpinLocked()
-			return true
-		}
+	i := slices.IndexFunc(c.peerCIDs, func(e peerCID) bool { return bytes.Equal(e.cid, cid) })
+	if i < 0 {
+		return false
 	}
-	return false
+	c.adoptPeerCIDAtLocked(i)
+	return true
 }
 
 // sendOldPathChallengeLocked sends the §9.3.3 challenge to the path the
