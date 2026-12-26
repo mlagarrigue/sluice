@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"crypto/tls"
 	"testing"
 	"time"
 )
@@ -48,5 +49,40 @@ func TestATicketChainStopsAfterItsTotalLifetime(t *testing.T) {
 	opts, ok := c.ticketOptions(day0)
 	if !ok || !ticketChainOrigin(opts.Extra).Equal(time.Unix(0, day0.UnixNano())) {
 		t.Errorf("a ticket without a chain entry: issued %v, origin %v; want a new chain from now", ok, ticketChainOrigin(opts.Extra))
+	}
+}
+
+// The origin a resuming server reads from the presented ticket is what
+// bounds the chain: handleTLSEvent must carry it from the ticket's Extra
+// into the connection, or every resumption would restart the chain at its
+// own time and the bound would never be reached.
+func TestResumingATicketReadsItsChainOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		age    time.Duration
+		issued bool
+	}{
+		{"chain past its total lifetime", maxTicketChain + time.Hour, false},
+		{"chain within its total lifetime", maxTicketChain - time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			origin := now.Add(-tc.age)
+			c := newConn(&fuzzSink{addr: fakeFuzzAddr("chain:" + tc.name)}, fakeFuzzAddr("chain:peer"),
+				[]byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, false, DefaultConfig())
+			ss := &tls.SessionState{Extra: [][]byte{ticketChainEntry(origin)}}
+			if _, err := c.handleTLSEvent(tls.QUICEvent{Kind: tls.QUICResumeSession, SessionState: ss}); err != nil {
+				t.Fatal(err)
+			}
+			opts, ok := c.ticketOptions(now)
+			if ok != tc.issued {
+				t.Fatalf("ticket issued after resuming a chain %v old: %v, want %v", tc.age, ok, tc.issued)
+			}
+			if ok {
+				if got := ticketChainOrigin(opts.Extra); !got.Equal(time.Unix(0, origin.UnixNano())) {
+					t.Errorf("the new ticket names its chain's origin as %v, want %v", got, origin)
+				}
+			}
+		})
 	}
 }
