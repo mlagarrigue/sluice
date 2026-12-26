@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-26 (the return does not go under an identifier the path in use has taken; a Retire Prior To that leaves no unused identifier falls back on a used one); 27 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-26 (the return does not go under an identifier the path in use has taken; a Retire Prior To that leaves no unused identifier falls back on a used one; with none left at all, the one in use is kept until the next arrives); 27 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -239,7 +239,11 @@ using" wins, because keeping the retired identifier would break it and
 nothing else is left. A used identifier no other path holds comes before
 one that is held, and what held the latter is given up. A conformant peer
 does not get there with the first delivery of its frames: the one that
-retires an identifier brings a new one.
+retires an identifier brings a new one. When not even a used one is left —
+a repeated frame for an identifier this end has retired, whose Retire Prior
+To takes the rest — the path keeps the identifier in use, its retirement
+held back (§19.16 forbids the frame in a packet sent under it), until the
+peer's next identifier arrives.
 
 The silence costs the peer only a failed validation, on the path it keeps. A
 client that called `Conn.Rebind` keeps none: from the second resend of its

@@ -436,16 +436,32 @@ on another path, as a rule toward another address: the reuse §9.5
 forbids. What the peer sees: one identifier toward two of its addresses,
 which lets an observer link the two paths.
 
-Why: keeping the retired identifier would break §5.1.2's MUST, and
-nothing else is left; one of the two paths is left or given up at that
-moment. A conformant peer does not get there with the first delivery of
-its frames: the one that retires an identifier brings a new one. It
-takes a repeated frame — the same sequence number, with a Retire Prior
-To raised since its first delivery — at a time when its identifier and
-every other one left have already been used: still held by another
-path, or kept in the pool because this end caps the retirements waiting
-to be sent, and that cap refused theirs. To revisit if a conformant peer
-is seen reaching it. Code: `Conn.switchToFreshPeerCIDLocked` and `Conn.pickPeerCIDLocked`
+When nothing at all is left — the frame repeats an identifier this end
+has itself retired, and its Retire Prior To takes the rest of the pool —
+the connection keeps sending under the identifier in use and holds that
+one retirement back: §19.16 forbids a RETIRE_CONNECTION_ID in a packet
+sent under the identifier it retires. Every other identifier below the
+threshold is retired at once, and the first identifier the peer issues
+next takes over, the old one retired then. What the peer sees: packets
+still under an identifier it asked back, until its next
+NEW_CONNECTION_ID arrives.
+
+Why: keeping the retired identifier breaks §5.1.2's MUST, so a used one
+is taken while there is one, and one of the two paths is left or given
+up at that moment. With none, sending under the retired identifier is
+all that still reaches the peer, its acknowledgements and retirements
+included.
+
+A conformant peer does not get there with the first delivery of its
+frames: the one that retires an identifier brings a new one. It takes a
+repeated frame — the same sequence number, with a Retire Prior To raised
+since its first delivery — at a time when its identifier and every other
+one left have already been used: still held by another path, or kept in
+the pool because this end caps the retirements waiting to be sent, and
+that cap refused theirs; and, for nothing to be left, at a time when
+this end has retired its identifier. To revisit if a conformant peer is
+seen reaching it. Code: `Conn.retirePeerCIDsBeforeLocked`,
+`Conn.switchToFreshPeerCIDLocked` and `Conn.pickPeerCIDLocked`
 (`migration.go`), and [ADR 0015](../design/adr/0015-quic-server.md).
 
 **A new address on the preferred socket is a migration** (RFC 9000
