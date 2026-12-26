@@ -364,34 +364,100 @@ func TestGatheredZeroRTTPacketLeavesBeforeThePeerIdentifierIsPinned(t *testing.T
 	requireOneDestination(t, tp.recorded()[before:])
 }
 
-// A Retry changes the destination identifier too (RFC 9000 §17.2.5), and the
-// Initial packets it sends again leave under the new one, gathered. A 0-RTT
-// packet gathered before it leaves first, under the identifier it was built
-// with, and is among those the Retry sends again.
-func TestGatheredZeroRTTPacketLeavesBeforeARetryChangesTheDestination(t *testing.T) {
-	c, tp := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn { return tp }, "retry")
-	before := len(tp.recorded())
+// A Retry changes the destination identifier too, and a client "uses the
+// Source Connection ID supplied by the server as the Destination Connection
+// ID for subsequent packets, including any 0-RTT packets" (RFC 9000 §7.2). A
+// 0-RTT packet gathered before the Retry is not written under the old
+// identifier toward a server that kept no state: the Retry takes its frames
+// back with the packets already recorded, and they leave again, in their own
+// packets, under the new one (§17.2.5.3: the 0-RTT data "will most likely be
+// retransmitted on receiving a Retry packet").
+func TestGatheredZeroRTTPacketGoesAgainUnderTheRetryDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sealed bool // a second 0-RTT packet seals the first into the datagram
+	}{
+		{"pending", false},
+		{"sealed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, tp := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn { return tp }, "retry"+tc.name)
+			markers := [][]byte{bytes.Repeat([]byte{0xA5}, 64)} // what pendingEarlyClient wrote
+			if tc.sealed {
+				second, err := c.OpenUniStream(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := second.Write(bytes.Repeat([]byte{0xB6}, 300)); err != nil {
+					t.Fatalf("0-RTT write: %v", err)
+				}
+				markers = append(markers, bytes.Repeat([]byte{0xB6}, 64))
+				c.mu.Lock()
+				sealed := len(c.dgram) > 0
+				c.mu.Unlock()
+				if !sealed {
+					t.Fatal("precondition lost: no 0-RTT packet is sealed into the datagram")
+				}
+			}
+			before := len(tp.recorded())
 
-	retrySCID := []byte("retryid0")
-	pkt := appendRetryPacket(nil, c.scid, retrySCID, c.initialDCID, []byte("token"))
-	h, _, err := parseLongHeader(pkt)
-	if err != nil {
-		t.Fatal(err)
+			retrySCID := []byte("retryid0")
+			pkt := appendRetryPacket(nil, c.scid, retrySCID, c.initialDCID, []byte("token"))
+			h, _, err := parseLongHeader(pkt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			c.spaces[spaceInitial].retrans.pushLast([]byte{0x01}) // the ClientHello's place: an Initial to send again
+			c.gatherLocked(true)                                  // processDatagram's, around receive
+			c.mu.Unlock()
+			c.handleRetry(h)
+			c.mu.Lock()
+			c.gatherLocked(false)
+			retried := c.retried
+			c.mu.Unlock()
+			c.writersIn.Add(-1)
+			if !retried {
+				t.Fatal("precondition lost: the Retry was not taken")
+			}
+
+			suite, err := suiteFor(tls.TLS_AES_128_GCM_SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opener, err := newOpenerSuite(make([]byte, 32), suite) // the early secret pendingEarlyClient installs
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := tp.recorded()[before:]
+			requireOneDestination(t, wire)
+			var seen []byte
+			for _, w := range wire {
+				for d := w.data; len(d) > 0 && d[0]&0x80 != 0; {
+					h, rest, err := parseLongHeader(d)
+					if err != nil {
+						break // the padding that closes the datagram
+					}
+					if !bytes.Equal(h.DCID, retrySCID) {
+						t.Errorf("a packet of type %d written after the Retry is addressed to %q; want %q", h.Type, h.DCID, retrySCID)
+					}
+					if h.Type == packetZeroRTT {
+						payload, _, err := opener.Open(bytes.Clone(h.Raw), h.PNOffset, 0)
+						if err != nil {
+							t.Fatalf("0-RTT packet written after the Retry: %v", err)
+						}
+						seen = append(seen, payload...)
+					}
+					d = rest
+				}
+			}
+			for _, m := range markers {
+				if !bytes.Contains(seen, m) {
+					t.Errorf("no 0-RTT packet written after the Retry carries the stream bytes %#x again", m[:1])
+				}
+			}
+		})
 	}
-	c.mu.Lock()
-	c.spaces[spaceInitial].retrans.pushLast([]byte{0x01}) // the ClientHello's place: an Initial to send again
-	c.gatherLocked(true)                                  // processDatagram's, around receive
-	c.mu.Unlock()
-	c.handleRetry(h)
-	c.mu.Lock()
-	c.gatherLocked(false)
-	retried := c.retried
-	c.mu.Unlock()
-	c.writersIn.Add(-1)
-	if !retried {
-		t.Fatal("precondition lost: the Retry was not taken")
-	}
-	requireOneDestination(t, tp.recorded()[before:])
 }
 
 // The order crypto/tls gives a client at the end of the handshake, under the

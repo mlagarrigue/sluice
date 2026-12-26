@@ -999,9 +999,14 @@ func (c *Conn) handleRetry(h longHeader) {
 	c.mu.Lock()
 	c.retried = true
 	c.retryToken = append([]byte(nil), h.Token...)
-	// A 0-RTT packet still gathered leaves before the identifier changes
-	// (setDCIDLocked), so that it is recorded as sent when the loop below
-	// takes the 0-RTT packets back to send them again.
+	// What is still gathered does not leave under the identifier the Retry
+	// replaces: a server that sent a Retry keeps no state for it, and §7.2
+	// has the client use the new identifier "for subsequent packets,
+	// including any 0-RTT packets". The gathered datagram is given up, its
+	// pending packet back to the queue the loop below feeds, the packets
+	// sealed into it recorded as sent for that loop to take back with the
+	// others.
+	c.dropDatagramLocked()
 	c.setDCIDLocked(append([]byte(nil), h.SCID...))
 	c.retrySCID = c.dcid // pinPeerSCID will move dcid on; this must not move with it
 	// The Initial packets and the 0-RTT ones both go again (§17.2.5.3: the

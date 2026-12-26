@@ -768,6 +768,19 @@ func (c *Conn) flushDatagramLocked() {
 	c.dgramPad = false
 }
 
+// dropDatagramLocked gives up the gathered datagram without writing it, for
+// a caller about to take back what it carried. The pending packet, not yet
+// sealed or recorded, goes back to the retransmission queue as a packet the
+// amplification limit stops does (withholdLocked); the packets already sealed
+// stay recorded as sent, and the caller owes them the same, takeAll on their
+// space, which also gives their bytes back to the window. Callers hold mu.
+func (c *Conn) dropDatagramLocked() {
+	if p := c.dgramPend; p != nil {
+		withholdLocked(p.sp, p.retransPart, p.opts)
+	}
+	c.dgramPend, c.dgram, c.dgramPad = nil, c.dgram[:0], false
+}
+
 // setDCIDLocked changes the destination connection ID this end sends under:
 // a Retry's, the one the server's first packet pins, or a pooled one a
 // migration, a rebind or a NEW_CONNECTION_ID's Retire Prior To moves to
