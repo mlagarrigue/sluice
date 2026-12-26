@@ -499,7 +499,7 @@ func refuse(t *testing.T, c *Conn) {
 // "A client SHOULD stop sending 0-RTT data if it receives an indication that
 // 0-RTT data has been rejected."). What is sealed in the datagram already
 // counts as sent and leaves before the refusal is taken, as the packet that
-// has not been sealed yet does not leave at all (sealLocked): one 0-RTT
+// has not been sealed yet does not leave at all: one 0-RTT
 // packet is written, and none after the refusal.
 func TestSealedZeroRTTPacketLeavesBeforeTheRefusalIsTaken(t *testing.T) {
 	var watch *refusalWatch
@@ -533,7 +533,7 @@ func TestSealedZeroRTTPacketLeavesBeforeTheRefusalIsTaken(t *testing.T) {
 }
 
 // With a single 0-RTT packet, pending when the refusal arrives, nothing is
-// sealed: sealLocked drops it and nothing leaves.
+// sealed: the refusal drops it and nothing leaves.
 func TestPendingZeroRTTPacketIsDroppedWhenTheRefusalIsTaken(t *testing.T) {
 	var watch *refusalWatch
 	c, _ := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn {

@@ -497,11 +497,10 @@ func earlyHandshakeContext(ctx context.Context, now time.Time) (context.Context,
 // flow-control account start over from the server's own parameters —
 // crypto/tls reports them before the refusal, from the same
 // EncryptedExtensions — or from nothing when a HelloRetryRequest refused
-// 0-RTT before any arrived. Two things built before the refusal outlive
-// it, and both are cut where they surface: a 0-RTT packet gathered but not
-// sealed is dropped when it is sealed (sealLocked), and a writer parked on the
-// congestion window does not refund its charge to the new account
-// (Stream.writeLocked).
+// 0-RTT before any arrived. A 0-RTT packet gathered but not sealed is
+// dropped here, and a writer parked on the congestion window outlives the
+// refusal and is cut where it surfaces: it does not refund its charge to the
+// new account (Stream.writeLocked).
 func (c *Conn) rejectEarlyLocked() {
 	// RFC 9001 §5.6: "A client SHOULD stop sending 0-RTT data if it receives
 	// an indication that 0-RTT data has been rejected." A 0-RTT packet
@@ -510,7 +509,7 @@ func (c *Conn) rejectEarlyLocked() {
 	// datagram keeps no offsets to cut it back out: it leaves with the
 	// datagram, before the refusal is taken, as a packet written a moment
 	// earlier would have. The pending packet is not sealed yet, and a 0-RTT
-	// one is dropped as sealLocked would drop it.
+	// one is dropped here, for nothing seals it once the keys are gone.
 	if p := c.dgramPend; p != nil && p.early {
 		c.dgramPend = nil
 	}
