@@ -521,7 +521,6 @@ func ecnSendAckOnly(t *testing.T, c *Conn) uint64 {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pn := c.spaces[spaceApplication].nextPN
 	before := c.spaces[spaceApplication].ecnSent
 	if err := c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{ackOnly: true}); err != nil {
 		t.Fatal(err)
@@ -529,7 +528,9 @@ func ecnSendAckOnly(t *testing.T, c *Conn) uint64 {
 	if got := c.spaces[spaceApplication].ecnSent - before; got != 1 {
 		t.Fatalf("%d ACK-only packets left marked, want 1", got)
 	}
-	return pn
+	// Read after the send: the number before it may be one the sender
+	// leaves unused on purpose (takePNLocked).
+	return c.spaces[spaceApplication].nextPN - 1
 }
 
 // A frame that acknowledges packets of the path left and an ACK-only packet
