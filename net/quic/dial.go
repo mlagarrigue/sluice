@@ -56,11 +56,11 @@ import (
 // neither 0 nor 0xffffffff; an early_data of 0 passes, read as the
 // extension left out, and the ticket is kept without 0-RTT.
 //
-// crypto/tls files tickets under tlsCfg.ServerName alone — the empty string
-// when it is unset, since a QUIC handshake has no net.Conn whose address
-// could stand in — so every Dial with one cache and one ServerName draws
-// from the same tickets, whatever addr is. Whatever must not be linked to
-// whatever else — two users, two tenants, one origin reached through two
+// crypto/tls files tickets under tlsCfg.ServerName alone, so every Dial with
+// one cache and one ServerName draws from the same tickets, whatever addr is.
+// With no ServerName it files and resumes none: a QUIC handshake has no
+// net.Conn whose address could stand in as the key. Whatever must not be
+// linked to whatever else — two users, two tenants, one origin reached through two
 // proxies — gets a cache of its own.
 //
 // crypto/tls refuses RSA keys under 1024 bits and no more. RFC 9846

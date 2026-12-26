@@ -181,10 +181,12 @@ func rememberedGroup(extra [][]byte) (tls.CurveID, bool) {
 // server's parameters, under which no 0-RTT is sent (handleTLSEvent).
 //
 // The ticket is read from the cache under the key crypto/tls files it
-// under, cfg.ServerName, and put back for the handshake to take. Anything
-// else leaves cfg as it is, with 0-RTT.
+// under, cfg.ServerName, and put back for the handshake to take. With no
+// ServerName crypto/tls files and reads nothing in QUIC (its key would be the
+// address of a net.Conn a QUIC handshake does not have), so the cache is not
+// touched either. Anything else leaves cfg as it is, with 0-RTT.
 func earlyTLSConfig(cfg *tls.Config) (own *tls.Config, early bool) {
-	if cfg.ClientSessionCache == nil {
+	if cfg.ClientSessionCache == nil || cfg.ServerName == "" {
 		return cfg, true
 	}
 	cache := cfg.ClientSessionCache
