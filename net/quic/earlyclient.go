@@ -532,6 +532,13 @@ func (c *Conn) rejectEarlyLocked() {
 		c.dropStreamDeadlinesLocked(s)
 	}
 	c.openedBidi, c.openedUni = 0, 0
+	// The resets noted so far are of these streams, and nothing sent
+	// before the refusal is in flight any longer: kept, they would drop as
+	// stale the lost STREAM frames of the streams that take the
+	// identifiers next (pruneStaleLocked), whose bytes would never be
+	// resent (RFC 9000 §13.3). A refused stream's Reset sends nothing and
+	// notes nothing (Stream.Reset).
+	c.resetIDs, c.resetOrder, c.resetMinMark = nil, nil, 0
 	// The STREAMS_BLOCKED these say went out is purged below with the
 	// limits it named: an opener blocked at the server's limit owes its own,
 	// as one at the connection's credit does (connSend's blockedSent).

@@ -352,6 +352,41 @@ func TestResetOfAFinishedRefusedEarlyStreamLeavesItsSuccessorAlone(t *testing.T)
 	}
 }
 
+// A stream reset in 0-RTT is held as reset so that its lost STREAM frames
+// are not sent again (RFC 9000 §13.3); the refusal forgets every packet in
+// flight, and the next stream opened takes the reset one's identifier. The
+// record must go with them: kept, a lost 1-RTT packet of the new stream
+// had its STREAM frame dropped as stale and its bytes were never resent.
+func TestARefusedZeroRTTForgetsTheResetsNotedBeforeIt(t *testing.T) {
+	c := earlyConnAtItsLimits(t)
+	early, err := c.OpenUniStream(context.Background())
+	if err != nil {
+		t.Fatalf("opening a 0-RTT stream: %v", err)
+	}
+	if err := early.Reset(7); err != nil {
+		t.Fatalf("Reset in 0-RTT: %v", err)
+	}
+	c.mu.Lock()
+	serverParametersArriveLocked(c)
+	c.rejectEarlyLocked()
+	c.mu.Unlock()
+
+	s, err := c.OpenUniStream(context.Background())
+	if err != nil {
+		t.Fatalf("opening a stream after the refusal: %v", err)
+	}
+	if s.ID() != early.ID() {
+		t.Fatalf("precondition lost: the new stream is %d, the refused one %d", s.ID(), early.ID())
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sp := &c.spaces[spaceApplication]
+	c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: [][]byte{streamFrame(nil, s.ID(), 0, "request", false)}})
+	if got := sp.retrans.len(); got != 1 {
+		t.Errorf("a lost packet of stream %d opened after the refusal: %d payloads queued for resend, want 1", s.ID(), got)
+	}
+}
+
 // Retiring a stream is retiring that stream, not whatever holds its
 // identifier in the table: a stream a refused 0-RTT reset outlives its
 // identifier, which the next stream opened takes, and its retirement must
