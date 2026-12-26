@@ -464,3 +464,131 @@ func TestARetirePriorToThatLeavesOnlyTheIdentifierOfThePathLeftEndsItsChallenge(
 		t.Errorf("the connection ended with %v", c.closeErr)
 	}
 }
+
+// RFC 9000 §9.3.2: an endpoint "MUST revert to using the last validated peer
+// address when validation of a new peer address fails". A NAT rebinding with
+// no identifier to spare keeps the identifier of the path left; when the peer
+// then rotates the identifier of this end on the new path, nothing has taken
+// that identifier from the path left (no Retire Prior To did), and the
+// return to it goes under the current one (§9.5: "it MAY continue to use the
+// current connection ID with the new remote address while still sending from
+// the same local address").
+func TestAReturnAfterARotationOnTheRebindingPathStillGoesUnderTheCurrentIdentifier(t *testing.T) {
+	c, _ := newMigratableServer(t, "rot-return")
+	a, b := fakeFuzzAddr("rot-return:peerA"), fakeFuzzAddr("rot-return:peerB")
+	now := time.Now()
+
+	rxFromNewAddress(c, b, 1200, true)
+	c.maybeMigrate([]Frame{{Type: framePing}}, now)
+	c.mu.Lock()
+	if !sameAddr(c.peer, b) || string(c.dcid) != "peercid0" {
+		t.Fatalf("setup: on %v under %q, want B under peercid0", c.peer, c.dcid)
+	}
+	// The peer rotates the identifier of this end on B.
+	c.rxLocalCIDSeq = 1
+	c.mu.Unlock()
+	rxFromNewAddress(c, b, 1200, true)
+	c.maybeMigrate([]Frame{{Type: framePing}}, now)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for range pathProbeMaxRetransmits + 2 {
+		now = now.Add(time.Hour)
+		c.pathProbeDeadlineLocked(now)
+	}
+	if !sameAddr(c.peer, a) || string(c.dcid) != "peercid0" {
+		t.Errorf("after the validation of B failed: on %v under %q, want A under peercid0", c.peer, c.dcid)
+	}
+	if c.closeErr != nil {
+		t.Errorf("the connection ended with %v", c.closeErr)
+	}
+}
+
+// RFC 9000 §9.5, "an endpoint MUST NOT reuse a connection ID when sending to
+// more than one destination address": when a Retire Prior To leaves the path
+// in use a choice among identifiers already employed, the one the path left
+// is challenged under (§9.3.3) comes last, so the challenge keeps its
+// identifier and the path in use takes the other.
+func TestARetirePriorToLeavesThePathLeftItsIdentifierWhenAnotherEmployedOneIsFree(t *testing.T) {
+	c, _ := newMigratableServer(t, "rpt-rank")
+	a := fakeFuzzAddr("rpt-rank:peerA")
+	tok := make([]byte, 16)
+	now := time.Now()
+	for _, f := range []struct {
+		seq uint64
+		cid string
+	}{{1, "cli-cid1"}, {2, "cli-cid2"}} {
+		if err := c.frames(spaceApplication, ncidFrame(f.seq, 0, []byte(f.cid), tok), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.mu.Lock()
+	for i := range c.peerCIDs {
+		c.peerCIDs[i].used = true
+	}
+	// A path left, challenged under the lowest sequence of the two.
+	c.pathProbe.oldPending, c.pathProbe.oldSeq = true, 1
+	c.pathProbe.oldPeer, c.pathProbe.oldPC = a, c.pc
+	c.mu.Unlock()
+
+	if err := c.frames(spaceApplication, ncidFrame(2, 1, []byte("cli-cid2"), tok), now); err != nil {
+		t.Fatal(err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if string(c.dcid) != "cli-cid2" {
+		t.Errorf("the path in use sends under %q after sequence 0 was retired, want \"cli-cid2\": sequence 1 is the path left's", c.dcid)
+	}
+	if !c.pathProbe.oldPending {
+		t.Error("the challenge of the path left was ended, want it kept under sequence 1")
+	}
+}
+
+// RFC 9000 §9.3.2: the path in use that cannot fall back to the last validated
+// path, the identifier of which a Retire Prior To has given it, is validated
+// anew at once, under that identifier: a challenge is pending as the frame
+// ends, not owed until the peer's next packet.
+func TestARetirePriorToThatTakesTheIdentifierOfTheLastValidatedPathChallengesThePathInUse(t *testing.T) {
+	c, _ := newMigratableServer(t, "rpt-anew")
+	a := fakeFuzzAddr("rpt-anew:peerA")
+	pref := &recordingPC{addr: fakeFuzzAddr("rpt-anew:preferred")}
+	tok := make([]byte, 16)
+	now := time.Now()
+	frames := func(payload []byte) {
+		t.Helper()
+		if err := c.frames(spaceApplication, payload, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames(ncidFrame(1, 0, []byte("cli-cid1"), tok))
+	c.mu.Lock()
+	c.rxFrom, c.rxVia, c.rxDatagramLen, c.rxHighest = a, pref, 1200, true
+	c.mu.Unlock()
+	frames(append(varint.Append(nil, framePathChallenge), 8, 7, 6, 5, 4, 3, 2, 1))
+	c.mu.Lock()
+	c.rxVia = nil
+	// The path in use is unproven; the last validated one is another address
+	// of the peer's, which sent under sequence 1 and named another identifier
+	// of this end: not a NAT rebinding.
+	c.amplActive = true
+	c.lastValidatedPeer, c.lastValidatedPC = fakeFuzzAddr("rpt-anew:peerOld"), c.pc
+	c.lastValidatedSeq, c.lastValidatedLocalSeq, c.pathLocalSeq, c.rxLocalCIDSeq = 1, 0, 1, 1
+	probing := c.pathProbe.via == net.PacketConn(pref) && string(c.pathProbe.targetCID) == "cli-cid1"
+	c.mu.Unlock()
+	if !probing {
+		t.Fatal("setup: no probe from the preferred socket under sequence 1")
+	}
+
+	frames(ncidFrame(1, 1, []byte("cli-cid1"), tok))
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if string(c.dcid) != "cli-cid1" {
+		t.Fatalf("sends name %q after sequence 0 was retired, want \"cli-cid1\"", c.dcid)
+	}
+	if !c.pathProbe.pending {
+		t.Errorf("no challenge is pending on the path in use (owed %v): it has no path to fall back to and waits for the peer's next packet",
+			c.pathProbe.owed)
+	}
+}

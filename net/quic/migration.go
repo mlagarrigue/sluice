@@ -676,11 +676,12 @@ func (c *Conn) giveUpPathProbeLocked(now time.Time) {
 	case p.via == nil:
 		p.pending = false
 		p.target, p.targetCID = nil, nil
-	case c.amplActive && !slices.ContainsFunc(c.peerCIDs, func(e peerCID) bool { return e.seq == c.lastValidatedSeq }):
-		// The path in use is unproven and the one to fall back to has
-		// lost its identifier as well: falling back now could only wait
-		// for the peer's next packet (revertToValidatedLocked). The path
-		// in use is validated anew at once instead.
+	case c.amplActive && c.returnOwnCIDLocked() < 0:
+		// The path in use is unproven and no identifier of its own may take
+		// the connection back to the last validated path: falling back now
+		// could only wait for the peer's next packet
+		// (revertToValidatedLocked). The path in use is validated anew at
+		// once instead.
 		c.startPathChallengeLocked(now)
 		c.kickTimer()
 	default:
@@ -719,6 +720,9 @@ func (c *Conn) heldByAnotherPathLocked(e peerCID) bool {
 // not give it back, and the return waits for one of its own. Callers hold mu.
 func (c *Conn) releaseHeldCIDLocked(now time.Time) {
 	cid := c.dcid
+	if c.pathUnprovenLocked() && c.currentPeerSeq == c.lastValidatedSeq {
+		c.lastValidatedTaken = true
+	}
 	if len(c.pathProbe.targetCID) > 0 && bytes.Equal(cid, c.pathProbe.targetCID) {
 		c.giveUpPathProbeLocked(now)
 	}
@@ -1231,6 +1235,7 @@ func (c *Conn) migrateLocked(to net.Addr, via net.PacketConn, now time.Time) {
 		// if the new one never validates.
 		c.lastValidatedPeer, c.lastValidatedPC = c.peer, c.pc
 		c.lastValidatedSeq, c.lastValidatedLocalSeq = c.currentPeerSeq, c.pathLocalSeq
+		c.lastValidatedTaken = false
 	}
 	// §9.3.3 has the path being left challenged now, proven or not, under
 	// the identifier it used, before anything moves: the challenge makes
@@ -1658,6 +1663,7 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 		// arrive after what leaves the new: the identifier it went under is
 		// retired once the new path answers, not before.
 		c.lastValidatedSeq = c.currentPeerSeq
+		c.lastValidatedTaken = false
 	}
 	now := time.Now()
 	old := c.pc
@@ -2329,7 +2335,7 @@ func (c *Conn) replaceOldSeqLocked(seq uint64) {
 	p.oldSeq = seq
 	if c.lastValidatedSeq == gone && c.lastValidatedPC == p.oldPC &&
 		c.lastValidatedPeer != nil && sameAddr(c.lastValidatedPeer, p.oldPeer) {
-		c.lastValidatedSeq = seq
+		c.lastValidatedSeq, c.lastValidatedTaken = seq, false
 	}
 }
 
@@ -2359,21 +2365,39 @@ func (c *Conn) endSilentlyLocked(err error) {
 }
 
 // returnCIDLocked chooses the pooled peer identifier a return to the last
-// validated path goes under, or -1: the one that path used, unless the path
-// in use has taken it since, by a Retire Prior To that left only that one,
-// and the two paths do not share this end's identifier on the same socket;
-// the one its address was answered under since, from the same socket; one
-// never used on any path; or the one in
-// use, when the packets of both paths name the same identifier of this end
-// on the same socket — a NAT rebinding, where RFC 9000 §9.5 lets this end
-// "continue to use the current connection ID". Any other has been sent to
-// another address, and §9.5 forbids it here.
-// Callers hold mu.
+// validated path goes under, or -1: one of its own (returnOwnCIDLocked) or,
+// when the packets of both paths name the same identifier of this end on the
+// same socket — a NAT rebinding, where RFC 9000 §9.5 lets this end "continue
+// to use the current connection ID" — the one in use. Any other has been sent
+// to another address, and §9.5 forbids it here. Callers hold mu.
 func (c *Conn) returnCIDLocked() int {
+	if i := c.returnOwnCIDLocked(); i >= 0 {
+		return i
+	}
+	if c.rebindingLocked() {
+		return slices.IndexFunc(c.peerCIDs, func(e peerCID) bool { return e.seq == c.currentPeerSeq })
+	}
+	return -1
+}
+
+// rebindingLocked reports whether the path in use and the last validated one
+// are on the same socket and name the same identifier of this end: the peer
+// moved behind a NAT, nothing else. Callers hold mu.
+func (c *Conn) rebindingLocked() bool {
+	return c.lastValidatedPC == c.pc && c.lastValidatedLocalSeq == c.pathLocalSeq
+}
+
+// returnOwnCIDLocked chooses the pooled peer identifier a return to the last
+// validated path goes under without sharing the one in use, or -1: the one
+// that path used, unless the path in use has taken it since, by a Retire
+// Prior To that left only that one (lastValidatedTaken), and the two paths
+// do not share this end's identifier on the same socket; the one its address
+// was answered under since, from the same socket; or one never used on any
+// path. Callers hold mu.
+func (c *Conn) returnOwnCIDLocked() int {
 	at := func(match func(peerCID) bool) int { return slices.IndexFunc(c.peerCIDs, match) }
-	rebinding := c.lastValidatedPC == c.pc && c.lastValidatedLocalSeq == c.pathLocalSeq
 	if i := at(func(e peerCID) bool {
-		return e.seq == c.lastValidatedSeq && (e.seq != c.currentPeerSeq || rebinding)
+		return e.seq == c.lastValidatedSeq && (!c.lastValidatedTaken || c.rebindingLocked())
 	}); i >= 0 {
 		return i
 	}
@@ -2382,13 +2406,7 @@ func (c *Conn) returnCIDLocked() int {
 			return i
 		}
 	}
-	if i := c.pickPeerCIDLocked(true); i >= 0 {
-		return i
-	}
-	if rebinding {
-		return at(func(e peerCID) bool { return e.seq == c.currentPeerSeq })
-	}
-	return -1
+	return c.pickPeerCIDLocked(true)
 }
 
 // revertToValidatedLocked is §9.3.2's fallback, when the path in use does
@@ -2470,6 +2488,7 @@ func (c *Conn) handlePathResponse(f Frame, now time.Time) {
 			p.oldValidated = true
 			c.lastValidatedPeer, c.lastValidatedPC = p.oldPeer, p.oldPC
 			c.lastValidatedSeq, c.lastValidatedLocalSeq = p.oldSeq, p.oldLocalSeq
+			c.lastValidatedTaken = false
 		}
 		c.pathProbe.oldPending = false
 		c.retireUnusedPeerCIDsLocked()

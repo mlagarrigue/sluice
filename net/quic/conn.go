@@ -705,6 +705,12 @@ type Conn struct {
 	lastValidatedPC       net.PacketConn
 	lastValidatedSeq      uint64
 	lastValidatedLocalSeq uint64
+	// lastValidatedTaken is set when the path in use, unproven, took the
+	// identifier lastValidatedSeq names (releaseHeldCIDLocked): that
+	// identifier has been sent to another address, and a return to the last
+	// validated path may not go under it (returnCIDLocked). Cleared
+	// wherever lastValidatedSeq is written.
+	lastValidatedTaken bool
 	// pathLocalSeq is the local identifier the path in use last received
 	// under: what tells a challenge from a new address apart — the peer
 	// probing a new path under a new identifier (§9.5), answered under a
