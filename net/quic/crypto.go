@@ -368,16 +368,16 @@ type keyPhase struct {
 	lowest    uint64
 	hasLowest bool
 	// highestPrev is the largest packet number older keys protected: the
-	// largest received before the rotation, raised by what the previous
-	// keys open after it (notePreviousPN). A number read under the current
-	// keys below it is KEY_UPDATE_ERROR (§6.4). Before the rotation the
-	// number came under the keys that become the previous or, on a server
-	// that has read no 1-RTT packet above it, under the 0-RTT keys, which
-	// share the space (RFC 9000 §12.3). Always at or below lowest: the
-	// packet that rotates is refused below it, a lower number read under
-	// the current keys is refused below it, and the previous keys open
-	// nothing at or above lowest. Zero before the first rotation, where
-	// nothing is below it.
+	// largest received before the rotation, zero when none was, raised by
+	// what the previous keys open after it (notePreviousPN). A number read
+	// under the current keys below it is KEY_UPDATE_ERROR (§6.4). Before
+	// the rotation the number came under the keys that become the previous
+	// or, on a server that has read no 1-RTT packet above it, under the
+	// 0-RTT keys, which share the space (RFC 9000 §12.3). Always at or
+	// below lowest: the packet that rotates is refused below it, a lower
+	// number read under the current keys is refused below it, and the
+	// previous keys open nothing at or above lowest. Zero before the first
+	// rotation, where nothing is below it.
 	highestPrev uint64
 }
 
@@ -402,16 +402,17 @@ const (
 // the connection (failedOpens), as §6.6 counts failures across all keys.
 //
 // largest is the largest packet number received in the space before this
-// one. Older keys protected it: the keys that become the previous — the
-// keys before them open only below lowest, which some packet already
-// received reaches — or, on a server that has read no 1-RTT packet above
-// it, the 0-RTT keys. A conforming peer's pn is above it either way: a
-// key update follows the handshake's confirmation (§6.1), and RFC 9000
-// §12.3 has it that "Subsequent packets sent in the same packet number
-// space MUST increase the packet number by at least one." A pn below
-// largest is the peer protecting a lower number with newer keys,
-// KEY_UPDATE_ERROR (§6.4), as noteCurrentPN refuses for the packets after
-// it.
+// one, zero when none was. Older keys protected it: the keys that become
+// the previous — the keys before them open only below lowest, which some
+// packet already received reaches — or, on a server that has read no
+// 1-RTT packet above it, the 0-RTT keys. A conforming peer's pn is above
+// it either way:
+// "Packets with higher packet numbers MUST be protected with either the
+// same or newer packet protection keys than packets with lower packet
+// numbers" (§6.4), and "Once a client has installed 1-RTT keys, it MUST
+// NOT send any more 0-RTT packets" (§5.6). A pn below largest is the peer
+// protecting a lower number with newer keys, KEY_UPDATE_ERROR (§6.4), as
+// noteCurrentPN refuses for the packets after it.
 func (o *packetOpener) rotated(pn, largest uint64) (*packetOpener, error) {
 	if pn < largest {
 		return nil, &transportError{

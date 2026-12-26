@@ -50,8 +50,8 @@ func (c *Conn) initiateKeyUpdateLocked() (bool, error) {
 // they are still in the old phase. A second advance while the answer to
 // the first has not carried an acknowledgement is the peer rotating twice
 // without waiting — KEY_UPDATE_ERROR, as §6.2 allows and nothing sound
-// requires tolerating — and so is an advance below a number the old keys
-// opened (§6.4, rotated).
+// requires tolerating — and so is an advance below a number already
+// received, which older keys protected (§6.4, rotated).
 func (c *Conn) onKeyPhaseOpenedLocked(opener *packetOpener, pn uint64, now time.Time) error {
 	sp := &c.spaces[spaceApplication]
 	if sp.opener != opener {

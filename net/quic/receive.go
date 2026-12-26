@@ -658,7 +658,7 @@ func (c *Conn) afterOpen(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 	if pkt.space == spaceApplication && used != usedNext {
 		// A number read under the current keys bounds what the previous
 		// keys may still open (RFC 9001 §6.5), and must not fall below one
-		// they opened (§6.4, noteCurrentPN).
+		// older keys protected (§6.4, noteCurrentPN).
 		var err error
 		c.mu.Lock()
 		if c.spaces[pkt.space].opener == opener {
