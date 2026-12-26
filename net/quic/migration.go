@@ -188,7 +188,7 @@ type pathProbe struct {
 	// (resumeValidationLocked).
 	owed bool
 	// target and targetCID are set while a client probes the server's
-	// preferred address (§9.6.2): the challenge goes there, under that
+	// preferred address (§9.6.1, §9.6.2): the challenge goes there, under that
 	// identifier, while everything else stays on the path in use. A
 	// matching response moves the connection; silence leaves it where it
 	// is, without error — the path in use still works.
@@ -643,9 +643,11 @@ func (c *Conn) retirePeerCIDsBeforeLocked(retire uint64, now time.Time) error {
 // under the identifier the original path uses, two addresses under one
 // identifier. The answer is matched on the challenge data, not the
 // identifier, so a probe moved here is still the same probe. Given up, a
-// client's probe leaves the connection where it is (§9.6.2 lets it stay),
-// and a server's is abandoned as its timer abandons it, unless there is no
-// identifier to fall back under yet. Callers hold mu.
+// client's probe leaves the connection where it is (§9.6.1: when validation
+// fails, "the client MUST continue sending all future packets to the
+// server's original IP address"), and a server's is abandoned as its timer
+// abandons it, unless there is no identifier to fall back under yet. Callers
+// hold mu.
 func (c *Conn) reaimProbesLocked(now time.Time) {
 	if p := &c.pathProbe; len(p.targetCID) > 0 && !c.pooledPeerCIDLocked(p.targetCID) {
 		if cid, _, ok := c.pickFreshPeerCIDLocked(); ok {
@@ -1064,8 +1066,8 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	// toward the address it was using a round trip ago — acknowledgements
 	// and data this end wants, reordered or late — and a peer that keeps
 	// sending there gains nothing, since nothing is sent back from it. The
-	// section's MUST is kept: non-probing packets leave from the new
-	// socket only. The choice holds while no measurement shows a client
+	// section's "exclusively" is kept: non-probing packets leave from the
+	// new socket only. The choice holds while no measurement shows a client
 	// stuck on the old address because its packets keep being answered.
 	// §9.6.2's first condition is met: a non-probing packet with a new
 	// largest number on the preferred socket. The second is the answer to
@@ -1362,9 +1364,9 @@ func (c *Conn) mayChallengeProvenLocked(now time.Time) bool {
 	return true
 }
 
-// probePreferredAddressLocked is the client half of §9.6.2: a PATH_CHALLENGE
-// to the server's preferred address while data keeps flowing on the
-// handshake's path. handlePathResponse completes the move;
+// probePreferredAddressLocked is the client half of §9.6.1 and §9.6.2: a
+// PATH_CHALLENGE to the server's preferred address while data keeps flowing
+// on the handshake's path. handlePathResponse completes the move;
 // pathProbeDeadlineLocked abandons it. Callers hold mu.
 //
 // The identifier is the lowest sequence never used on any path, normally the
@@ -2650,9 +2652,11 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) {
 			// A server's probe from its preferred socket that the client
 			// never answered, while the client never moved either: the
 			// connection is where it always was, on the socket in use,
-			// and nothing is wrong (§9.6.2 lets the client stay). The
-			// path in use may be owed its own validation, which then has
-			// its first deadline.
+			// and nothing is wrong (§9.6.2 has the server send non-probing
+			// packets from its original address until the client's arrive
+			// at the preferred one and that path is validated). The path
+			// in use may be owed its own validation, which then has its
+			// first deadline.
 			c.abandonViaProbeLocked(now)
 			return
 		}
@@ -2664,8 +2668,10 @@ func (c *Conn) newPathDeadlineLocked(now time.Time) {
 			return
 		}
 		// A preferred address the server never answered at: the
-		// connection stays where it is, on a path that works (§9.6.2
-		// allows the client to ignore the offer), and nothing is wrong.
+		// connection stays where it is, on a path that works (§9.6.1: "If
+		// path validation fails, the client MUST continue sending all
+		// future packets to the server's original IP address"), and
+		// nothing is wrong.
 		// The identifier the probe went under serves nothing any more.
 		c.dropProbeLocked()
 		c.retireUnusedPeerCIDsLocked()

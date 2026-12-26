@@ -538,8 +538,8 @@ func (c *Conn) confirmLocked() {
 	// rotation-forcing peer will need.
 	c.issueLocalCIDsLocked()
 	// A client whose server would rather be reached elsewhere starts
-	// validating that path now (§9.6.2) — the earliest moment the section
-	// allows, and the connection keeps using the handshake's path until
+	// validating that path now (§9.6.1: "once the handshake is confirmed")
+	// — the earliest moment the section allows, and the connection keeps using the handshake's path until
 	// the answer arrives.
 	if c.isClient && c.preferred != nil && !sameAddr(c.preferred, c.peer) {
 		c.preferredDue = true

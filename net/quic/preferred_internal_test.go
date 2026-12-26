@@ -107,7 +107,7 @@ func newPreferredClient(t *testing.T, name string, pref *net.UDPAddr) (*Conn, *r
 	return c, pc
 }
 
-// §9.6.2 on the client: the offered identifier is pooled as sequence 1 at
+// §9.6.1 and §9.6.2 on the client: the offered identifier is pooled as sequence 1 at
 // once; confirmation sends a 1200-byte PATH_CHALLENGE to the preferred
 // address under that identifier while the path in use stays the peer; the
 // matching PATH_RESPONSE — arriving from the preferred address — moves the
@@ -217,7 +217,9 @@ func TestClientAdmitsDatagramsFromThePreferredAddressWhileProbing(t *testing.T) 
 
 // A preferred address that never answers: the probe retransmits and gives
 // up, the connection stays on the handshake's path with no error, and the
-// offer is simply not taken (§9.6.2 permits a client to ignore it).
+// offer is simply not taken (§9.6.1: "If path validation fails, the client
+// MUST continue sending all future packets to the server's original IP
+// address").
 func TestUnansweredPreferredAddressLeavesTheConnectionWhereItIs(t *testing.T) {
 	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
 	c, _ := newPreferredClient(t, "silent", pref)
@@ -1415,7 +1417,9 @@ func TestRetirePriorToMovesThePreferredProbeOffTheRetiredIdentifier(t *testing.T
 // sequence 0, the one the path in use sends under: sequence 1 is the only
 // identifier left, and §5.1.2 has the client stop using the retired one. The
 // path in use takes it and the probe, which it would share it with, is given
-// up (§9.6.2 lets the client stay where it is) rather than sent under it.
+// up (§9.6.1: "the client SHOULD select one of the two addresses", and the
+// connection stays on the original one without a validated preferred
+// address) rather than sent under it.
 func TestARetirePriorToThatLeavesOnlyTheProbesIdentifierGivesTheProbeUp(t *testing.T) {
 	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
 	c, _ := newPreferredClient(t, "rpt-sole", pref)
