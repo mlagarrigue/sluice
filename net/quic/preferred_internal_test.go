@@ -1409,6 +1409,34 @@ func TestRetirePriorToMovesThePreferredProbeOffTheRetiredIdentifier(t *testing.T
 	}
 }
 
+// RFC 9000 §9.5: "an endpoint MUST NOT reuse a connection ID when sending to
+// more than one destination address". The server repeats sequence 1, the
+// identifier its probe is going out under, with a Retire Prior To that takes
+// sequence 0, the one the path in use sends under: sequence 1 is the only
+// identifier left, and §5.1.2 has the client stop using the retired one. The
+// path in use takes it and the probe, which it would share it with, is given
+// up (§9.6.2 lets the client stay where it is) rather than sent under it.
+func TestARetirePriorToThatLeavesOnlyTheProbesIdentifierGivesTheProbeUp(t *testing.T) {
+	pref := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2).To4(), Port: 4433}
+	c, _ := newPreferredClient(t, "rpt-sole", pref)
+	c.mu.Lock()
+	c.confirmLocked() // the probe leaves for pref under "pref-cid" (sequence 1)
+	c.mu.Unlock()
+
+	if err := c.frames(spaceApplication, ncidFrame(1, 1, []byte("pref-cid"), append([]byte{7}, make([]byte, 15)...)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if string(c.dcid) != "pref-cid" {
+		t.Fatalf("sends name %q after sequence 0 was retired, want the only identifier left, \"pref-cid\"", c.dcid)
+	}
+	if c.pathProbe.pending || c.pathProbe.target != nil || c.pathProbe.targetCID != nil {
+		t.Errorf("the probe of %v stays (pending %v) under %q, the identifier the path in use sends under; want it given up",
+			c.pathProbe.target, c.pathProbe.pending, c.pathProbe.targetCID)
+	}
+}
+
 // The same for §9.6.3's preferred candidate, probed from a Rebind's new
 // socket under its own identifier: a Retire Prior To that takes it moves
 // the candidate onto a fresh one.
