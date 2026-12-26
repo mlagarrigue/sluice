@@ -110,10 +110,10 @@ type sendOpts struct {
 	// preferred address (§9.6) that may be the other socket.
 	via net.PacketConn
 	// dcid overrides the destination identifier a short header names, nil
-	// meaning the one in use. Only a client's probe of the server's
-	// preferred address uses it: that path is reached under the identifier
-	// the server offered for it (§9.6.1), while the path in use keeps its
-	// own.
+	// meaning the one in use. A datagram for a path other than the one in
+	// use sets it — a probe, an answer on a new address, a challenge to the
+	// path left: that path is reached under an identifier never used on
+	// another (§9.5), while the path in use keeps its own.
 	dcid []byte
 	// own declares the payload freshly allocated and never touched again by
 	// the caller, so the retransmission record may keep it instead of

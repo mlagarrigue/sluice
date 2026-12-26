@@ -269,8 +269,8 @@ func (a CongestionAlgorithm) String() string {
 
 // preferredAddress is RFC 9000 §18.2's preferred_address: up to one
 // address per family a server would rather be reached at, the connection
-// identifier (sequence 1) a client must use there, and that identifier's
-// stateless reset token. A family not offered is nil here and all-zero on
+// identifier (sequence 1) it takes into its pool, any path may use it
+// (§9.6.3), and that identifier's stateless reset token. A family not offered is nil here and all-zero on
 // the wire.
 type preferredAddress struct {
 	ipv4 *net.UDPAddr

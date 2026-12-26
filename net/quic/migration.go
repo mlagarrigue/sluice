@@ -1300,11 +1300,13 @@ func (c *Conn) mayChallengeProvenLocked(now time.Time) bool {
 // handshake's path. handlePathResponse completes the move;
 // pathProbeDeadlineLocked abandons it. Callers hold mu.
 //
-// The identifier is one never used on any path: normally the one offered with
-// the address, the lowest sequence pooled, but not when a Retire Prior To read
-// before the confirmation already moved the handshake's path onto it. §9.5:
-// "an endpoint MUST NOT reuse a connection ID when sending to more than one
-// destination address". With none left, nothing is probed.
+// The identifier is the lowest sequence never used on any path, normally the
+// one offered with the address: not when sequence 1 has left the pool, or a
+// Retire Prior To read before the confirmation already moved the handshake's
+// path onto it. §9.6.3: the identifier offered with the address "is not
+// specific to the addresses that are provided", and §9.5: "an endpoint MUST
+// NOT reuse a connection ID when sending to more than one destination
+// address". With none left, nothing is probed.
 func (c *Conn) probePreferredAddressLocked(now time.Time) {
 	data, err := randomID(8)
 	if err != nil {
@@ -1634,7 +1636,8 @@ func (c *Conn) resumeValidationLocked(now time.Time) {
 
 // sendPathChallengeLocked writes one PATH_CHALLENGE datagram to the current
 // peer address — or, for a client probing the server's preferred address,
-// to that address under the identifier offered for it — expanded to 1200
+// to that address under an identifier never used on another path (§9.6.3:
+// the one offered with the address is not specific to it) — expanded to 1200
 // bytes, or to what the §8.1 budget of a still-unvalidated path allows
 // (§8.2.1). A migration announced by a 40-byte datagram funds a 120-byte
 // probe, not a 1200-byte one; padding past the budget would withhold the

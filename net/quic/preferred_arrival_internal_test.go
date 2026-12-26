@@ -15,7 +15,7 @@ import (
 // address: it has validated the path and moved, the server may not have.
 
 // dataOnPreferred is a non-probing packet from addr on the socket pref,
-// naming the identifier the server offered for it.
+// naming sequence 1, the identifier the preferred_address parameter carried.
 func dataOnPreferred(t *testing.T, c *Conn, pref *recordingPC, addr net.Addr, size int) {
 	t.Helper()
 	rxFromNewAddress(c, addr, size, true)
