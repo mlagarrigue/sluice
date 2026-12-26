@@ -41,8 +41,10 @@ const (
 // a frame without such a packet validates nothing and fails nothing for a
 // shortfall of marks or a missing ECN section. A frame whose largest
 // acknowledged number is below the path in use's first one (the path left's,
-// tracked packets or not) also signals no CE rise to the congestion
-// controller (RFC 9000 §9.4). Two checks read the cumulative counts alone and
+// tracked packets or not), or is a tracked packet sent off the path in use,
+// signals no CE rise to the congestion controller unless it also newly
+// acknowledges an ECT(0) packet the path in use sent (RFC 9000 §9.4; RFC 9002
+// §7). Two checks read the cumulative counts alone and
 // still fail the path without a packet of its own: counts that decrease, and
 // a nonzero ECT(1) count or more marked arrivals than departures in the
 // space.
@@ -92,8 +94,19 @@ func (e *ecnState) mark() uint8 {
 // more packets the frame reports as CE-marked than the last one read in
 // that space (§13.4.2.1's "increase in the ECN-CE count"): the congestion
 // signal the controller reads, zero when the counts fail validation, the
-// frame is of the path left (its largest acknowledged below pathStartPN),
-// or the frame is old news. Callers hold mu.
+// frame is old news, or the rise is not the path in use's. RFC 9002 (A.7 and
+// B, ProcessECN) attributes a CE rise to the packet of largest number
+// acknowledged, whose send time dates the event; the path is attributed the
+// same way. The controller of the path in use hears the rise of a frame when
+// the packet of largest number acknowledged left on that path, or when the
+// frame newly acknowledges an ECT(0) packet that path sent
+// (newlyAckedECT0OnPath > 0). That packet left on the path in use when its
+// number is not below pathStartPN and it is not a tracked packet sent off the
+// path (sentTracker.onPath); a number not tracked from pathStartPN on (an
+// ACK-only packet) counts as having left on it. In other cases the function
+// returns 0 and keeps ecnLast. A frame mixed in the first sense keeps the
+// whole rise: the cumulative counts do not say which packets were marked, and
+// reducing is the safe side. That is a choice, not a property. Callers hold mu.
 // Appendix A.4's two extra failure cases — every marked packet lost, or
 // every one CE-marked — are not applied: they would fail ECN on a burst of
 // loss or on a queue fully congested, where the marks are doing their job;
@@ -153,16 +166,13 @@ func (c *Conn) validateECNLocked(space int, f Frame, out ackOutcome) (newCE int)
 		if out.newlyAckedECT0OnPath > 0 {
 			c.ecn.phase = ecnCapable
 		}
-		if f.largest < sp.sent.pathStartPN {
-			// The frame's largest acknowledged number precedes the path in
-			// use's first one: it speaks of the path left only, tracked
-			// packets or not, ACK-only ones included (RFC 9000 §9.4: they do
-			// not contribute to congestion control for the new path). Its CE
-			// rise is that path's; ecnLast already holds the counts, so the
-			// next frame does not read the rise as new. A frame that reaches
-			// the path in use keeps the whole rise for it, mixed or not: the
-			// counts do not say whose packets were marked, and reducing is
-			// the safe side.
+		if (f.largest < sp.sent.pathStartPN || out.largestOffPath) && out.newlyAckedECT0OnPath == 0 {
+			// The packet of largest number acknowledged did not leave on the
+			// path in use (below its first number, ACK-only ones included, or
+			// a tracked off-path packet), and the frame acknowledges no ECT(0)
+			// packet of that path: the CE rise is not its own (RFC 9000 §9.4,
+			// RFC 9002 §7). ecnLast already holds the counts, so the next
+			// frame does not read the rise as new.
 			return 0
 		}
 		// Bounded by ecnSent, a count of this end's packets: fits an int.

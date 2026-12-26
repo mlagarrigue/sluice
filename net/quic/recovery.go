@@ -402,10 +402,15 @@ type ackOutcome struct {
 	largestOnPath uint64
 	// newLargest says the frame raised the largest acknowledged: it newly
 	// acknowledges a packet, tracked or not.
-	newLargest       bool
-	declared         int  // packets detectLost marked, for release
-	newlyAcked       int  // bytes released from flight (current path only)
-	newlyAckedCount  int  // packets released, whichever path sent them
+	newLargest      bool
+	declared        int // packets detectLost marked, for release
+	newlyAcked      int // bytes released from flight (current path only)
+	newlyAckedCount int // packets released, whichever path sent them
+	// largestOffPath says the frame's largest acknowledged was newly
+	// acknowledged and is a tracked packet sent off the path in use (a
+	// probe, a challenge to the address left, a PATH_RESPONSE elsewhere):
+	// the CE rise it carries is not that path's (validateECNLocked).
+	largestOffPath   bool
 	largestWasNew    bool // the frame's largest was newly acknowledged…
 	largestEliciting bool // …ack-eliciting and sent on this path: what a sample needs
 	largestSentAt    time.Time
@@ -595,6 +600,7 @@ func (out *ackOutcome) mark(p *sentPacket, onPath bool, largest uint64) {
 	}
 	if p.pn == largest {
 		out.largestWasNew = true
+		out.largestOffPath = p.offPath
 		out.largestEliciting = p.ackEliciting && onPath
 		out.largestSentAt = p.sentAt
 	}

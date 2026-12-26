@@ -597,3 +597,73 @@ func TestPathChangeRearmsECN(t *testing.T) {
 		t.Errorf("after a path change ecn = %+v, want a fresh test (phase %d)", c.ecn, ecnTesting)
 	}
 }
+
+// ecnSendOffPath sends one tracked packet off the path in use, the PATH_CHALLENGE
+// the connection sends to the address it left, and returns its number. The
+// packet leaves marked ECT(0) during the test and is booked off the path.
+func ecnSendOffPath(t *testing.T, c *Conn) uint64 {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sp := &c.spaces[spaceApplication]
+	first, before := sp.nextPN, sp.ecnSent
+	c.sendOldPathChallengeLocked()
+	if sp.nextPN == first || sp.ecnSent == before {
+		t.Fatal("the old-path challenge sent no marked packet")
+	}
+	pn := sp.nextPN - 1
+	last := &sp.sent.packets[len(sp.sent.packets)-1]
+	if last.pn != pn || !last.offPath || !last.ect0 {
+		t.Fatalf("the last packet sent is %+v, want the old-path challenge, off the path and marked", *last)
+	}
+	if pn < sp.sent.pathStartPN {
+		t.Fatalf("the off-path packet %d is below pathStartPN %d; the case under test is not reached", pn, sp.sent.pathStartPN)
+	}
+	return pn
+}
+
+// RFC 9002 attributes a CE increase to the packet of largest number
+// acknowledged: a frame whose largest is a packet sent off the path in use
+// (RFC 9000 §9.4: probes do not contribute to congestion control) speaks of
+// no packet of that path, unless it also newly acknowledges an ECT(0) packet
+// the path sent.
+func TestECNCEMarkOnAnOffPathPacketDoesNotSignalThePathInUse(t *testing.T) {
+	c, _, _ := ecnAfterMove(t, "ecnoffpath", true)
+	off := ecnSendOffPath(t, c)
+	c.mu.Lock()
+	spy := &spyController{congestionController: c.cc}
+	c.cc = spy
+	c.mu.Unlock()
+
+	ecnAck(t, c, []pnRange{{off, off}}, &[3]uint64{2, 0, 1})
+	c.mu.Lock()
+	got := spy.marked
+	c.mu.Unlock()
+	if got != 0 {
+		t.Fatalf("the controller heard %d CE signals for a mark on a packet sent off the path in use, want 0", got)
+	}
+}
+
+// The same frame that also newly acknowledges an ECT(0) packet the path in
+// use sent keeps the whole rise: the counts do not say which packet was
+// marked, and reducing is the safe side (a choice, not a property).
+func TestECNCEMarkOnAnOffPathPacketBesideAPacketOfThePathInUseIsHeard(t *testing.T) {
+	c, _, _ := ecnAfterMove(t, "ecnoffpathmixed", true)
+	ecnSendMarked(t, c, 1)
+	c.mu.Lock()
+	own := c.spaces[spaceApplication].nextPN - 1
+	c.mu.Unlock()
+	off := ecnSendOffPath(t, c)
+	c.mu.Lock()
+	spy := &spyController{congestionController: c.cc}
+	c.cc = spy
+	c.mu.Unlock()
+
+	ecnAck(t, c, []pnRange{{own, off}}, &[3]uint64{3, 0, 1})
+	c.mu.Lock()
+	got := spy.marked
+	c.mu.Unlock()
+	if got != 1 {
+		t.Fatalf("the controller heard %d CE signals for a frame that acknowledges a packet of the path in use, want 1", got)
+	}
+}
