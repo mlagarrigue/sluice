@@ -886,7 +886,7 @@ func (c *Conn) pinPeerSCID(scid []byte) bool {
 	}
 	c.peerCIDSet = true
 	c.peerSCID = append([]byte(nil), scid...)
-	c.dcid = c.peerSCID
+	c.setDCIDLocked(c.peerSCID)
 	// Sequence 0 of the peer's identifier pool is the one its first
 	// packet carried (§5.1.1); NEW_CONNECTION_ID adds the rest.
 	c.peerCIDs = []peerCID{{seq: 0, cid: c.dcid, used: true}}
@@ -999,7 +999,10 @@ func (c *Conn) handleRetry(h longHeader) {
 	c.mu.Lock()
 	c.retried = true
 	c.retryToken = append([]byte(nil), h.Token...)
-	c.dcid = append([]byte(nil), h.SCID...)
+	// A 0-RTT packet still gathered leaves before the identifier changes
+	// (setDCIDLocked), so that it is recorded as sent when the loop below
+	// takes the 0-RTT packets back to send them again.
+	c.setDCIDLocked(append([]byte(nil), h.SCID...))
 	c.retrySCID = c.dcid // pinPeerSCID will move dcid on; this must not move with it
 	// The Initial packets and the 0-RTT ones both go again (§17.2.5.3: the
 	// 0-RTT data "will most likely be retransmitted on receiving a Retry

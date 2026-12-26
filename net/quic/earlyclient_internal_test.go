@@ -266,3 +266,130 @@ func TestAZeroRTTWriteTheSocketRefusedStillAdvancesTheStream(t *testing.T) {
 		t.Errorf("Write = %d, %v; want %d, nil: the bytes are sent as far as the stream goes", n, err, len(marker))
 	}
 }
+
+// pendingEarlyClient is a 0-RTT client with a second writer counted on its way
+// to mu (Stream.write counts itself in before taking the lock), so that the
+// 0-RTT packet its first writer built stays gathered. The caller owes
+// writersIn one Add(-1).
+func pendingEarlyClient(t *testing.T, conn func(*tapPC) net.PacketConn, name string) (*Conn, *tapPC) {
+	t.Helper()
+	tp := newTap(&fuzzSink{addr: fakeFuzzAddr(name + ":self")})
+	dcid, scid := []byte("dcid0000"), []byte("scid0000")
+	c := assembleConn(conn(tp), fakeFuzzAddr(name+":peer"), dcid, scid, true, DefaultConfig())
+	t.Cleanup(func() { _ = c.Close() })
+	c.initialDCID = dcid
+	if err := c.installInitial(dcid); err != nil {
+		t.Fatal(err)
+	}
+	c.wantsEarly = true
+	c.remembered = TransportParameters{
+		InitialMaxData:          1 << 20,
+		InitialMaxStreamDataUni: 1 << 16,
+		InitialMaxStreamsUni:    8,
+		ActiveConnIDLimit:       4,
+	}
+	if err := c.installEarlySealer(tls.TLS_AES_128_GCM_SHA256, make([]byte, 32)); err != nil {
+		t.Fatalf("early sealer: %v", err)
+	}
+	s, err := c.OpenUniStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.writersIn.Add(1)
+	if _, err := s.Write(bytes.Repeat([]byte{0xA5}, 300)); err != nil {
+		t.Fatalf("0-RTT write: %v", err)
+	}
+	c.mu.Lock()
+	pending := c.dgramPend != nil && c.dgramPend.early
+	c.mu.Unlock()
+	if !pending {
+		t.Fatal("precondition lost: the 0-RTT packet is not pending")
+	}
+	return c, tp
+}
+
+// requireOneDestination fails when a datagram written carries long-header
+// packets under different destination connection IDs (RFC 9000 §12.2:
+// "Senders MUST NOT coalesce QUIC packets with different connection IDs
+// into a single UDP datagram.").
+func requireOneDestination(t *testing.T, wire []tapWrite) {
+	t.Helper()
+	if len(wire) == 0 {
+		t.Fatal("precondition lost: nothing left")
+	}
+	for _, w := range wire {
+		var ids [][]byte
+		var types []byte
+		for d := w.data; len(d) > 0 && d[0]&0x80 != 0; {
+			h, rest, err := parseLongHeader(d)
+			if err != nil {
+				break // the padding that closes the datagram
+			}
+			ids, types = append(ids, h.DCID), append(types, h.Type)
+			d = rest
+		}
+		for i := 1; i < len(ids); i++ {
+			if !bytes.Equal(ids[i], ids[0]) {
+				t.Fatalf("one datagram carries packet types %v under destination identifiers %q and %q", types, ids[0], ids[i])
+			}
+		}
+	}
+}
+
+// The server's first Initial pins its identifier as the destination of
+// everything the client sends (pinPeerSCID). A 0-RTT packet still gathered
+// then carries the identifier the client chose, so it leaves before the
+// change: the Initial that answers the server would otherwise join it in one
+// datagram under two destination identifiers.
+func TestGatheredZeroRTTPacketLeavesBeforeThePeerIdentifierIsPinned(t *testing.T) {
+	c, tp := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn { return tp }, "pin")
+	before := len(tp.recorded())
+
+	// The read loop takes mu before the second writer: processDatagram's
+	// sequence for the server's first Initial.
+	c.mu.Lock()
+	c.gatherLocked(true)
+	c.mu.Unlock()
+	if !c.pinPeerSCID([]byte("srvscid0")) {
+		t.Fatal("precondition lost: the server's identifier was not pinned")
+	}
+	c.mu.Lock()
+	err := c.writePacketLocked(&c.spaces[spaceInitial], spaceInitial, []byte{0x01}, nil, sendOpts{}, time.Now())
+	c.gatherLocked(false)
+	c.mu.Unlock()
+	c.writersIn.Add(-1)
+	if err != nil {
+		t.Fatalf("Initial packet: %v", err)
+	}
+	requireOneDestination(t, tp.recorded()[before:])
+}
+
+// A Retry changes the destination identifier too (RFC 9000 §17.2.5), and the
+// Initial packets it sends again leave under the new one, gathered. A 0-RTT
+// packet gathered before it leaves first, under the identifier it was built
+// with, and is among those the Retry sends again.
+func TestGatheredZeroRTTPacketLeavesBeforeARetryChangesTheDestination(t *testing.T) {
+	c, tp := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn { return tp }, "retry")
+	before := len(tp.recorded())
+
+	retrySCID := []byte("retryid0")
+	pkt := appendRetryPacket(nil, c.scid, retrySCID, c.initialDCID, []byte("token"))
+	h, _, err := parseLongHeader(pkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.spaces[spaceInitial].retrans.pushLast([]byte{0x01}) // the ClientHello's place: an Initial to send again
+	c.gatherLocked(true)                                  // processDatagram's, around receive
+	c.mu.Unlock()
+	c.handleRetry(h)
+	c.mu.Lock()
+	c.gatherLocked(false)
+	retried := c.retried
+	c.mu.Unlock()
+	c.writersIn.Add(-1)
+	if !retried {
+		t.Fatal("precondition lost: the Retry was not taken")
+	}
+	requireOneDestination(t, tp.recorded()[before:])
+}
