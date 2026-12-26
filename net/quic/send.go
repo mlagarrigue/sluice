@@ -903,10 +903,14 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	defer func() { c.hdrScratch = header[:0] }()
 	needPad := false
 	if space == spaceApplication && !early {
-		header = append(header, 0x40|c.spin|c.ku.phase|byte(pnLen-1)) // short header, fixed bit set, §17.4 spin, RFC 9001 §6 key phase
+		// Short header, fixed bit set, §17.4 spin, RFC 9001 §6 key phase.
+		// Under another identifier than c.dcid the spin bit is drawn for
+		// this packet: c.spin, drawn for c.dcid, would tie the two.
 		if opts.dcid != nil {
+			header = append(header, 0x40|drawSpin()|c.ku.phase|byte(pnLen-1))
 			header = append(header, opts.dcid...)
 		} else {
+			header = append(header, 0x40|c.spin|c.ku.phase|byte(pnLen-1))
 			header = append(header, c.dcid...)
 		}
 	} else {

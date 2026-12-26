@@ -26,6 +26,56 @@ func TestSpinBitIsDrawn(t *testing.T) {
 	}
 }
 
+// A short header sent under another identifier than the connection's own
+// (a path probe, an answer off the path) carries a spin bit drawn for that
+// packet, not the one drawn for c.dcid, which would tie the two (§17.4);
+// under c.dcid the bit stays c.spin. With c.spin frozen, 64 packets under
+// opts.dcid show both values unless 64 fair draws all land on one: a
+// probability of 2^-63 per frozen value, out of reach of a false failure.
+func TestSpinBitOffTheConnectionIdentifierIsDrawnPerPacket(t *testing.T) {
+	const packets = 64
+	bits := func(spin byte, offPath bool) (ones, zeros int) {
+		e := newRenewalEnd(t, true, 4)
+		e.c.mu.Lock()
+		e.c.spin = spin
+		for i := range packets {
+			opts := sendOpts{noRetrans: true}
+			if offPath {
+				opts.dcid = []byte{'o', 'f', 'f', 'p', 'a', 't', 'h', byte(i)}
+			}
+			if err := e.c.sendPacketLocked(spaceApplication, []byte{framePing}, opts); err != nil {
+				e.c.mu.Unlock()
+				t.Fatal(err)
+			}
+		}
+		e.c.mu.Unlock()
+		sent := e.pc.recorded()
+		if len(sent) != packets {
+			t.Fatalf("%d datagrams sent, want %d", len(sent), packets)
+		}
+		for _, w := range sent {
+			if w.data[0]&0x80 != 0 {
+				t.Fatalf("long header %#x, want short", w.data[0])
+			}
+			if w.data[0]&0x20 != 0 {
+				ones++
+			} else {
+				zeros++
+			}
+		}
+		return ones, zeros
+	}
+	for _, spin := range []byte{0, 0x20} {
+		ones, zeros := bits(spin, false)
+		if want := packets * int(spin>>5); ones != want {
+			t.Errorf("under c.dcid with c.spin %#x: %d bits set and %d clear, want every bit %#x", spin, ones, zeros, spin)
+		}
+		if ones, zeros := bits(spin, true); ones == 0 || zeros == 0 {
+			t.Errorf("under %d other identifiers with c.spin %#x: %d bits set and %d clear, want both values", packets, spin, ones, zeros)
+		}
+	}
+}
+
 // Settings at the edge of what assembleConn normalises are kept.
 func TestAssembleKeepsSettingsAtTheirEdges(t *testing.T) {
 	pcA, pcB := newLoopbackPair(t)

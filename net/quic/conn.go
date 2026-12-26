@@ -247,7 +247,7 @@ type Conn struct {
 	fragmentable bool
 	// pmtuBlackHoles counts the falls back to 1200 (pmtu.go), for Stats.
 	pmtuBlackHoles uint64
-	spin           byte // 0 or 0x20, OR-ed into every short header (§17.4)
+	spin           byte // 0 or 0x20, OR-ed into every short header under dcid (§17.4)
 	// blockedResend is when the §4.1 periodic *_BLOCKED re-announcement
 	// next fires, zero while no writer is parked at a flow-control limit.
 	blockedResend time.Time
@@ -911,18 +911,24 @@ type datagram struct {
 }
 
 // rollSpinLocked draws a fresh random spin-bit value for the short headers
-// this end sends. This package does not implement the §17.4 latency spin
-// protocol; the section says a non-implementing endpoint should then set the
-// bit randomly per connection — and per identifier, since the bit's threat
-// model is path linkability and the identifier is the linkability unit.
-// Callers hold mu (or the Conn is not yet shared).
+// this end sends under c.dcid. This package does not implement the §17.4
+// latency spin protocol; the section says a non-implementing endpoint should
+// then set the bit randomly per connection — and per identifier, since the
+// bit's threat model is path linkability and the identifier is the
+// linkability unit. A short header under another identifier (sendOpts.dcid)
+// draws its own bit per packet instead. Callers hold mu (or the Conn is not
+// yet shared).
 func (c *Conn) rollSpinLocked() {
+	c.spin = drawSpin()
+}
+
+// drawSpin is a random spin-bit value, 0 or 0x20 (§17.4).
+func drawSpin() byte {
 	var b [1]byte
 	if _, err := rand.Read(b[:]); err == nil && b[0]&1 == 1 {
-		c.spin = 0x20
-	} else {
-		c.spin = 0
+		return 0x20
 	}
+	return 0
 }
 
 func randomID(n int) ([]byte, error) {
