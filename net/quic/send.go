@@ -743,6 +743,24 @@ func (c *Conn) flushDatagramLocked() {
 		// unreachable: there is no error here to handle.
 		c.dgram, _ = c.sealLocked(c.dgram, p, pad, lengthWidth)
 	}
+	if n := len(c.dgram); c.dgramPad && n > 0 && n < minInitialDatagram {
+		// An Initial is in the datagram and nothing is left to carry its
+		// padding: the packet that was to close it was dropped (a 0-RTT
+		// packet the server refused, or one whose keys were discarded or
+		// replaced) or was never built. RFC 9000 §14.1 has the datagram
+		// expanded "by adding PADDING frames to the Initial packet or by
+		// coalescing the Initial packet", and says Initial packets "can
+		// even be coalesced with invalid packets, which a receiver will
+		// discard": zeros, which never begin a packet (readHeader), fill
+		// it. They are charged as the padding of a packet would be, to the
+		// amplification budget of the path in use (every Initial leaves on
+		// it) and to nothing else: the datagram's packets were counted when
+		// sealed, and the padding of an ACK-only packet is never in flight.
+		c.dgram = append(c.dgram, make([]byte, minInitialDatagram-n)...)
+		if c.amplActive {
+			c.amplSent += int64(minInitialDatagram - n)
+		}
+	}
 	if len(c.dgram) > 0 {
 		_ = c.writeLocked(c.pc, c.dgram, c.peer, c.dgramECN)
 	}
@@ -900,9 +918,11 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 		// discarded ACK is a whole flight spuriously retransmitted), servers
 		// the ack-eliciting ones, so path MTU is proven both ways. The
 		// padding is PADDING frames *inside* a packet: zeros appended after
-		// one would be parsed as a next packet and dropped as garbage. Alone,
-		// the Initial pads itself; coalesced, the packet closing the datagram
-		// does (flushDatagramLocked), so Handshake payload fills the room.
+		// one would be parsed as a next packet and dropped as garbage, which
+		// flushDatagramLocked accepts only when no packet is left to carry
+		// the frames. Alone, the Initial pads itself; coalesced, the packet
+		// closing the datagram does (flushDatagramLocked), so Handshake
+		// payload fills the room.
 		needPad = typ == packetInitial && (c.isClient || !opts.ackOnly)
 		if needPad && !gathering {
 			if pad := initialPadding(len(header), pnLen, len(payload)); pad > 0 {

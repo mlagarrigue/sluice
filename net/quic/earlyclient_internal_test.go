@@ -549,3 +549,55 @@ func TestPendingZeroRTTPacketIsDroppedWhenTheRefusalIsTaken(t *testing.T) {
 		t.Fatalf("%d datagram(s) carried a 0-RTT packet after the refusal", n)
 	}
 }
+
+// A client's ACK of the server's Initial is sealed without padding while it
+// is gathered, and its datagram is padded when it closes (RFC 9000 §14.1: "A
+// client MUST expand the payload of all UDP datagrams carrying Initial
+// packets to at least the smallest allowed maximum datagram size of 1200
+// bytes"). When the refusal of 0-RTT drops the packet that was to close it,
+// nothing is left to carry the padding, and the datagram still leaves
+// expanded.
+func TestInitialDatagramStaysExpandedWhenTheRefusalDropsItsClosingPacket(t *testing.T) {
+	c, tp := pendingEarlyClient(t, func(tp *tapPC) net.PacketConn { return tp }, "refusalpad")
+	c.mu.Lock()
+	c.gatherLocked(false) // what the helper's writer left pending leaves now
+	c.mu.Unlock()
+	before := len(tp.recorded())
+
+	c.mu.Lock()
+	c.gatherLocked(true) // pump's
+	err := c.writePacketLocked(&c.spaces[spaceInitial], spaceInitial, []byte{0x02, 0, 0, 0, 0}, nil, sendOpts{ackOnly: true}, time.Now())
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("Initial acknowledgement: %v", err)
+	}
+	second, err := c.OpenUniStream(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Write(bytes.Repeat([]byte{0xA5}, 300)); err != nil {
+		t.Fatalf("0-RTT write: %v", err)
+	}
+	c.mu.Lock()
+	sealed := len(c.dgram) > 0 && c.dgramPad
+	pending := c.dgramPend != nil && c.dgramPend.early
+	c.mu.Unlock()
+	if !sealed || !pending {
+		t.Fatalf("precondition lost: Initial sealed in the datagram and owed padding %v, pending 0-RTT %v", sealed, pending)
+	}
+	refuse(t, c)
+
+	initial := 0
+	for _, w := range tp.recorded()[before:] {
+		if w.data[0]&0x80 == 0 || (w.data[0]>>4)&3 != packetInitial {
+			continue
+		}
+		initial++
+		if len(w.data) < 1200 {
+			t.Errorf("a datagram led by an Initial packet is %d bytes; want at least 1200", len(w.data))
+		}
+	}
+	if initial == 0 {
+		t.Fatal("precondition lost: no datagram led by an Initial packet was written")
+	}
+}
