@@ -460,3 +460,23 @@ func TestBatchAtItsEdges(t *testing.T) {
 		t.Error("a batch of one datagram counted as a segmented write")
 	}
 }
+
+// Padding a payload never writes into the array past it: a payload may be
+// the head of a retransmission chunk whose tail shares the array.
+func TestPaddingLeavesTheBytesAfterThePayloadAlone(t *testing.T) {
+	c, _ := appConn(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	backing := bytes.Repeat([]byte{0xAB}, 2048)
+	backing[0] = framePing
+	payload := backing[:1]
+	err := c.writePacketLocked(&c.spaces[spaceApplication], spaceApplication, payload, nil, sendOpts{padTo: 1200}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range backing[1:] {
+		if b != 0xAB {
+			t.Fatalf("padding overwrote byte %d past the payload with %#x", i+1, b)
+		}
+	}
+}

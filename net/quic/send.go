@@ -943,7 +943,7 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 		needPad = typ == packetInitial && (c.isClient || !opts.ackOnly)
 		if needPad && !gathering {
 			if pad := initialPadding(len(header), pnLen, len(payload)); pad > 0 {
-				payload = append(payload, make([]byte, pad)...)
+				payload = append(payload[:len(payload):len(payload)], make([]byte, pad)...)
 			}
 		}
 	}
@@ -969,7 +969,7 @@ func (c *Conn) writePacketLocked(sp *space, space int, payload, retransPart []by
 	if opts.padTo > 0 && space == spaceApplication {
 		target := c.padTargetLocked(opts.padTo, onPath, budgeted, oldBudgeted)
 		if pad := target - (len(header) + pnLen + len(payload) + 16); pad > 0 {
-			payload = append(payload, make([]byte, pad)...)
+			payload = append(payload[:len(payload):len(payload)], make([]byte, pad)...)
 		}
 	}
 	// RFC 9000 §10.3: every packet SHOULD be at least 22 bytes longer than
@@ -1249,7 +1249,7 @@ func (c *Conn) sealLocked(dst []byte, p *pendingPacket, pad, lengthWidth int) ([
 	}
 	payload := p.payload
 	if pad > 0 {
-		payload = append(payload, make([]byte, pad)...)
+		payload = append(payload[:len(payload):len(payload)], make([]byte, pad)...)
 	}
 	header := p.prefix
 	if p.space != spaceApplication || p.early {
