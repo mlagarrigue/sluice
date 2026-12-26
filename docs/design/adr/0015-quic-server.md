@@ -1,7 +1,7 @@
 # ADR 0015 — The QUIC server: transport machinery, a real listener, a moving client
 
 - **Created:** 2026-08-22
-- **Revised:** 2026-12-19 (a stream's fragments bounded at one per 64 bytes held, the size of a slot; the bound's measure is in the QUIC reference); 26 earlier, from 2026-10-03, in its `git log`
+- **Revised:** 2026-12-26 (the return does not go under an identifier the path in use has taken); 27 earlier, from 2026-10-03, in its `git log`
 - **Theme:** quic
 
 ## Problem
@@ -185,9 +185,11 @@ left still brings the connection back, as does a new path that never
 validates; on one that a forwarder had validated, the connection stays until
 the client sends.
 
-The return goes under the identifier that path used, the one its address has
-been answered under since, one never used, or, for a NAT rebinding, the one
-in use. With none of the four, the connection stays on the unproven path,
+The return goes under the identifier that path used, unless the path in use
+has taken it since (a Retire Prior To from the peer that left it no other);
+failing that, the one its address has been answered under since, one never
+used, or, for a NAT rebinding, the one in use. With none of the four, the
+connection stays on the unproven path,
 asks the peer for a replacement and validates that path again at the peer's
 next packet; a silent peer is ended by the idle timeout.
 

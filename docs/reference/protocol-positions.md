@@ -397,18 +397,21 @@ connection back, and no challenge prompts it. Code:
 unproven one** (RFC 9000 §9.3.2). When a new path fails its validation,
 the text has the endpoint go back to the last address it validated. Here
 the return goes under an identifier that path may take: the one it used,
-the one its address was answered under since, one never used, or, for a
-NAT rebinding, the one in use. With none of the four, going back would
-send one identifier toward two addresses, which §9.5 forbids. The server
-then stays on the path it has, still unproven and under the
-amplification limit — no more than three times the bytes received from
-that address (§8.1) —, asks the peer for a replacement identifier, and
-validates the path again at the peer's next packet. It does not close:
-§9.3.2 ends a connection only when no validated address is known. What
-the peer sees: a server that goes on sending, within that limit, on the
-path that failed instead of the one validated before; a peer that stays
-silent is ended by the idle timeout. To revisit if a conformant peer is
-seen to leave the replacement unissued. Code:
+as long as the path in use has not taken it (a Retire Prior To that
+leaves the path in use no other hands it over), the one its address was
+answered under since, one never used, or, for a NAT rebinding, the one in
+use. With none of the four, going back would send one identifier toward
+two addresses, which §9.5 forbids. The server then stays on the path it
+has, still unproven and under the amplification limit — no more than
+three times the bytes received from that address (§8.1) —, asks the peer
+for a replacement identifier, and validates the path again at the peer's
+next packet. It does not close: §9.3.2 ends a connection only when no
+validated address is known.
+
+What the peer sees: a server that goes on sending, within that limit, on
+the path that failed instead of the one validated before; a peer that
+stays silent is ended by the idle timeout. To revisit if a conformant
+peer is seen to leave the replacement unissued. Code:
 `Conn.revertToValidatedLocked` and `Conn.returnCIDLocked`
 (`migration.go`), and [ADR 0015](../design/adr/0015-quic-server.md).
 
