@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -136,4 +137,41 @@ func TestSupersededCreditLeavesTheResendQueue(t *testing.T) {
 			t.Errorf("the most recent MAX_DATA %d is stale", current)
 		}
 	})
+}
+
+// RFC 9000 §13.3: "New connection IDs are sent in NEW_CONNECTION_ID frames
+// and retransmitted if the packet containing them is lost. Retransmission
+// of this frame is essential for ensuring that the peer has a connection ID
+// available [...]. Similarly, retired connection IDs are sent in
+// RETIRE_CONNECTION_ID frames and retransmitted if the packet containing
+// them is lost." Neither frame is superseded by a later one, so the common
+// path of lost payloads (queueLostLocked, pruneStaleLocked) must hand each
+// back whole for resending.
+func TestALostConnectionIDFrameGoesBackOnTheResendQueue(t *testing.T) {
+	newConnectionID := appendFrame(nil, frameNewConnectionID, 3, 0)
+	newConnectionID = append(newConnectionID, 8)
+	newConnectionID = append(newConnectionID, "cid00003"...)
+	newConnectionID = append(newConnectionID, make([]byte, 16)...) // the stateless reset token
+
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+	}{
+		{"NEW_CONNECTION_ID", newConnectionID},
+		{"RETIRE_CONNECTION_ID", appendFrame(nil, frameRetireConnectionID, 2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := assembleConn(&fuzzSink{addr: fakeFuzzAddr("lostcid:self")}, fakeFuzzAddr("lostcid:peer"),
+				[]byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())
+			t.Cleanup(func() { _ = c.Close() })
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			sp := &c.spaces[spaceApplication]
+			c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: [][]byte{tc.payload}})
+			queued := sp.retrans.all()
+			if len(queued) != 1 || !bytes.Equal(queued[0], tc.payload) {
+				t.Errorf("a lost packet carrying %s: resend queue %x, want exactly its payload %x", tc.name, queued, tc.payload)
+			}
+		})
+	}
 }
