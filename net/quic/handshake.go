@@ -1019,6 +1019,9 @@ func (c *Conn) install(l tls.QUICEncryptionLevel, suiteID uint16, secret []byte,
 		}
 		return nil
 	}
+	if space != spaceInitial {
+		c.suiteIntLimit = s.intLimit
+	}
 	var opener *packetOpener
 	if space == spaceApplication {
 		// 1-RTT keys rotate (RFC 9001 §6): the opener carries the next

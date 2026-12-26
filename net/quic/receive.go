@@ -627,14 +627,21 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 	c.mu.Lock()
 	c.discarded++
 	c.failedOpens++
-	overIntegrity := c.failedOpens >= opener.k.intLimit
+	limit := c.suiteIntLimit
+	if limit == 0 {
+		limit = opener.k.intLimit
+	}
+	overIntegrity := c.failedOpens >= limit
 	c.mu.Unlock()
 	if overIntegrity {
 		// RFC 9001 §6.6: the failed opens are counted over the whole
 		// connection, every level and key together, and past the
-		// integrity limit of the AEAD that just refused one — the
-		// selected suite's once 1-RTT keys exist, Initial's before —
-		// the bound is worn out: the one case where unauthenticated
+		// integrity limit of the selected AEAD the bound is worn out.
+		// That AEAD is the negotiated suite's from the moment the
+		// Handshake keys are installed, whatever key refused the packet:
+		// an Initial's too, though it is AES-128-GCM under any suite.
+		// Until then it is the limit of the key that refused the packet,
+		// the Initial's. This is the only case where unauthenticated
 		// bytes end the connection, because tolerating more
 		// forgeries would erode the AEAD's integrity bound. Closed
 		// with AEAD_LIMIT_REACHED, the way §6.6 recommends, rather
@@ -642,7 +649,7 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		// confidentiality limit.
 		err := &transportError{
 			code: transportAEADLimitReached,
-			err:  fmt.Errorf("%w: the connection refused its %d forged packets", ErrQUIC, opener.k.intLimit),
+			err:  fmt.Errorf("%w: the connection refused its %d forged packets", ErrQUIC, limit),
 		}
 		c.abort(err)
 		return rxStop, err

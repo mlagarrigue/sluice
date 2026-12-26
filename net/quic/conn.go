@@ -499,6 +499,10 @@ type Conn struct {
 	// failedOpens counts the packets that failed authentication over the
 	// connection's lifetime, every key and level together (RFC 9001 §6.6).
 	failedOpens uint64
+	// suiteIntLimit is the integrity limit of the AEAD the handshake
+	// selected, set where the first keys of the negotiated suite arrive, the
+	// Handshake level's; zero before. The limit failedOpens is held to.
+	suiteIntLimit uint64
 	// nonProductive counts the authenticated ack-eliciting packets none of
 	// whose frames moved this end's state (RFC 9000 §21.9).
 	nonProductive uint64
