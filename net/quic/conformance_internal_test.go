@@ -119,8 +119,8 @@ func TestAEADConfidentialityLimitClosesTheConnection(t *testing.T) {
 }
 
 // RFC 9001 §6.6's other half: past 2^52 packets that fail authentication
-// under one key, the key's integrity bound is spent — the one case where
-// unauthenticated bytes are allowed to end a connection.
+// under one key, the key's integrity bound is spent, and forgeries that are
+// counted and nothing more end the connection.
 func TestAEADIntegrityLimitClosesTheConnection(t *testing.T) {
 	pcA, pcB := newLoopbackPair(t)
 	c := newConn(pcA, pcB.LocalAddr(), []byte("dcid0000"), []byte("scid0000"), true, DefaultConfig())

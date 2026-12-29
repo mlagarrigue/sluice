@@ -135,9 +135,17 @@ func TestFramesAheadOfAPeerCloseProvokeNothing(t *testing.T) {
 // A MAX_DATA ahead of the peer's CONNECTION_CLOSE in one packet wakes the
 // writer parked on the connection's credit while the read loop is still on
 // the packet. The writer must find the draining state when it runs, whichever
-// of the two goroutines gets the lock first, and write nothing. The frames
-// between the two give the woken writer the time to run before the close
-// is read.
+// of the two goroutines gets the lock first, and write nothing.
+//
+// This is a statistical witness, not the proof. The 4000 PING frames between
+// the two only widen the window in which the woken writer can run before the
+// close is read; nothing orders the two goroutines. Against a build that sets
+// the draining state at the close frame instead of at the parse, it fails
+// most of the time under -race on several processors and in a minority of
+// runs without -race, and may not fail on one processor. Against the code
+// as it is, the draining state is set before the wake-up and the test never
+// fails. The deterministic proof is
+// TestFramesAheadOfAPeerCloseProvokeNothing.
 func TestWriterWokenAheadOfAPeerCloseWritesNothing(t *testing.T) {
 	play := func(t *testing.T, closing bool) int {
 		t.Helper()
