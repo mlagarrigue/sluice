@@ -50,6 +50,78 @@ func BenchmarkResendBlocked(b *testing.B) {
 	}
 }
 
+// A MAX_STREAM_DATA for each of b streams blocked at its limit, each
+// STREAM_DATA_BLOCKED still waiting behind a shut window, then the packet
+// that carries the control queue once the window opens. The grants must
+// cost what b does, not b²: none of them may walk the whole queue.
+func BenchmarkGrantsToBlockedStreams(b *testing.B) {
+	for _, n := range []int{16, 256, 4096} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			c := blockedConn(b, n)
+			ids := make([]StreamID, 0, n)
+			c.mu.Lock()
+			for id := range c.streams {
+				ids = append(ids, id)
+			}
+			c.seenPeerBidi = uint64(n) // the peer opened them all
+			c.mu.Unlock()
+			limit := uint64(0)
+			for b.Loop() {
+				// Every stream spent at the limit and announced, its frame
+				// queued, as blockedConn leaves them.
+				c.mu.Lock()
+				c.control = nil
+				for _, id := range ids {
+					s := c.streams[id]
+					s.sendQ = sendQuota{max: limit, sent: limit, blockedSent: true}
+					c.control = appendStreamFrame(c.control, frameStreamDataBlocked, id, limit)
+				}
+				c.reno().inFlight = c.reno().cwnd
+				c.mu.Unlock()
+				limit++
+				for _, id := range ids {
+					if err := c.handleMaxStreamData(Frame{Type: frameMaxStreamData, StreamID: id, value: limit}, spaceApplication); err != nil {
+						b.Fatal(err)
+					}
+				}
+				c.mu.Lock()
+				c.reno().inFlight = 0
+				if out := c.takeQueuedLocked(len(c.control)+1, 0); len(out) != 0 || len(c.control) != 0 {
+					c.mu.Unlock()
+					b.Fatalf("after the grants, %d bytes left and %d stayed queued, want none", len(out), len(c.control))
+				}
+				c.mu.Unlock()
+			}
+		})
+	}
+}
+
+// The grants to streams blocked behind a shut window leave the control
+// queue as it was, for the window holds it back; the packet that carries
+// it once the window opens prunes it, and none of the frames at the old
+// limits leaves.
+func TestGrantsBehindAShutWindowLeaveThePruneToTheEmission(t *testing.T) {
+	c := blockedConn(t, 3)
+	c.mu.Lock()
+	c.seenPeerBidi = 3 // the peer opened them all
+	c.reno().inFlight = c.reno().cwnd
+	queued := len(c.control)
+	c.mu.Unlock()
+	for id := StreamID(0); id < 12; id += 4 {
+		if err := c.handleMaxStreamData(Frame{Type: frameMaxStreamData, StreamID: id, value: 1}, spaceApplication); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.control) != queued {
+		t.Errorf("three grants behind a shut window changed the control queue from %d to %d bytes, want it left to the emission", queued, len(c.control))
+	}
+	if got := leavingFrames(t, c, frameStreamDataBlocked); len(got) != 0 {
+		t.Errorf("after the grants, %v left at the old limits", got)
+	}
+}
+
 // A tick queues one STREAM_DATA_BLOCKED per blocked stream whose frame is
 // not already waiting, and none for one that is.
 func TestResendBlockedQueuesOnePerLimit(t *testing.T) {

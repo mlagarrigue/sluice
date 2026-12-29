@@ -113,7 +113,8 @@ func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
 // there while the peer raises the limit it names. Left queued, it would
 // leave after the grant with the old limit, which no longer blocks: these
 // frames "always include the limit that is causing blocking at the time
-// that they are transmitted" (RFC 9000 §13.3). The grant takes it out.
+// that they are transmitted" (RFC 9000 §13.3). It does not leave with the
+// packet that carries the queue once the window opens.
 func TestAGrantDropsTheBlockedFrameQueuedAtTheOldLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -171,8 +172,8 @@ func TestAGrantDropsTheBlockedFrameQueuedAtTheOldLimit(t *testing.T) {
 			}
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if got := queuedFrames(t, c, tc.typ); len(got) != 0 {
-				t.Errorf("after the %s that raised the limit, %v still queued at the old one", tc.name, got)
+			if got := leavingFrames(t, c, tc.typ); len(got) != 0 {
+				t.Errorf("after the %s that raised the limit, %v left at the old one", tc.name, got)
 			}
 		})
 	}
@@ -183,8 +184,8 @@ func TestAGrantDropsTheBlockedFrameQueuedAtTheOldLimit(t *testing.T) {
 // that set it: the writer the grant woke spent the credit and left, the one
 // behind it never ran. The frame the tick queued is an announcement like
 // any other. A shut congestion window holds it in the control queue, and
-// the next grant takes it out (RFC 9000 §13.3); a writer that runs out of
-// credit at the same limit does not queue a second one.
+// after the next grant it does not leave (RFC 9000 §13.3); a writer that
+// runs out of credit at the same limit does not queue a second one.
 func TestABlockedFrameTheTickQueuedCountsAsTheAnnouncement(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -236,8 +237,8 @@ func TestABlockedFrameTheTickQueuedCountsAsTheAnnouncement(t *testing.T) {
 			}
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if got := queuedFrames(t, c, tc.typ); len(got) != 0 {
-				t.Errorf("after the grant that raised the limit to 2000, %v still queued at 1000", got)
+			if got := leavingFrames(t, c, tc.typ); len(got) != 0 {
+				t.Errorf("after the grant that raised the limit to 2000, %v left at 1000", got)
 			}
 		})
 		t.Run(tc.name+"/writer", func(t *testing.T) {

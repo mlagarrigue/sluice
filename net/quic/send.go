@@ -516,7 +516,15 @@ func (c *Conn) packetOverhead(space int) int {
 // still go. Both queues are this end's own encoding, so cutting them is a
 // walk with the one frame parser. A NEW_CONNECTION_ID lifted counts as
 // sent from here (sentLocalSeq): its packet lost, loss recovery sends the
-// frame again under the same sequence. Callers hold mu.
+// frame again under the same sequence.
+//
+// A raised limit's stale *_BLOCKED frames leave the control queue here,
+// before the cut, when the window lets any of it go (controlStale): they
+// carry the limit blocking "at the time that they are transmitted" (RFC 9000
+// §13.3), and a queue the window holds back is not transmitted, so it is
+// walked once when it can leave, not once per grant. The prune drops no
+// RETIRE_CONNECTION_ID or NEW_CONNECTION_ID, so the two counters still
+// match the queue. Callers hold mu.
 func (c *Conn) takeQueuedLocked(room, carried int) []byte {
 	var out []byte
 	if n, _, _ := cutFrames(c.grants, room); n > 0 {
@@ -526,6 +534,12 @@ func (c *Conn) takeQueuedLocked(room, carried int) []byte {
 			c.grants = nil
 		}
 		room -= n
+	}
+	if c.controlStale && c.canSendLocked(carried+len(out)+64) {
+		c.controlStale = false
+		if c.control = c.pruneStaleLocked(c.control); len(c.control) == 0 {
+			c.control = nil
+		}
 	}
 	if n, retires, newCIDs := cutFrames(c.control, room); n > 0 && c.canSendLocked(carried+len(out)+n+64) {
 		out = append(out, c.control[:n]...)
@@ -1801,8 +1815,9 @@ type resetMark struct {
 // A *_BLOCKED frame dropped here may never have reached the peer, so the
 // announcement it made is given back (unannounceLocked). Every place a
 // stale frame disappears runs through here: the control queue's prunes
-// (noteResetLocked, rejectEarlyLocked, a raised limit whose announcement
-// was made: raiseSendLimitLocked, raisePeerMaxStreamsLocked), and a lost
+// (noteResetLocked, rejectEarlyLocked, and takeQueuedLocked's for a raised
+// limit whose announcement was made: raiseSendLimitLocked,
+// raisePeerMaxStreamsLocked), and a lost
 // packet's payload as it is queued (queueLostLocked) and as it goes again
 // (fitLocked).
 func (c *Conn) pruneStaleLocked(payload []byte) []byte {
@@ -2733,9 +2748,11 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // tick does not read blockedSent: a grant takes it back while the writers
 // behind the one it served stay parked, and they are blocked all the same.
 // It sets it on each frame it queues, which announces the limit as the
-// writer's would: the grant that raises the limit then drops that frame
-// from the queue if the window still holds it (raiseSendLimitLocked), and
-// a writer out of credit at the same limit queues no second one.
+// writer's would: the grant that raises the limit then keeps that frame
+// from leaving if the window still holds it (raiseSendLimitLocked), and a
+// writer out of credit at the same limit queues no second one. The frames
+// it reads as waiting may include such stale ones, at an older limit than
+// any it would queue, so they hide none of its own.
 //
 // The tick is armed for as long as a writer is counted at a limit, credit or
 // not: a MAX_DATA wakes one writer, and the one it woke may leave the limit

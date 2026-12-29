@@ -64,8 +64,9 @@ func TestOpenStreamsToPastThePeerLimitAnnouncesItOncePerLimit(t *testing.T) {
 				t.Fatalf("after two refusals at a limit of 1, STREAMS_BLOCKED limits queued: %v, want [1]", got)
 			}
 
-			// The peer raises the limit, which drops the frame of the old one
-			// still queued; the next refusal is a new exhaustion.
+			// The peer raises the limit, which keeps the frame of the old one,
+			// still queued, from leaving; the next refusal is a new
+			// exhaustion.
 			if err := c.frames(spaceApplication, varint.Append([]byte{frameMaxStreams | byte(boolBit(tc.uni, 1))}, 2), time.Now()); err != nil {
 				t.Fatal(err)
 			}
@@ -75,8 +76,14 @@ func TestOpenStreamsToPastThePeerLimitAnnouncesItOncePerLimit(t *testing.T) {
 			if _, err := c.OpenStreamsTo(tc.ids[2]); !errors.Is(err, ErrStreamLimit) {
 				t.Fatalf("OpenStreamsTo(%d) past the new limit = %v, want ErrStreamLimit", tc.ids[2], err)
 			}
-			if got := announced(); len(got) != 1 || got[0] != 2 {
-				t.Errorf("after a MAX_STREAMS of 2 and a new refusal, STREAMS_BLOCKED limits queued: %v, want [2]", got)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			var limits []uint64
+			for _, f := range leavingFrames(t, c, tc.typ) {
+				limits = append(limits, f.value)
+			}
+			if len(limits) != 1 || limits[0] != 2 {
+				t.Errorf("after a MAX_STREAMS of 2 and a new refusal, STREAMS_BLOCKED limits leaving: %v, want [2]", limits)
 			}
 		})
 	}
@@ -163,12 +170,13 @@ func TestPeerParametersRaisingTheStreamLimitReopenTheAnnouncement(t *testing.T) 
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			var limits []uint64
-			for _, f := range queuedFrames(t, c, tc.typ) {
+			for _, f := range leavingFrames(t, c, tc.typ) {
 				limits = append(limits, f.value)
 			}
-			// The raise drops the frame of the old limit, still queued.
+			// The raise keeps the frame of the old limit, still queued, from
+			// leaving.
 			if len(limits) != 1 || limits[0] != 2 {
-				t.Errorf("STREAMS_BLOCKED limits queued: %v, want [2]", limits)
+				t.Errorf("STREAMS_BLOCKED limits leaving: %v, want [2]", limits)
 			}
 		})
 	}

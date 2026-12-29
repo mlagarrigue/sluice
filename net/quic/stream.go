@@ -1115,7 +1115,7 @@ func (c *Conn) raisePeerMaxStreamsLocked(uni bool, limit uint64) bool {
 		// congestion window, and must not leave after this raise (§13.3,
 		// raiseSendLimitLocked).
 		*told = false
-		c.control = c.pruneStaleLocked(c.control)
+		c.controlStale = true
 	}
 	return true
 }

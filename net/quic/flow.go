@@ -53,17 +53,19 @@ func (q *sendQuota) grant(limit uint64) bool {
 // have its *_BLOCKED frame in the control queue, which the congestion window
 // holds back; it would leave after the grant, at a limit no longer blocking,
 // and these frames "always include the limit that is causing blocking at the
-// time that they are transmitted" (RFC 9000 §13.3). The queue is pruned of
-// it (pruneStaleLocked) then, and only then: a limit never announced has
-// queued nothing, and the grants of a flowing transfer pay nothing more.
-// Callers hold mu.
+// time that they are transmitted" (RFC 9000 §13.3). The grant only marks
+// the queue for a prune (controlStale), which takeQueuedLocked runs once
+// before its next cut that can leave: pruned here, each of b grants to b
+// streams blocked behind a shut window would walk and copy the whole queue,
+// b² frames parsed under mu, which BenchmarkGrantsToBlockedStreams
+// measures. A limit never announced marks nothing. Callers hold mu.
 func (c *Conn) raiseSendLimitLocked(q *sendQuota, limit uint64) bool {
 	announced := q.blockedSent
 	if !q.grant(limit) {
 		return false
 	}
 	if announced {
-		c.control = c.pruneStaleLocked(c.control)
+		c.controlStale = true
 	}
 	return true
 }

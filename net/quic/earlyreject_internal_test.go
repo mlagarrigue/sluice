@@ -442,8 +442,24 @@ func serverParametersArriveLocked(c *Conn) {
 // Callers hold mu.
 func queuedFrames(t *testing.T, c *Conn, typ byte) []Frame {
 	t.Helper()
+	return framesOfType(t, c.control, typ)
+}
+
+// leavingFrames is what of the control queue leaves in the next packet,
+// the congestion window opened for it: the frames of type typ that
+// takeQueuedLocked cuts. Callers hold mu.
+func leavingFrames(t *testing.T, c *Conn, typ byte) []Frame {
+	t.Helper()
+	c.reno().inFlight = 0
+	return framesOfType(t, c.takeQueuedLocked(1<<16, 0), typ)
+}
+
+// framesOfType parses q, frames this end encoded, and returns those of type
+// typ.
+func framesOfType(t *testing.T, q []byte, typ byte) []Frame {
+	t.Helper()
 	var out []Frame
-	for p := c.control; len(p) > 0; {
+	for p := q; len(p) > 0; {
 		f, tail, err := parseFrame(p)
 		if err != nil {
 			t.Fatalf("control queue: %v", err)
