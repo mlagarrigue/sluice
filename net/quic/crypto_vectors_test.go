@@ -252,3 +252,43 @@ func TestInitialPacketsMatchRFC9001AppendixA2A3(t *testing.T) {
 		})
 	}
 }
+
+// RFC 9001 §6.6: the usage limits of each AEAD, in packets sealed (the
+// confidentiality limit) and in packets that failed authentication (the
+// integrity limit). The numbers below are the specification's, not read back
+// from crypto.go: a limit set too high is a connection that outlives its
+// bound, one set too low closes healthy connections.
+func TestAEADUsageLimitsMatchRFC9001Section66(t *testing.T) {
+	cases := []struct {
+		name      string
+		id        uint16
+		confLimit uint64
+		intLimit  uint64
+	}{
+		// "For AEAD_AES_128_GCM and AEAD_AES_256_GCM, the confidentiality
+		// limit is 2^23 encrypted packets"; "the integrity limit is 2^52
+		// invalid packets".
+		{"AES-128-GCM", tls.TLS_AES_128_GCM_SHA256, 1 << 23, 1 << 52},
+		{"AES-256-GCM", tls.TLS_AES_256_GCM_SHA384, 1 << 23, 1 << 52},
+		// "For AEAD_CHACHA20_POLY1305, the confidentiality limit is greater
+		// than the number of possible packets (2^62)"; "the integrity limit
+		// is 2^36 invalid packets".
+		{"ChaCha20-Poly1305", tls.TLS_CHACHA20_POLY1305_SHA256, 1 << 62, 1 << 36},
+	}
+	for _, tc := range cases {
+		s, err := suiteFor(tc.id)
+		if err != nil {
+			t.Fatalf("%s: suiteFor = %v", tc.name, err)
+		}
+		if s.confLimit != tc.confLimit {
+			t.Errorf("%s: confLimit = %d, want %d (RFC 9001 §6.6)", tc.name, s.confLimit, tc.confLimit)
+		}
+		if s.intLimit != tc.intLimit {
+			t.Errorf("%s: intLimit = %d, want %d (RFC 9001 §6.6)", tc.name, s.intLimit, tc.intLimit)
+		}
+	}
+	// The Initial space reads aes128Suite directly, without suiteFor.
+	if aes128Suite.confLimit != 1<<23 || aes128Suite.intLimit != 1<<52 {
+		t.Errorf("aes128Suite: confLimit = %d, intLimit = %d, want 2^23 and 2^52", aes128Suite.confLimit, aes128Suite.intLimit)
+	}
+}
