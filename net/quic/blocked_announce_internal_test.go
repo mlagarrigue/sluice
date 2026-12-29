@@ -109,6 +109,180 @@ func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
 	}
 }
 
+// A lost packet's payload, a STREAM frame and the *_BLOCKED frame of a limit
+// credit came back to, waits to go again while the congestion window is
+// shut. The replay pass prunes the stale frame from it and stops at the
+// window: the frame is gone from the queue for good, so the announcement it
+// made is given back, and the credit spent again at that limit queues one
+// frame, not a second beside one still waiting at the queue's head.
+func TestABlockedFrameStillQueuedToGoAgainKeepsItsAnnouncement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// spend leaves the limit under test spent (sent at max) or, with
+		// refund, ten bytes short of it; the other limit stays ample.
+		spend func(c *Conn, s *Stream, refund bool)
+	}{
+		{"DATA_BLOCKED", frameDataBlocked, func(c *Conn, s *Stream, refund bool) {
+			c.connSend.max, c.connSend.sent = 1000, 1000-10*boolBit(refund, 1)
+			s.sendQ.max = 1 << 20
+		}},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, func(c *Conn, s *Stream, refund bool) {
+			c.connSend.max = 1 << 20
+			s.sendQ.max, s.sendQ.sent = 1000, 1000-10*boolBit(refund, 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newResetReplayConn(t)
+			s, err := c.OpenStreamsTo(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.idleTimeout = 0                 // no idle timeout on either end: no tick
+			c.reno().inFlight = c.reno().cwnd // the window is shut: the replay pass stops at it
+			tc.spend(c, s, false)
+			c.sendBlockedFramesLocked(s)
+			// The packet that carried the frame, beside stream data, is lost
+			// and queued to go again.
+			sp := &c.spaces[spaceApplication]
+			sp.retrans.pushLast(append(streamFrame(nil, s.id, 0, "data", false), c.control...))
+			c.control = nil
+
+			tc.spend(c, s, true)
+			c.retransmitLocked()
+			if sp.retrans.len() != 1 {
+				t.Fatalf("setup: %d payloads queued to go again, want the one the window held", sp.retrans.len())
+			}
+
+			tc.spend(c, s, false)
+			c.sendBlockedFramesLocked(s)
+			got := queuedFrames(t, c, tc.typ)
+			for _, p := range sp.retrans.all() {
+				got = append(got, framesOfType(t, p, tc.typ)...)
+			}
+			if len(got) != 1 || got[0].value != 1000 {
+				t.Errorf("credit spent again at limit 1000 after the replay pass stopped at the window: %v queued or to go again, want one at 1000", got)
+			}
+		})
+	}
+}
+
+// A *_BLOCKED frame at a limit the peer has raised since is dropped from a
+// lost packet, and gives back nothing: the flag it would clear belongs to
+// the limit in force, announced since by a frame of its own. Losing the old
+// frame and exhausting the new limit again queues nothing.
+func TestALostBlockedFrameAtAnOlderLimitLeavesTheNewAnnouncement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// announce leaves the limit under test spent at limit and runs the
+		// path that announces it, as a writer out of credit or a refused
+		// open does; grant raises it to limit, which the peer's streams
+		// leave spent. Both run without mu.
+		announce func(c *Conn, s *Stream, limit uint64) error
+		grant    func(c *Conn, s *Stream, limit uint64) error
+	}{
+		{"DATA_BLOCKED", frameDataBlocked, func(c *Conn, s *Stream, limit uint64) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend.sent, s.sendQ.max = limit, 1<<20
+			c.sendBlockedFramesLocked(s)
+			return nil
+		}, func(c *Conn, _ *Stream, limit uint64) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.raiseSendLimitLocked(&c.connSend, limit)
+			return nil
+		}},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, func(c *Conn, s *Stream, limit uint64) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend.max, s.sendQ.sent = 1<<20, limit
+			c.sendBlockedFramesLocked(s)
+			return nil
+		}, func(c *Conn, s *Stream, limit uint64) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.raiseSendLimitLocked(&s.sendQ, limit)
+			return nil
+		}},
+		{"STREAMS_BLOCKED", frameStreamsBlocked, func(c *Conn, _ *Stream, limit uint64) error {
+			// The server's bidirectional streams: count n is identifier 4n-3.
+			if _, err := c.OpenStreamsTo(StreamID(4*limit + 1)); !errors.Is(err, ErrStreamLimit) {
+				return fmt.Errorf("OpenStreamsTo(%d) past the limit = %w, want ErrStreamLimit", 4*limit+1, err)
+			}
+			return nil
+		}, func(c *Conn, _ *Stream, limit uint64) error {
+			c.mu.Lock()
+			c.raisePeerMaxStreamsLocked(false, limit)
+			c.mu.Unlock()
+			if _, err := c.OpenStreamsTo(StreamID(4*limit - 3)); err != nil {
+				return fmt.Errorf("OpenStreamsTo(%d) within the limit = %w", 4*limit-3, err)
+			}
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMigratableServer(t, "olderlimitlost")
+			c.mu.Lock()
+			c.idleTimeout = 0 // no tick
+			c.peerMaxStreamsBidi = 1
+			c.connSend = sendQuota{max: 1}
+			c.reno().inFlight = c.reno().cwnd // the window is shut: the frames are lifted by hand
+			c.mu.Unlock()
+			s, err := c.OpenStreamsTo(1) // the server's first bidirectional stream: 1 opened of 1
+			if err != nil {
+				t.Fatalf("OpenStreamsTo(1) = %v", err)
+			}
+			c.mu.Lock()
+			s.sendQ = sendQuota{max: 1}
+			c.mu.Unlock()
+			// sent lifts what the control queue holds, as the packet that
+			// carries it would, and returns it.
+			sent := func() []byte {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				p := c.control
+				c.control = nil
+				if got := framesOfType(t, p, tc.typ); len(got) != 1 {
+					t.Fatalf("setup: %v announced, want one frame", got)
+				}
+				return p
+			}
+
+			if err := tc.announce(c, s, 1); err != nil {
+				t.Fatal(err)
+			}
+			old := sent()
+			if err := tc.grant(c, s, 2); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.announce(c, s, 2); err != nil {
+				t.Fatal(err)
+			}
+			sent()
+
+			c.mu.Lock()
+			c.queueLostLocked(&c.spaces[spaceApplication], ackOutcome{lost: [][]byte{old}, lostCount: 1})
+			if n := c.spaces[spaceApplication].retrans.len(); n != 0 {
+				c.mu.Unlock()
+				t.Fatalf("setup: the frame at the older limit is queued to go again (%d payloads)", n)
+			}
+			c.mu.Unlock()
+			if err := tc.announce(c, s, 2); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if got := queuedFrames(t, c, tc.typ); len(got) != 0 {
+				t.Errorf("an exhaustion at limit 2, announced already, after the frame at limit 1 was lost: %v queued, want none", got)
+			}
+		})
+	}
+}
+
 // A *_BLOCKED frame the congestion window holds in the control queue waits
 // there while the peer raises the limit it names. Left queued, it would
 // leave after the grant with the old limit, which no longer blocks: these

@@ -300,6 +300,10 @@ func TestALostControlFrameGoesAgainOnlyWhileItHolds(t *testing.T) {
 			func(c *Conn, s *Stream) { s.sendQ.max, s.sendQ.sent = 10, 5 }, true,
 		},
 		{
+			"STREAM_DATA_BLOCKED at a newer limit", appendFrame(nil, frameStreamDataBlocked, 0, 10),
+			func(c *Conn, s *Stream) { s.sendQ.max, s.sendQ.sent = 50, 50 }, true,
+		},
+		{
 			"STREAM_DATA_BLOCKED still blocked", appendFrame(nil, frameStreamDataBlocked, 0, 10),
 			func(c *Conn, s *Stream) { s.sendQ.max, s.sendQ.sent = 10, 10 }, false,
 		},
