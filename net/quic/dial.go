@@ -29,9 +29,10 @@ import (
 //
 // tlsCfg must name at least one application protocol in NextProtos — ALPN is
 // mandatory in QUIC (RFC 9001 §8.1) — and set MinVersion to
-// [tls.VersionTLS13]: QUIC uses TLS 1.3 only (RFC 9001 §4.2), and a Config
-// built by hand defaults to a lower minimum that crypto/tls would refuse
-// at handshake. Both are checked before anything is sent, by Dial and
+// [tls.VersionTLS13], and leave MaxVersion unset or at it: QUIC uses TLS 1.3
+// only (RFC 9001 §4.2), a Config built by hand defaults to a lower minimum
+// that crypto/tls would refuse at handshake, and a maximum below TLS 1.3
+// leaves no version to speak. All are checked before anything is sent, by Dial and
 // [NewListener] alike. All three TLS 1.3 suites are spoken:
 // the AES-GCM pair from the standard library, ChaCha20-Poly1305 from
 // golang.org/x/crypto, the only module outside the standard library this

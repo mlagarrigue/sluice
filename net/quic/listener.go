@@ -727,10 +727,10 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 // GetConfigForClient return is the caller's to hold to the same rules, as is
 // matching the chain to the client's signature_algorithms_cert, which
 // crypto/tls does not do — save TLS 1.3: a Config GetConfigForClient returns
-// with a lower MinVersion is used on a copy raised to it, so a client
-// offering nothing newer is answered protocol_version (RFC 9846 Appendix
-// E.2). With a GetConfigForClient set, the handshakes run on a copy of tlsCfg
-// taken here: session ticket keys rotated on tlsCfg afterwards
+// with a lower MinVersion, or a MaxVersion below it, is used on a copy raised
+// to it, so a client offering nothing newer is answered protocol_version (RFC
+// 9846 Appendix E.2). With a GetConfigForClient set, the handshakes run on a
+// copy of tlsCfg taken here: session ticket keys rotated on tlsCfg afterwards
 // ([tls.Config.SetSessionTicketKeys]) do not reach them — rotate them on the
 // Configs GetConfigForClient returns instead. Without one, tlsCfg itself is
 // used, and a rotation takes effect.

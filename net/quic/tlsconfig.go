@@ -10,8 +10,8 @@ import (
 )
 
 // checkTLSConfig refuses, before anything is written, a tls.Config without
-// an ALPN protocol or with a MinVersion under TLS 1.3, the two a QUIC
-// handshake cannot run on and that are seen on cfg alone. Dial,
+// an ALPN protocol or with a MinVersion or MaxVersion under TLS 1.3, the ones a
+// QUIC handshake cannot run on and that are seen on cfg alone. Dial,
 // DialEarly, accept and NewListener all pass here, so a hand-built Config
 // fails once, with an error naming the field, instead of failing every
 // handshake: a Listener whose Config is refused by crypto/tls answers each
@@ -198,7 +198,8 @@ func requireALPN(cfg *tls.Config) error {
 }
 
 // requireTLS13 refuses a tls.Config whose MinVersion is below TLS 1.3 — the
-// zero value of a Config built by hand included. QUIC uses TLS 1.3 only
+// zero value of a Config built by hand included — or whose MaxVersion is set
+// and below it, which leaves no version to speak. QUIC uses TLS 1.3 only
 // (RFC 9001 §4.2), and crypto/tls enforces it when the handshake starts
 // ([tls.QUICConn.Start]), where a Listener can only close the connection
 // and the client learns nothing of the cause. The Config is refused, not
@@ -209,13 +210,18 @@ func requireTLS13(cfg *tls.Config) error {
 		return fmt.Errorf("%w: tls.Config.MinVersion must be tls.VersionTLS13 — QUIC uses TLS 1.3 only "+
 			"(RFC 9001 §4.2), and crypto/tls refuses a lower minimum at handshake", ErrQUIC)
 	}
+	if cfg.MaxVersion != 0 && cfg.MaxVersion < tls.VersionTLS13 {
+		return fmt.Errorf("%w: tls.Config.MaxVersion %#x is below tls.VersionTLS13 — QUIC uses TLS 1.3 only "+
+			"(RFC 9001 §4.2), and no handshake can complete under a lower maximum", ErrQUIC, cfg.MaxVersion)
+	}
 	return nil
 }
 
 // serverTLSConfig is cfg as a Listener's handshakes use it: cfg itself,
 // unless it has a GetConfigForClient, whose returned Config no constructor
 // sees. Then a copy of cfg whose GetConfigForClient holds what the caller's
-// returns to TLS 1.3, on a copy of its own when its MinVersion is lower: QUIC
+// returns to TLS 1.3, on a copy of its own when its MinVersion is lower or its
+// MaxVersion is set below it: QUIC
 // speaks TLS 1.3 only (RFC 9001 §4.2), and a returned Config without
 // MinVersion negotiated TLS 1.2 with a ClientHello offering nothing newer,
 // which then failed inside crypto/tls where RFC 9846 Appendix E.2 (EID 9040)
@@ -235,11 +241,15 @@ func serverTLSConfig(cfg *tls.Config) *tls.Config {
 	c := cfg.Clone()
 	c.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		got, err := inner(hello)
-		if err != nil || got == nil || got.MinVersion >= tls.VersionTLS13 {
+		if err != nil || got == nil || got.MinVersion >= tls.VersionTLS13 && (got.MaxVersion == 0 || got.MaxVersion >= tls.VersionTLS13) {
 			return got, err
 		}
 		own := got.Clone()
 		own.MinVersion = tls.VersionTLS13
+		if own.MaxVersion != 0 && own.MaxVersion < tls.VersionTLS13 {
+			// A cap under the raised floor leaves no version at all.
+			own.MaxVersion = tls.VersionTLS13
+		}
 		return own, nil
 	}
 	return c
