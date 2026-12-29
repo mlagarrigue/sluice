@@ -460,3 +460,62 @@ func TestReadOnARetiredStreamsTombstoneReturns(t *testing.T) {
 		t.Error("Read on the tombstone of a retired stream is still parked after 500 ms")
 	}
 }
+
+// RFC 9000 §3.3: a sender "MUST NOT send" a STREAM_DATA_BLOCKED frame from
+// "Data Recvd", and §13.3 sends one only "while the endpoint is blocked on
+// the corresponding limit". A STREAM_DATA_BLOCKED waits in the control queue
+// behind a congestion window that has room for the FIN alone: the FIN leaves,
+// the sending part is closed, and the frame stays queued. It does not leave
+// when the window reopens, nor once the peer has acknowledged the FIN.
+func TestNoStreamDataBlockedLeavesAfterTheFin(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		acked bool
+	}{
+		{"FIN in flight when the window reopens", false},
+		{"FIN acknowledged before the window reopens", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newResetReplayConn(t)
+			s, err := c.OpenStreamsTo(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp := &c.spaces[spaceApplication]
+			queue := func() int {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				s.sendQ.max, s.sendQ.sent = 10, 10
+				c.reno().inFlight = c.reno().cwnd // the window shut
+				c.sendBlockedFramesLocked(s)
+				return len(queuedFrames(t, c, frameStreamDataBlocked))
+			}
+			if queue() != 1 {
+				t.Fatal("no STREAM_DATA_BLOCKED queued behind the shut window; the case under test is not reached")
+			}
+			// Room for the FIN's packet, not for it and the 64 bytes of room a
+			// control frame asks of the window besides (takeQueuedLocked).
+			c.mu.Lock()
+			c.reno().inFlight = c.reno().cwnd - 70
+			c.mu.Unlock()
+			if err := s.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if got := queuedFrames(t, c, frameStreamDataBlocked); len(got) != 1 {
+				t.Fatalf("%d STREAM_DATA_BLOCKED queued after the FIN, want the one the window held; the case under test is not reached", len(got))
+			}
+			from := len(sp.sent.packets)
+			if tc.acked {
+				sp.sent = sentTracker{} // the FIN's packet acknowledged
+				from = 0
+			}
+			c.reno().inFlight = 0 // an acknowledgement reopens the window
+			c.flushControlLocked()
+			if _, blocked, _ := framesOfStream(t, sp, from, 0); blocked != 0 {
+				t.Fatalf("%d STREAM_DATA_BLOCKED left after the stream's FIN", blocked)
+			}
+		})
+	}
+}

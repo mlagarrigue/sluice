@@ -604,6 +604,10 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 		if last {
 			if fin {
 				s.sendClosed = true
+				// A STREAM_DATA_BLOCKED still queued behind the window is
+				// stale from here: "Data Sent" has no use for it, and it
+				// may not leave from "Data Recvd" (§3.3).
+				c.markControlStaleLocked()
 				c.maybeRemoveLocked(s)
 			}
 			return written, nil
@@ -1119,10 +1123,9 @@ func (c *Conn) raisePeerMaxStreamsLocked(uni bool, limit uint64) bool {
 	*cur = limit
 	if *told {
 		// The STREAMS_BLOCKED at the old limit may still wait behind the
-		// congestion window, and must not leave after this raise (§13.3,
-		// raiseSendLimitLocked).
+		// congestion window, and must not leave after this raise (§13.3).
 		*told = false
-		c.controlStale = true
+		c.markControlStaleLocked()
 	}
 	return true
 }

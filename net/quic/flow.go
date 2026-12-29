@@ -47,41 +47,48 @@ func (q *sendQuota) grant(limit uint64) bool {
 	return true
 }
 
+// markControlStaleLocked is the one rule for the control queue's stale
+// frames (staleLocked): whatever can make a queued frame stale marks a queue
+// that holds anything, and an empty queue not at all. The mark
+// (controlStale) asks for a prune, which takeQueuedLocked runs once before
+// its next cut that can leave. The flag cannot say whether a frame waits
+// there — a second copy of one, pruned from another queue, may have given
+// its announcement back — and the prune walks the queue, which the callers
+// do not do themselves: b grants to b streams blocked behind a shut window
+// would each parse the whole queue under mu, as BenchmarkGrantsToBlockedStreams
+// measures. Callers hold mu.
+func (c *Conn) markControlStaleLocked() {
+	if len(c.control) != 0 {
+		c.controlStale = true
+	}
+}
+
 // raiseSendLimitLocked is grant for a limit the peer raises — the
 // connection's credit or one stream's — on a MAX_DATA, a MAX_STREAM_DATA or
 // its transport parameters. The control queue may hold a *_BLOCKED frame at
 // the old limit, which the congestion window holds back; it would leave
 // after the grant, at a limit no longer blocking, and these frames "always
 // include the limit that is causing blocking at the time that they are
-// transmitted" (RFC 9000 §13.3). The flag cannot say whether one waits
-// there: a second copy of the frame, pruned from another queue, may have
-// given the announcement back. So the grant marks a queue that holds
-// anything for a prune (controlStale), which takeQueuedLocked runs once
-// before its next cut that can leave, and marks an empty queue not at all.
-// Pruned here, each of b grants to b streams blocked behind a shut window
-// would walk and copy the whole queue, b² frames parsed under mu, which
-// BenchmarkGrantsToBlockedStreams measures. Callers hold mu.
+// transmitted" (RFC 9000 §13.3). So the grant marks the queue
+// (markControlStaleLocked). Callers hold mu.
 func (c *Conn) raiseSendLimitLocked(q *sendQuota, limit uint64) bool {
 	if !q.grant(limit) {
 		return false
 	}
-	c.controlStale = c.controlStale || len(c.control) != 0
+	c.markControlStaleLocked()
 	return true
 }
 
 // refundSendLocked gives back n bytes of credit q was charged for a packet
 // that did not go. Credit back at a limit may leave a *_BLOCKED frame in the
-// control queue naming a limit that no longer blocks (§13.3), and the flag
-// cannot say whether one waits there (raiseSendLimitLocked). So the refund
-// marks a queue that holds anything for the prune raiseSendLimitLocked
-// marks it for (controlStale), marks an empty one not at all, and walks
-// nothing: the prune runs once, before the next cut that can leave, whatever
-// the number of refunds. The limit is unchanged, so the prune keeps the
-// frame if the credit is spent again by then, and gives the announcement
-// back when it drops it (unannounceLocked). Callers hold mu.
+// control queue naming a limit that no longer blocks (§13.3), so the refund
+// marks the queue (markControlStaleLocked) and walks nothing: the prune runs
+// once, whatever the number of refunds. The limit is unchanged, so the prune
+// keeps the frame if the credit is spent again by then, and gives the
+// announcement back when it drops it (unannounceLocked). Callers hold mu.
 func (c *Conn) refundSendLocked(q *sendQuota, n uint64) {
 	q.sent -= n
-	c.controlStale = c.controlStale || len(c.control) != 0
+	c.markControlStaleLocked()
 }
 
 // recvQuota is one level's view of what this endpoint has granted.
