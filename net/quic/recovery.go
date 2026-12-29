@@ -1,10 +1,12 @@
 package quic
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -163,11 +165,6 @@ type sentPacket struct {
 	// regenerated from current state, never replayed, and padding is a
 	// property of the datagram that carried it.
 	payload []byte
-	// lineage is the payload's when it came off the retransmission queue
-	// (sendOpts.lineage), nil otherwise: a loss of this packet queues the
-	// payload again in it, so a late acknowledgement of any packet that
-	// carried the same information still finds it (declareLost).
-	lineage *lineage
 	// The delivery estimator's snapshot of the connection when this packet
 	// left (draft-ietf-ccwg-bbr-07 §4.1.2.2): bytes delivered so far, how
 	// long before this send the count last moved and the flight's first
@@ -249,6 +246,15 @@ type sentTracker struct {
 	// entries, the oldest forgotten first: by then the payload has long
 	// gone again, and a late acknowledgement has nothing to spare.
 	lost []lostEntry
+	// resends holds, ascending by number, the lineage of each recorded
+	// packet whose payload came off the retransmission queue
+	// (sendOpts.lineage): a loss of that packet queues the payload again in
+	// it, so a late acknowledgement of any packet that carried the same
+	// information still finds it (declareLost). Kept apart from the record
+	// so that a packet carrying no resent payload, every packet of a
+	// connection without loss, pays nothing for it (recordResend says how
+	// the table is pruned and bounded).
+	resends []resendEntry
 	// largestAcked persists across ACK frames (RFC 9002 A.10): loss
 	// thresholds compare against everything the peer has ever acknowledged,
 	// not just what this one frame newly covered — an ACK that repeats old
@@ -865,12 +871,12 @@ func (s *sentTracker) declareLost(out *ackOutcome, p *sentPacket, est *deliveryE
 	}
 	out.lostCount++
 	if len(p.payload) > 0 {
-		// The lineage the payload came off the queue in, or a new one: the
-		// payload's first loss. One that a late acknowledgement marked
-		// already — this packet was a resend still in flight when the
-		// packet it resent arrived after all — is delivered, and its
-		// payload is not queued again (§13.3).
-		l := p.lineage
+		// The lineage the payload came off the queue in (s.resends), or a
+		// new one: the payload's first loss. One that a late
+		// acknowledgement marked already — this packet was a resend still
+		// in flight when the packet it resent arrived after all — is
+		// delivered, and its payload is not queued again (§13.3).
+		l := s.resendLineage(p.pn)
 		if l == nil {
 			l = new(lineage)
 		}
@@ -933,6 +939,70 @@ func (s *sentTracker) rememberLost(pn uint64, l *lineage) {
 	s.lost = append(s.lost, lostEntry{})
 	copy(s.lost[i+1:], s.lost[i:])
 	s.lost[i] = lostEntry{pn: pn, lineage: l}
+}
+
+// resendEntry is a recorded packet whose payload came off the
+// retransmission queue, and the lineage it came off in.
+type resendEntry struct {
+	pn      uint64
+	lineage *lineage
+}
+
+// recordResend notes that packet pn, just recorded, carries a payload of
+// lineage l off the retransmission queue. Numbers only grow, so the entry
+// goes at the end of s.resends.
+//
+// An entry is dead once its packet has left the record — acknowledged,
+// declared lost, or the record emptied (takeAll, which drops the table
+// with it). The dead are swept when the table is full, before it grows:
+// what survives is live, one entry per recorded packet at most, and the
+// table doubles only when more than half of it survives. So it never
+// holds more than about twice as many entries as the record holds
+// packets — 65,536 against the 32,768 of maxTrackedPackets, a megabyte —
+// whatever the peer acknowledges and whatever it leaves unanswered: the
+// peer chooses which packets are lost, and so how many resends there are,
+// but only the record's bound decides how many of them can be alive at
+// once. The sweep costs a binary search per entry and leaves at least half
+// the table free, so each entry pays for a few searches; nothing else on
+// the acknowledgement path visits the table.
+func (s *sentTracker) recordResend(pn uint64, l *lineage) {
+	if len(s.resends) == cap(s.resends) {
+		s.sweepResends()
+		if len(s.resends) > cap(s.resends)/2 {
+			s.resends = slices.Grow(s.resends, len(s.resends))
+		}
+	}
+	s.resends = append(s.resends, resendEntry{pn: pn, lineage: l})
+}
+
+// sweepResends drops the entries whose packet has left the record. Both
+// are ascending by number, so each search starts where the last one ended.
+func (s *sentTracker) sweepResends() {
+	kept := s.resends[:0]
+	i := 0
+	for _, e := range s.resends {
+		j, found := slices.BinarySearchFunc(s.packets[i:], e.pn, func(p sentPacket, pn uint64) int { return cmp.Compare(p.pn, pn) })
+		i += j
+		if found {
+			kept = append(kept, e)
+		}
+	}
+	clear(s.resends[len(kept):])
+	s.resends = kept
+}
+
+// resendLineage is the lineage of recorded packet pn's payload when it came
+// off the retransmission queue, nil otherwise. A dead entry never answers
+// for another packet: numbers are not reused.
+func (s *sentTracker) resendLineage(pn uint64) *lineage {
+	if len(s.resends) == 0 {
+		return nil
+	}
+	j, found := slices.BinarySearchFunc(s.resends, pn, func(e resendEntry, pn uint64) int { return cmp.Compare(e.pn, pn) })
+	if !found {
+		return nil
+	}
+	return s.resends[j].lineage
 }
 
 // lateAcked takes the entries of s.lost that the frame's ranges cover —
@@ -1032,6 +1102,7 @@ func (s *sentTracker) takeAll() (payloads [][]byte, bytes int) {
 		}
 	}
 	s.packets, s.store = nil, nil
+	s.resends = nil // their packets are gone with the record
 	s.offPathOut = 0
 	s.lossTime = time.Time{}
 	return payloads, bytes

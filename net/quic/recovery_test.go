@@ -890,16 +890,13 @@ func TestLossesCountTheirPacketsAndCrossing(t *testing.T) {
 
 // sentPacket's size is pinned: the tracker copies every record on each
 // compaction, and the BBR stamps (txInFlight, lost) took the padding the
-// booleans left, the record staying at 112 bytes on a 64-bit platform. The
-// lineage of a payload resent from the retransmission queue added 8 bytes
-// (RFC 9000 §13.3: a late acknowledgement must reach every packet that
-// carried the same information), 120 in all.
+// booleans left, the record staying at 112 bytes on a 64-bit platform.
 func TestSentPacketSize(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("the size is pinned for 64-bit platforms")
 	}
-	if got := unsafe.Sizeof(sentPacket{}); got != 120 {
-		t.Fatalf("sentPacket is %d bytes, want 120", got)
+	if got := unsafe.Sizeof(sentPacket{}); got != 112 {
+		t.Fatalf("sentPacket is %d bytes, want 112", got)
 	}
 }
 

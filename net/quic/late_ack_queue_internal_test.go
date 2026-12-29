@@ -484,3 +484,97 @@ func TestALateAcknowledgementTakesWhatARefusedProbeOfSeveralSpacesGaveBack(t *te
 	}
 	l.lateAckZero()
 }
+
+// The tests below hold the table of resends (sentTracker.resends) to its
+// bound: an entry lives as long as its packet stays recorded, no longer.
+
+// resendScene is a tracker alone and the peer that acknowledges its
+// packets.
+type resendScene struct {
+	t    *testing.T
+	s    sentTracker
+	peer ackTracker
+	rtt  rttEstimator
+	next uint64
+}
+
+// send records the next packet, a resend of lineage l when l is not nil,
+// and returns its number.
+func (r *resendScene) send(l *lineage) uint64 {
+	pn := r.next
+	r.next++
+	r.s.record(sentPacket{pn: pn, ackEliciting: true, payload: []byte{frameMaxData, 1}})
+	if l != nil {
+		r.s.recordResend(pn, l)
+	}
+	return pn
+}
+
+// ack has the peer acknowledge pn, on top of what it acknowledged before.
+func (r *resendScene) ack(pn uint64) {
+	r.t.Helper()
+	now := time.Now()
+	r.peer.record(pn, now)
+	f := ackFrameFor(r.t, &r.peer)
+	if _, err := r.s.processAck(now, f.largest, f.Data, &r.rtt, nil, nil); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// Given a thousand resends, each acknowledged before the next leaves, and
+// an ordinary packet between each two; then the table never holds more
+// than the one resend in flight and the one before it, which left the
+// record: a dead entry is swept before the table grows, and an ordinary
+// packet adds none.
+func TestTheResendTableDropsAnEntryOnceItsPacketLeaves(t *testing.T) {
+	r := &resendScene{t: t}
+	for range 1000 {
+		r.ack(r.send(new(lineage)))
+		r.ack(r.send(nil))
+		if n := cap(r.s.resends); n > 2 {
+			t.Fatalf("after %d packets, each acknowledged: the table has room for %d entries, want 2 at most", r.next, n)
+		}
+	}
+}
+
+// Given a hundred resends in flight, then all but the last acknowledged;
+// then every lineage is found while its packet is recorded, and the next
+// resend leaves the table with the two live entries alone.
+func TestTheResendTableKeepsEveryEntryWhosePacketIsRecorded(t *testing.T) {
+	r := &resendScene{t: t}
+	lineages := make(map[uint64]*lineage)
+	for range 100 {
+		l := new(lineage)
+		lineages[r.send(l)] = l
+	}
+	for pn, l := range lineages {
+		if got := r.s.resendLineage(pn); got != l {
+			t.Fatalf("packet %d recorded: the table answers %p, want its lineage %p", pn, got, l)
+		}
+	}
+	for pn := range uint64(99) {
+		r.ack(pn)
+	}
+	for len(r.s.resends) < cap(r.s.resends) {
+		r.s.resends = append(r.s.resends, resendEntry{pn: r.next, lineage: new(lineage)}) // dead: never recorded
+		r.next++
+	}
+	l := new(lineage)
+	last := r.send(l)
+	if len(r.s.resends) != 2 || r.s.resendLineage(99) != lineages[99] || r.s.resendLineage(last) != l {
+		t.Errorf("after the sweep: %d entries, want packets 99 and %d with their lineages", len(r.s.resends), last)
+	}
+}
+
+// Given resends in flight, when the record is emptied — a Retry, a refused
+// 0-RTT and a discarded space all go through takeAll — then the table is
+// empty too.
+func TestTheResendTableEmptiesWithTheRecord(t *testing.T) {
+	r := &resendScene{t: t}
+	pn := r.send(new(lineage))
+	r.send(new(lineage))
+	r.s.takeAll()
+	if n := len(r.s.resends); n != 0 || r.s.resendLineage(pn) != nil {
+		t.Errorf("after takeAll: %d entries left, want none", n)
+	}
+}

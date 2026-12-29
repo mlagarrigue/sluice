@@ -96,7 +96,8 @@ type sendOpts struct {
 	// again when the packet is withheld (withholdLocked).
 	ackDue bool
 	// lineage is the payload's, when it comes off the retransmission queue
-	// (retransmitLocked, a probe): the packet records it, which a loss
+	// (retransmitLocked, a probe): the sent record keeps it beside the
+	// packet (sentTracker.recordResend), which a loss
 	// queues the payload again in (declareLost), and a withheld payload
 	// goes back to the queue in it (withholdLocked), so a late
 	// acknowledgement of the packet it resends still finds it (handleAck).
@@ -1374,8 +1375,9 @@ func (c *Conn) sealLocked(dst []byte, p *pendingPacket, pad, lengthWidth int) ([
 		c.pmtu.inFlight, c.pmtu.probePN = true, p.pn
 		c.pmtu.probes++
 	}
+	var resent *lineage
 	if !p.opts.noRetrans && len(p.retransPart) > 0 {
-		record.lineage = p.opts.lineage
+		resent = p.opts.lineage
 		if p.opts.own {
 			record.payload, record.spare = p.retransPart, p.opts.spare
 		} else {
@@ -1383,6 +1385,9 @@ func (c *Conn) sealLocked(dst []byte, p *pendingPacket, pad, lengthWidth int) ([
 		}
 	}
 	sp.sent.record(record)
+	if resent != nil {
+		sp.sent.recordResend(p.pn, resent)
+	}
 	sp.lastElicit = p.now
 	if !offPath {
 		// A packet off the path in use is not this path's flight: neither
