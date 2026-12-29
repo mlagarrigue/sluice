@@ -196,11 +196,18 @@ func TestResetStreamResendsNoBlockedFrame(t *testing.T) {
 	if _, ok := c.streams[0]; !ok {
 		t.Fatal("the stream left the table before its receiving side ended")
 	}
-	sp := &c.spaces[spaceApplication]
-	from := len(sp.sent.packets)
+	// The RESET_STREAM still in flight is ack-eliciting, which alone keeps the
+	// tick from queueing anything: the peer acknowledged everything, and the
+	// window is shut so that what the tick queues stays to be read, as
+	// tickBlocked finds a connection.
+	for i := range c.spaces {
+		c.spaces[i].sent = sentTracker{}
+	}
+	c.control = c.control[:0]
+	c.reno().inFlight = c.reno().cwnd
 	c.resendBlockedFramesLocked(time.Now())
-	if _, blocked, _ := framesOfStream(t, sp, from, 0); blocked != 0 {
-		t.Fatalf("resent %d STREAM_DATA_BLOCKED for a reset stream", blocked)
+	if got := queuedFrames(t, c, frameStreamDataBlocked); len(got) != 0 {
+		t.Fatalf("queued %d STREAM_DATA_BLOCKED for a reset stream", len(got))
 	}
 }
 
