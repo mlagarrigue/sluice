@@ -213,8 +213,9 @@ func TestATickStaysArmedWhileAWriterIsCountedAtTheConnectionLimit(t *testing.T) 
 }
 
 // "Blocked on a limit" is §4.1's word: the limit in force stopped this end
-// and nothing has lifted it — credit spent, limit unchanged. A lost *_BLOCKED
-// frame goes again while that holds (§13.3), whether or not a writer still
+// and nothing has lifted it — credit spent, limit unchanged. A lost
+// DATA_BLOCKED or STREAM_DATA_BLOCKED frame goes again while that holds
+// (§13.3), whether or not a writer still
 // waits at the limit; the periodic tick asks for one more thing, a writer
 // parked there, and TestTickFallsSilentOnceTheLastWriterLeavesTheLimit holds
 // that half. Here the writer left on its deadline, the credit is still spent

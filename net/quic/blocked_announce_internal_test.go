@@ -13,8 +13,9 @@ import (
 // (pruneStaleLocked). When that happens at the limit still in force, because
 // credit came back through a refund, the flag follows the frame, and the
 // next exhaustion at that limit announces it again (RFC 9000 §4.1). A
-// STREAMS_BLOCKED frame is stale only at an older limit, and the flag has
-// gone with the raise (streams_blocked_internal_test.go).
+// STREAMS_BLOCKED frame is stale as soon as its announcement no longer
+// stands, by a raise of the limit or a refused 0-RTT, which both clear the
+// flag (streams_blocked_internal_test.go).
 
 // A writer out of credit announces the limit, and the packet carrying the
 // frame is lost. A packet that did not go gives its credit back (Stream.write),

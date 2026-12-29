@@ -2719,16 +2719,18 @@ func (c *Conn) waitOnLocked(cond *sync.Cond, deadline time.Time) error {
 	return nil
 }
 
-// A limit — the connection's credit, one stream's credit, a stream count —
-// is blocked in the sense of RFC 9000 §4.1: "If a sender has sent data up to
-// the limit, it will be unable to send new data and is considered blocked".
-// The limit in force stopped this end and nothing has lifted it: credit
-// spent, limit unchanged, sending part open. That is all "blocked" means in
-// this package, for the three *_BLOCKED frames alike; it is what the §13.3
-// replay of a lost frame asks (staleLocked). What the timer asks is narrower
-// and goes by another name, a blocked limit a writer waits at: credit spent
-// and at least one writer parked at it (avail() == 0 && parked > 0), §4.1's
-// "sender that is flow control limited" with "data to write". Two functions
+// A limit of credit — the connection's or one stream's — is blocked in the
+// sense of RFC 9000 §4.1: "If a sender has sent data up to the limit, it
+// will be unable to send new data and is considered blocked". The limit in
+// force stopped this end and nothing has lifted it: credit spent, limit
+// unchanged, sending part open. That is all "blocked" means in this package
+// for DATA_BLOCKED and STREAM_DATA_BLOCKED; it is what the §13.3 replay of a
+// lost frame of either asks (staleLocked). STREAMS_BLOCKED is due by its own
+// rule, that its announcement stands (staleLocked). What the timer asks is
+// narrower and goes by another name, a blocked limit a writer waits at:
+// credit spent and at least one writer parked at it (avail() == 0 &&
+// parked > 0), §4.1's "sender that is flow control limited" with "data to
+// write". Two functions
 // say so to the peer, and sendQuota.blockedSent governs only the first:
 //
 //   - sendBlockedFramesLocked, as a writer finds no credit, announces the limit
