@@ -176,3 +176,38 @@ func TestTickAnnouncesOnlyTheLimitsSomeoneWaitsAt(t *testing.T) {
 	}
 	leaveOnDeadline(t, s1, done1)
 }
+
+// A MAX_DATA wakes one writer. When a tick passes between that grant and the
+// spend of the writer it woke, and the writer then ends exactly at the
+// credit, the limit is spent again with the other writer still counted at it:
+// nothing sends again to arm the tick, and the writer behind would stay
+// silent until the idle timeout. The tick therefore stays armed for as long as
+// a writer is counted at a limit, credit or not.
+func TestATickStaysArmedWhileAWriterIsCountedAtTheConnectionLimit(t *testing.T) {
+	c, s1, s2 := parkedConn(t)
+	c.mu.Lock()
+	c.connSend = sendQuota{}
+	s1.sendQ.max, s2.sendQ.max = 1<<20, 1<<20
+	c.mu.Unlock()
+	done1 := parkWriter(t, c, s1)
+	done2 := parkWriter(t, c, s2)
+
+	// The credit arrives and the tick finds it, before the writer it woke
+	// has spent it.
+	c.mu.Lock()
+	c.connSend.grant(1)
+	c.mu.Unlock()
+	if frames, _ := tickBlocked(t, c); len(frames) != 0 {
+		t.Fatalf("a tick that finds credit queued %v, want nothing", frames)
+	}
+	// That writer ends exactly at the credit.
+	c.mu.Lock()
+	c.connSend.sent = 1
+	spent, parked, armed, announced := c.connSend.avail() == 0, c.connParked, !c.blockedResend.IsZero(), c.connSend.blockedSent
+	c.mu.Unlock()
+	if spent && parked > 0 && !armed && !announced {
+		t.Errorf("limit spent, %d writer(s) parked at it, no tick armed and blockedSent=false: nothing will speak for them", parked)
+	}
+	leaveOnDeadline(t, s1, done1)
+	leaveOnDeadline(t, s2, done2)
+}

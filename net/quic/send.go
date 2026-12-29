@@ -2636,8 +2636,8 @@ func (c *Conn) sendBlockedFramesLocked(s *Stream) {
 		}
 	}
 	c.flushControlLocked()
-	// After the flush, which may release mu: the tick found due meanwhile
-	// would see no writer counted yet and disarm.
+	// The flush sends and never releases mu, so this tick, due at once, cannot
+	// run before the caller has counted its writer.
 	if ivl := c.blockedResendInterval(); ivl > 0 {
 		switch now := time.Now(); {
 		case due:
@@ -2673,7 +2673,7 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // still parked at a flow-control limit it re-queues that limit's *_BLOCKED
 // frame — deliberately past the once-per-limit flag, which governs the
 // immediate announcement, not the keepalive — and re-arms itself. When no
-// writer waits at any limit it disarms.
+// writer is counted at any limit it disarms.
 //
 // A limit is blocked in §4.1's sense only for "a sender that is flow control
 // limited", one that "has data to write": a spent credit and a writer parked
@@ -2684,6 +2684,13 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // would only restart the idle timer of an end with nothing left to say. The
 // tick does not read blockedSent: a grant takes it back while the writers
 // behind the one it served stay parked, and they are blocked all the same.
+//
+// The tick is armed for as long as a writer is counted at a limit, credit or
+// not: a MAX_DATA wakes one writer, and the one it woke may leave the limit
+// spent again, with another still counted at it, after a tick that found the
+// credit and disarmed — nothing would then send, or arm, for the writer behind.
+// A tick that finds credit with writers counted queues nothing and re-arms;
+// the woken writers leave the count at once, and the next tick disarms.
 //
 // A tick queues a frame only when the text asks for one: "when it has no
 // ack-eliciting packets in flight" — one in flight is already what keeps the
@@ -2718,6 +2725,7 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 			}
 		}
 	}
+	counted := c.connParked > 0
 	if c.connSend.avail() == 0 && c.connParked > 0 {
 		queue(frameDataBlocked, 0, c.connSend.max)
 	}
@@ -2726,15 +2734,20 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 		// its FIN sent: nothing waits for its credit any more, §3.3 forbids
 		// the frame after RESET_STREAM and from "Data Recvd", and "Data
 		// Sent" has no need of it.
-		if s.sendQ.avail() == 0 && s.sendParked > 0 && !s.sendClosed {
-			queue(frameStreamDataBlocked, s.id, s.sendQ.max)
+		if s.sendParked > 0 && !s.sendClosed {
+			counted = true
+			if s.sendQ.avail() == 0 {
+				queue(frameStreamDataBlocked, s.id, s.sendQ.max)
+			}
 		}
 	}
-	if !blocked {
+	if !counted {
 		c.blockedResend = time.Time{}
 		return
 	}
-	c.flushControlLocked()
+	if blocked {
+		c.flushControlLocked()
+	}
 	c.blockedResend = now.Add(c.blockedResendInterval())
 }
 

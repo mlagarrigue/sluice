@@ -811,7 +811,7 @@ func TestBlockedFramesResendPeriodicallyWhileParked(t *testing.T) {
 	c.connSend.sent = 1000
 	s.sendQ.max = 1 << 20
 	c.mu.Unlock()
-	parkWriter(t, c, s)
+	done := parkWriter(t, c, s)
 
 	now := time.Now()
 	c.mu.Lock()
@@ -828,17 +828,32 @@ func TestBlockedFramesResendPeriodicallyWhileParked(t *testing.T) {
 		t.Error("the blocked-resend deadline did not re-arm while still parked")
 	}
 
-	// Credit arrives: the next firing finds nothing parked and disarms.
+	// Credit arrives while the writer is still counted: the next firing
+	// queues nothing, and stays armed for the writer it has not yet seen leave.
 	c.mu.Lock()
 	c.control = nil
 	c.connSend.grant(2000)
 	c.resendBlockedFramesLocked(now)
 	queued = len(c.control)
-	disarmed := c.blockedResend.IsZero()
+	rearmed = !c.blockedResend.IsZero()
 	c.mu.Unlock()
 	if queued != 0 {
 		t.Error("DATA_BLOCKED queued after credit arrived")
 	}
+	if !rearmed {
+		t.Error("the blocked-resend deadline disarmed with a writer still counted at the limit")
+	}
+
+	// The credit wakes the writer, which leaves the count (and finds no key
+	// to seal with): the next firing finds nothing parked and disarms.
+	c.mu.Lock()
+	c.passCreditLocked()
+	c.mu.Unlock()
+	<-done
+	c.mu.Lock()
+	c.resendBlockedFramesLocked(now)
+	disarmed := c.blockedResend.IsZero()
+	c.mu.Unlock()
 	if !disarmed {
 		t.Error("the blocked-resend deadline stayed armed with nothing parked")
 	}
