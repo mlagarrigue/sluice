@@ -235,14 +235,15 @@ type sentTracker struct {
 	// neither acknowledged nor declared lost (countOffPathAnswerLocked).
 	offPathOut int
 	lossTime   time.Time // when the earliest time-threshold candidate matures
-	// lost remembers the packets declared lost whose payload went to the
-	// retransmission queue, the newest last: a late acknowledgement of one
-	// — the packet arrived after all, reordered — takes its payload off the
-	// queue if it is still there (RFC 9000 §13.3: no retransmission of what
-	// was acknowledged, "including after being declared lost"). Bounded at
-	// lostMemory entries, the oldest forgotten first: by then the payload
-	// has long gone again, and a late acknowledgement has nothing to spare.
-	lost []lostRef
+	// lost remembers, ascending, the numbers of the packets declared lost
+	// whose payload went to the retransmission queue: a late
+	// acknowledgement of one — the packet arrived after all, reordered —
+	// takes off the queue what still waits in its name (RFC 9000 §13.3: no
+	// retransmission of what was acknowledged, "including after being
+	// declared lost"). Bounded at lostMemory entries, the oldest forgotten
+	// first: by then the payload has long gone again, and a late
+	// acknowledgement has nothing to spare.
+	lost []uint64
 	// largestAcked persists across ACK frames (RFC 9002 A.10): loss
 	// thresholds compare against everything the peer has ever acknowledged,
 	// not just what this one frame newly covered — an ACK that repeats old
@@ -430,9 +431,9 @@ type ackOutcome struct {
 	// crossed BBR's threshold (lossEvent).
 	lostPackets     int
 	crossing        lostPacket
-	lost            [][]byte // payloads to queue for retransmission
-	lateAcked       [][]byte // payloads queued for packets the frame acknowledged after their loss (sentTracker.lost)
-	sawAckEliciting bool     // any newly acked packet was ack-eliciting
+	lost            []queuedPayload // payloads to queue for retransmission, each in its packet's name
+	lateAcked       []lostPN        // ascending: packets the frame acknowledged after their loss (sentTracker.lost)
+	sawAckEliciting bool            // any newly acked packet was ack-eliciting
 	// newlyAckedECT0 counts the newly acked packets that left marked ECT(0),
 	// whichever path sent them: the peer's counts are cumulative over paths, and
 	// the arithmetic of RFC 9000 §13.4.2.1 reads them against this total.
@@ -859,8 +860,8 @@ func (s *sentTracker) declareLost(out *ackOutcome, p *sentPacket, est *deliveryE
 	}
 	out.lostCount++
 	if len(p.payload) > 0 {
-		out.lost = append(out.lost, p.payload)
-		s.rememberLost(p.pn, p.payload)
+		out.lost = append(out.lost, queuedPayload{payload: p.payload, lost: lostAs(p.pn)})
+		s.rememberLost(p.pn)
 	}
 	if !onPath {
 		return false
@@ -883,13 +884,6 @@ func (s *sentTracker) declareLost(out *ackOutcome, p *sentPacket, est *deliveryE
 	return p.ackEliciting
 }
 
-// lostRef is one entry of sentTracker.lost: a packet declared lost and the
-// payload queued in its name.
-type lostRef struct {
-	pn      uint64
-	payload []byte
-}
-
 // lostMemory bounds sentTracker.lost. lateAcked marks what it takes in one
 // 64-bit word, hence the bound on the bound.
 const lostMemory = 64
@@ -900,26 +894,27 @@ var _ [64 - lostMemory]struct{} // lateAcked's word holds a bit per entry
 // retransmission. s.lost stays ascending by packet number, which is the
 // order losses are declared in nearly always — the insert is an append —
 // and past lostMemory the lowest number, the oldest packet, is forgotten.
-func (s *sentTracker) rememberLost(pn uint64, payload []byte) {
+func (s *sentTracker) rememberLost(pn uint64) {
 	if len(s.lost) == lostMemory {
-		if pn < s.lost[0].pn {
+		if pn < s.lost[0] {
 			return // older than all it would displace
 		}
 		copy(s.lost, s.lost[1:])
 		s.lost = s.lost[:lostMemory-1]
 	}
 	i := len(s.lost)
-	for i > 0 && s.lost[i-1].pn > pn {
+	for i > 0 && s.lost[i-1] > pn {
 		i--
 	}
-	s.lost = append(s.lost, lostRef{})
+	s.lost = append(s.lost, 0)
 	copy(s.lost[i+1:], s.lost[i:])
-	s.lost[i] = lostRef{pn: pn, payload: payload}
+	s.lost[i] = pn
 }
 
 // lateAcked moves the entries of s.lost that the frame's ranges cover to
-// out.lateAcked: packets declared lost that arrived after all. Called only
-// when s.lost holds something, which no connection without loss does.
+// out.lateAcked, ascending: packets declared lost that arrived after all.
+// Called only when s.lost holds something, which no connection without loss
+// does.
 //
 // The ranges come strictly descending and s.lost is ascending, so one merge
 // from the top of both visits each range and each entry once, as markAcked
@@ -929,9 +924,8 @@ func (s *sentTracker) lateAcked(out *ackOutcome, largest uint64, rangeData []byt
 	j := len(s.lost) - 1
 	var took uint64
 	_ = decodeAckRanges(largest, rangeData, func(lo, hi uint64) {
-		for ; j >= 0 && s.lost[j].pn >= lo; j-- {
-			if s.lost[j].pn <= hi {
-				out.lateAcked = append(out.lateAcked, s.lost[j].payload)
+		for ; j >= 0 && s.lost[j] >= lo; j-- {
+			if s.lost[j] <= hi {
 				took |= 1 << j
 			}
 		}
@@ -940,12 +934,13 @@ func (s *sentTracker) lateAcked(out *ackOutcome, largest uint64, rangeData []byt
 		return
 	}
 	kept := s.lost[:0]
-	for k, l := range s.lost {
+	for k, pn := range s.lost {
 		if took&(1<<k) == 0 {
-			kept = append(kept, l)
+			kept = append(kept, pn)
+		} else {
+			out.lateAcked = append(out.lateAcked, lostAs(pn))
 		}
 	}
-	clear(s.lost[len(kept):])
 	s.lost = kept
 }
 

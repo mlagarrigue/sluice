@@ -43,7 +43,7 @@ func TestSupersededCreditLeavesTheResendQueue(t *testing.T) {
 			}
 		}
 		for _, p := range sp.retrans.all() {
-			if has(p) {
+			if has(p.payload) {
 				grants++
 			}
 		}
@@ -167,9 +167,9 @@ func TestALostConnectionIDFrameGoesBackOnTheResendQueue(t *testing.T) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			sp := &c.spaces[spaceApplication]
-			c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: [][]byte{tc.payload}})
+			c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: []queuedPayload{{payload: tc.payload}}})
 			queued := sp.retrans.all()
-			if len(queued) != 1 || !bytes.Equal(queued[0], tc.payload) {
+			if len(queued) != 1 || !bytes.Equal(queued[0].payload, tc.payload) {
 				t.Errorf("a lost packet carrying %s: resend queue %x, want exactly its payload %x", tc.name, queued, tc.payload)
 			}
 		})

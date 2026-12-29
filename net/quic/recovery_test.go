@@ -83,7 +83,7 @@ func TestPacketThresholdLoss(t *testing.T) {
 	if out.newlyAckedCount != 1 || out.newlyAcked != 100 {
 		t.Fatalf("acked %d packets, %d bytes", out.newlyAckedCount, out.newlyAcked)
 	}
-	if len(out.lost) != 1 || out.lost[0][0] != 0 {
+	if len(out.lost) != 1 || out.lost[0].payload[0] != 0 {
 		t.Fatalf("lost payloads = %v, want packet 0's", out.lost)
 	}
 	// Packets 1 and 2 are too new by count and not past the time threshold.
@@ -145,7 +145,7 @@ func TestTimeThresholdLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.lost) != 1 || out.lost[0][0] != 0 {
+	if len(out.lost) != 1 || out.lost[0].payload[0] != 0 {
 		t.Fatalf("lost = %v, want the second-old packet", out.lost)
 	}
 }
@@ -182,7 +182,7 @@ func TestLossTimerSparesPacketsPastLargestAcked(t *testing.T) {
 
 	// Long after the timer matured, both 0 and 2 are older than the threshold.
 	out = s.collectTimeLosses(s.lossTime.Add(time.Second), &rtt, nil)
-	if len(out.lost) != 1 || out.lost[0][0] != 0 {
+	if len(out.lost) != 1 || out.lost[0].payload[0] != 0 {
 		t.Fatalf("lost = %v, want packet 0 alone: packet 2 was sent after the largest acknowledged", out.lost)
 	}
 	if len(s.packets) != 1 || s.packets[0].pn != 2 {
@@ -219,7 +219,7 @@ func TestLossTimerDeclaresAtTheInstantItMatures(t *testing.T) {
 	}
 
 	out := s.collectTimeLosses(matured, &rtt, nil)
-	if len(out.lost) != 1 || out.lost[0][0] != 0 {
+	if len(out.lost) != 1 || out.lost[0].payload[0] != 0 {
 		t.Fatalf("at the matured instant: lost = %v, want packet 0", out.lost)
 	}
 	if !s.lossTime.IsZero() {

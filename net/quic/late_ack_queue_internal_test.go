@@ -1,0 +1,317 @@
+package quic
+
+import (
+	"testing"
+	"time"
+)
+
+// RFC 9000 §13.3: "A sender SHOULD avoid retransmitting information from
+// packets once they are acknowledged. This includes packets that are
+// acknowledged after being declared lost, which can happen in the presence
+// of network reordering."
+//
+// Each test below declares packet 0 lost by the packet threshold (§6.1.1),
+// changes what the retransmission queue holds for it in one of the ways the
+// sender does — a prune as it is queued, a prune at the head of a pass the
+// window stops, a cut to a smaller datagram, the rest of a probe's cut, a
+// send refused after a cut — then acknowledges packet 0 after all. Whatever
+// form the payload took, the late acknowledgement empties the queue and the
+// next pass resends nothing. The control case of each runs the same steps
+// with the payload left as it was queued. These used to fail: the late
+// acknowledgement recognised the payload by the slice declareLost had
+// handed the queue, and any of those changes put another slice there.
+
+// lateAckScene is a connection with one stream the peer gave credit to, a
+// round trip of a second already measured — the ACKs' own few-microsecond
+// samples then leave the time threshold (§6.1.2) far above the gaps between
+// the sends — the skipped packet number out of reach, and a congestion
+// window that opens when open says so.
+type lateAckScene struct {
+	t    *testing.T
+	c    *Conn
+	s    *Stream
+	sp   *space
+	peer ackTracker
+	open func() bool
+}
+
+// gatedWindow is a congestion controller whose window has room only when
+// allow says so; the rest is the wrapped controller's. Called under mu.
+type gatedWindow struct {
+	congestionController
+	allow func() bool
+}
+
+func (g *gatedWindow) canSend(int) bool { return g.allow() }
+
+func newLateAckScene(t *testing.T) *lateAckScene {
+	t.Helper()
+	c := newResetReplayConn(t)
+	s, err := c.OpenStreamsTo(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &lateAckScene{t: t, c: c, s: s, sp: &c.spaces[spaceApplication], open: func() bool { return true }}
+	l.locked(func() {
+		l.sp.sent.skipArmed, l.sp.sent.nextSkip = true, 1<<60
+		s.sendQ.max, c.connSend.max = 1<<20, 1<<20
+		c.rtt.sample(time.Second, 0)
+		c.cc = &gatedWindow{congestionController: c.cc, allow: func() bool { return l.open() }}
+	})
+	return l
+}
+
+// locked runs f under mu, released however f leaves.
+func (l *lateAckScene) locked(f func()) {
+	l.c.mu.Lock()
+	defer l.c.mu.Unlock()
+	f()
+}
+
+// write sends packets 0 to 3, the first carrying first bytes of stream
+// data, the three others one byte each.
+func (l *lateAckScene) write(first int) {
+	l.t.Helper()
+	if _, err := l.s.Write(make([]byte, first)); err != nil {
+		l.t.Fatal(err)
+	}
+	for i := range 3 {
+		if _, err := l.s.Write([]byte{byte('a' + i)}); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	if n := l.tracked(); n != 4 {
+		l.t.Fatalf("setup: %d packets tracked after four writes, want 4", n)
+	}
+}
+
+// ack has the peer acknowledge pns, on top of what it acknowledged before.
+func (l *lateAckScene) ack(pns ...uint64) {
+	l.t.Helper()
+	now := time.Now()
+	for _, pn := range pns {
+		l.peer.record(pn, now)
+	}
+	if err := l.c.handleAck(spaceApplication, ackFrameFor(l.t, &l.peer), now); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l *lateAckScene) queued() (n int) {
+	l.locked(func() { n = l.sp.retrans.len() })
+	return n
+}
+
+func (l *lateAckScene) tracked() (n int) {
+	l.locked(func() { n = len(l.sp.sent.packets) })
+	return n
+}
+
+// retransmit runs a retransmission pass and returns how many packets it
+// sent.
+func (l *lateAckScene) retransmit() (sent int) {
+	l.locked(func() {
+		before := len(l.sp.sent.packets)
+		l.c.retransmitLocked()
+		sent = len(l.sp.sent.packets) - before
+	})
+	return sent
+}
+
+// loseZero declares packet 0 lost by acknowledging packet 3 alone, and
+// checks its payload is the one queued.
+func (l *lateAckScene) loseZero() {
+	l.t.Helper()
+	l.ack(3)
+	if n := l.queued(); n != 1 {
+		l.t.Fatalf("setup: %d payloads queued after packet 3 was acknowledged alone, want packet 0's", n)
+	}
+}
+
+// lateAckZero acknowledges packet 0 after all, with the window open, and
+// checks nothing is left to resend.
+func (l *lateAckScene) lateAckZero() {
+	l.t.Helper()
+	l.ack(0)
+	l.open = func() bool { return true }
+	if queued, resent := l.queued(), l.retransmit(); queued != 0 || resent != 0 {
+		l.t.Errorf("after the late acknowledgement of packet 0: %d payloads queued, %d packets resent, want none of either (§13.3)", queued, resent)
+	}
+}
+
+// Given packet 0 carrying a MAX_DATA a later grant superseded before the
+// loss, its payload pruned of that frame as it is queued; when packet 0 is
+// acknowledged after all; then nothing of it is queued or resent.
+func TestALateAcknowledgementTakesAPayloadPrunedWhenQueued(t *testing.T) {
+	for _, pruned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control", true: "pruned"}[pruned], func(t *testing.T) {
+			l := newLateAckScene(t)
+			l.locked(func() {
+				l.c.connRecv.max = 100
+				l.c.grants = appendFrame(nil, frameMaxData, 100) // rides packet 0
+			})
+			l.write(1)
+			if pruned {
+				l.locked(func() { l.c.connRecv.max = 200 })
+			}
+			l.loseZero()
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0's payload queued whole, then made stale in part by a grant,
+// and pruned at the head of a retransmission pass the window stops; when
+// packet 0 is acknowledged after all; then nothing of it is queued or
+// resent.
+func TestALateAcknowledgementTakesAPayloadPrunedAtTheHead(t *testing.T) {
+	for _, pruned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control", true: "pruned"}[pruned], func(t *testing.T) {
+			l := newLateAckScene(t)
+			l.locked(func() {
+				l.c.connRecv.max = 100
+				l.c.grants = appendFrame(nil, frameMaxData, 100)
+			})
+			l.write(1)
+			l.open = func() bool { return false }
+			l.loseZero()
+			if pruned {
+				l.locked(func() { l.c.connRecv.max = 200 })
+			}
+			if sent, queued := l.retransmit(), l.queued(); sent != 0 || queued != 1 {
+				t.Fatalf("setup: the pass the window stops sent %d packets and left %d payloads, want 0 and 1", sent, queued)
+			}
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0 filled for a datagram size the path no longer carries, its
+// payload cut by a retransmission pass that sends the first part and leaves
+// the rest at the head; when packet 0 is acknowledged after all; then the
+// rest is not queued or resent.
+func TestALateAcknowledgementTakesTheRestOfACut(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control", true: "cut"}[cut], func(t *testing.T) {
+			l := newLateAckScene(t)
+			var chunk int
+			l.locked(func() {
+				l.c.setMaxDatagramLocked(1452)
+				chunk = l.c.maxStreamChunk()
+			})
+			l.write(chunk)
+			if cut {
+				l.locked(func() { l.c.setMaxDatagramLocked(1200) }) // what resetPMTULocked does
+			}
+			limit := 0
+			l.open = func() bool { return len(l.sp.sent.packets) < limit }
+			l.loseZero()
+			want := 0
+			if cut {
+				want = 1 // the first part leaves, the rest stays
+			}
+			limit = l.tracked() + want
+			if sent, queued := l.retransmit(), l.queued(); sent != want || queued != 1 {
+				t.Fatalf("setup: the pass sent %d packets and left %d payloads, want %d and 1", sent, queued, want)
+			}
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0's payload cut by a probe with less room than it, the rest
+// put back at the head; when packet 0 is acknowledged after all; then the
+// rest is not queued or resent.
+func TestALateAcknowledgementTakesTheRestOfAProbeCut(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control", true: "cut"}[cut], func(t *testing.T) {
+			l := newLateAckScene(t)
+			l.write(600)
+			l.loseZero()
+			room, want := 1000, 0
+			if cut {
+				room, want = 200, 1
+			}
+			var ok bool
+			l.locked(func() { _, ok = l.c.takeProbeLocked(spaceApplication, room) })
+			if queued := l.queued(); !ok || queued != want {
+				t.Fatalf("setup: the probe took a payload %v and left %d queued, want true and %d", ok, queued, want)
+			}
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0's payload cut by a retransmission pass, the first part
+// withheld by the anti-amplification limit and put back ahead of the rest
+// — two payloads queued for one lost packet; when packet 0 is acknowledged
+// after all; then neither is queued or resent.
+func TestALateAcknowledgementTakesAPayloadAWithheldSendGaveBack(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control", true: "cut"}[cut], func(t *testing.T) {
+			l := newLateAckScene(t)
+			var chunk int
+			l.locked(func() {
+				l.c.setMaxDatagramLocked(1452)
+				chunk = l.c.maxStreamChunk()
+			})
+			l.write(chunk)
+			if cut {
+				l.locked(func() { l.c.setMaxDatagramLocked(1200) })
+			}
+			l.loseZero()
+			want := 1
+			if cut {
+				want = 2
+			}
+			l.locked(func() { l.c.amplActive, l.c.amplRecv, l.c.amplSent = true, 0, 0 })
+			if sent, queued := l.retransmit(), l.queued(); sent != 0 || queued != want {
+				t.Fatalf("setup: the withheld pass sent %d packets and left %d payloads, want 0 and %d", sent, queued, want)
+			}
+			l.locked(func() { l.c.amplActive = false })
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0's payload taken by a probe — whole, or cut and then its
+// rest taken too — and both packets refused by the sent record at its
+// bound, what they carried put back at the head; when packet 0 is
+// acknowledged after all; then nothing of it is queued or resent.
+func TestALateAcknowledgementTakesAPayloadARefusedProbeGaveBack(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		t.Run(map[bool]string{false: "control", true: "cut"}[cut], func(t *testing.T) {
+			l := newLateAckScene(t)
+			var chunk int
+			l.locked(func() {
+				l.c.setMaxDatagramLocked(1452)
+				chunk = l.c.maxStreamChunk()
+			})
+			l.write(chunk)
+			if cut {
+				l.locked(func() { l.c.setMaxDatagramLocked(1200) })
+			}
+			l.ack(1, 2, 3) // packet 0 lost, nothing else in flight to lift
+			if n := l.queued(); n != 1 {
+				t.Fatalf("setup: %d payloads queued after packets 1 to 3 were acknowledged, want packet 0's", n)
+			}
+			want := 1
+			if cut {
+				want = 2
+			}
+			l.locked(func() {
+				// The record at its bound: one packet in it, with nothing a
+				// probe could lift.
+				l.sp.sent.record(sentPacket{pn: l.sp.nextPN, ackEliciting: true})
+				l.sp.nextPN++
+				l.sp.sent.limit = 1
+				l.c.sendProbeLocked(spaceApplication)
+				l.sp.sent.limit, l.c.recordFull = 0, false
+			})
+			if queued := l.queued(); queued != want {
+				t.Fatalf("setup: the refused probe left %d payloads queued, want %d", queued, want)
+			}
+			l.lateAckZero()
+		})
+	}
+}

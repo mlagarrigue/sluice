@@ -26,7 +26,7 @@ func queueLostPayloads(t *testing.T, c *Conn) (sp *space, initial int) {
 	payload := make([]byte, 1100)
 	payload[0] = framePing // PING then PADDING: a payload one packet carries
 	for range 30 {
-		sp.retrans.pushLast(append([]byte(nil), payload...))
+		sp.retrans.pushLast(0, append([]byte(nil), payload...))
 	}
 	return sp, initial
 }
@@ -119,7 +119,7 @@ func TestALostPayloadOfTheProvenSizeLeavesOnAFullBucket(t *testing.T) {
 		c.pmtuProbeAckedLocked(7)
 		cc.cwnd = 1 << 22
 		sp := &c.spaces[spaceApplication]
-		sp.retrans = payloadQueue{slots: [][]byte{slices.Repeat([]byte{framePing}, 2*size)}}
+		sp.retrans = queueOf([][]byte{slices.Repeat([]byte{framePing}, 2*size)}...)
 		c.pacer.tokens, c.pacer.last = c.pacer.burst, time.Now()
 		before := sp.nextPN
 		c.retransmitLocked()

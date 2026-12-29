@@ -243,11 +243,11 @@ func TestAStreamsBlockedOfAnOutOfOrderRefusalLeavesAndIsReplayed(t *testing.T) {
 
 		// Its packet is lost: it goes again, and stays owed behind a shut window.
 		c.reno().inFlight = c.reno().cwnd
-		c.queueLostLocked(sp, ackOutcome{lost: [][]byte{sent}, lostCount: 1})
+		c.queueLostLocked(sp, ackOutcome{lost: []queuedPayload{{payload: sent}}, lostCount: 1})
 		c.retransmitLocked()
 		var again []Frame
 		for _, p := range sp.retrans.all() {
-			again = append(again, framesOfType(t, p, frameStreamsBlocked)...)
+			again = append(again, framesOfType(t, p.payload, frameStreamsBlocked)...)
 		}
 		if got := limits(again); len(got) != 1 || got[0] != 2 {
 			t.Fatalf("STREAMS_BLOCKED limits waiting to go again: %v, want [2]", got)

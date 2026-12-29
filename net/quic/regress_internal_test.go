@@ -466,7 +466,7 @@ func TestProcessAckWithSeveralRanges(t *testing.T) {
 	}
 	// Of the survivors 3, 4, 7, 8: packets 3 and 4 sit packetThreshold below
 	// the largest acknowledged and are declared lost; 7 and 8 stay in flight.
-	if len(out.lost) != 2 || out.lost[0][0] != 3 || out.lost[1][0] != 4 {
+	if len(out.lost) != 2 || out.lost[0].payload[0] != 3 || out.lost[1].payload[0] != 4 {
 		t.Errorf("lost payloads = %v, want packets 3 and 4", out.lost)
 	}
 	var kept []uint64

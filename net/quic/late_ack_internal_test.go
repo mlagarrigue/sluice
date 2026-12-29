@@ -1,7 +1,6 @@
 package quic
 
 import (
-	"cmp"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -75,6 +74,24 @@ func TestALateAcknowledgementTakesThePayloadOffTheResendQueue(t *testing.T) {
 	}
 }
 
+// A late acknowledgement takes off the queue only what waits in the name of
+// the packet it acknowledges (RFC 9000 §13.3): a payload queued for no lost
+// packet — a CRYPTO frame the window held back, a Retry's restart — stays,
+// even when the packet acknowledged is number 0, whose name is the first
+// after "none".
+func TestALateAcknowledgementLeavesWhatNoLostPacketQueued(t *testing.T) {
+	l := newLateAckScene(t)
+	l.write(1)
+	l.loseZero()
+	l.locked(func() { l.sp.retrans.pushLast(0, []byte{framePing}) })
+	l.ack(0)
+	var left []queuedPayload
+	l.locked(func() { left = append(left, l.sp.retrans.all()...) })
+	if len(left) != 1 || left[0].lost != 0 {
+		t.Errorf("after the late acknowledgement of packet 0: queue %v, want the payload queued for no lost packet alone", left)
+	}
+}
+
 // ackRangesOneApart encodes the ranges of an ACK frame naming n single
 // packets below its largest, one unacknowledged number between two: the
 // most ranges per byte a peer can send.
@@ -98,7 +115,7 @@ func benchLateAcked(b *testing.B, lost int) {
 	data := ackRangesOneApart(ranges)
 	var s sentTracker
 	for k := lost; k > 0; k-- {
-		s.rememberLost(largest-uint64(2*k-1), []byte{framePing})
+		s.rememberLost(largest - uint64(2*k-1))
 	}
 	var out ackOutcome
 	b.ReportAllocs()
@@ -126,8 +143,9 @@ func encodeAckRanges(ranges [][2]uint64) (largest uint64, data []byte) {
 }
 
 // lateAcked takes exactly the remembered losses some range covers, whatever
-// the order losses were declared in and however many were forgotten, and
-// leaves the rest ascending: checked against a direct scan.
+// the order losses were declared in and however many were forgotten, hands
+// them over ascending — handleAck searches them — and leaves the rest
+// ascending: checked against a direct scan.
 func TestLateAckedTakesWhatTheRangesCover(t *testing.T) {
 	rng := rand.New(rand.NewPCG(19, 13)) //nolint:gosec // G404: a seeded table, reproducible on purpose
 	for round := range 2000 {
@@ -139,9 +157,9 @@ func TestLateAckedTakesWhatTheRangesCover(t *testing.T) {
 				continue
 			}
 			all = append(all, pn)
-			s.rememberLost(pn, []byte{byte(pn), byte(pn >> 8)})
+			s.rememberLost(pn)
 		}
-		if !slices.IsSortedFunc(s.lost, func(a, b lostRef) int { return cmp.Compare(a.pn, b.pn) }) {
+		if !slices.IsSorted(s.lost) {
 			t.Fatalf("round %d: remembered losses out of order", round)
 		}
 		var ranges [][2]uint64
@@ -155,26 +173,22 @@ func TestLateAckedTakesWhatTheRangesCover(t *testing.T) {
 		}
 		var want, kept []uint64
 		for _, l := range s.lost {
-			covered := slices.ContainsFunc(ranges, func(r [2]uint64) bool { return r[0] <= l.pn && l.pn <= r[1] })
+			covered := slices.ContainsFunc(ranges, func(r [2]uint64) bool { return r[0] <= l && l <= r[1] })
 			if covered {
-				want = append(want, l.pn)
+				want = append(want, l)
 			} else {
-				kept = append(kept, l.pn)
+				kept = append(kept, l)
 			}
 		}
 		largest, data := encodeAckRanges(ranges)
 		var out ackOutcome
 		s.lateAcked(&out, largest, data)
-		var got, left []uint64
+		var got []uint64
 		for _, p := range out.lateAcked {
-			got = append(got, uint64(p[0])|uint64(p[1])<<8)
+			got = append(got, uint64(p)-1)
 		}
-		for _, l := range s.lost {
-			left = append(left, l.pn)
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, want) || !slices.Equal(left, kept) {
-			t.Fatalf("round %d: took %v, want %v; kept %v, want %v", round, got, want, left, kept)
+		if !slices.Equal(got, want) || !slices.Equal(s.lost, kept) {
+			t.Fatalf("round %d: took %v, want %v; kept %v, want %v", round, got, want, s.lost, kept)
 		}
 	}
 }

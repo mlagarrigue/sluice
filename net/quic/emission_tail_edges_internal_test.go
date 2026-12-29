@@ -180,7 +180,7 @@ func TestCryptoChunksAtTheirEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	f, _, err := parseFrame(c.spaces[spaceInitial].retrans.first())
+	f, _, err := parseFrame(c.spaces[spaceInitial].retrans.first().payload)
 	c.mu.Unlock()
 	if err != nil || len(f.Data) != chunk {
 		t.Errorf("first chunk beside a 100-byte token: %d bytes, %v; want %d", len(f.Data), err, chunk)
@@ -197,7 +197,7 @@ func TestCryptoChunksAtTheirEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	f, _, err = parseFrame(c.spaces[spaceInitial].retrans.first())
+	f, _, err = parseFrame(c.spaces[spaceInitial].retrans.first().payload)
 	c.mu.Unlock()
 	if err != nil || len(f.Data) != chunk {
 		t.Errorf("first chunk without a token: %d bytes, %v; want %d", len(f.Data), err, chunk)
@@ -240,7 +240,7 @@ func TestRetransmissionGates(t *testing.T) {
 	payload := bytes.Repeat([]byte{framePing}, 10)
 	c, cc := appConn(t)
 	c.mu.Lock()
-	c.spaces[spaceApplication].retrans = payloadQueue{slots: [][]byte{payload}}
+	c.spaces[spaceApplication].retrans = queueOf([][]byte{payload}...)
 	cc.inFlight = cc.cwnd - (len(payload) + 63)
 	c.retransmitLocked()
 	if c.spaces[spaceApplication].retrans.len() != 1 {
@@ -252,7 +252,7 @@ func TestRetransmissionGates(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cc.cwnd = 2400
-	c.spaces[spaceApplication].retrans = payloadQueue{slots: [][]byte{payload}}
+	c.spaces[spaceApplication].retrans = queueOf([][]byte{payload}...)
 	c.pacer = pacer{burst: 1 << 20, tokens: int64(len(payload)), last: time.Now()}
 	c.retransmitLocked()
 	if c.spaces[spaceApplication].retrans.len() != 1 {
@@ -309,7 +309,7 @@ func TestProbeSkipsEmptiedPayloads(t *testing.T) {
 			sp.sent.record(sentPacket{pn: 1, ackEliciting: true, payload: []byte{framePing}})
 			sp.nextPN = 2
 		} else {
-			sp.retrans = payloadQueue{slots: [][]byte{staleBlocked(), {framePing}}}
+			sp.retrans = queueOf([][]byte{staleBlocked(), {framePing}}...)
 		}
 		before := sp.nextPN
 		c.sendProbeLocked(spaceApplication)
@@ -333,7 +333,7 @@ func TestEarlyResendNeedsAPayload(t *testing.T) {
 	if c.earlyResends != 0 {
 		t.Errorf("%d early resends with nothing to resend", c.earlyResends)
 	}
-	sp.retrans = payloadQueue{slots: [][]byte{{framePing}}}
+	sp.retrans = queueOf([][]byte{{framePing}}...)
 	c.resendEarlyLocked()
 	if c.earlyResends != 1 {
 		t.Errorf("%d early resends with a payload queued, want 1", c.earlyResends)

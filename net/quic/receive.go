@@ -1108,7 +1108,7 @@ func (c *Conn) handleRetry(h longHeader) {
 	for _, space := range []int{spaceInitial, spaceApplication} {
 		sp := &c.spaces[space]
 		payloads, inFlight := sp.sent.takeAll()
-		sp.retrans.pushLast(payloads...)
+		sp.retrans.pushLast(0, payloads...)
 		c.cc.onLifted(inFlight)
 	}
 	// RFC 9002 §6.3: a Retry resets congestion control and loss recovery
@@ -1990,14 +1990,19 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 		return &transportError{code: transportFrameEncoding, err: err}
 	}
 	if len(out.lateAcked) > 0 {
-		// Packets declared lost that arrived after all: what is still
-		// queued in their name leaves the queue (RFC 9000 §13.3), told
-		// apart by the slice itself — the queue holds the payload
-		// declareLost handed it, not a copy.
-		sp.retrans.remove(func(q []byte) bool {
-			return slices.ContainsFunc(out.lateAcked, func(l []byte) bool {
-				return len(q) > 0 && len(l) > 0 && &q[0] == &l[0]
-			})
+		// Packets declared lost that arrived after all: what the queue still
+		// holds in their name leaves it (RFC 9000 §13.3), told apart by the
+		// packet number each queued payload carries — whatever the payload
+		// became since it was queued: pruned of stale frames, cut to a
+		// smaller datagram, given back by a send that was refused. A part
+		// that already went again in a new packet belongs to that packet,
+		// whose own acknowledgement or loss decides its fate. One walk of
+		// the queue, a binary search per payload in at most lostMemory
+		// numbers; and each remembered loss is taken once, so a peer buys
+		// a walk only with a packet this end declared lost.
+		sp.retrans.remove(func(q queuedPayload) bool {
+			_, late := slices.BinarySearch(out.lateAcked, q.lost)
+			return late
 		})
 	}
 	if out.largestWasNew && out.largestEliciting {

@@ -381,7 +381,7 @@ func TestARefusedZeroRTTForgetsTheResetsNotedBeforeIt(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	sp := &c.spaces[spaceApplication]
-	c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: [][]byte{streamFrame(nil, s.ID(), 0, "request", false)}})
+	c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: []queuedPayload{{payload: streamFrame(nil, s.ID(), 0, "request", false)}}})
 	if got := sp.retrans.len(); got != 1 {
 		t.Errorf("a lost packet of stream %d opened after the refusal: %d payloads queued for resend, want 1", s.ID(), got)
 	}
@@ -657,7 +657,7 @@ func TestRefusedZeroRTTGatheredPacketDoesNotLeaveInOneRTT(t *testing.T) {
 		}
 	}
 	for _, r := range sp.retrans.all() {
-		if bytes.Contains(r, marker[:64]) {
+		if bytes.Contains(r.payload, marker[:64]) {
 			queued++
 		}
 	}

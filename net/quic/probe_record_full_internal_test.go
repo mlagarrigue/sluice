@@ -39,7 +39,7 @@ func TestARefusedProbeKeepsEveryPayload(t *testing.T) {
 			sp.sent.record(sentPacket{pn: 0, ackEliciting: true, payload: []byte{framePing}})
 			sp.sent.record(sentPacket{pn: 1, ackEliciting: true, payload: []byte{framePing}})
 			sp.nextPN = 2
-			sp.retrans = payloadQueue{slots: [][]byte{{framePing}, {framePing}}}
+			sp.retrans = queueOf([][]byte{{framePing}, {framePing}}...)
 			sp.sent.limit = tc.bound
 			q0, r0 := charges(c)
 			if q0+r0 != 4 {

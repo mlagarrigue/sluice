@@ -71,7 +71,10 @@ func (b *probeBudget) checkTracked(t *testing.T) {
 	for space, n := range b.flights {
 		held := make([]bool, n)
 		sp := &b.c.spaces[space]
-		payloads := append([][]byte(nil), sp.retrans.all()...)
+		var payloads [][]byte
+		for _, q := range sp.retrans.all() {
+			payloads = append(payloads, q.payload)
+		}
 		for _, p := range sp.sent.packets {
 			payloads = append(payloads, p.payload)
 		}
@@ -108,7 +111,7 @@ func (b *probeBudget) checkQueued(t *testing.T, left int64) {
 			t.Fatalf("budget %d: space %d queues %d payloads, want the rest of a cut one at most", left, space, sp.retrans.len())
 		}
 		for _, p := range sp.retrans.all() {
-			f, _, err := parseFrame(p)
+			f, _, err := parseFrame(p.payload)
 			if err != nil {
 				t.Fatalf("budget %d: space %d queues a payload that does not parse: %v", left, space, err)
 			}

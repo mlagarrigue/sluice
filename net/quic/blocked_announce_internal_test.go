@@ -56,7 +56,7 @@ func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
 			}
 			// The packet that carried it is lost and queued to go again.
 			sp := &c.spaces[spaceApplication]
-			sp.retrans.pushLast(c.control)
+			sp.retrans.pushLast(0, c.control)
 			c.control = nil
 
 			tc.spend(c, s, true)
@@ -112,7 +112,7 @@ func TestABlockedFramePrunedFromAPayloadTheWindowHoldsIsAnnouncedOnce(t *testing
 			// The packet that carried the frame, beside stream data, is lost
 			// and queued to go again.
 			sp := &c.spaces[spaceApplication]
-			sp.retrans.pushLast(append(streamFrame(nil, s.id, 0, "data", false), c.control...))
+			sp.retrans.pushLast(0, append(streamFrame(nil, s.id, 0, "data", false), c.control...))
 			c.control = nil
 
 			tc.spend(c, s, true)
@@ -125,7 +125,7 @@ func TestABlockedFramePrunedFromAPayloadTheWindowHoldsIsAnnouncedOnce(t *testing
 			c.sendBlockedFramesLocked(s)
 			got := queuedFrames(t, c, tc.typ)
 			for _, p := range sp.retrans.all() {
-				got = append(got, framesOfType(t, p, tc.typ)...)
+				got = append(got, framesOfType(t, p.payload, tc.typ)...)
 			}
 			if len(got) != 1 || got[0].value != 1000 {
 				t.Errorf("credit spent again at limit 1000 after the replay pass stopped at the window: %v queued or to go again, want one at 1000", got)
@@ -216,7 +216,7 @@ func TestABlockedFrameAProbeDropsIsAnnouncedAgain(t *testing.T) {
 						t.Fatalf("setup: %v in flight, %d bytes still queued, want one frame in flight", got, len(c.control))
 					}
 					p, ok := c.takeProbeLocked(spaceApplication, room)
-					if ok == giveUp || len(framesOfType(t, p, tc.typ)) != 0 {
+					if ok == giveUp || len(framesOfType(t, p.payload, tc.typ)) != 0 {
 						t.Fatalf("setup: the probe took %v (%v), want the stale frame dropped or the probe given up", p, ok)
 					}
 					var inFlight int
@@ -342,7 +342,7 @@ func TestALostBlockedFrameAtAnOlderLimitLeavesTheNewAnnouncement(t *testing.T) {
 			sent()
 
 			c.mu.Lock()
-			c.queueLostLocked(&c.spaces[spaceApplication], ackOutcome{lost: [][]byte{old}, lostCount: 1})
+			c.queueLostLocked(&c.spaces[spaceApplication], ackOutcome{lost: []queuedPayload{{payload: old}}, lostCount: 1})
 			if n := c.spaces[spaceApplication].retrans.len(); n != 0 {
 				c.mu.Unlock()
 				t.Fatalf("setup: the frame at the older limit is queued to go again (%d payloads)", n)
@@ -663,7 +663,7 @@ func twoBlockedCopies(t *testing.T, twin bool) *Conn {
 		c.control = appendFrame(nil, frameMaxData, c.connRecv.max)
 		c.control = append(c.control, db...)
 		if twin {
-			sp.retrans.pushLast(append([]byte(nil), db...))
+			sp.retrans.pushLast(0, append([]byte(nil), db...))
 		}
 		c.reno().inFlight = c.reno().cwnd // window shut
 
@@ -673,7 +673,7 @@ func twoBlockedCopies(t *testing.T, twin bool) *Conn {
 		}
 		if twin {
 			p, ok := c.takeProbeLocked(spaceApplication, 1200)
-			if !ok || len(framesOfType(t, p, frameDataBlocked)) != 0 {
+			if !ok || len(framesOfType(t, p.payload, frameDataBlocked)) != 0 {
 				t.Fatalf("setup: the probe took %x (%v), want the stale copy dropped", p, ok)
 			}
 			if c.connSend.blockedSent {
@@ -810,7 +810,7 @@ func TestABlockedFrameStaleInAPacketDeclaredLostDoesNotGoAgain(t *testing.T) {
 				t.Fatalf("setup: %d packets declared lost, want the one", c.lostPackets)
 			}
 			for _, p := range sp.retrans.all() {
-				if got := framesOfType(t, p, tc.typ); len(got) != 0 {
+				if got := framesOfType(t, p.payload, tc.typ); len(got) != 0 {
 					t.Errorf("the lost packet's stale frame is queued to go again: %v", got)
 				}
 			}

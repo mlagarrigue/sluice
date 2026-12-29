@@ -5,51 +5,58 @@ import (
 	"testing"
 )
 
-// The queue against a plain slice, over every operation.
+// queueOf is a queue holding payloads, in order and in the name of no lost
+// packet.
+func queueOf(payloads ...[]byte) payloadQueue {
+	var q payloadQueue
+	q.pushLast(0, payloads...)
+	return q
+}
+
+// The queue against a plain slice, over every operation: the payloads keep
+// their order, and each the lost packet it was queued in the name of.
 func TestPayloadQueueKeepsTheOrder(t *testing.T) {
 	var q payloadQueue
-	var want []byte
+	var want []queuedPayload
 	next := byte(0)
 	payload := func() []byte { next++; return []byte{next} }
 	for i := range 200 {
 		switch i % 7 {
 		case 0, 1:
 			a, b := payload(), payload()
-			q.pushLast(a, b)
-			want = append(want, a[0], b[0])
+			lost := lostAs(uint64(a[0]))
+			q.pushLast(lost, a, b)
+			want = append(want, queuedPayload{a, lost}, queuedPayload{b, lost})
 		case 2, 3:
 			a, b := payload(), payload()
-			q.pushFirst(a, b)
-			want = append([]byte{a[0], b[0]}, want...)
+			q.pushFirst(0, a, b)
+			want = append([]queuedPayload{{a, 0}, {b, 0}}, want...)
 		case 4, 5:
 			q.popFirst()
 			want = want[1:]
 		case 6:
-			drop := func(b byte) bool { return b%5 == 0 }
-			q.remove(func(p []byte) bool { return drop(p[0]) })
+			drop := func(p queuedPayload) bool { return p.payload[0]%5 == 0 }
+			q.remove(drop)
 			want = slices.DeleteFunc(want, drop)
 		}
-		got := make([]byte, 0, q.len())
-		for _, p := range q.all() {
-			got = append(got, p[0])
+		same := func(a, b queuedPayload) bool { return a.payload[0] == b.payload[0] && a.lost == b.lost }
+		if !slices.EqualFunc(q.all(), want, same) {
+			t.Fatalf("after operation %d: %v, want %v", i, q.all(), want)
 		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("after operation %d: %v, want %v", i, got, want)
-		}
-		if len(want) > 0 && q.first()[0] != want[0] {
-			t.Fatalf("after operation %d: first %d, want %d", i, q.first()[0], want[0])
+		if len(want) > 0 && !same(q.first(), want[0]) {
+			t.Fatalf("after operation %d: first %v, want %v", i, q.first(), want[0])
 		}
 		// A slot outside the queue holds nothing: a payload left there would
 		// stay reachable, and unfreed, until the array goes.
 		free := slices.Concat(q.slots[:q.head], q.slots[len(q.slots):cap(q.slots)])
-		if held := slices.IndexFunc(free, func(p []byte) bool { return p != nil }); held >= 0 {
+		if held := slices.IndexFunc(free, func(p queuedPayload) bool { return p.payload != nil || p.lost != 0 }); held >= 0 {
 			t.Fatalf("after operation %d: free slot %d of %d still holds %v", i, held, len(free), free[held])
 		}
 	}
 	for q.len() > 0 {
 		q.popFirst()
 	}
-	if q.slots != nil || q.first() != nil {
+	if q.slots != nil || q.first().payload != nil {
 		t.Errorf("an emptied queue keeps an array of %d, first %v", cap(q.slots), q.first())
 	}
 }
@@ -61,9 +68,9 @@ func TestPuttingAPayloadBackDoesNotMoveTheQueue(t *testing.T) {
 	const queued = 20_000
 	sp := &space{}
 	for range queued {
-		sp.retrans.pushLast([]byte{framePing})
+		sp.retrans.pushLast(0, []byte{framePing})
 	}
-	last := func() *[]byte { all := sp.retrans.all(); return &all[len(all)-1] }
+	last := func() *queuedPayload { all := sp.retrans.all(); return &all[len(all)-1] }
 	moves := 0
 	for range queued {
 		before := last()

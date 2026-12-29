@@ -149,7 +149,7 @@ func TestZeroRTTPacketPendingAtTheKeyChangeLeaves(t *testing.T) {
 	}
 	queued := false
 	for _, r := range sp.retrans.all() {
-		queued = queued || bytes.Contains(r, marker[:64])
+		queued = queued || bytes.Contains(r.payload, marker[:64])
 	}
 	c.mu.Unlock()
 	if zeroRTT == 0 || !recorded {
@@ -201,7 +201,7 @@ func TestSealWithoutZeroRTTKeysRequeuesThePayload(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	sp := &c.spaces[spaceApplication]
-	sp.retrans = payloadQueue{slots: [][]byte{[]byte("already queued")}}
+	sp.retrans = queueOf([][]byte{[]byte("already queued")}...)
 	frames := []byte("stream frames under 0-RTT")
 	p := &pendingPacket{
 		sp: sp, space: spaceApplication, early: true,
@@ -212,8 +212,8 @@ func TestSealWithoutZeroRTTKeysRequeuesThePayload(t *testing.T) {
 	if err != nil || len(out) != 0 {
 		t.Fatalf("sealLocked without a sealer = %d bytes, %v; want nothing written and no error", len(out), err)
 	}
-	if sp.retrans.len() != 2 || !bytes.Equal(sp.retrans.first(), frames) {
-		t.Fatalf("retransmission queue = %q; want the unsealed frames first", sp.retrans.all())
+	if sp.retrans.len() != 2 || !bytes.Equal(sp.retrans.first().payload, frames) {
+		t.Fatalf("retransmission queue = %v; want the unsealed frames first", sp.retrans.all())
 	}
 }
 
@@ -408,8 +408,8 @@ func TestGatheredZeroRTTPacketGoesAgainUnderTheRetryDestination(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.mu.Lock()
-			c.spaces[spaceInitial].retrans.pushLast([]byte{0x01}) // the ClientHello's place: an Initial to send again
-			c.gatherLocked(true)                                  // processDatagram's, around receive
+			c.spaces[spaceInitial].retrans.pushLast(0, []byte{0x01}) // the ClientHello's place: an Initial to send again
+			c.gatherLocked(true)                                     // processDatagram's, around receive
 			c.mu.Unlock()
 			c.handleRetry(h)
 			c.mu.Lock()
