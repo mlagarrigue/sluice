@@ -183,8 +183,9 @@ func readBackoff(fails int, stop <-chan struct{}) bool {
 // send what TLS answers it with — under datagram gathering, so the ACK the
 // datagram earns and the CRYPTO flight it provokes leave coalesced (§12.2)
 // instead of as two 1200-byte datagrams. A non-nil return means the
-// connection is already being torn down: an authenticated violation
-// (abort already sent the CONNECTION_CLOSE) or a TLS failure.
+// connection is already being torn down, for a reason receive or TLS gave
+// (the two regimes at the head of this file; abort already sent the
+// CONNECTION_CLOSE where one is owed).
 func (c *Conn) processDatagram(d rawDatagram) error {
 	c.mu.Lock()
 	c.rxVia, c.rxECN = d.via, d.ecn
@@ -281,9 +282,9 @@ func (c *Conn) readLoopFed() {
 // receive parses every packet in a datagram, opens what it has keys for, and
 // acts on the frames. from is the datagram's sender.
 //
-// The return is nil for everything an unauthenticated sender could have
-// caused. A non-nil return means an authenticated protocol violation, and
-// the connection is already being torn down.
+// The return is nil for what the peer has not proved it sent, with the
+// exceptions the two regimes at the head of this file list. A non-nil
+// return means the connection is already being torn down.
 func (c *Conn) receive(datagram []byte, from net.Addr) error {
 	return c.receiveAt(datagram, from, time.Now())
 }

@@ -52,10 +52,15 @@ func (c *Conn) timerLoop() {
 // probe timeouts: a floor that doubled with them would stay ahead of every
 // next probe, and a dead path would not close while they double. What that
 // leaves, once the floor is what holds the connection and nothing is
-// acknowledged, is one probe timeout in the application space: the first
-// fires a PTO after the last ack-eliciting packet, the second two PTOs
-// later, no earlier than the floored deadline, and actOnDeadlines looks at
-// the idle deadline first.
+// acknowledged, is at most one probe timeout in the application space: the
+// first fires a PTO after the last ack-eliciting packet (ptoDeadlineLocked,
+// space.lastElicit), the second two PTOs later, no earlier than the floored
+// deadline, and actOnDeadlines looks at the idle deadline first. The idle
+// clock runs from another packet, the first ack-eliciting one sent since the
+// last receive (elicitingSinceRecv), and the floored deadline is three PTOs
+// after it. So the first probe leaves only when the last ack-eliciting packet
+// went out less than two PTOs after that first one; when it went out two or
+// more, the connection closes before any probe.
 //
 // The floor has no cap. The peer chooses most of a PTO — its max_ack_delay,
 // legal up to 2^14-1 ms (§18.2), and the smoothed RTT its delayed

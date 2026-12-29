@@ -59,13 +59,14 @@ import (
 //
 // # Failure model
 //
-// Unauthenticated input does not end a connection: a datagram that does not
-// parse, does not authenticate, or arrives from the wrong address is counted
-// and dropped, because anyone can send those bytes (RFC 9000 §5.2, §12.2).
-// The one exception is the count itself: past the AEAD's integrity limit
-// of packets that failed to authenticate, the connection closes with
-// AEAD_LIMIT_REACHED (RFC 9001 §6.6), since more forgeries would wear
-// down the integrity bound.
+// Input the peer has not proved it sent does not end a connection: a datagram
+// that does not parse, does not authenticate, or arrives from the wrong
+// address is counted and dropped, because anyone can send those bytes (RFC
+// 9000 §5.2, §12.2). The exceptions are listed at the head of receive.go:
+// before the handshake completes, what an observer of the path can forge;
+// after it, the stateless reset and the count of failed authentications,
+// past the AEAD's integrity limit of which the connection closes with
+// AEAD_LIMIT_REACHED (RFC 9001 §6.6).
 // Protocol violations inside an authenticated packet — flow-control breach,
 // a final size that moves, a malformed frame — end the connection with a
 // CONNECTION_CLOSE, because the peer provably sent them. One stream's
