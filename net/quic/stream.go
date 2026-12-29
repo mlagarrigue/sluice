@@ -1094,6 +1094,23 @@ func (c *Conn) localStreamCountersLocked(uni bool) (opened, limit *uint64) {
 	return &c.openedBidi, &c.peerMaxStreamsBidi
 }
 
+// announceStreamsBlockedLocked tells the peer this end is held at its
+// MAX_STREAMS for the kind of stream (RFC 9000 §4.6, §19.14), once per
+// exhaustion: the flag is cleared by the MAX_STREAMS that raises the limit,
+// and the frame carries the limit in force. Callers hold c.mu.
+func (c *Conn) announceStreamsBlockedLocked(uni bool) {
+	told, frame, limit := &c.bidiBlockedTold, uint64(frameStreamsBlocked), c.peerMaxStreamsBidi
+	if uni {
+		told, frame, limit = &c.uniBlockedTold, frameStreamsBlocked|1, c.peerMaxStreamsUni
+	}
+	if *told {
+		return
+	}
+	*told = true
+	c.control = appendFrame(c.control, frame, limit)
+	c.flushControlLocked()
+}
+
 // waitStreamCreditLocked parks under mu until the peer's grant for the
 // kind of stream exceeds what this end has opened, the context ends, or
 // the connection closes. The waits ride c.openers, which the MAX_STREAMS
@@ -1109,10 +1126,6 @@ func (c *Conn) waitStreamCreditLocked(ctx context.Context, uni bool) error {
 	})
 	defer stop()
 	opened, limit := c.localStreamCountersLocked(uni)
-	told, frame := &c.bidiBlockedTold, uint64(frameStreamsBlocked)
-	if uni {
-		told, frame = &c.uniBlockedTold, frameStreamsBlocked|1
-	}
 	for *opened >= *limit {
 		select {
 		case <-c.closed:
@@ -1122,11 +1135,7 @@ func (c *Conn) waitStreamCreditLocked(ctx context.Context, uni bool) error {
 		// Before the context's test: a caller that only tries, its context
 		// already done, is blocked all the same, and §4.6 asks that the peer
 		// hear of it.
-		if !*told {
-			*told = true
-			c.control = appendFrame(c.control, frame, *limit)
-			c.flushControlLocked()
-		}
+		c.announceStreamsBlockedLocked(uni)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -1154,7 +1163,10 @@ var ErrStreamLimit = errors.New("quic: stream identifier past the stream limit")
 // [Conn.OpenStream], OpenStreamsTo does not wait for credit: an identifier this
 // end would open past the peer's MAX_STREAMS grant, or one the peer would
 // open past the limit this end announced, is refused with [ErrStreamLimit]
-// and allocates nothing. Within the grant, a local identifier used out of
+// and allocates nothing. The first refusal at the peer's grant also queues a
+// STREAMS_BLOCKED frame carrying it (RFC 9000 §4.6), once until the peer
+// raises the grant, as a waiting OpenStream does; one at this end's own limit
+// sends nothing. Within the grant, a local identifier used out of
 // order opens every lower-numbered stream of its kind (RFC 9000 §2.1).
 func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 	c.mu.Lock()
@@ -1188,6 +1200,12 @@ func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 		return s, nil
 	}
 	if count > limit {
+		if localInitiated {
+			// The peer's limit is what stopped this end (§4.6): it is told,
+			// as a waiting OpenStream tells it. For an identifier the peer
+			// would open, the limit is this end's own, and the peer knows it.
+			c.announceStreamsBlockedLocked(uni)
+		}
 		return nil, ErrStreamLimit
 	}
 	if !localInitiated {
