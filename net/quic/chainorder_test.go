@@ -83,7 +83,7 @@ func dialChain(t *testing.T, serverCfg, clientCfg *tls.Config) (client *quic.Con
 	t.Cleanup(func() { _ = clientPC.Close() })
 	l, err := quic.NewListener(pc, serverCfg, quic.DefaultConfig(), quic.ListenerConfig{})
 	if err != nil {
-		t.Fatalf("NewListener refused the chain: %v; the first entry is not checked there", err)
+		t.Fatalf("NewListener refused the chain: %v; whether the first entry is the certificate of PrivateKey is not checked there", err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
 	got := make(chan *quic.Conn, 1)

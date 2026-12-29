@@ -649,8 +649,9 @@ with an algorithm the peer's `signature_algorithms_cert` lists, which
 chain built by hand: its first entry must be the certificate of the
 private key (§4.5.1). `tls.X509KeyPair` checks that when it builds the
 chain and nothing checks it afterwards: a chain whose first entry is
-another certificate fails every handshake, the peer checking the
-handshake signature against the key of the first entry.
+another certificate fails every handshake: whatever the peer makes of the
+chain, it checks the handshake signature against the key of the first
+entry.
 
 **A client authenticates the server unless its `tls.Config` says not
 to** (RFC 9001 §4.4). The text has a client authenticate the server,

@@ -767,8 +767,9 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 // given, and its first entry must be the certificate of PrivateKey (RFC
 // 9846 §4.5.1): [tls.X509KeyPair] refuses a pair that does not match, a
 // [tls.Certificate] built by hand is not checked here, and one whose first
-// entry is another certificate fails every handshake, the client checking
-// the handshake signature against the key of the first entry. What GetCertificate or
+// entry is another certificate fails every handshake: whatever the client
+// makes of the chain, it checks the handshake signature against the key of
+// the first entry. What GetCertificate or
 // GetConfigForClient return is the caller's to hold to the same rules, as is
 // matching the chain to the client's signature_algorithms_cert, which
 // crypto/tls does not do — save TLS 1.3: a Config GetConfigForClient returns
