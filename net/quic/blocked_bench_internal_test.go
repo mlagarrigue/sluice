@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -62,11 +63,31 @@ func TestResendBlockedQueuesOnePerLimit(t *testing.T) {
 	}
 	c.control = appendFrame(nil, frameStreamDataBlocked, 0, 0)
 	c.resendBlockedFramesLocked(time.Now())
-	want := append(appendFrame(nil, frameStreamDataBlocked, 0, 0), appendFrame(nil, frameStreamDataBlocked, 4, 0)...)
+	// The tick walks the stream table, a map: the two frames it adds come in
+	// either order, so the frames are compared sorted, each byte for byte.
+	want := appendFrame(nil, frameStreamDataBlocked, 0, 0)
+	want = appendFrame(want, frameStreamDataBlocked, 4, 0)
 	want = appendFrame(want, frameStreamDataBlocked, 8, 0)
-	if len(c.control) != len(want) {
-		t.Errorf("after a tick with one frame waiting: % x, want the two missing added", c.control)
+	if !slices.Equal(splitFrames(t, c.control), splitFrames(t, want)) {
+		t.Errorf("after a tick with one frame waiting: % x, want the frames of % x", c.control, want)
 	}
+}
+
+// splitFrames cuts q at its frame boundaries and returns the frames' bytes,
+// sorted.
+func splitFrames(t *testing.T, q []byte) []string {
+	t.Helper()
+	var out []string
+	for len(q) > 0 {
+		_, rest, err := parseFrame(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(q[:len(q)-len(rest)]))
+		q = rest
+	}
+	slices.Sort(out)
+	return out
 }
 
 // retiredCopyConn is a server connection that retired the peer's sequence

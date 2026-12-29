@@ -294,12 +294,22 @@ func TestALostControlFrameGoesAgainOnlyWhileItHolds(t *testing.T) {
 			func(c *Conn, s *Stream) { s.sendQ.max, s.sendQ.sent = 50, 10 }, true,
 		},
 		{
+			// Credit given back by a refund: the limit is the frame's, and
+			// only the credit makes it stale.
+			"STREAM_DATA_BLOCKED with credit at its limit", appendFrame(nil, frameStreamDataBlocked, 0, 10),
+			func(c *Conn, s *Stream) { s.sendQ.max, s.sendQ.sent = 10, 5 }, true,
+		},
+		{
 			"STREAM_DATA_BLOCKED still blocked", appendFrame(nil, frameStreamDataBlocked, 0, 10),
 			func(c *Conn, s *Stream) { s.sendQ.max, s.sendQ.sent = 10, 10 }, false,
 		},
 		{
 			"DATA_BLOCKED with credit", appendFrame(nil, frameDataBlocked, 1000),
 			func(c *Conn, s *Stream) { c.connSend.max, c.connSend.sent = 5000, 1000 }, true,
+		},
+		{
+			"DATA_BLOCKED with credit at its limit", appendFrame(nil, frameDataBlocked, 1000),
+			func(c *Conn, s *Stream) { c.connSend.max, c.connSend.sent = 1000, 900 }, true,
 		},
 		{
 			"DATA_BLOCKED at a newer limit", appendFrame(nil, frameDataBlocked, 1000),
