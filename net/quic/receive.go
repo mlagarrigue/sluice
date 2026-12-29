@@ -19,35 +19,44 @@ import (
 // this port, so a packet that does not parse, does not authenticate, or comes
 // from the wrong peer is counted and dropped (RFC 9000 §5.2, §12.2) — one
 // stray or hostile datagram must cost nothing but the cycles it took to
-// refuse. What an authenticated packet proves the peer did can be fatal, and
-// so, by the texts, can four things that prove less:
+// refuse. The rule has two regimes, each true by how the protocol is built
+// rather than by a list of the functions that apply it.
 //
-//   - a datagram that does not authenticate but ends in a stateless reset
-//     token this end holds for the connection. The peer issued the token in
-//     an encrypted frame or in its transport parameters, and this end keeps
-//     it to recognise a reset; the protection is that nobody else saw it
-//     (RFC 9000 §10.3.1, §21.2). That datagram puts this end in the draining
-//     period (handleStatelessReset);
-//   - a Version Negotiation packet, which has no keys at all: a client that
-//     has heard nothing from the server abandons the attempt, the echoed
-//     identifiers being the only protection (RFC 9000 §6.2, §21.2;
-//     handleVersionNegotiation);
-//   - an Initial packet, whatever connection error its frames raise and
-//     whatever it carries, a CONNECTION_CLOSE of either type included. It
-//     authenticates, but under keys derived from a Destination Connection
-//     ID that crosses the network in the clear, so it proves no more than
-//     that its sender saw the first Initial (RFC 9001 §5.2, §7; RFC 9000
-//     §21.2). A close in it drains this end (RFC 9000 §10.2.2), and any
-//     other error ends the connection like one read from a 1-RTT packet;
-//   - more failed authentications than the integrity limit of the AEAD
-//     allows, RFC 9001 §6.6 (overIntegrity).
+// While the handshake rests on what an observer of the path can forge, that
+// observer can make the attempt fail. RFC 9000 §21.2 admits it: such an
+// attacker "can potentially send packets that will be accepted", and the
+// protocol "expects that endpoints will fail to establish a connection
+// rather than recovering". Four inputs are of that kind:
 //
-// Left out on purpose: a Retry packet restarts the handshake once, under a
-// tag any observer of the first Initial can compute (RFC 9001 §5.8), and
-// never ends it; a Handshake or 0-RTT packet opens only under keys the TLS
-// handshake derived, secret to the two ends, and what ends the connection
-// there is a TLS failure, which RFC 9001 §7 says tampering with the
-// handshake messages causes.
+//   - an Initial packet, sealed under keys derived from a Destination
+//     Connection ID that crosses the network in the clear (RFC 9001 §5.2,
+//     §7): it proves only that its sender saw the first Initial. Whatever
+//     connection error its frames raise ends the connection, a
+//     CONNECTION_CLOSE of either type included;
+//   - a Version Negotiation packet, which has no keys, the echoed identifiers
+//     being its only protection (RFC 9000 §6.2, §21.2): a client that has
+//     heard nothing yet abandons the attempt;
+//   - a Retry packet, whose tag anyone who saw the first Initial can compute
+//     (RFC 9001 §5.8). It ends nothing itself, but a forged one fails the
+//     handshake it redirects: the Initial keys are derived again from the
+//     identifier it names, so the real server's Initial no longer opens, and
+//     the transport parameters of a server that answers do not carry the
+//     retry_source_connection_id that the Retry owes (RFC 9000 §7.3);
+//   - the socket's refusals, ICMP that anyone can forge: a handshake that has
+//     heard no datagram yet counts handshakeRefusalLimit of them as a closed
+//     port and gives up, a choice this package made.
+//
+// Once the Initial keys are left, bytes the peer has not proved end the
+// connection by two ways only, each wanted by a text. They go when a client
+// first sends a Handshake packet and when a server first processes one (RFC
+// 9001 §4.9.1); from there an Initial packet is dropped, and a Version
+// Negotiation or Retry packet is discarded once the client has heard its
+// server. The two ways are the stateless reset token, which the peer issued,
+// both ends hold, and nobody else has seen (RFC 9000 §10.3.1, §21.2;
+// handleStatelessReset), and the AEAD's integrity limit on failed
+// authentications (RFC 9001 §6.6; openPacket). A Handshake, 0-RTT or 1-RTT
+// packet opens only under keys that the two ends of the exchange hold, so
+// what it does, a close or a violation, is the peer's doing.
 
 // minRecvBuf is the read buffer floor, comfortably over the 1200-byte
 // protocol minimum and sized for a typical Ethernet/loopback MTU.
@@ -128,12 +137,11 @@ func (c *Conn) readLoop() {
 			// Anything else is the socket's, not the connection's: an
 			// ICMP port-unreachable can surface here (ECONNREFUSED, or
 			// WSAECONNRESET on a Windows socket that reports it), and an
-			// ICMP is unauthenticated — anyone can
-			// forge one, and one must not end an established connection
-			// (the Listener reads past the same errors). Counted, and read
-			// past; a socket that keeps failing is backed off rather than
-			// spun on, and the idle timeout ends the connection if nothing
-			// gets through.
+			// ICMP is unauthenticated — anyone can forge one, and past the
+			// handshake one must not end the connection (the Listener reads
+			// past the same errors). Counted, and read past; a socket that
+			// keeps failing is backed off rather than spun on, and the idle
+			// timeout ends the connection if nothing gets through.
 			c.noteReadError()
 			readFails++
 			if readFails > 1 && !c.readBackoff(readFails) {
@@ -677,12 +685,12 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		// server that accepts 0-RTT, which is the selected suite's as well.
 		// Here forgeries, counted and nothing more, end the connection,
 		// because tolerating more would erode the AEAD's integrity bound.
-		// It is one of the ways bytes the peer has not proved can end a
-		// connection, the only one that needs nothing but their number;
-		// the others are listed at the head of this file. Closed with
-		// AEAD_LIMIT_REACHED, the way §6.6
-		// recommends, rather than falling silent: the same reading as
-		// send.go's confidentiality limit.
+		// It is one of the two ways bytes the peer has not proved end a
+		// connection once the Initial keys are left, and the only one that
+		// needs nothing but their number (the other is the stateless reset
+		// token; see the head of this file). Closed with AEAD_LIMIT_REACHED,
+		// the way §6.6 recommends, rather than falling silent: the same
+		// reading as send.go's confidentiality limit.
 		err := &transportError{
 			code: transportAEADLimitReached,
 			err:  fmt.Errorf("%w: the connection refused its %d forged packets", ErrQUIC, limit),
