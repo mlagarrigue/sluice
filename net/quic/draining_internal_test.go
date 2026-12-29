@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
@@ -331,6 +332,53 @@ func TestAClosingConnectionToldOfThePeersCloseFallsSilent(t *testing.T) {
 	c.answerClosing(datagram, c.peer) // the second, due for an answer
 	if n := len(pc.recorded()) - closed - 1; n != 0 {
 		t.Errorf("%d datagrams answered once the peer's close was read, want none", n)
+	}
+}
+
+// The peer's CONNECTION_CLOSE is what Err reports even when a Shutdown comes
+// between the parse of the packet that carries it and the frame's turn. The
+// parse puts the connection in the draining state, and the frames ahead of
+// the close are still acted on: an ACK among them wakes a Shutdown parked in
+// drain, which reads the draining state, returns and closes this end. The
+// error recorded only at the frame's turn came after that local close, so
+// Err stayed nil for a connection the peer had closed first.
+//
+// The interleaving is set, not waited for: the three calls are framesIn's
+// parse, another goroutine's Shutdown and the rest of framesIn's packet, in
+// the order mu allows between two frames.
+func TestShutdownBetweenParseAndFrameKeepsThePeersClose(t *testing.T) {
+	c, _ := newMigratableServer(t, "parse-shutdown")
+	// An application CONNECTION_CLOSE, code 0x100, no reason phrase.
+	frames, err := parseFrames(nil, []byte{frameConnectionClose | 1, 0x41, 0x00, 0})
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("parseFrames = %v, %d frames", err, len(frames))
+	}
+	if err := c.Err(); err != nil {
+		t.Fatalf("control: Err() = %v before the close was read, want nil", err)
+	}
+	c.drainOnPeerClose(spaceApplication, false, frames)
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown = %v", err)
+	}
+	ce, ok := errors.AsType[*ConnectionError](c.Err())
+	if !ok || !ce.Application || ce.Code != 0x100 {
+		t.Errorf("Err() = %v after the peer's CONNECTION_CLOSE, want its *ConnectionError (application, 0x100)", c.Err())
+	}
+}
+
+// An application CONNECTION_CLOSE in a Handshake packet is a frame the level
+// may not carry (RFC 9000 §12.4): the packet is a protocol violation, and Err
+// reports the violation, not a close of the peer's.
+func TestAnApplicationCloseAtTheHandshakeLevelIsAViolation(t *testing.T) {
+	c, _ := newMigratableServer(t, "hs-app-close")
+	err := c.framesIn(spaceHandshake, false, []byte{frameConnectionClose | 1, 0x41, 0x00, 0}, time.Now())
+	if err == nil {
+		t.Fatal("framesIn accepted an application CONNECTION_CLOSE in a Handshake packet")
+	}
+	c.abort(err)
+	te, ok := errors.AsType[*transportError](c.Err())
+	if !ok || te.code != transportProtocolViolation {
+		t.Errorf("Err() = %v, want the PROTOCOL_VIOLATION of a frame the level may not carry", c.Err())
 	}
 }
 

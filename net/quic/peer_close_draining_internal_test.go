@@ -233,10 +233,11 @@ func TestStreamBytesAheadOfAPeerCloseAreReadBeforeTheClose(t *testing.T) {
 }
 
 // A frame the packet carries ahead of its CONNECTION_CLOSE that is a
-// violation ends the connection with that violation, which is what Err
-// reports — the close behind it is never read — and the abort that follows
-// sends no CONNECTION_CLOSE of its own: the packet's close has this end
-// draining already.
+// violation ends the connection with that violation, and the abort that
+// follows sends no CONNECTION_CLOSE of its own: the packet's close has this
+// end draining already. Err reports the peer's close, read at the parse
+// before the frame ahead was acted on (drainOnPeerClose): the peer closed
+// first.
 func TestViolationAheadOfAPeerCloseEndsSilently(t *testing.T) {
 	handshakeDone := []byte{frameHandshakeDone} // a server may not receive it
 
@@ -255,9 +256,7 @@ func TestViolationAheadOfAPeerCloseEndsSilently(t *testing.T) {
 	if got := writtenTo(pc); got != 0 {
 		t.Errorf("%d datagrams left for a packet that carried the peer's CONNECTION_CLOSE, want none", got)
 	}
-	wantViolation(t, c.Err(), transportProtocolViolation, "Err")
-	var ce *ConnectionError
-	if errors.As(c.Err(), &ce) {
-		t.Errorf("Err = %v, want the violation, not the peer's close", c.Err())
+	if _, ok := errors.AsType[*ConnectionError](c.Err()); !ok {
+		t.Errorf("Err = %v, want the peer's close, read before the violation ahead of it", c.Err())
 	}
 }
