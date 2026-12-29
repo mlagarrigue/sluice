@@ -635,7 +635,7 @@ SHOULD itself: a `GetConfigForClient` that narrows `CurvePreferences` to
 the first group of `ClientHelloInfo.SupportedCurves` it supports, a list
 in the client's order, has the client's choice, and `NewListener` hands
 the handshake the Config that callback returns, raising only a
-`MinVersion` below TLS 1.3.
+`MinVersion` or a `MaxVersion` below TLS 1.3.
 
 This end's own certificate chain is checked before a packet leaves, in
 `Dial`, `DialEarly` and `NewListener`: a leaf with a Key Usage that lacks
