@@ -591,15 +591,29 @@ type Listener struct {
 }
 
 // Validate reports what [NewListener] would refuse in c alone — a negative
-// bound or one out of range — and nil when it would accept it. A
-// configuration read at deployment, from the environment or a file, is
+// bound or one out of range, a [AdvancedListenerConfig.PreferredSocket] that
+// == cannot compare or that is a typed nil — and nil when it would accept it.
+// A configuration read at deployment, from the environment or a file, is
 // checked with it before any socket is opened; NewListener runs the same
-// check. What depends on the rest of NewListener's arguments — a preferred
-// address of the other family, session tickets the tls.Config disables —
-// stays for NewListener.
+// checks. What depends on the rest of NewListener's arguments — a preferred
+// address that the PreferredSocket's bound address does not reach, session
+// tickets the tls.Config disables — stays for NewListener.
 func (c ListenerConfig) Validate() error {
+	if err := c.checkSockets(); err != nil {
+		return err
+	}
 	_, err := c.resolve()
 	return err
+}
+
+// checkSockets refuses the PreferredSocket the package cannot hold: one that
+// == cannot compare (checkSocket) and a typed nil (refuseTypedNilSocket). Both
+// read c alone, so Validate and NewListener ask them here, once.
+func (c ListenerConfig) checkSockets() error {
+	if err := checkSocket("PreferredSocket", c.Advanced.PreferredSocket); err != nil {
+		return err
+	}
+	return refuseTypedNilSocket("PreferredSocket", c.Advanced.PreferredSocket)
 }
 
 // resolve applies the defaults zero stands for and returns an error naming
@@ -752,10 +766,7 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 	if err := checkSocket("pc", pc); err != nil {
 		return nil, err
 	}
-	if err := checkSocket("PreferredSocket", listenerCfg.Advanced.PreferredSocket); err != nil {
-		return nil, err
-	}
-	if err := refuseTypedNilSocket("PreferredSocket", listenerCfg.Advanced.PreferredSocket); err != nil {
+	if err := listenerCfg.checkSockets(); err != nil {
 		return nil, err
 	}
 	if err := checkFIPSOnly(); err != nil {
