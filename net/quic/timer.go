@@ -51,15 +51,16 @@ func (c *Conn) timerLoop() {
 // The PTO in the floor is the base one, without the doubling of consecutive
 // probe timeouts: a floor that doubled with them would stay ahead of every
 // next probe, and a dead path would not close while they double. What that
-// leaves, once the floor is what holds the connection and nothing is
-// acknowledged, is at most two probe timeouts in the application space,
+// leaves, once the floor is what holds the connection, nothing more is
+// received and no path change resets the probe backoff (Rebind, a
+// migration), is at most two probe timeouts in the application space,
 // often fewer. The floored deadline is three PTOs after the idle clock
 // started, which is the last receive, or the first ack-eliciting send since
-// it (elicitingSinceRecv), whichever came last. A probe timeout fires no sooner than a PTO after
-// the last ack-eliciting packet (ptoDeadlineLocked, space.lastElicit), the
-// next no sooner than two PTOs after the last one sent since, the one after
-// that no sooner than four, and actOnDeadlines looks at the idle deadline
-// first.
+// it (elicitingSinceRecv), whichever came last. A probe timeout fires no
+// sooner than a PTO after the last ack-eliciting packet (ptoDeadlineLocked,
+// space.lastElicit), the next no sooner than two PTOs after the last one
+// sent since, the one after that no sooner than four, and actOnDeadlines
+// looks at the idle deadline first.
 //
 // When a packet sent before any probe started the clock, the first timeout
 // comes a PTO or more after it and the second two or more after the first,

@@ -368,8 +368,9 @@ func TestTheIdleFloorStillDefersTheTimeout(t *testing.T) {
 	}
 }
 
-// Once the floor holds the connection and nothing is acknowledged, at most
-// two probe timeouts fire before the idle close, and when it closes depends
+// Once the floor holds the connection and the peer has fallen silent, with
+// no path change to reset the probe backoff, at most two probe timeouts
+// fire before the idle close, and when it closes depends
 // on where the idle clock started. With no receive since the first
 // ack-eliciting packet, the clock runs from that one and the floored deadline
 // is three PTOs after it: the first probe, a PTO after the last packet,
@@ -381,7 +382,7 @@ func TestTheIdleFloorStillDefersTheTimeout(t *testing.T) {
 // at itself, so the deadline becomes three PTOs after the probe, the second
 // probe, two PTOs after the first, still falls before it, and the connection
 // closes four PTOs after the packet.
-func TestTheIdleFloorLetsAtMostTwoProbeTimeoutsOut(t *testing.T) {
+func TestTheIdleFloorLetsAtMostTwoProbeTimeoutsOutOnASilentPath(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		silentRecv   bool // a packet that acknowledges nothing arrives after the send
