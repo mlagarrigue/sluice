@@ -14,12 +14,26 @@ import (
 	"github.com/mlagarrigue/sluice/net/quic/udp"
 )
 
-// The receive path. The rule that shapes all of it: unauthenticated bytes
-// never end the connection. Anyone can address a datagram to this port, so a
-// packet that does not parse, does not authenticate, or comes from the wrong
-// peer is counted and dropped (RFC 9000 §5.2, §12.2) — one stray or hostile
-// datagram must cost nothing but the cycles it took to refuse. Only what an
-// authenticated packet proves the peer actually did can be fatal.
+// The receive path. The rule that shapes all of it: bytes the peer has not
+// proved it sent never end the connection. Anyone can address a datagram to
+// this port, so a packet that does not parse, does not authenticate, or comes
+// from the wrong peer is counted and dropped (RFC 9000 §5.2, §12.2) — one
+// stray or hostile datagram must cost nothing but the cycles it took to
+// refuse. Only what an authenticated packet proves the peer actually did can
+// be fatal, bar three cases, each one a text's:
+//
+//   - a datagram that does not authenticate but ends in the stateless reset
+//     token of this connection: the token is a secret only the peer was
+//     given, and §10.3.1 has the endpoint that finds it enter the draining
+//     period (handleStatelessReset);
+//   - an Initial packet that carries a CONNECTION_CLOSE: it authenticates,
+//     but under keys derived from a Destination Connection ID that crosses
+//     the network in the clear (RFC 9001 §5.2), so it proves no more than
+//     that its sender saw the first Initial (RFC 9000 §21.2, RFC 9001 §7),
+//     and §10.2.2 has the endpoint that receives a CONNECTION_CLOSE drain
+//     (handlePeerClose; admitFrame lets the transport form through);
+//   - more failed authentications than the integrity limit of the AEAD
+//     allows, RFC 9001 §6.6 (overIntegrity).
 
 // minRecvBuf is the read buffer floor, comfortably over the 1200-byte
 // protocol minimum and sized for a typical Ethernet/loopback MTU.
@@ -643,12 +657,16 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		// under any suite. Until then it is the limit of the key that
 		// refused the packet, the Initial's, or the early key's on a
 		// server that accepts 0-RTT, which is the selected suite's as well.
-		// This is the only case where unauthenticated bytes end the
-		// connection, because tolerating more
-		// forgeries would erode the AEAD's integrity bound. Closed
-		// with AEAD_LIMIT_REACHED, the way §6.6 recommends, rather
-		// than falling silent: the same reading as send.go's
-		// confidentiality limit.
+		// This is the one case where unauthenticated bytes, forgeries
+		// counted and nothing more, end the connection, because tolerating
+		// more would erode the AEAD's integrity bound. The two others
+		// where bytes the peer has not proved end it are the stateless
+		// reset (handleStatelessReset, RFC 9000 §10.3.1: a token only the
+		// peer holds) and an Initial's CONNECTION_CLOSE (handlePeerClose,
+		// RFC 9000 §10.2.2: a packet under public keys); see the head of
+		// this file. Closed with AEAD_LIMIT_REACHED, the way §6.6
+		// recommends, rather than falling silent: the same reading as
+		// send.go's confidentiality limit.
 		err := &transportError{
 			code: transportAEADLimitReached,
 			err:  fmt.Errorf("%w: the connection refused its %d forged packets", ErrQUIC, limit),
