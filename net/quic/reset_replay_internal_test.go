@@ -324,12 +324,23 @@ func TestALostControlFrameGoesAgainOnlyWhileItHolds(t *testing.T) {
 			func(c *Conn, s *Stream) { c.connSend.max, c.connSend.sent = 1000, 1000 }, false,
 		},
 		{
-			"STREAMS_BLOCKED with credit", appendFrame(nil, frameStreamsBlocked, 10),
-			func(c *Conn, s *Stream) { c.openedBidi, c.peerMaxStreamsBidi = 10, 20 }, true,
+			"STREAMS_BLOCKED at a newer limit", appendFrame(nil, frameStreamsBlocked, 10),
+			func(c *Conn, s *Stream) { c.openedBidi, c.peerMaxStreamsBidi, c.bidiBlockedTold = 10, 20, true }, true,
+		},
+		{
+			// An open refused out of order: lower identifiers are free, and
+			// the announcement stands at the frame's limit.
+			"STREAMS_BLOCKED with lower identifiers free", appendFrame(nil, frameStreamsBlocked, 10),
+			func(c *Conn, s *Stream) { c.openedBidi, c.peerMaxStreamsBidi, c.bidiBlockedTold = 4, 10, true }, false,
+		},
+		{
+			// A refused 0-RTT gave the announcement back at the same limit.
+			"STREAMS_BLOCKED announcement taken back", appendFrame(nil, frameStreamsBlocked, 10),
+			func(c *Conn, s *Stream) { c.openedBidi, c.peerMaxStreamsBidi, c.bidiBlockedTold = 0, 10, false }, true,
 		},
 		{
 			"STREAMS_BLOCKED still blocked", appendFrame(nil, frameStreamsBlocked, 10),
-			func(c *Conn, s *Stream) { c.openedBidi, c.peerMaxStreamsBidi = 10, 10 }, false,
+			func(c *Conn, s *Stream) { c.openedBidi, c.peerMaxStreamsBidi, c.bidiBlockedTold = 10, 10, true }, false,
 		},
 		{
 			"MAX_STREAM_DATA in Size Known", appendFrame(nil, frameMaxStreamData, 0, 1<<20),

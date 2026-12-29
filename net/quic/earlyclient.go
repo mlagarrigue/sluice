@@ -541,9 +541,10 @@ func (c *Conn) rejectEarlyLocked() {
 	// resent (RFC 9000 §13.3). A refused stream's Reset sends nothing and
 	// notes nothing (Stream.Reset).
 	c.resetIDs, c.resetOrder, c.resetMinMark = nil, nil, 0
-	// The STREAMS_BLOCKED these say went out is purged below with the
-	// limits it named: an opener blocked at the server's limit owes its own,
-	// as one at the connection's credit does (connSend's blockedSent).
+	// The announcement of a STREAMS_BLOCKED the offer made is taken back
+	// here, before the prune below, which drops a frame whose flag is
+	// cleared: an opener blocked at the server's limit announces its own, as
+	// one at the connection's credit does (connSend's blockedSent).
 	c.bidiBlockedTold, c.uniBlockedTold = false, false
 	c.connSend = sendQuota{}
 	c.peerMaxStreamsBidi, c.peerMaxStreamsUni = 0, 0
@@ -561,7 +562,9 @@ func (c *Conn) rejectEarlyLocked() {
 	// The *_BLOCKED frames a 0-RTT writer queued wait for the 1-RTT keys
 	// (flushControlOnLocked), and the streams opened next take the refused
 	// ones' identifiers: what the refusal made stale goes — the frames of
-	// streams no longer in the table, and limits it started over.
+	// streams no longer in the table, the *_BLOCKED frames of limits it
+	// started over, and the STREAMS_BLOCKED frames, whose flags it cleared
+	// above.
 	c.control = c.pruneStaleLocked(c.control)
 	c.wakeAllLocked()
 }

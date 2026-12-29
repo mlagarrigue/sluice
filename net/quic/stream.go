@@ -1094,18 +1094,25 @@ func (c *Conn) localStreamCountersLocked(uni bool) (opened, limit *uint64) {
 	return &c.openedBidi, &c.peerMaxStreamsBidi
 }
 
+// streamsBlockedStateLocked returns the flag that says STREAMS_BLOCKED went
+// out for the limit of the kind of stream, and that limit, for the announce,
+// the raise and the stale verdict to read the same pair. Callers hold c.mu.
+func (c *Conn) streamsBlockedStateLocked(uni bool) (told *bool, limit *uint64) {
+	if uni {
+		return &c.uniBlockedTold, &c.peerMaxStreamsUni
+	}
+	return &c.bidiBlockedTold, &c.peerMaxStreamsBidi
+}
+
 // raisePeerMaxStreamsLocked takes limit as the peer's stream count for the
 // kind of stream when it exceeds the one in force, and gives the
 // announcement of the exhaustion back: the next refusal is a new one, which
 // STREAMS_BLOCKED says again (announceStreamsBlockedLocked), and the frame
-// of the old limit, still queued, does not go. It reports
+// of the old limit, queued or lost, does not go (staleLocked). It reports
 // whether the limit rose. A MAX_STREAMS and the peer's transport parameters
 // both raise it here, so neither can leave the flag behind. Callers hold c.mu.
 func (c *Conn) raisePeerMaxStreamsLocked(uni bool, limit uint64) bool {
-	told, cur := &c.bidiBlockedTold, &c.peerMaxStreamsBidi
-	if uni {
-		told, cur = &c.uniBlockedTold, &c.peerMaxStreamsUni
-	}
+	told, cur := c.streamsBlockedStateLocked(uni)
 	if limit <= *cur {
 		return false
 	}
@@ -1122,20 +1129,22 @@ func (c *Conn) raisePeerMaxStreamsLocked(uni bool, limit uint64) bool {
 
 // announceStreamsBlockedLocked tells the peer this end is held at its
 // MAX_STREAMS for the kind of stream (RFC 9000 §4.6, §19.14), once per
-// exhaustion: the flag is cleared by the MAX_STREAMS that raises the limit,
-// or by the prune that drops the frame before it reached the peer
-// (unannounceLocked), and the frame carries the limit in force. Callers
+// exhaustion, and the frame carries the limit in force. The frame is due,
+// and goes again when its packet is lost, while the announcement stands:
+// until the peer raises the limit (raisePeerMaxStreamsLocked) or a refused
+// 0-RTT starts the counts over (rejectEarlyLocked) clears the flag. Callers
 // hold c.mu.
 func (c *Conn) announceStreamsBlockedLocked(uni bool) {
-	told, frame, limit := &c.bidiBlockedTold, uint64(frameStreamsBlocked), c.peerMaxStreamsBidi
-	if uni {
-		told, frame, limit = &c.uniBlockedTold, frameStreamsBlocked|1, c.peerMaxStreamsUni
-	}
+	told, limit := c.streamsBlockedStateLocked(uni)
 	if *told {
 		return
 	}
 	*told = true
-	c.control = appendFrame(c.control, frame, limit)
+	frame := uint64(frameStreamsBlocked)
+	if uni {
+		frame |= 1
+	}
+	c.control = appendFrame(c.control, frame, *limit)
 	c.flushControlLocked()
 }
 
@@ -1193,10 +1202,12 @@ var ErrStreamLimit = errors.New("quic: stream identifier past the stream limit")
 // open past the limit this end announced, is refused with [ErrStreamLimit]
 // and allocates nothing. The first refusal at the peer's grant also queues a
 // STREAMS_BLOCKED frame carrying it (RFC 9000 §4.6), once until the peer
-// raises the grant or the frame is dropped before it reached the peer, as a
-// waiting OpenStream does; one at this end's own limit
-// sends nothing. Within the grant, a local identifier used out of
-// order opens every lower-numbered stream of its kind (RFC 9000 §2.1).
+// raises the grant, as a waiting OpenStream does. The frame goes, and goes
+// again when its packet is lost, until the peer raises the grant, whether
+// lower identifiers of the kind are still free or not; a refusal at this
+// end's own limit sends nothing. Within the grant, a local identifier used
+// out of order opens every lower-numbered stream of its kind (RFC 9000
+// §2.1).
 func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1230,9 +1241,10 @@ func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 	}
 	if count > limit {
 		if localInitiated {
-			// The peer's limit is what stopped this end (§4.6): it is told,
-			// as a waiting OpenStream tells it. For an identifier the peer
-			// would open, the limit is this end's own, and the peer knows it.
+			// The peer's limit is what stopped this end (§4.6, §19.14): it is
+			// told, as a waiting OpenStream tells it, whether or not lower
+			// identifiers are free. For an identifier the peer would open, the
+			// limit is this end's own, and the peer knows it.
 			c.announceStreamsBlockedLocked(uni)
 		}
 		return nil, ErrStreamLimit

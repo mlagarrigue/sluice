@@ -7,50 +7,14 @@ import (
 	"time"
 )
 
-// A *_BLOCKED frame's announcement flag says the peer was told of a limit.
-// The frame can disappear before it reaches the peer: pruned as stale from
-// the control queue or from a lost packet (pruneStaleLocked). When that
-// happens at the limit still in force, the flag follows the frame, and the
-// next exhaustion at that limit announces it again (RFC 9000 §4.1, §4.6).
-
-// OpenStreamsTo refuses an identifier past the peer's stream limit while
-// lower identifiers are still free, and queues STREAMS_BLOCKED; with streams
-// still free, the frame is stale and the next prune of the control queue —
-// here the reset of another stream — drops it. The refusal after it, at the
-// same limit, says so again.
-func TestAStreamsBlockedPrunedAtTheLimitInForceIsAnnouncedAgain(t *testing.T) {
-	c, _ := newMigratableServer(t, "streamsblockedpruned")
-	c.mu.Lock()
-	c.peerMaxStreamsBidi = 2
-	c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
-	c.mu.Unlock()
-
-	s, err := c.OpenStreamsTo(1) // the server's first bidirectional stream: 1 opened of 2
-	if err != nil {
-		t.Fatalf("OpenStreamsTo(1) = %v", err)
-	}
-	if _, err := c.OpenStreamsTo(9); !errors.Is(err, ErrStreamLimit) { // the third: past the limit
-		t.Fatalf("OpenStreamsTo(9) = %v, want ErrStreamLimit", err)
-	}
-	if err := s.Reset(0); err != nil { // noteResetLocked prunes the control queue
-		t.Fatalf("Reset = %v", err)
-	}
-	c.mu.Lock()
-	if got := queuedFrames(t, c, frameStreamsBlocked); len(got) != 0 {
-		c.mu.Unlock()
-		t.Fatalf("setup: %d STREAMS_BLOCKED still queued after the prune, want it dropped", len(got))
-	}
-	c.mu.Unlock()
-
-	if _, err := c.OpenStreamsTo(13); !errors.Is(err, ErrStreamLimit) {
-		t.Fatalf("OpenStreamsTo(13) = %v, want ErrStreamLimit", err)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if got := queuedFrames(t, c, frameStreamsBlocked); len(got) != 1 || got[0].value != 2 {
-		t.Errorf("a refusal at the limit after its STREAMS_BLOCKED was pruned queued %v, want one at limit 2", got)
-	}
-}
+// A DATA_BLOCKED or STREAM_DATA_BLOCKED frame's announcement flag says the
+// peer was told of a limit. The frame can disappear before it reaches the
+// peer: pruned as stale from the control queue or from a lost packet
+// (pruneStaleLocked). When that happens at the limit still in force, because
+// credit came back through a refund, the flag follows the frame, and the
+// next exhaustion at that limit announces it again (RFC 9000 §4.1). A
+// STREAMS_BLOCKED frame is stale only at an older limit, and the flag has
+// gone with the raise (streams_blocked_internal_test.go).
 
 // A writer out of credit announces the limit, and the packet carrying the
 // frame is lost. A packet that did not go gives its credit back (Stream.write),
@@ -169,42 +133,26 @@ func TestABlockedFramePrunedFromAPayloadTheWindowHoldsIsAnnouncedOnce(t *testing
 	}
 }
 
-// A *_BLOCKED frame stale at the limit in force travels in a packet in
-// flight when the probe timeout expires. The probe lifts that packet's
-// payload and drops the frame from it: the packet stays in flight with
-// nothing left to go again when it is lost, so the probe's copy was the
-// frame's last, and the announcement it made is given back. The next
-// exhaustion at that limit announces it again (RFC 9000 §4.6, §13.3). A
-// probe that gives up, the payload left whole in the packet in flight,
-// gives nothing back.
+// A DATA_BLOCKED or STREAM_DATA_BLOCKED frame stale at the limit in force
+// travels in a packet in flight when the probe timeout expires. The probe
+// lifts that packet's payload and drops the frame from it: the packet stays
+// in flight with nothing left to go again when it is lost, so the probe's
+// copy was the frame's last, and the announcement it made is given back. The
+// next exhaustion at that limit announces it again (RFC 9000 §4.1, §13.3). A
+// probe that gives up, the payload left whole in the packet in flight, gives
+// nothing back.
 func TestABlockedFrameAProbeDropsIsAnnouncedAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		typ   byte
 		limit uint64
 		// announce queues the frame at limit and leaves it stale, the limit
-		// still in force: OpenStreamsTo refuses an identifier past the limit
-		// with lower ones free, or credit comes back through a refund
+		// still in force, as credit comes back through a refund
 		// (Stream.write). exhaust spends the limit for real and runs the
 		// path that announces it. Both run without mu.
 		announce func(c *Conn, s *Stream) error
 		exhaust  func(c *Conn, s *Stream) error
 	}{
-		{"STREAMS_BLOCKED", frameStreamsBlocked, 2, func(c *Conn, _ *Stream) error {
-			// The server's bidirectional streams: count n is identifier 4n-3.
-			if _, err := c.OpenStreamsTo(9); !errors.Is(err, ErrStreamLimit) {
-				return fmt.Errorf("OpenStreamsTo(9) past the limit = %w, want ErrStreamLimit", err)
-			}
-			return nil
-		}, func(c *Conn, _ *Stream) error {
-			if _, err := c.OpenStreamsTo(5); err != nil {
-				return fmt.Errorf("OpenStreamsTo(5) within the limit = %w", err)
-			}
-			if _, err := c.OpenStreamsTo(9); !errors.Is(err, ErrStreamLimit) {
-				return fmt.Errorf("OpenStreamsTo(9) past the limit = %w, want ErrStreamLimit", err)
-			}
-			return nil
-		}},
 		{"DATA_BLOCKED", frameDataBlocked, 1000, func(c *Conn, s *Stream) error {
 			c.mu.Lock()
 			defer c.mu.Unlock()

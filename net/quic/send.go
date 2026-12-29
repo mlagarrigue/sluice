@@ -520,12 +520,12 @@ func (c *Conn) packetOverhead(space int) int {
 //
 // The control queue's stale *_BLOCKED frames — a limit raised, or credit
 // refunded, after its announcement was made — leave it here, before the
-// cut, when the window lets any of it go (controlStale): they
-// carry the limit blocking "at the time that they are transmitted" (RFC 9000
-// §13.3), and a queue the window holds back is not transmitted, so it is
-// walked once when it can leave, not once per grant or refund. The prune drops no
-// RETIRE_CONNECTION_ID or NEW_CONNECTION_ID, so the two counters still
-// match the queue. Callers hold mu.
+// cut, when the window lets any of it go (controlStale): they carry the
+// limit blocking "at the time that they are transmitted" (RFC 9000 §13.3),
+// and a queue the window holds back is not transmitted, so it is walked once
+// when it can leave, not once per grant or refund. The prune drops no
+// RETIRE_CONNECTION_ID or NEW_CONNECTION_ID, so the two counters still match
+// the queue. Callers hold mu.
 func (c *Conn) takeQueuedLocked(room, carried int) []byte {
 	var out []byte
 	if n, _, _ := cutFrames(c.grants, room); n > 0 {
@@ -1822,11 +1822,15 @@ type resetMark struct {
 //   - STREAM and STREAM_DATA_BLOCKED of a stream this end has reset: after
 //     RESET_STREAM an endpoint ceases transmission and retransmission of
 //     both (§3.3, §19.4);
-//   - STREAM_DATA_BLOCKED, DATA_BLOCKED and STREAMS_BLOCKED whose limit is
-//     no longer the one blocking: they "always include the limit that is
-//     causing blocking at the time that they are transmitted" (§13.3), and
-//     a stream whose sending part is closed or gone — "Data Sent", "Data
-//     Recvd", which §3.3 forbids the frame from — blocks on nothing;
+//   - STREAM_DATA_BLOCKED and DATA_BLOCKED whose limit is no longer the one
+//     blocking: they "always include the limit that is causing blocking at
+//     the time that they are transmitted" (§13.3), and a stream whose
+//     sending part is closed or gone — "Data Sent", "Data Recvd", which
+//     §3.3 forbids the frame from — blocks on nothing;
+//   - STREAMS_BLOCKED whose announcement no longer stands, because the peer
+//     raised the limit it names or a refused 0-RTT started the counts over:
+//     until then the open the limit refused is told to the peer (§4.6,
+//     §19.14), whether or not lower identifiers are still free;
 //   - MAX_STREAM_DATA once the receiving part is in "Size Known" or "Reset
 //     Recvd", or gone (§13.3 SHOULD stop; §3.3: the receiver sends it in
 //     "Recv" only);
@@ -1834,27 +1838,30 @@ type resetMark struct {
 //     Recvd", or gone (§13.3: sent until then; §3.3: not after a
 //     RESET_STREAM was received).
 //
-// A *_BLOCKED frame dropped here may never have reached the peer, so the
-// announcement it made is given back (unannounceLocked): the caller keeps
-// what comes back in place of payload, so the frame is gone. Every place a
-// stale frame disappears runs through here: the control queue's prunes
+// A DATA_BLOCKED or STREAM_DATA_BLOCKED frame dropped here may never have
+// reached the peer, so the announcement it made is given back
+// (unannounceLocked): the caller keeps what comes back in place of payload,
+// so the frame is gone. A STREAMS_BLOCKED frame is dropped only once its flag
+// is cleared, by the raise or the refused 0-RTT that ended the announcement
+// (raisePeerMaxStreamsLocked, rejectEarlyLocked). Every place a stale frame
+// disappears runs through here: the control queue's prunes
 // (noteResetLocked, rejectEarlyLocked, and takeQueuedLocked's for a limit
 // raised or refunded after its announcement: raiseSendLimitLocked,
-// refundSendLocked, raisePeerMaxStreamsLocked), and a lost packet's payload as it is queued
-// (queueLostLocked) and as it goes again (replayHeadLocked). A probe
-// (takeProbeLocked) prunes a copy of the payload of a packet in flight, the
-// original still in it, so it gives nothing back until it lifts that
-// payload: the packet then carries nothing a loss would queue again, and
-// the announcements of the frames dropped from the copy are given back.
+// refundSendLocked, raisePeerMaxStreamsLocked), and a lost packet's payload
+// as it is queued (queueLostLocked) and as it goes again
+// (replayHeadLocked). A probe (takeProbeLocked) prunes a copy of the payload
+// of a packet in flight, the original still in it, so it gives nothing back
+// until it lifts that payload: the packet then carries nothing a loss would
+// queue again, and the announcements of the frames dropped from the copy are
+// given back.
 //
 // Giving an announcement back (unannounceLocked) has the limit announced
-// again at its next exhaustion or refusal. It does not mean the dropped
-// frame never reached the peer: the packet a probe lifted the payload of, a
-// packet declared lost, the second copy of a probe sent twice
-// (sendProbeLocked, sendProbesLocked) may each still deliver it, and the
-// peer is then told twice of one limit. A repeat tells it nothing false:
-// the frame that goes again carries the limit in force when it is
-// transmitted (§13.3, above).
+// again at its next exhaustion. It does not mean the dropped frame never
+// reached the peer: the packet a probe lifted the payload of, a packet
+// declared lost, the second copy of a probe sent twice (sendProbeLocked,
+// sendProbesLocked) may each still deliver it, and the peer is then told
+// twice of one limit. A repeat tells it nothing false: the frame that goes
+// again carries the limit in force when it is transmitted (§13.3, above).
 func (c *Conn) pruneStaleLocked(payload []byte) []byte {
 	return c.pruneLocked(payload, true)
 }
@@ -1890,19 +1897,25 @@ func (c *Conn) pruneLocked(payload []byte, giveBack bool) []byte {
 }
 
 // staleLocked is pruneStaleLocked's verdict on one frame. It judges only;
-// what a dropped *_BLOCKED frame's flag becomes is unannounceLocked's.
+// what a dropped DATA_BLOCKED or STREAM_DATA_BLOCKED frame's flag becomes is
+// unannounceLocked's.
 //
-// A *_BLOCKED frame is stale when its limit is no longer blocked, in §4.1's
-// sense (see sendBlockedFramesLocked): credit came back, the limit moved, or
-// the sending part is closed. The verdict does not read the parked writers,
-// which the tick does (resendBlockedFramesLocked), for three reasons: the
-// word is §4.1's and means the same for the three frames, STREAMS_BLOCKED
-// never having a writer parked; §13.3 asks for the frame again "only while
-// the endpoint is blocked on the corresponding limit", which a writer that
-// left on its deadline does not end; and sendBlockedFramesLocked empties the
-// queue before the caller counts its writer (parkOnCreditLocked), so a verdict
-// needing the writer would drop an announcement before its writer is counted.
-// Callers hold mu.
+// A DATA_BLOCKED or STREAM_DATA_BLOCKED frame is stale when its limit is no
+// longer blocked, in §4.1's sense (see sendBlockedFramesLocked): credit came
+// back, the limit moved, or the sending part is closed. A STREAMS_BLOCKED
+// frame is stale when its announcement no longer stands: the peer raised the
+// limit it names, or a refused 0-RTT started the counts over, either of
+// which cleared the flag (bidiBlockedTold, uniBlockedTold). The open it
+// tells of was refused at that limit, and lower identifiers still free do
+// not end the announcement (§4.6, §19.14).
+//
+// The verdict does not read the parked writers, which the tick does
+// (resendBlockedFramesLocked), for two reasons: §13.3 asks for the frame
+// again "only while the endpoint is blocked on the corresponding limit",
+// which a writer that left on its deadline does not end; and
+// sendBlockedFramesLocked empties the queue before the caller counts its
+// writer (parkOnCreditLocked), so a verdict needing the writer would drop an
+// announcement before its writer is counted. Callers hold mu.
 func (c *Conn) staleLocked(f *Frame) bool {
 	switch {
 	case f.IsStream():
@@ -1917,8 +1930,8 @@ func (c *Conn) staleLocked(f *Frame) bool {
 	case f.Type == frameDataBlocked:
 		return c.connSend.avail() != 0 || c.connSend.max != f.value
 	case f.Type == frameStreamsBlocked, f.Type == frameStreamsBlocked|1:
-		opened, limit := c.localStreamCountersLocked(f.Type&1 != 0)
-		return *opened < *limit || *limit != f.value
+		told, limit := c.streamsBlockedStateLocked(f.Type&1 != 0)
+		return !*told || *limit != f.value
 	// RFC 9000 §13.3: an updated credit is sent when the packet carrying
 	// the most recent one is lost, so a credit frame a newer value has
 	// superseded is owed nothing. Kept, a peer that acknowledges only its
@@ -1950,18 +1963,17 @@ func (c *Conn) staleLocked(f *Frame) bool {
 	return false
 }
 
-// unannounceLocked gives back the announcement f made, f being a *_BLOCKED
-// frame pruneStaleLocked drops, when f names the limit still in force: its
-// flag (sendQuota.blockedSent, bidiBlockedTold, uniBlockedTold) said the
-// peer was told of that limit, and the frame now dropped is what was to
-// tell it. The next exhaustion or refusal at the limit announces it again
-// (RFC 9000 §4.1, §4.6). The limit is stale yet in force when credit came
-// back through a refund (Stream.write gives back the credit of a packet
-// that did not go) or, for STREAMS_BLOCKED, when OpenStreamsTo refused an
-// identifier past the limit with lower ones still free. A frame at an older
-// limit leaves the flag alone: the grant that raised the limit already
-// cleared it, and it may stand for the limit in force since. Callers hold
-// mu.
+// unannounceLocked gives back the announcement f made, f being a
+// DATA_BLOCKED or STREAM_DATA_BLOCKED frame pruneStaleLocked drops, when f
+// names the limit still in force: its flag (sendQuota.blockedSent) said the
+// peer was told of that limit, and the frame now dropped is what was to tell
+// it. The next exhaustion at the limit announces it again (RFC 9000 §4.1).
+// The limit is stale yet in force when credit came back through a refund
+// (Stream.write gives back the credit of a packet that did not go). A frame
+// at an older limit leaves the flag alone: the grant that raised the limit
+// already cleared it, and it may stand for the limit in force since. A
+// STREAMS_BLOCKED frame is dropped only once its flag is cleared, so it gives
+// back nothing. Callers hold mu.
 func (c *Conn) unannounceLocked(f *Frame) {
 	switch f.Type {
 	case frameDataBlocked:
@@ -1971,14 +1983,6 @@ func (c *Conn) unannounceLocked(f *Frame) {
 	case frameStreamDataBlocked:
 		if s := c.streams[f.StreamID]; s != nil && s.sendQ.max == f.value {
 			s.sendQ.blockedSent = false
-		}
-	case frameStreamsBlocked, frameStreamsBlocked | 1:
-		told, limit := &c.bidiBlockedTold, c.peerMaxStreamsBidi
-		if f.Type&1 != 0 {
-			told, limit = &c.uniBlockedTold, c.peerMaxStreamsUni
-		}
-		if limit == f.value {
-			*told = false
 		}
 	}
 }
