@@ -519,8 +519,8 @@ func (c *Conn) packetOverhead(space int) int {
 // frame again under the same sequence.
 //
 // The control queue's stale *_BLOCKED frames — a limit raised, or credit
-// refunded, after its announcement was made — leave it here, before the
-// cut, when the window lets any of it go (controlStale): they carry the
+// refunded, while the queue held them — leave it here, before the cut,
+// when the window lets any of it go (controlStale): they carry the
 // limit blocking "at the time that they are transmitted" (RFC 9000 §13.3),
 // and a queue the window holds back is not transmitted, so it is walked once
 // when it can leave, not once per grant or refund. The prune drops no
@@ -1846,7 +1846,7 @@ type resetMark struct {
 // (raisePeerMaxStreamsLocked, rejectEarlyLocked). Every place a stale frame
 // disappears runs through here: the control queue's prunes
 // (noteResetLocked, rejectEarlyLocked, and takeQueuedLocked's for a limit
-// raised or refunded after its announcement: raiseSendLimitLocked,
+// raised or refunded while the queue held anything: raiseSendLimitLocked,
 // refundSendLocked, raisePeerMaxStreamsLocked), and a lost packet's payload
 // as it is queued (queueLostLocked) and as it goes again
 // (replayHeadLocked). A probe (takeProbeLocked) prunes a copy of the payload

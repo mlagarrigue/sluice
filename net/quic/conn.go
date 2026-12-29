@@ -340,10 +340,10 @@ type Conn struct {
 	connSend sendQuota
 	connRecv recvQuota
 	control  []byte // small control frames waiting to ride the next packet
-	// controlStale says a raised limit, or credit refunded at an announced
-	// one, may have left a *_BLOCKED frame in control that names a limit no
-	// longer blocking: takeQueuedLocked prunes the queue before the next cut
-	// that can leave, once, rather than every grant or refund walking it
+	// controlStale says a limit raised, or credit refunded, while control
+	// held a frame may have left a *_BLOCKED frame in it that names a limit
+	// no longer blocking: takeQueuedLocked prunes the queue before the next
+	// cut that can leave, once, rather than every grant or refund walking it
 	// (raiseSendLimitLocked, refundSendLocked, raisePeerMaxStreamsLocked).
 	controlStale bool
 	// controlRetires holds the sequence of each RETIRE_CONNECTION_ID in

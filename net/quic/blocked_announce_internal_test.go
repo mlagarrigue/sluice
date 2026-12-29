@@ -604,16 +604,137 @@ func TestABlockedFrameLeavesWhenTheRefundedCreditIsSpentAgain(t *testing.T) {
 	}
 }
 
-// A refund at a limit nobody announced has no frame to prune: it marks
-// nothing, so the next emission does not walk the control queue for it.
-func TestARefundAtAnUnannouncedLimitMarksNoPrune(t *testing.T) {
-	for _, typ := range []byte{frameDataBlocked, frameStreamDataBlocked} {
-		t.Run(fmt.Sprintf("%#x", typ), func(t *testing.T) {
-			c, _ := refundedLimit(t, typ, false)
-			c.mu.Lock()
+// What marks the control queue for a prune is what the queue holds, not
+// whether the limit's announcement stands: a *_BLOCKED frame can wait there
+// at the limit in force while the flag is clear, because a second copy of
+// the frame was pruned from elsewhere and gave the announcement back. A
+// refund or a grant marks a queue that holds anything, and marks an empty
+// one not at all, for it has nothing to prune.
+func TestAnyRefundOrGrantMarksAQueueThatHoldsAFrameAndNoOther(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		do   func(c *Conn, q *sendQuota)
+	}{
+		{"refund", func(c *Conn, q *sendQuota) { c.refundSendLocked(q, 10) }},
+		{"grant", func(c *Conn, q *sendQuota) { c.raiseSendLimitLocked(q, q.max+10) }},
+	} {
+		for _, queued := range []bool{false, true} {
+			for _, announced := range []bool{false, true} {
+				name := fmt.Sprintf("%s/queued=%v/announced=%v", tc.name, queued, announced)
+				t.Run(name, func(t *testing.T) {
+					c, _ := newMigratableServer(t, "marksbyqueue")
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					c.control, c.controlStale = nil, false
+					if queued {
+						c.control = appendFrame(nil, frameMaxData, c.connRecv.max)
+					}
+					c.connSend = sendQuota{max: 1000, sent: 1000, blockedSent: announced}
+					tc.do(c, &c.connSend)
+					if c.controlStale != queued {
+						t.Errorf("controlStale = %v after a %s with a queue held=%v, announced=%v, want %v",
+							c.controlStale, tc.name, queued, announced, queued)
+					}
+				})
+			}
+		}
+	}
+}
+
+// twoBlockedCopies is a connection whose DATA_BLOCKED frame at limit 1000
+// waits in the control queue (the tick's) and, with twin, also in the
+// retransmission queue (a lost packet's). It is left after a refund that
+// marked the queue, a probe that took the lost copy away and gave the
+// announcement back, the credit spent again at the same limit, and the first
+// cut the window let go, which pruned and kept the copy the credit still
+// blocked. The window is open and mu is held; the caller unlocks.
+func twoBlockedCopies(t *testing.T, twin bool) *Conn {
+	t.Helper()
+	c, _ := newMigratableServer(t, "twocopies")
+	c.mu.Lock()
+	c.idleTimeout = 0
+	c.amplActive = false
+	sp := &c.spaces[spaceApplication]
+	c.connSend = sendQuota{max: 1000, sent: 1000, blockedSent: true}
+	db := appendFrame(nil, frameDataBlocked, 1000)
+	// A frame the prune keeps ahead of the copy, larger than the room of
+	// the first cut, so that cut takes nothing after the prune.
+	c.control = appendFrame(nil, frameMaxData, c.connRecv.max)
+	c.control = append(c.control, db...)
+	if twin {
+		sp.retrans.pushLast(append([]byte(nil), db...))
+	}
+	c.reno().inFlight = c.reno().cwnd // window shut
+
+	c.refundSendLocked(&c.connSend, 10)
+	if !c.controlStale {
+		t.Fatal("setup: the refund did not mark the queue")
+	}
+	if twin {
+		p, ok := c.takeProbeLocked(spaceApplication, 1200)
+		if !ok || len(framesOfType(t, p, frameDataBlocked)) != 0 {
+			t.Fatalf("setup: the probe took %x (%v), want the stale copy dropped", p, ok)
+		}
+		if c.connSend.blockedSent {
+			t.Fatal("setup: the probe's prune did not give the announcement back")
+		}
+	}
+	c.connSend.sent = 1000 // credit spent again before the window opens
+	c.reno().inFlight = 0
+	if out := c.takeQueuedLocked(1, 0); len(out) != 0 {
+		t.Fatalf("setup: the first cut took %x, want nothing", out)
+	}
+	if c.controlStale || len(queuedFrames(t, c, frameDataBlocked)) != 1 {
+		t.Fatalf("setup: after the prune controlStale=%v, %d DATA_BLOCKED queued", c.controlStale, len(queuedFrames(t, c, frameDataBlocked)))
+	}
+	return c
+}
+
+// Two copies of a DATA_BLOCKED frame at the limit in force wait in two
+// queues. The prune of one gives the announcement back, and the other stays
+// in the control queue with the flag clear. A refund after that still marks
+// the queue, and the frame, which no longer says what blocks this end, does
+// not leave (RFC 9000 §13.3). The sub-test without the second copy is the
+// same sequence with the flag still set.
+func TestABlockedFrameDoesNotLeaveOnARefundAfterItsTwinWasPruned(t *testing.T) {
+	for _, twin := range []bool{false, true} {
+		name := "single"
+		if twin {
+			name = "twin"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := twoBlockedCopies(t, twin)
 			defer c.mu.Unlock()
-			if c.controlStale {
-				t.Error("a refund at a limit never announced marked the control queue for a prune")
+			c.refundSendLocked(&c.connSend, 10) // second packet that did not go
+			got := framesOfType(t, c.takeQueuedLocked(1<<16, 0), frameDataBlocked)
+			if len(got) != 0 {
+				t.Errorf("DATA_BLOCKED %v left with %d bytes of credit available (blockedSent=%v, controlStale=%v)",
+					got, c.connSend.avail(), c.connSend.blockedSent, c.controlStale)
+			}
+		})
+	}
+}
+
+// The same two copies, then the peer raises the limit instead of the credit
+// coming back: the copy in the control queue names the old limit, and does
+// not leave when the window opens, whether or not the flag still stood.
+func TestABlockedFrameDoesNotLeaveOnAGrantAfterItsTwinWasPruned(t *testing.T) {
+	for _, twin := range []bool{false, true} {
+		name := "single"
+		if twin {
+			name = "twin"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := twoBlockedCopies(t, twin)
+			defer c.mu.Unlock()
+			c.reno().inFlight = c.reno().cwnd // window shut again
+			if !c.raiseSendLimitLocked(&c.connSend, 2000) {
+				t.Fatal("setup: the grant did not raise the limit")
+			}
+			got := leavingFrames(t, c, frameDataBlocked)
+			if len(got) != 0 {
+				t.Errorf("DATA_BLOCKED %v left at limit 1000 after the peer raised it to 2000 (blockedSent=%v, controlStale=%v)",
+					got, c.connSend.blockedSent, c.controlStale)
 			}
 		})
 	}
