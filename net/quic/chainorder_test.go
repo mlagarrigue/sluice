@@ -116,9 +116,9 @@ func dialChain(t *testing.T, serverCfg, clientCfg *tls.Config) (client *quic.Con
 // and the peer checks the handshake signature (CertificateVerify, made with
 // PrivateKey) against that entry's key. A tls.Certificate built by hand with
 // the CA before the leaf is not checked when it is configured, and fails
-// every handshake: the peer reads the CA's key against a signature made
-// with the leaf's. The same two certificates, leaf first, succeed.
-func TestAChainWhoseFirstEntryIsNotTheLeafFailsEveryHandshake(t *testing.T) {
+// every full handshake: a peer that lets the chain pass reads the CA's key
+// against a signature made with the leaf's. The same two certificates, leaf first, succeed.
+func TestAChainWhoseFirstEntryIsNotTheLeafFailsEveryFullHandshake(t *testing.T) {
 	caDER, leafDER, leafKey := chainOrderCerts(t)
 	chain := func(der ...[]byte) tls.Certificate {
 		return tls.Certificate{Certificate: der, PrivateKey: leafKey}

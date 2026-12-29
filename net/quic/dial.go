@@ -86,10 +86,10 @@ import (
 // be the certificate of PrivateKey (RFC 9846 §4.5.1): [tls.X509KeyPair]
 // refuses a pair that does not match, a [tls.Certificate] built by hand is
 // not checked here, and one whose first entry is another certificate is
-// refused by every server that asks for it — whatever it makes of the
-// chain, it checks the handshake signature against the key of the first
-// entry — possibly after Dial has returned, on a connection the server
-// then closes.
+// refused by every server that asks for it — it refuses the chain or,
+// accepting it, checks the handshake signature against the key of the
+// first entry — possibly after Dial has returned, on a connection the
+// server then closes.
 //
 // The handshake runs under ctx. It ends when ctx is cancelled — promptly,
 // with an error that wraps both [ErrQUIC] and the context's cause — or at
