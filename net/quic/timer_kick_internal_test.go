@@ -352,9 +352,10 @@ func TestEveryDeadlineArmedEarlierWakesTheTimerLoop(t *testing.T) {
 		{"blocked frames", func(_ *testing.T, c *Conn) time.Time {
 			s := timerStream(c)
 			c.mu.Lock()
-			// The limit was announced for a writer that has given up since:
-			// no frame leaves now, whose own deadlines would wake the loop.
-			s.sendQ.max, s.sendQ.blockedSent = 0, true
+			// The limit was announced for a writer that still waits at it: no
+			// frame leaves now, whose own deadlines would wake the loop, and the
+			// tick is not due at once, as it is for the first writer to park.
+			s.sendQ.max, s.sendQ.blockedSent, s.sendParked = 0, true, 1
 			due := time.Now().Add(c.idleTimeout / 3)
 			c.mu.Unlock()
 			go func() { _, _ = s.Write([]byte("blocked")) }()

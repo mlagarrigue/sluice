@@ -2576,6 +2576,26 @@ func (c *Conn) waitOnLocked(cond *sync.Cond, deadline time.Time) error {
 	return nil
 }
 
+// A limit — the connection's credit, one stream's credit — is blocked, in
+// §4.1's sense of "a sender that is flow control limited" with "data to
+// write", when its credit is spent and at least one writer is parked at it
+// (avail() == 0 && parked > 0). Two functions say so to the peer, and
+// sendQuota.blockedSent governs only the first:
+//
+//   - sendBlockedFramesLocked, as a writer finds no credit, announces the limit
+//     at once, once per limit (blockedSent, which a grant takes back);
+//   - resendBlockedFramesLocked, the timer, is the keepalive and reads the
+//     writers, never blockedSent.
+//
+// A writer that parks at a spent limit nobody waits at, and whose
+// announcement blockedSent says was made already, makes the tick due at
+// once: it is the only one that will speak for this writer, and a tick
+// disarmed since the writer before it left would otherwise wait a whole
+// interval, which can end after the idle timeout. The tick's own rules —
+// nothing ack-eliciting in flight, the same frame not already queued — bound
+// what leaves. With the last writer gone the next tick queues nothing and
+// disarms.
+//
 // sendBlockedFramesLocked tells the peer this end is out of credit, once per
 // limit (RFC 9000 §4.1): the peer is entitled to know it is the bottleneck,
 // and a probe of the same name is what unsticks a lost MAX_DATA.
@@ -2584,22 +2604,39 @@ func (c *Conn) waitOnLocked(cond *sync.Cond, deadline time.Time) error {
 // can stay parked here longer than either end's idle timeout, and the one
 // *_BLOCKED frame sent at the limit — once acknowledged — leaves nothing
 // ack-eliciting in flight to keep the connection alive while it waits.
+// Callers hold mu, and park the writer (parkOnCreditLocked) before releasing
+// it, so the tick it makes due finds the writer counted.
 func (c *Conn) sendBlockedFramesLocked(s *Stream) {
-	if c.connSend.avail() == 0 && !c.connSend.blockedSent {
-		c.connSend.blockedSent = true
-		c.control = appendFrame(c.control, frameDataBlocked, c.connSend.max)
+	due := false
+	if c.connSend.avail() == 0 {
+		if !c.connSend.blockedSent {
+			c.connSend.blockedSent = true
+			c.control = appendFrame(c.control, frameDataBlocked, c.connSend.max)
+		} else if c.connParked == 0 {
+			due = true
+		}
 	}
-	if s.sendQ.avail() == 0 && !s.sendQ.blockedSent {
-		s.sendQ.blockedSent = true
-		c.control = appendStreamFrame(c.control, frameStreamDataBlocked, s.id, s.sendQ.max)
-	}
-	if c.blockedResend.IsZero() {
-		if ivl := c.blockedResendInterval(); ivl > 0 {
-			c.blockedResend = time.Now().Add(ivl)
-			c.kickTimer()
+	if s.sendQ.avail() == 0 {
+		if !s.sendQ.blockedSent {
+			s.sendQ.blockedSent = true
+			c.control = appendStreamFrame(c.control, frameStreamDataBlocked, s.id, s.sendQ.max)
+		} else if s.sendParked == 0 {
+			due = true
 		}
 	}
 	c.flushControlLocked()
+	// After the flush, which may release mu: the tick found due meanwhile
+	// would see no writer counted yet and disarm.
+	if ivl := c.blockedResendInterval(); ivl > 0 {
+		switch now := time.Now(); {
+		case due:
+			c.blockedResend = now
+			c.kickTimer()
+		case c.blockedResend.IsZero():
+			c.blockedResend = now.Add(ivl)
+			c.kickTimer()
+		}
+	}
 }
 
 // blockedResendInterval is the cadence of §4.1's periodic *_BLOCKED
@@ -2628,13 +2665,14 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // writer waits at any limit it disarms.
 //
 // A limit is blocked in §4.1's sense only for "a sender that is flow control
-// limited", one that "has data to write": a spent credit, and an
-// announcement already made at it (blockedSent), say nothing of a writer. A
-// writer that left on its deadline or its context, or that was reset or
-// closed, leaves both as they were, and a limit nobody waits at has no data
-// to send; its frame, acknowledged, would only restart the idle timer of an
-// end with nothing left to say. So the tick reads the writers counted at
-// each limit (Conn.connParked, Stream.sendParked) as well.
+// limited", one that "has data to write": a spent credit and a writer parked
+// at it (avail() == 0 && parked > 0), the writers counted at each limit
+// (Conn.connParked, Stream.sendParked). A writer that left on its deadline
+// or its context, or that was reset or closed, leaves the credit as it was,
+// and a limit nobody waits at has no data to send; its frame, acknowledged,
+// would only restart the idle timer of an end with nothing left to say. The
+// tick does not read blockedSent: a grant takes it back while the writers
+// behind the one it served stay parked, and they are blocked all the same.
 //
 // A tick queues a frame only when the text asks for one: "when it has no
 // ack-eliciting packets in flight" — one in flight is already what keeps the
@@ -2669,7 +2707,7 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 			}
 		}
 	}
-	if c.connSend.avail() == 0 && c.connSend.blockedSent && c.connParked > 0 {
+	if c.connSend.avail() == 0 && c.connParked > 0 {
 		queue(frameDataBlocked, 0, c.connSend.max)
 	}
 	for _, s := range c.streams {
@@ -2677,7 +2715,7 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 		// its FIN sent: nothing waits for its credit any more, §3.3 forbids
 		// the frame after RESET_STREAM and from "Data Recvd", and "Data
 		// Sent" has no need of it.
-		if s.sendQ.avail() == 0 && s.sendQ.blockedSent && s.sendParked > 0 && !s.sendClosed {
+		if s.sendQ.avail() == 0 && s.sendParked > 0 && !s.sendClosed {
 			queue(frameStreamDataBlocked, s.id, s.sendQ.max)
 		}
 	}
