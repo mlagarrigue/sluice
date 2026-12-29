@@ -48,6 +48,15 @@ func (c *Conn) timerLoop() {
 // "allows for multiple PTOs to expire" is the reason for the rule, not a
 // condition on it.
 //
+// The PTO in the floor is the base one, without the doubling of consecutive
+// probe timeouts: a floor that doubled with them would stay ahead of every
+// next probe, and a dead path would not close while they double. What that
+// leaves, once the floor is what holds the connection and nothing is
+// acknowledged, is one probe timeout in the application space: the first
+// fires a PTO after the last ack-eliciting packet, the second two PTOs
+// later, no earlier than the floored deadline, and actOnDeadlines looks at
+// the idle deadline first.
+//
 // The floor has no cap. The peer chooses most of a PTO — its max_ack_delay,
 // legal up to 2^14-1 ms (§18.2), and the smoothed RTT its delayed
 // acknowledgements inflate — so a Listener's connection may keep its slot
