@@ -1094,6 +1094,25 @@ func (c *Conn) localStreamCountersLocked(uni bool) (opened, limit *uint64) {
 	return &c.openedBidi, &c.peerMaxStreamsBidi
 }
 
+// raisePeerMaxStreamsLocked takes limit as the peer's stream count for the
+// kind of stream when it exceeds the one in force, and gives the
+// announcement of the exhaustion back: the next refusal is a new one, which
+// STREAMS_BLOCKED says again (announceStreamsBlockedLocked). It reports
+// whether the limit rose. A MAX_STREAMS and the peer's transport parameters
+// both raise it here, so neither can leave the flag behind. Callers hold c.mu.
+func (c *Conn) raisePeerMaxStreamsLocked(uni bool, limit uint64) bool {
+	told, cur := &c.bidiBlockedTold, &c.peerMaxStreamsBidi
+	if uni {
+		told, cur = &c.uniBlockedTold, &c.peerMaxStreamsUni
+	}
+	if limit <= *cur {
+		return false
+	}
+	*cur = limit
+	*told = false
+	return true
+}
+
 // announceStreamsBlockedLocked tells the peer this end is held at its
 // MAX_STREAMS for the kind of stream (RFC 9000 §4.6, §19.14), once per
 // exhaustion: the flag is cleared by the MAX_STREAMS that raises the limit,

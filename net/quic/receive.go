@@ -1706,16 +1706,12 @@ func (c *Conn) handleLimitGrant(f Frame) {
 	// window: one that repeats the limit has nothing for them, and a peer's
 	// two-byte frame would otherwise buy a wake-up per parked writer.
 	case frameMaxStreams:
-		if f.value > c.peerMaxStreamsBidi {
-			c.peerMaxStreamsBidi = f.value
-			c.bidiBlockedTold = false
+		if c.raisePeerMaxStreamsLocked(false, f.value) {
 			c.rxProgress = true
 			c.openers.Broadcast()
 		}
 	default: // MAX_STREAMS for unidirectional streams
-		if f.value > c.peerMaxStreamsUni {
-			c.peerMaxStreamsUni = f.value
-			c.uniBlockedTold = false
+		if c.raisePeerMaxStreamsLocked(true, f.value) {
 			c.rxProgress = true
 			c.openers.Broadcast()
 		}

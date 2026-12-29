@@ -108,3 +108,66 @@ func TestOpenStreamsToPastOurOwnLimitAnnouncesNothing(t *testing.T) {
 		})
 	}
 }
+
+// The transport parameters raise the stream limits as a MAX_STREAMS does
+// (a 0-RTT client opened under the ticket's remembered ones): a limit raised
+// is a new exhaustion at the next refusal, and says so.
+func TestPeerParametersRaisingTheStreamLimitReopenTheAnnouncement(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		uni   bool
+		typ   byte
+		ids   [3]StreamID // server-initiated identifiers: counts 1, 2, 3
+		param func(p *TransportParameters)
+	}{
+		{
+			"bidirectional", false, frameStreamsBlocked,
+			[3]StreamID{1, 5, 9},
+			func(p *TransportParameters) { p.InitialMaxStreamsBidi = 2 },
+		},
+		{
+			"unidirectional", true, frameStreamsBlocked | 1,
+			[3]StreamID{3, 7, 11},
+			func(p *TransportParameters) { p.InitialMaxStreamsUni = 2 },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMigratableServer(t, "paramsblocked")
+			c.mu.Lock()
+			if tc.uni {
+				c.peerMaxStreamsUni = 1
+			} else {
+				c.peerMaxStreamsBidi = 1
+			}
+			c.reno().inFlight = c.reno().cwnd
+			c.mu.Unlock()
+
+			if _, err := c.OpenStreamsTo(tc.ids[0]); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.OpenStreamsTo(tc.ids[1]); !errors.Is(err, ErrStreamLimit) {
+				t.Fatalf("OpenStreamsTo(%d) past the limit = %v, want ErrStreamLimit", tc.ids[1], err)
+			}
+			c.mu.Lock()
+			var p TransportParameters
+			tc.param(&p)
+			c.applyPeerLimitsLocked(p)
+			c.mu.Unlock()
+			if _, err := c.OpenStreamsTo(tc.ids[1]); err != nil {
+				t.Fatalf("OpenStreamsTo(%d) under the raised limit = %v", tc.ids[1], err)
+			}
+			if _, err := c.OpenStreamsTo(tc.ids[2]); !errors.Is(err, ErrStreamLimit) {
+				t.Fatalf("OpenStreamsTo(%d) past the raised limit = %v, want ErrStreamLimit", tc.ids[2], err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			var limits []uint64
+			for _, f := range queuedFrames(t, c, tc.typ) {
+				limits = append(limits, f.value)
+			}
+			if len(limits) != 2 || limits[1] != 2 {
+				t.Errorf("STREAMS_BLOCKED limits queued: %v, want [1 2]", limits)
+			}
+		})
+	}
+}
