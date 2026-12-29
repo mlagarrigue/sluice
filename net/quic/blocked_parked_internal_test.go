@@ -211,3 +211,74 @@ func TestATickStaysArmedWhileAWriterIsCountedAtTheConnectionLimit(t *testing.T) 
 	leaveOnDeadline(t, s1, done1)
 	leaveOnDeadline(t, s2, done2)
 }
+
+// "Blocked on a limit" is §4.1's word: the limit in force stopped this end
+// and nothing has lifted it — credit spent, limit unchanged. A lost *_BLOCKED
+// frame goes again while that holds (§13.3), whether or not a writer still
+// waits at the limit; the periodic tick asks for one more thing, a writer
+// parked there, and TestTickFallsSilentOnceTheLastWriterLeavesTheLimit holds
+// that half. Here the writer left on its deadline, the credit is still spent
+// at the same limit, and the packet that carried the frame is declared lost.
+func TestALostBlockedFrameGoesAgainAtASpentLimitNoWriterWaitsAt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// set spends the limit under test and leaves the other one ample.
+		set func(c *Conn, s *Stream)
+		// limit reads the limit under test.
+		limit func(c *Conn, s *Stream) *sendQuota
+	}{
+		{"DATA_BLOCKED", frameDataBlocked, func(c *Conn, s *Stream) {
+			c.connSend = sendQuota{}
+			s.sendQ.max = 1 << 20
+		}, func(c *Conn, _ *Stream) *sendQuota { return &c.connSend }},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, func(c *Conn, s *Stream) {
+			c.connSend = sendQuota{max: 1 << 20}
+			s.sendQ = sendQuota{}
+		}, func(_ *Conn, s *Stream) *sendQuota { return &s.sendQ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, s, _ := parkedConn(t)
+			c.mu.Lock()
+			tc.set(c, s)
+			c.mu.Unlock()
+			done := parkWriter(t, c, s)
+			leaveOnDeadline(t, s, done)
+
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			q := tc.limit(c, s)
+			if q.avail() != 0 || c.connParked+s.sendParked != 0 || !q.blockedSent {
+				t.Fatalf("setup: avail %d, %d writer(s) parked, announced %v; want a spent, announced limit with no writer",
+					q.avail(), c.connParked+s.sendParked, q.blockedSent)
+			}
+
+			var frame []byte
+			if tc.typ == frameDataBlocked {
+				frame = appendFrame(nil, frameDataBlocked, q.max)
+			} else {
+				frame = appendStreamFrame(nil, frameStreamDataBlocked, s.id, q.max)
+			}
+			sp := &c.spaces[spaceApplication]
+			sp.retrans.pushLast(frame)
+			from := len(sp.sent.packets)
+			c.retransmitLocked()
+			sent := 0
+			for _, p := range sp.sent.packets[from:] {
+				fs, err := parseFrames(nil, p.payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, f := range fs {
+					if f.Type == tc.typ && f.value == q.max {
+						sent++
+					}
+				}
+			}
+			if sent != 1 {
+				t.Errorf("the lost frame went again %d times at the spent limit %d, want once: the limit is blocked whether or not a writer waits",
+					sent, q.max)
+			}
+		})
+	}
+}

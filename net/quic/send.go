@@ -1890,6 +1890,17 @@ func (c *Conn) pruneLocked(payload []byte, giveBack bool) []byte {
 
 // staleLocked is pruneStaleLocked's verdict on one frame. It judges only;
 // what a dropped *_BLOCKED frame's flag becomes is unannounceLocked's.
+//
+// A *_BLOCKED frame is stale when its limit is no longer blocked, in §4.1's
+// sense (see sendBlockedFramesLocked): credit came back, the limit moved, or
+// the sending part is closed. The verdict does not read the parked writers,
+// which the tick does (resendBlockedFramesLocked), for three reasons: the
+// word is §4.1's and means the same for the three frames, STREAMS_BLOCKED
+// never having a writer parked; §13.3 asks for the frame again "only while
+// the endpoint is blocked on the corresponding limit", which a writer that
+// left on its deadline does not end; and sendBlockedFramesLocked empties the
+// queue before the caller counts its writer (parkOnCreditLocked), so a verdict
+// needing the writer would drop an announcement before its writer is counted.
 // Callers hold mu.
 func (c *Conn) staleLocked(f *Frame) bool {
 	switch {
@@ -2703,11 +2714,17 @@ func (c *Conn) waitOnLocked(cond *sync.Cond, deadline time.Time) error {
 	return nil
 }
 
-// A limit — the connection's credit, one stream's credit — is blocked, in
-// §4.1's sense of "a sender that is flow control limited" with "data to
-// write", when its credit is spent and at least one writer is parked at it
-// (avail() == 0 && parked > 0). Two functions say so to the peer, and
-// sendQuota.blockedSent governs only the first:
+// A limit — the connection's credit, one stream's credit, a stream count —
+// is blocked in the sense of RFC 9000 §4.1: "If a sender has sent data up to
+// the limit, it will be unable to send new data and is considered blocked".
+// The limit in force stopped this end and nothing has lifted it: credit
+// spent, limit unchanged, sending part open. That is all "blocked" means in
+// this package, for the three *_BLOCKED frames alike; it is what the §13.3
+// replay of a lost frame asks (staleLocked). What the timer asks is narrower
+// and goes by another name, a blocked limit a writer waits at: credit spent
+// and at least one writer parked at it (avail() == 0 && parked > 0), §4.1's
+// "sender that is flow control limited" with "data to write". Two functions
+// say so to the peer, and sendQuota.blockedSent governs only the first:
 //
 //   - sendBlockedFramesLocked, as a writer finds no credit, announces the limit
 //     at once, once per limit (blockedSent, which a grant takes back, and
@@ -2793,10 +2810,14 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // immediate announcement, not the keepalive — and re-arms itself. When no
 // writer is counted at any limit it disarms.
 //
-// A limit is blocked in §4.1's sense only for "a sender that is flow control
-// limited", one that "has data to write": a spent credit and a writer parked
-// at it (avail() == 0 && parked > 0), the writers counted at each limit
-// (Conn.connParked, Stream.sendParked). A writer that left on its deadline
+// A limit is blocked in §4.1's sense when its credit is spent (see
+// sendBlockedFramesLocked); a lost frame goes again for as long as that
+// holds, which staleLocked judges without reading the writers. The tick asks
+// for more: a blocked limit a writer waits at, §4.1's "sender that is flow
+// control limited" that "has data to write" — a spent credit and a writer
+// parked at it (avail() == 0 && parked > 0), the writers counted at each limit
+// (Conn.connParked, Stream.sendParked). Its frame is a keepalive, owed to a
+// sender with something to send. A writer that left on its deadline
 // or its context, or that was reset or closed, leaves the credit as it was,
 // and a limit nobody waits at has no data to send; its frame, acknowledged,
 // would only restart the idle timer of an end with nothing left to say. The
