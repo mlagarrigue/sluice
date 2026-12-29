@@ -83,7 +83,7 @@ func dialChain(t *testing.T, serverCfg, clientCfg *tls.Config) (client *quic.Con
 	t.Cleanup(func() { _ = clientPC.Close() })
 	l, err := quic.NewListener(pc, serverCfg, quic.DefaultConfig(), quic.ListenerConfig{})
 	if err != nil {
-		t.Fatalf("NewListener refused the chain: %v; the order is not checked there", err)
+		t.Fatalf("NewListener refused the chain: %v; the first entry is not checked there", err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
 	got := make(chan *quic.Conn, 1)
@@ -118,7 +118,7 @@ func dialChain(t *testing.T, serverCfg, clientCfg *tls.Config) (client *quic.Con
 // the CA before the leaf is not checked when it is configured, and fails
 // every handshake: the peer reads the CA's key against a signature made
 // with the leaf's. The same two certificates, leaf first, succeed.
-func TestAChainOutOfOrderFailsEveryHandshake(t *testing.T) {
+func TestAChainWhoseFirstEntryIsNotTheLeafFailsEveryHandshake(t *testing.T) {
 	caDER, leafDER, leafKey := chainOrderCerts(t)
 	chain := func(der ...[]byte) tls.Certificate {
 		return tls.Certificate{Certificate: der, PrivateKey: leafKey}
@@ -167,7 +167,7 @@ func TestAChainOutOfOrderFailsEveryHandshake(t *testing.T) {
 		}
 		c, accepted, err := dialChain(t, server, client(chain(caDER, leafDER)))
 		if accepted {
-			t.Fatal("the server accepted a client whose chain is out of order")
+			t.Fatal("the server accepted a client whose chain does not start with its certificate")
 		}
 		// The client finishes first in TLS 1.3, so Dial normally returns and
 		// the refusal arrives as the server's close; Dial failing with it is
@@ -182,7 +182,7 @@ func TestAChainOutOfOrderFailsEveryHandshake(t *testing.T) {
 		}
 		// Observed: "quic: the peer closed the connection: transport code 0x133".
 		if ce, ok := errors.AsType[*quic.ConnectionError](err); !ok || ce.Application || ce.Code != 0x0133 {
-			t.Errorf("out of order client chain ended with %v, want the server's close with transport code 0x0133 (decrypt_error)", err)
+			t.Errorf("client chain starting with the CA ended with %v, want the server's close with transport code 0x0133 (decrypt_error)", err)
 		}
 	})
 }

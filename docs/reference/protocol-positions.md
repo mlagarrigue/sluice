@@ -645,12 +645,12 @@ digitalSignature, or a member signed with SHA-1, is refused (§4.5.1.2,
 `GetClientCertificate` returns during the handshake, which the package
 never sees; with several chains configured, the choice of one signed
 with an algorithm the peer's `signature_algorithms_cert` lists, which
-`crypto/tls` does not compare (§4.5.1.2); and the order of a chain built
-by hand, whose first entry must be the certificate of the private key
-(§4.5.1). `tls.X509KeyPair` checks that when it builds the chain and
-nothing checks it afterwards: a chain out of order fails every handshake,
-the peer checking the handshake signature against the key of the first
-entry.
+`crypto/tls` does not compare (§4.5.1.2); and the place of the leaf in a
+chain built by hand: its first entry must be the certificate of the
+private key (§4.5.1). `tls.X509KeyPair` checks that when it builds the
+chain and nothing checks it afterwards: a chain whose first entry is
+another certificate fails every handshake, the peer checking the
+handshake signature against the key of the first entry.
 
 **A client authenticates the server unless its `tls.Config` says not
 to** (RFC 9001 §4.4). The text has a client authenticate the server,
