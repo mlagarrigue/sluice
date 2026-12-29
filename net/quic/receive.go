@@ -46,17 +46,22 @@ import (
 //     heard no datagram yet counts handshakeRefusalLimit of them as a closed
 //     port and gives up, a choice this package made.
 //
-// Once the Initial keys are left, bytes the peer has not proved end the
-// connection by two ways only, each wanted by a text. They go when a client
-// first sends a Handshake packet and when a server first processes one (RFC
-// 9001 §4.9.1); from there an Initial packet is dropped, and a Version
+// Leaving the Initial keys only shuts those inputs out. The keys go when a
+// client first sends a Handshake packet and when a server first processes one
+// (RFC 9001 §4.9.1); from there an Initial packet is dropped, and a Version
 // Negotiation or Retry packet is discarded once the client has heard its
-// server. The two ways are the stateless reset token, which the peer issued,
-// both ends hold, and nobody else has seen (RFC 9000 §10.3.1, §21.2;
-// handleStatelessReset), and the AEAD's integrity limit on failed
-// authentications (RFC 9001 §6.6; openPacket). A Handshake, 0-RTT or 1-RTT
-// packet opens only under keys that the two ends of the exchange hold, so
-// what it does, a close or a violation, is the peer's doing.
+// server. The Handshake keys are still shared with whoever answered the first
+// Initial, so until the handshake completes a forged answer can still make it
+// fail: "any such tampering will cause the TLS handshake to fail" (RFC 9001
+// §7).
+//
+// Once the handshake is complete, bytes the peer has not proved end the
+// connection by two ways only, each wanted by a text: the stateless reset
+// token, which the peer issued, both ends hold, and nobody else has seen (RFC
+// 9000 §10.3.1, §21.2; handleStatelessReset), and the AEAD's integrity limit
+// on failed authentications (RFC 9001 §6.6; openPacket). A 1-RTT packet opens
+// only under keys that the two ends of the completed exchange hold, so what
+// it does, a close or a violation, is the peer's doing.
 
 // minRecvBuf is the read buffer floor, comfortably over the 1200-byte
 // protocol minimum and sized for a typical Ethernet/loopback MTU.
@@ -686,7 +691,7 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		// Here forgeries, counted and nothing more, end the connection,
 		// because tolerating more would erode the AEAD's integrity bound.
 		// It is one of the two ways bytes the peer has not proved end a
-		// connection once the Initial keys are left, and the only one that
+		// connection once its handshake is complete, and the only one that
 		// needs nothing but their number (the other is the stateless reset
 		// token; see the head of this file). Closed with AEAD_LIMIT_REACHED,
 		// the way §6.6 recommends, rather than falling silent: the same
