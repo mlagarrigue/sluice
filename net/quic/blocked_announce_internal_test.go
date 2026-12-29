@@ -115,7 +115,7 @@ func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
 // window: the frame is gone from the queue for good, so the announcement it
 // made is given back, and the credit spent again at that limit queues one
 // frame, not a second beside one still waiting at the queue's head.
-func TestABlockedFrameStillQueuedToGoAgainKeepsItsAnnouncement(t *testing.T) {
+func TestABlockedFramePrunedFromAPayloadTheWindowHoldsIsAnnouncedOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		typ  byte
@@ -404,7 +404,7 @@ func TestALostBlockedFrameAtAnOlderLimitLeavesTheNewAnnouncement(t *testing.T) {
 // frames "always include the limit that is causing blocking at the time
 // that they are transmitted" (RFC 9000 §13.3). It does not leave with the
 // packet that carries the queue once the window opens.
-func TestAGrantDropsTheBlockedFrameQueuedAtTheOldLimit(t *testing.T) {
+func TestABlockedFrameQueuedAtARaisedLimitDoesNotLeave(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		typ  byte
