@@ -1,0 +1,108 @@
+package quic
+
+import (
+	"errors"
+	"testing"
+)
+
+// A *_BLOCKED frame's announcement flag says the peer was told of a limit.
+// The frame can disappear before it reaches the peer: pruned as stale from
+// the control queue or from a lost packet (pruneStaleLocked). When that
+// happens at the limit still in force, the flag follows the frame, and the
+// next exhaustion at that limit announces it again (RFC 9000 §4.1, §4.6).
+
+// OpenStreamsTo refuses an identifier past the peer's stream limit while
+// lower identifiers are still free, and queues STREAMS_BLOCKED; with streams
+// still free, the frame is stale and the next prune of the control queue —
+// here the reset of another stream — drops it. The refusal after it, at the
+// same limit, says so again.
+func TestAStreamsBlockedPrunedAtTheLimitInForceIsAnnouncedAgain(t *testing.T) {
+	c, _ := newMigratableServer(t, "streamsblockedpruned")
+	c.mu.Lock()
+	c.peerMaxStreamsBidi = 2
+	c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
+	c.mu.Unlock()
+
+	s, err := c.OpenStreamsTo(1) // the server's first bidirectional stream: 1 opened of 2
+	if err != nil {
+		t.Fatalf("OpenStreamsTo(1) = %v", err)
+	}
+	if _, err := c.OpenStreamsTo(9); !errors.Is(err, ErrStreamLimit) { // the third: past the limit
+		t.Fatalf("OpenStreamsTo(9) = %v, want ErrStreamLimit", err)
+	}
+	if err := s.Reset(0); err != nil { // noteResetLocked prunes the control queue
+		t.Fatalf("Reset = %v", err)
+	}
+	c.mu.Lock()
+	if got := queuedFrames(t, c, frameStreamsBlocked); len(got) != 0 {
+		c.mu.Unlock()
+		t.Fatalf("setup: %d STREAMS_BLOCKED still queued after the prune, want it dropped", len(got))
+	}
+	c.mu.Unlock()
+
+	if _, err := c.OpenStreamsTo(13); !errors.Is(err, ErrStreamLimit) {
+		t.Fatalf("OpenStreamsTo(13) = %v, want ErrStreamLimit", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if got := queuedFrames(t, c, frameStreamsBlocked); len(got) != 1 || got[0].value != 2 {
+		t.Errorf("a refusal at the limit after its STREAMS_BLOCKED was pruned queued %v, want one at limit 2", got)
+	}
+}
+
+// A writer out of credit announces the limit, and the packet carrying the
+// frame is lost. A packet that did not go gives its credit back (Stream.write),
+// so the frame is stale when its turn to go again comes and is dropped. The
+// credit spent again at the same limit is announced again: nothing else
+// would tell the peer, for without an idle timeout no tick runs.
+func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// spend leaves the limit under test spent (sent at max) or, with
+		// refund, ten bytes short of it; the other limit stays ample.
+		spend func(c *Conn, s *Stream, refund bool)
+	}{
+		{"DATA_BLOCKED", frameDataBlocked, func(c *Conn, s *Stream, refund bool) {
+			c.connSend.max, c.connSend.sent = 1000, 1000-10*boolBit(refund, 1)
+			s.sendQ.max = 1 << 20
+		}},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, func(c *Conn, s *Stream, refund bool) {
+			c.connSend.max = 1 << 20
+			s.sendQ.max, s.sendQ.sent = 1000, 1000-10*boolBit(refund, 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newResetReplayConn(t)
+			s, err := c.OpenStreamsTo(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.idleTimeout = 0                 // no idle timeout on either end: no tick
+			c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
+			tc.spend(c, s, false)
+			c.sendBlockedFramesLocked(s)
+			if got := queuedFrames(t, c, tc.typ); len(got) != 1 || got[0].value != 1000 {
+				t.Fatalf("setup: %v queued, want one at limit 1000", got)
+			}
+			// The packet that carried it is lost and queued to go again.
+			sp := &c.spaces[spaceApplication]
+			sp.retrans.pushLast(c.control)
+			c.control = nil
+
+			tc.spend(c, s, true)
+			c.retransmitLocked()
+			if sp.retrans.len() != 0 {
+				t.Fatalf("setup: the stale frame is still queued to go again")
+			}
+
+			tc.spend(c, s, false)
+			c.sendBlockedFramesLocked(s)
+			if got := queuedFrames(t, c, tc.typ); len(got) != 1 || got[0].value != 1000 {
+				t.Errorf("credit spent again at limit 1000 after the lost frame was dropped: %v queued, want one at 1000", got)
+			}
+		})
+	}
+}
