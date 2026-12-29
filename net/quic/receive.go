@@ -1247,8 +1247,9 @@ func (c *Conn) putScratch(dst *[]Frame, s []Frame) {
 // draining state and closes this end: an error recorded after that local
 // close would be dropped (failLocked), and Err would report nil for a
 // connection the peer closed first. A close the packet's level may not carry
-// (admitFrame) is recorded as nothing: framesIn refuses it at its turn, and
-// the violation is the error.
+// (admitFrame) is no close of the peer's: the violation it is is the error,
+// recorded under the same lock for the same reason, and framesIn refuses
+// the frame at its turn.
 //
 // It is the one sweep of the packet's frames for the close: maybeMigrate and
 // the resumption of an owed validation read the state it sets.
@@ -1257,11 +1258,14 @@ func (c *Conn) drainOnPeerClose(space int, early bool, frames []Frame) {
 	if i < 0 {
 		return
 	}
-	if (early || space != spaceApplication) && admitFrame(space, early, frames[i].Type) != nil {
-		c.mu.Lock()
-		c.enterDrainingLocked()
-		c.mu.Unlock()
-		return
+	if early || space != spaceApplication {
+		if err := admitFrame(space, early, frames[i].Type); err != nil {
+			c.mu.Lock()
+			c.enterDrainingLocked()
+			c.failLocked(err)
+			c.mu.Unlock()
+			return
+		}
 	}
 	c.handlePeerClose(frames[i])
 }

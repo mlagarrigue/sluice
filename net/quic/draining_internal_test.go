@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"testing"
@@ -344,8 +345,9 @@ func TestAClosingConnectionToldOfThePeersCloseFallsSilent(t *testing.T) {
 // Err stayed nil for a connection the peer had closed first.
 //
 // The interleaving is set, not waited for: the three calls are framesIn's
-// parse, another goroutine's Shutdown and the rest of framesIn's packet, in
-// the order mu allows between two frames.
+// parse, another goroutine's Shutdown and what the close's turn leaves of
+// framesIn's packet — the Close it defers — in the order mu allows between
+// two frames.
 func TestShutdownBetweenParseAndFrameKeepsThePeersClose(t *testing.T) {
 	c, _ := newMigratableServer(t, "parse-shutdown")
 	// An application CONNECTION_CLOSE, code 0x100, no reason phrase.
@@ -360,6 +362,7 @@ func TestShutdownBetweenParseAndFrameKeepsThePeersClose(t *testing.T) {
 	if err := c.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown = %v", err)
 	}
+	_ = c.Close()
 	ce, ok := errors.AsType[*ConnectionError](c.Err())
 	if !ok || !ce.Application || ce.Code != 0x100 {
 		t.Errorf("Err() = %v after the peer's CONNECTION_CLOSE, want its *ConnectionError (application, 0x100)", c.Err())
@@ -379,6 +382,43 @@ func TestAnApplicationCloseAtTheHandshakeLevelIsAViolation(t *testing.T) {
 	te, ok := errors.AsType[*transportError](c.Err())
 	if !ok || te.code != transportProtocolViolation {
 		t.Errorf("Err() = %v, want the PROTOCOL_VIOLATION of a frame the level may not carry", c.Err())
+	}
+}
+
+// A CONNECTION_CLOSE the packet's level may not carry puts the connection in
+// the draining state at the parse like any other, and the violation it is
+// is what Err reports even when a Shutdown comes before the frame's turn:
+// the Shutdown reads the draining state and closes this end, and a violation
+// recorded only by the abort that follows would be dropped. Without the
+// Shutdown, the abort records it all the same.
+func TestShutdownBetweenParseAndFrameKeepsTheRefusedClosesViolation(t *testing.T) {
+	for _, shutdown := range []bool{true, false} {
+		t.Run(fmt.Sprintf("shutdown=%v", shutdown), func(t *testing.T) {
+			c, _ := newMigratableServer(t, "parse-refused-close")
+			// An application CONNECTION_CLOSE, which a Handshake packet may not
+			// carry (RFC 9000 §12.4).
+			frames, err := parseFrames(nil, []byte{frameConnectionClose | 1, 0x41, 0x00, 0})
+			if err != nil || len(frames) != 1 {
+				t.Fatalf("parseFrames = %v, %d frames", err, len(frames))
+			}
+			violation := admitFrame(spaceHandshake, false, frames[0].Type)
+			if violation == nil {
+				t.Fatal("setup: a Handshake packet may carry an application CONNECTION_CLOSE")
+			}
+			c.drainOnPeerClose(spaceHandshake, false, frames)
+			if shutdown {
+				if err := c.Shutdown(context.Background()); err != nil {
+					t.Fatalf("Shutdown = %v", err)
+				}
+			}
+			// The close's turn: framesIn refuses the frame, and its caller
+			// aborts with the violation.
+			c.abort(violation)
+			te, ok := errors.AsType[*transportError](c.Err())
+			if !ok || te.code != transportProtocolViolation {
+				t.Errorf("Err() = %v, want the PROTOCOL_VIOLATION of a frame the level may not carry", c.Err())
+			}
+		})
 	}
 }
 
