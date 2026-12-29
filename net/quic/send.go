@@ -146,10 +146,32 @@ type sendOpts struct {
 	close bool
 }
 
-// maxStreamChunk is how much stream payload fits one packet, leaving room
-// for the short header, the frame header and the AEAD tag.
+// chunkMargin is what maxStreamChunk leaves of a datagram for what is not
+// payload: a short header under the longest connection identifier (1+20),
+// the packet number (4), the AEAD tag (16) and a frame header, with a few
+// bytes to spare for an acknowledgement that rides along. Not a bound for
+// every packet: a 0-RTT one has a long header (streamChunkLocked).
+const chunkMargin = 64
+
+// maxStreamChunk is how much payload fits one packet of the common kind — a
+// 1-RTT one, or CRYPTO data in a handshake packet — whatever the stream, and
+// the cut of those callers that carry no stream frame of their own. A STREAM
+// frame is cut by streamChunkLocked, which knows its packet's header.
 func (c *Conn) maxStreamChunk() int {
-	return c.maxDatagram - 64
+	return c.maxDatagram - chunkMargin
+}
+
+// streamChunkLocked is how much payload s's next STREAM frame carries: the
+// datagram less what the packet costs beyond it (packetOverhead, which knows
+// a 0-RTT packet's long header with both connection identifiers) and the
+// frame's own header at its longest for this stream and this offset — the
+// type, the identifier, the offset and a length of at most maxDatagram. Never
+// less than maxStreamChunk's margin leaves, so that the common packet keeps
+// its size and its room for an acknowledgement; more only where the header
+// asks for it. Callers hold mu.
+func (c *Conn) streamChunkLocked(s *Stream) int {
+	header := 1 + varintBytes(uint64(s.id)) + varintBytes(s.writeOff) + varintBytes(uint64(c.maxDatagram)) //nolint:gosec // G115: a datagram size, positive
+	return c.maxDatagram - max(chunkMargin, c.packetOverhead(spaceApplication)+header)
 }
 
 // sendPacketLocked seals payload as one packet in space's level and writes it

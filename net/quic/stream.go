@@ -544,7 +544,7 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 			return written, nil
 		}
 		credit := min(s.sendQ.avail(), c.connSend.avail())
-		n := min(rest, int(min(credit, uint64(c.maxStreamChunk())))) //nolint:gosec // G115: bounded by maxStreamChunk, an int
+		n := min(rest, int(min(credit, uint64(c.streamChunkLocked(s))))) //nolint:gosec // G115: bounded by streamChunkLocked, an int
 		if rest > 0 && n == 0 {
 			// Out of flow-control credit. Say so once per limit — the peer
 			// is entitled to know it is the bottleneck (§4.1) — then wait
