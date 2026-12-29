@@ -416,6 +416,36 @@ func TestEveryDeadlineArmedEarlierWakesTheTimerLoop(t *testing.T) {
 	}
 }
 
+// A writer that parks at a limit already announced, where nobody waited, has
+// nothing queued to wake the timer loop: the tick it makes due at once is the
+// only thing that will speak for it, and a loop left asleep until the idle
+// timeout would close the connection before it ran.
+func TestAWriterParkingAtAnAnnouncedLimitWakesTheTimerLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(c *Conn, s *Stream)
+	}{
+		{"connection", func(c *Conn, _ *Stream) { c.connSend.max, c.connSend.blockedSent, c.connParked = 0, true, 0 }},
+		{"stream", func(_ *Conn, s *Stream) { s.sendQ.max, s.sendQ.blockedSent, s.sendParked = 0, true, 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newTimerConn(t)
+				s := timerStream(c)
+				asleep := settle(c)
+				c.mu.Lock()
+				tc.set(c, s)
+				c.mu.Unlock()
+				go func() { _, _ = s.Write([]byte("blocked")) }()
+				synctest.Wait()
+				if !woken(c) {
+					t.Errorf("the timer loop was left asleep %v past the due tick", time.Until(asleep))
+				}
+			})
+		})
+	}
+}
+
 // A deadline that has passed and that a pass does not act on is not one to
 // sleep until: the loop would make pass after pass, holding mu, for as long
 // as whatever keeps it from acting lasts.
