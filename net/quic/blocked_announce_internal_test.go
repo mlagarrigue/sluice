@@ -219,6 +219,20 @@ func TestABlockedFrameAProbeDropsIsAnnouncedAgain(t *testing.T) {
 			c.sendBlockedFramesLocked(s)
 			return nil
 		}},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, 1000, func(c *Conn, s *Stream) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend.max, s.sendQ = 1<<20, sendQuota{max: 1000, sent: 1000}
+			c.sendBlockedFramesLocked(s)
+			s.sendQ.sent = 990 // a packet that did not go gives its credit back
+			return nil
+		}, func(c *Conn, s *Stream) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			s.sendQ.sent = 1000
+			c.sendBlockedFramesLocked(s)
+			return nil
+		}},
 	} {
 		for _, giveUp := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/giveUp=%v", tc.name, giveUp), func(t *testing.T) {
@@ -537,6 +551,204 @@ func TestABlockedFrameTheTickQueuedCountsAsTheAnnouncement(t *testing.T) {
 			c.sendBlockedFramesLocked(s)
 			if got := queuedFrames(t, c, tc.typ); len(got) != 1 {
 				t.Errorf("a writer out of credit at the limit the tick announced queued another: %v queued, want one", got)
+			}
+		})
+	}
+}
+
+// A writer spends the last credit of a limit and waits for the congestion
+// window; another, out of credit, announces the limit, and the window holds
+// the *_BLOCKED frame in the control queue. The first leaves on its write
+// deadline and its packet, which did not go, gives the credit back
+// (Stream.write). refundedLimit returns that state, the first writer gone:
+// the limit under test at 10 with its credit back, announced when announce
+// is set, the other limit ample. The limit read is the connection's for
+// DATA_BLOCKED and the stream's for STREAM_DATA_BLOCKED.
+func refundedLimit(t *testing.T, typ byte, announce bool) (c *Conn, q *sendQuota) {
+	t.Helper()
+	c, s1, s2 := parkedConn(t)
+	c.mu.Lock()
+	c.idleTimeout = 0 // no tick
+	c.reno().inFlight = c.reno().cwnd
+	q, announcer := &s1.sendQ, s1
+	if typ == frameDataBlocked {
+		q, announcer = &c.connSend, s2
+		s1.sendQ.max, s2.sendQ.max = 1<<20, 1<<20
+		c.connSend.max = 10
+	} else {
+		c.connSend.max = 1 << 20
+		s1.sendQ.max = 10
+	}
+	c.mu.Unlock()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s1.Write(make([]byte, 10))
+		done <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		c.mu.Lock()
+		charged := q.sent == 10
+		c.mu.Unlock()
+		if charged {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the writer did not take the last credit")
+		}
+	}
+	if announce {
+		c.mu.Lock()
+		c.sendBlockedFramesLocked(announcer)
+		c.mu.Unlock()
+	}
+	leaveOnDeadline(t, s1, done)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if q.sent != 0 || q.max != 10 {
+		t.Fatalf("setup: credit spent %d of %d after the packet did not go, want 0 of 10", q.sent, q.max)
+	}
+	if got := queuedFrames(t, c, typ); uint64(len(got)) != boolBit(announce, 1) {
+		t.Fatalf("setup: %d %#x frames queued, announce=%v", len(got), typ, announce)
+	}
+	return c, q
+}
+
+// The credit a packet that did not go gives back leaves the announced limit
+// with credit to spare: its *_BLOCKED frame, still held by the window, no
+// longer says what blocks this end, and does not leave when the window
+// opens (RFC 9000 §13.3). The announcement is given back with it, so the
+// next exhaustion says so again.
+func TestABlockedFrameDoesNotLeaveOnceARefundGaveTheCreditBack(t *testing.T) {
+	for _, typ := range []byte{frameDataBlocked, frameStreamDataBlocked} {
+		t.Run(fmt.Sprintf("%#x", typ), func(t *testing.T) {
+			c, q := refundedLimit(t, typ, true)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if got := leavingFrames(t, c, typ); len(got) != 0 {
+				t.Errorf("credit came back to limit 10, and %v left with the next packet", got)
+			}
+			if q.blockedSent {
+				t.Error("the frame was dropped and the announcement stayed made: the next exhaustion says nothing")
+			}
+		})
+	}
+}
+
+// Another writer takes the refunded credit before the window opens: the
+// limit is spent again at the limit the frame names, which blocks this end,
+// and the frame leaves.
+func TestABlockedFrameLeavesWhenTheRefundedCreditIsSpentAgain(t *testing.T) {
+	for _, typ := range []byte{frameDataBlocked, frameStreamDataBlocked} {
+		t.Run(fmt.Sprintf("%#x", typ), func(t *testing.T) {
+			c, q := refundedLimit(t, typ, true)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			q.sent = q.max
+			if got := leavingFrames(t, c, typ); len(got) != 1 || got[0].value != 10 {
+				t.Errorf("credit spent again at limit 10 before the window opened: %v left, want one at 10", got)
+			}
+			if !q.blockedSent {
+				t.Error("the frame left and the announcement was given back: the limit would be announced twice")
+			}
+		})
+	}
+}
+
+// A refund at a limit nobody announced has no frame to prune: it marks
+// nothing, so the next emission does not walk the control queue for it.
+func TestARefundAtAnUnannouncedLimitMarksNoPrune(t *testing.T) {
+	for _, typ := range []byte{frameDataBlocked, frameStreamDataBlocked} {
+		t.Run(fmt.Sprintf("%#x", typ), func(t *testing.T) {
+			c, _ := refundedLimit(t, typ, false)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.controlStale {
+				t.Error("a refund at a limit never announced marked the control queue for a prune")
+			}
+		})
+	}
+}
+
+// A packet in flight carries the *_BLOCKED frame of a limit; credit comes
+// back through a refund while it travels, and the peer acknowledges the
+// packets sent after it, which declares it lost (RFC 9002 §6.1.1). The
+// payload is pruned as the detection queues it: the stale frame does not go
+// again, and its announcement is given back, so the limit spent again is
+// announced.
+func TestABlockedFrameStaleInAPacketDeclaredLostDoesNotGoAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// set leaves the limit under test at limit 1000, spent or, with
+		// refund, ten bytes short of it; limit reads it.
+		set   func(c *Conn, s *Stream, refund bool)
+		limit func(c *Conn, s *Stream) *sendQuota
+		// frame is the *_BLOCKED frame of that limit.
+		frame func(s *Stream) []byte
+	}{
+		{"DATA_BLOCKED", frameDataBlocked, func(c *Conn, s *Stream, refund bool) {
+			c.connSend.max, c.connSend.sent = 1000, 1000-10*boolBit(refund, 1)
+			s.sendQ.max = 1 << 20
+		}, func(c *Conn, _ *Stream) *sendQuota { return &c.connSend }, func(*Stream) []byte { return appendFrame(nil, frameDataBlocked, 1000) }},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, func(c *Conn, s *Stream, refund bool) {
+			c.connSend.max = 1 << 20
+			s.sendQ.max, s.sendQ.sent = 1000, 1000-10*boolBit(refund, 1)
+		}, func(_ *Conn, s *Stream) *sendQuota { return &s.sendQ }, func(s *Stream) []byte { return appendStreamFrame(nil, frameStreamDataBlocked, s.id, 1000) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMigratableServer(t, "lostblocked")
+			c.mu.Lock()
+			c.idleTimeout = 0 // no tick
+			c.amplActive = false
+			c.peerMaxStreamsUni = 2
+			c.mu.Unlock()
+			s, err := c.OpenStreamsTo(3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			sp := &c.spaces[spaceApplication]
+			sp.sent.skipArmed, sp.sent.nextSkip = true, 1<<60 // the ACK below holds only numbers that were sent
+			tc.set(c, s, false)
+			tc.limit(c, s).blockedSent = true
+			first := sp.nextPN
+			if err := c.sendPacketLocked(spaceApplication, tc.frame(s), sendOpts{}); err != nil {
+				c.mu.Unlock()
+				t.Fatal(err)
+			}
+			for range packetThreshold {
+				if err := c.sendPacketLocked(spaceApplication, []byte{framePing}, sendOpts{}); err != nil {
+					c.mu.Unlock()
+					t.Fatal(err)
+				}
+			}
+			tc.set(c, s, true) // credit came back while the packet travels
+			c.mu.Unlock()
+
+			ack := appendAckFrame(nil, []pnRange{{first + 1, first + packetThreshold}}, 0, [3]uint64{})
+			if err := c.frames(spaceApplication, ack, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.lostPackets != 1 {
+				t.Fatalf("setup: %d packets declared lost, want the one", c.lostPackets)
+			}
+			for _, p := range sp.retrans.all() {
+				if got := framesOfType(t, p, tc.typ); len(got) != 0 {
+					t.Errorf("the lost packet's stale frame is queued to go again: %v", got)
+				}
+			}
+			if tc.limit(c, s).blockedSent {
+				t.Error("the frame was dropped from the lost packet and the announcement stayed made")
+			}
+			c.reno().inFlight = c.reno().cwnd
+			tc.set(c, s, false)
+			c.sendBlockedFramesLocked(s)
+			if got := queuedFrames(t, c, tc.typ); len(got) != 1 || got[0].value != 1000 {
+				t.Errorf("limit 1000 spent again after the lost frame was dropped: %v queued, want one at 1000", got)
 			}
 		})
 	}

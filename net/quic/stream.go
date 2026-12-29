@@ -585,13 +585,13 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 		// as the stream goes (errSentUnwritten): recovery resends the frame
 		// at this offset.
 		if err := sentOrRecorded(c.sendPacketLocked(spaceApplication, frame, opts)); err != nil {
-			s.sendQ.sent -= uint64(n)
+			c.refundSendLocked(&s.sendQ, uint64(n))
 			if !s.refused() {
 				// A refused 0-RTT started the connection's account over
 				// (rejectEarlyLocked), this charge with it: refunding it
 				// from the new account would wrap the counter and leave
 				// the connection without credit for good.
-				c.connSend.sent -= uint64(n)
+				c.refundSendLocked(&c.connSend, uint64(n))
 				c.passCreditLocked()
 			}
 			if errors.Is(err, errRefit) {

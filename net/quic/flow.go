@@ -70,6 +70,23 @@ func (c *Conn) raiseSendLimitLocked(q *sendQuota, limit uint64) bool {
 	return true
 }
 
+// refundSendLocked gives back n bytes of credit q was charged for a packet
+// that did not go. Credit back at a limit whose announcement was made may
+// leave its *_BLOCKED frame in the control queue naming a limit that no
+// longer blocks (§13.3), so the refund marks the queue for the prune
+// raiseSendLimitLocked marks it for (controlStale), and walks nothing: the
+// prune runs once, before the next cut that can leave, whatever the number
+// of refunds. The limit is unchanged, so the prune keeps the frame if the
+// credit is spent again by then, and gives the announcement back when it
+// drops it (unannounceLocked). A limit never announced marks nothing.
+// Callers hold mu.
+func (c *Conn) refundSendLocked(q *sendQuota, n uint64) {
+	q.sent -= n
+	if q.blockedSent {
+		c.controlStale = true
+	}
+}
+
 // recvQuota is one level's view of what this endpoint has granted.
 type recvQuota struct {
 	max      uint64 // announced to the peer, cumulative

@@ -96,6 +96,46 @@ func BenchmarkGrantsToBlockedStreams(b *testing.B) {
 	}
 }
 
+// A refund of one byte to each of b streams blocked at their limit, each
+// STREAM_DATA_BLOCKED still waiting behind a shut window, then the packet
+// that carries the control queue once the window opens. As with the grants,
+// the refunds must cost what b does, not b²: none of them may walk the
+// whole queue, and the one prune that follows drops every frame.
+func BenchmarkRefundsWithBlockedStreams(b *testing.B) {
+	for _, n := range []int{16, 256, 4096} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			c := blockedConn(b, n)
+			ids := make([]StreamID, 0, n)
+			c.mu.Lock()
+			for id := range c.streams {
+				ids = append(ids, id)
+			}
+			c.mu.Unlock()
+			for b.Loop() {
+				// Every stream spent at its limit and announced, its frame
+				// queued, as blockedConn leaves them.
+				c.mu.Lock()
+				c.control = nil
+				for _, id := range ids {
+					s := c.streams[id]
+					s.sendQ = sendQuota{max: 1, sent: 1, blockedSent: true}
+					c.control = appendStreamFrame(c.control, frameStreamDataBlocked, id, 1)
+				}
+				c.reno().inFlight = c.reno().cwnd
+				for _, id := range ids {
+					c.refundSendLocked(&c.streams[id].sendQ, 1)
+				}
+				c.reno().inFlight = 0
+				if out := c.takeQueuedLocked(len(c.control)+1, 0); len(out) != 0 || len(c.control) != 0 {
+					c.mu.Unlock()
+					b.Fatalf("after the refunds, %d bytes left and %d stayed queued, want none", len(out), len(c.control))
+				}
+				c.mu.Unlock()
+			}
+		})
+	}
+}
+
 // The grants to streams blocked behind a shut window leave the control
 // queue as it was, for the window holds it back; the packet that carries
 // it once the window opens prunes it, and none of the frames at the old
