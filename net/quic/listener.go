@@ -170,12 +170,15 @@ type ListenerConfig struct {
 	// a restart, or another instance, cannot open the tickets of this one
 	// and the client simply falls back to a full handshake. A Config with
 	// SessionTicketsDisabled is refused by [NewListener] alongside this
-	// field: crypto/tls would send nothing, silently. One ticket per
-	// connection is all crypto/tls sends, and the client, which presents a
-	// ticket once (see [Dial]), gets the next one on the resumed connection
-	// — for seven days from the full handshake the chain started from:
-	// past that, the resumed connection issues no ticket and the client's
-	// next connection checks the certificate again (RFC 9846 §4.7.1
+	// field: crypto/tls would send nothing, silently. A Config that
+	// GetConfigForClient returns with SessionTicketsDisabled is not seen
+	// then, and is respected: the connections it serves get no ticket and
+	// resume none, so their client has none to resume with or to send 0-RTT
+	// in. One ticket per connection is all crypto/tls sends, and the client,
+	// which presents a ticket once (see [Dial]), gets the next one on the
+	// resumed connection — for seven days from the full handshake the chain
+	// started from: past that, the resumed connection issues no ticket and the
+	// client's next connection checks the certificate again (RFC 9846 §4.7.1
 	// recommends a bound on keying material tickets keep extending).
 	SessionTickets bool
 
@@ -183,7 +186,10 @@ type ListenerConfig struct {
 	// a resumed connection, which saves them a round trip (RFC 9001 §4.6;
 	// the whole design is ADR 0019). It issues tickets as SessionTickets
 	// does, marked for 0-RTT, and a Config with SessionTicketsDisabled is
-	// refused alongside it by [NewListener]. Off by default.
+	// refused alongside it by [NewListener]. One that GetConfigForClient
+	// returns with it set is respected, as for SessionTickets: its
+	// connections issue no ticket, so their client sends no 0-RTT. Off by
+	// default.
 	//
 	// Early data can be a replay: anyone who copies a client's first
 	// flight can send it again, and the server cannot tell until the
