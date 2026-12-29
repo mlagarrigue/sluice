@@ -1017,18 +1017,6 @@ func probingOnly(frames []Frame) bool {
 	return true
 }
 
-// carriesClose reports whether a packet carries a CONNECTION_CLOSE, of either
-// type. The connection ends on it: this end drains and "MUST NOT send further
-// packets" (RFC 9000 §10.2.2), so nothing is owed to the address it came from.
-func carriesClose(frames []Frame) bool {
-	for _, f := range frames {
-		if f.Type == frameConnectionClose || f.Type == frameConnectionClose|1 {
-			return true
-		}
-	}
-	return false
-}
-
 // loopbackMigration reports whether a move from addr from to addr to would
 // land on a loopback address the peer was not using: a *net.UDPAddr on
 // 127.0.0.0/8 or ::1 (IPv4-mapped forms unmapped, as sameAddr compares),
@@ -1072,8 +1060,9 @@ func isLoopback(a net.Addr) bool {
 // yet received, so a late straggler from an address the client already left
 // cannot drag the path backwards. A packet that carries a CONNECTION_CLOSE
 // provokes nothing from here, whichever address it comes from (RFC 9000
-// §10.2.2): it neither moves the path nor resumes the validation the path in
-// use is owed (resumeValidationLocked).
+// §10.2.2): framesIn has this end draining before the frames are read, and
+// a draining end neither moves the path nor resumes the validation the path
+// in use is owed (resumeValidationLocked).
 //
 // The same gate serves the server's own preferred address (§9.6): a packet
 // that arrives on the preferred-address socket rather than the main one is
@@ -1090,7 +1079,7 @@ func isLoopback(a net.Addr) bool {
 func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	defer c.resumeValidationLocked(frames, now)
+	defer c.resumeValidationLocked(now)
 	addrChanged := c.rxFrom != nil && !sameAddr(c.rxFrom, c.peer)
 	viaChanged := c.rxVia != nil && c.rxVia != c.pc
 	if !addrChanged && !viaChanged {
@@ -1102,12 +1091,13 @@ func (c *Conn) maybeMigrate(frames []Frame, now time.Time) {
 	if c.isClient || !c.handshakeConfirmed {
 		return
 	}
-	if !c.rxHighest || probingOnly(frames) || carriesClose(frames) {
-		// A packet carrying a CONNECTION_CLOSE moves nothing either: the
-		// connection is ending, and §10.2.2 forbids any packet once this end
-		// drains, the validation challenges the move would send included.
-		// The deferred resumption of an owed validation abstains for the
-		// same packet, here and on the path in use.
+	if !c.rxHighest || c.draining || probingOnly(frames) {
+		// A draining end moves nothing either — a packet carrying a
+		// CONNECTION_CLOSE has put it there already (framesIn): the
+		// connection is ending, and §10.2.2 forbids any packet, the
+		// validation challenges the move would send included. The deferred
+		// resumption of an owed validation abstains for the same packet,
+		// here and on the path in use.
 		//
 		// A probing packet from a new address moves nothing. Its
 		// challenge's answer carries this end's own toward the address
@@ -1826,12 +1816,11 @@ func (c *Conn) startPathChallengeLocked(now time.Time) {
 // resumeValidationLocked starts the validation the path in use is owed
 // (pathProbe.owed), on a packet of the peer's, wherever it came from: one
 // series of challenges a packet at most, and none toward a peer that is
-// gone, which the idle timeout ends. A packet that carries a
-// CONNECTION_CLOSE starts none (RFC 9000 §10.2.2): the frames are read only
-// in this rare state, never on the path in use's ordinary packet. Callers
-// hold mu.
-func (c *Conn) resumeValidationLocked(frames []Frame, now time.Time) {
-	if c.pathProbe.owed && !c.pathProbe.pending && !carriesClose(frames) {
+// gone, which the idle timeout ends. A draining end starts none (RFC 9000
+// §10.2.2), a packet that carries a CONNECTION_CLOSE having put it there
+// before its frames were read (framesIn). Callers hold mu.
+func (c *Conn) resumeValidationLocked(now time.Time) {
+	if c.pathProbe.owed && !c.pathProbe.pending && !c.draining {
 		c.startPathChallengeLocked(now)
 		c.kickTimer()
 	}

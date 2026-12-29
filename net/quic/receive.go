@@ -1177,6 +1177,33 @@ func (c *Conn) putScratch(dst *[]Frame, s []Frame) {
 	}
 }
 
+// drainOnPeerClose puts this end in the draining state when the packet that
+// parsed to frames carries the peer's CONNECTION_CLOSE, before any of the
+// frames is acted on, not at the frame's turn. RFC 9000 §10.2.2 lets an
+// endpoint that receives the frame send one packet containing a
+// CONNECTION_CLOSE, and has it send no other: "MUST NOT send further
+// packets". This package sends no close in answer, and a frame ahead of the
+// close in the same packet — a STOP_SENDING that earns a RESET_STREAM, a
+// PATH_RESPONSE that starts a validation, a Retire Prior To that moves a
+// probe, a MAX_DATA that wakes a parked writer, a violation whose abort would
+// close — must not make a packet leave while the packet is being read. The
+// frames are still acted on, their stream bytes delivered: draining stops
+// what leaves, nothing that arrives (framesIn's fourth pass,
+// handlePeerClose). Packets read before this one, the earlier ones of a
+// coalesced datagram included, are outside the rule: they were no close.
+// handlePeerClose records the error at the frame, as before.
+//
+// It is the one sweep of the packet's frames for the close: maybeMigrate and
+// the resumption of an owed validation read the state it sets.
+func (c *Conn) drainOnPeerClose(frames []Frame) {
+	if !carriesClose(frames) {
+		return
+	}
+	c.mu.Lock()
+	c.enterDrainingLocked()
+	c.mu.Unlock()
+}
+
 // framesIn acts on one authenticated packet's frames, and owes the packet's
 // acknowledgement when any of them elicits one. early says the packet is
 // 0-RTT, whose frame types §12.4 restricts further. A non-nil error is a
@@ -1188,7 +1215,9 @@ func (c *Conn) putScratch(dst *[]Frame, s []Frame) {
 // It reads one packet in four passes:
 //
 //  1. Parse every frame (parseFrames): an empty payload or a frame that does
-//     not parse ends the connection.
+//     not parse ends the connection. A packet that carries the peer's
+//     CONNECTION_CLOSE has this end draining from here, before any frame is
+//     acted on (§10.2.2: nothing it provokes leaves).
 //  2. Owe the acknowledgement when a frame elicits one — before acting on any
 //     of them, a stated deviation from §13.1 (see eliciting below).
 //  3. Act on each frame in packet order, one case per type: CRYPTO to TLS,
@@ -1234,6 +1263,7 @@ func (c *Conn) framesIn(space int, early bool, payload []byte, now time.Time) er
 	if err != nil {
 		return &transportError{code: transportFrameEncoding, err: err}
 	}
+	c.drainOnPeerClose(frames)
 	// The acknowledgement is owed from the parse, before any frame is acted
 	// on: delivery wakes readers, and one that answers at once — a response
 	// to a request — sends while this goroutine is still in the loop below.
@@ -1528,6 +1558,19 @@ func admitFrame(space int, early bool, typ byte) error {
 		}
 	}
 	return nil
+}
+
+// carriesClose reports whether a packet carries a CONNECTION_CLOSE, of either
+// type. The connection ends on it: this end drains and "MUST NOT send further
+// packets" (RFC 9000 §10.2.2), from the parse of that packet on (framesIn),
+// whichever frames come ahead of the close in it.
+func carriesClose(frames []Frame) bool {
+	for _, f := range frames {
+		if f.Type == frameConnectionClose || f.Type == frameConnectionClose|1 {
+			return true
+		}
+	}
+	return false
 }
 
 // oweAckFor owes the packet's acknowledgement if any of its frames elicits
@@ -2441,9 +2484,13 @@ type settledStream struct {
 // s.buf, the Read would find the buffer still empty and report the close in
 // their place, where a Read that came later gets the bytes.
 //
-// Nothing leaves for the frames that follow, nor meanwhile: the connection
-// is draining, where an endpoint "MUST NOT send any packets" (§10.2.2), and
-// writePacketLocked refuses them.
+// Nothing leaves for the frames of the packet, those ahead of the close
+// included, nor meanwhile: framesIn has the connection draining from the
+// parse of a packet that carries the close, where an endpoint "MUST NOT send
+// any packets" (§10.2.2), and writePacketLocked refuses them. The frames
+// ahead are still acted on, and their bytes delivered above; only what they
+// provoke stays unsent. Entering the state again here is a no-op, kept so
+// that the handler is right on its own.
 func (c *Conn) handlePeerClose(f Frame) {
 	c.mu.Lock()
 	c.enterDrainingLocked()
