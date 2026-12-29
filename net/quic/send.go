@@ -154,9 +154,9 @@ type sendOpts struct {
 const chunkMargin = 64
 
 // maxStreamChunk is how much payload fits one packet of the common kind — a
-// 1-RTT one, or CRYPTO data in a handshake packet — whatever the stream, and
-// the cut of those callers that carry no stream frame of their own. A STREAM
-// frame is cut by streamChunkLocked, which knows its packet's header.
+// 1-RTT one — whatever the stream, and the cut of those callers that carry no
+// stream frame of their own. A STREAM frame is cut by streamChunkLocked and a
+// CRYPTO frame by cryptoChunkLocked, which know their packet's header.
 func (c *Conn) maxStreamChunk() int {
 	return c.maxDatagram - chunkMargin
 }
@@ -172,6 +172,22 @@ func (c *Conn) maxStreamChunk() int {
 func (c *Conn) streamChunkLocked(s *Stream) int {
 	header := 1 + varintBytes(uint64(s.id)) + varintBytes(s.writeOff) + varintBytes(uint64(c.maxDatagram)) //nolint:gosec // G115: a datagram size, positive
 	return c.maxDatagram - max(chunkMargin, c.packetOverhead(spaceApplication)+header)
+}
+
+// cryptoChunkLocked is how much handshake data space's next CRYPTO frame
+// carries: the datagram less what the packet costs beyond it (packetOverhead,
+// which counts both connection identifiers and an Initial's Retry token) and
+// the frame's own header at its longest for this offset. Never less than
+// maxStreamChunk's margin leaves, with the token's field taken out of it, so
+// that the common packet keeps its size and its room for an acknowledgement;
+// more only where the header asks for it. Callers hold mu.
+func (c *Conn) cryptoChunkLocked(space int) int {
+	header := 1 + varintBytes(c.spaces[space].cryptoOff) + varintBytes(uint64(c.maxDatagram)) //nolint:gosec // G115: a datagram size, positive
+	margin := chunkMargin
+	if space == spaceInitial && len(c.retryToken) > 0 {
+		margin += varintBytes(uint64(len(c.retryToken))) + len(c.retryToken)
+	}
+	return c.maxDatagram - max(margin, c.packetOverhead(space)+header)
 }
 
 // sendPacketLocked seals payload as one packet in space's level and writes it
@@ -1372,16 +1388,11 @@ func (c *Conn) sendCrypto(l tls.QUICEncryptionLevel, data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for len(data) > 0 {
-		n := min(len(data), c.maxStreamChunk())
-		if space == spaceInitial && len(c.retryToken) > 0 {
-			// After a Retry the client's Initial carries the token, which
-			// maxStreamChunk's slack does not cover (§14.2).
-			n = min(n, c.maxStreamChunk()-varintBytes(uint64(len(c.retryToken)))-len(c.retryToken))
-			if n <= 0 {
-				// handleRetry takes no token this long (retryTokenFits);
-				// were one taken, no CRYPTO byte would fit beside it.
-				return fmt.Errorf("%w: a %d-byte Retry token leaves no room for CRYPTO data", ErrQUIC, len(c.retryToken))
-			}
+		n := min(len(data), c.cryptoChunkLocked(space))
+		if n <= 0 {
+			// handleRetry takes no token this long (retryTokenFits); were one
+			// taken, no CRYPTO byte would fit beside it.
+			return fmt.Errorf("%w: a %d-byte Retry token leaves no room for CRYPTO data", ErrQUIC, len(c.retryToken))
 		}
 		// Beside a gathered Initial, a chunk cut to the room left fills the
 		// datagram the Initial would otherwise pad with zeros (§14.1): the
@@ -1392,9 +1403,9 @@ func (c *Conn) sendCrypto(l tls.QUICEncryptionLevel, data []byte) error {
 		}
 		frame := varint.Append(nil, frameCrypto)
 		frame = varint.Append(frame, c.spaces[space].cryptoOff)
-		frame = varint.Append(frame, uint64(n)) //nolint:gosec // G115: a byte count, positive
+		frame = varint.Append(frame, uint64(n))
 		frame = append(frame, data[:n]...)
-		c.spaces[space].cryptoOff += uint64(n) //nolint:gosec // G115: a byte count, positive
+		c.spaces[space].cryptoOff += uint64(n)
 		data = data[n:]
 		// CRYPTO obeys the congestion window like everything else (RFC 9002
 		// §7) — but it must not *wait* on it: the credit arrives on the same
