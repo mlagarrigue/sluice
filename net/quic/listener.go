@@ -172,14 +172,15 @@ type ListenerConfig struct {
 	// SessionTicketsDisabled is refused by [NewListener] alongside this
 	// field: crypto/tls would send nothing, silently. A Config that
 	// GetConfigForClient returns with SessionTicketsDisabled is not seen
-	// then, and is respected: the connections it serves get no ticket and
-	// resume none, so their client has none to resume with or to send 0-RTT
-	// in. One ticket per connection is all crypto/tls sends, and the client,
-	// which presents a ticket once (see [Dial]), gets the next one on the
-	// resumed connection — for seven days from the full handshake the chain
-	// started from: past that, the resumed connection issues no ticket and the
-	// client's next connection checks the certificate again (RFC 9846 §4.7.1
-	// recommends a bound on keying material tickets keep extending).
+	// then, and is respected: its connections issue no ticket and resume none,
+	// and a ticket the client holds from elsewhere starts a full handshake,
+	// its 0-RTT rejected. One ticket per connection is all crypto/tls sends,
+	// and the client, which presents a ticket once (see [Dial]), gets the
+	// next one on the resumed connection — for seven days from the full
+	// handshake the chain started from: past that, the resumed connection
+	// issues no ticket and the client's next connection checks the
+	// certificate again (RFC 9846 §4.7.1 recommends a bound on keying
+	// material tickets keep extending).
 	SessionTickets bool
 
 	// EarlyData lets clients send their first requests in 0-RTT packets on
@@ -188,7 +189,8 @@ type ListenerConfig struct {
 	// does, marked for 0-RTT, and a Config with SessionTicketsDisabled is
 	// refused alongside it by [NewListener]. One that GetConfigForClient
 	// returns with it set is respected, as for SessionTickets: its
-	// connections issue no ticket, so their client sends no 0-RTT. Off by
+	// connections issue no ticket, and the 0-RTT of a ticket the client holds
+	// from elsewhere is rejected after a full handshake. Off by
 	// default.
 	//
 	// Early data can be a replay: anyone who copies a client's first
