@@ -169,6 +169,121 @@ func TestABlockedFrameStillQueuedToGoAgainKeepsItsAnnouncement(t *testing.T) {
 	}
 }
 
+// A *_BLOCKED frame stale at the limit in force travels in a packet in
+// flight when the probe timeout expires. The probe lifts that packet's
+// payload and drops the frame from it: the packet stays in flight with
+// nothing left to go again when it is lost, so the probe's copy was the
+// frame's last, and the announcement it made is given back. The next
+// exhaustion at that limit announces it again (RFC 9000 §4.6, §13.3). A
+// probe that gives up, the payload left whole in the packet in flight,
+// gives nothing back.
+func TestABlockedFrameAProbeDropsIsAnnouncedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		typ   byte
+		limit uint64
+		// announce queues the frame at limit and leaves it stale, the limit
+		// still in force: OpenStreamsTo refuses an identifier past the limit
+		// with lower ones free, or credit comes back through a refund
+		// (Stream.write). exhaust spends the limit for real and runs the
+		// path that announces it. Both run without mu.
+		announce func(c *Conn, s *Stream) error
+		exhaust  func(c *Conn, s *Stream) error
+	}{
+		{"STREAMS_BLOCKED", frameStreamsBlocked, 2, func(c *Conn, _ *Stream) error {
+			// The server's bidirectional streams: count n is identifier 4n-3.
+			if _, err := c.OpenStreamsTo(9); !errors.Is(err, ErrStreamLimit) {
+				return fmt.Errorf("OpenStreamsTo(9) past the limit = %w, want ErrStreamLimit", err)
+			}
+			return nil
+		}, func(c *Conn, _ *Stream) error {
+			if _, err := c.OpenStreamsTo(5); err != nil {
+				return fmt.Errorf("OpenStreamsTo(5) within the limit = %w", err)
+			}
+			if _, err := c.OpenStreamsTo(9); !errors.Is(err, ErrStreamLimit) {
+				return fmt.Errorf("OpenStreamsTo(9) past the limit = %w, want ErrStreamLimit", err)
+			}
+			return nil
+		}},
+		{"DATA_BLOCKED", frameDataBlocked, 1000, func(c *Conn, s *Stream) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend, s.sendQ.max = sendQuota{max: 1000, sent: 1000}, 1<<20
+			c.sendBlockedFramesLocked(s)
+			c.connSend.sent = 990 // a packet that did not go gives its credit back
+			return nil
+		}, func(c *Conn, s *Stream) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend.sent = 1000
+			c.sendBlockedFramesLocked(s)
+			return nil
+		}},
+	} {
+		for _, giveUp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/giveUp=%v", tc.name, giveUp), func(t *testing.T) {
+				c, _ := newMigratableServer(t, "probedropsblocked")
+				c.mu.Lock()
+				c.idleTimeout = 0 // no tick
+				c.amplActive = false
+				c.peerMaxStreamsBidi = 2
+				c.mu.Unlock()
+				s, err := c.OpenStreamsTo(1) // the server's first bidirectional stream: 1 opened of 2
+				if err != nil {
+					t.Fatalf("OpenStreamsTo(1) = %v", err)
+				}
+				room := 1200
+				if giveUp {
+					// A frame the prune keeps, beside the stale one, which
+					// a probe of one byte cannot carry.
+					c.mu.Lock()
+					c.control = appendFrame(c.control, frameMaxData, c.connRecv.max)
+					c.mu.Unlock()
+					room = 1
+				}
+				if err := tc.announce(c, s); err != nil {
+					t.Fatal(err)
+				}
+				c.mu.Lock()
+				c.flushDatagramLocked()
+				sp := &c.spaces[spaceApplication]
+				if got := framesOfType(t, sp.sent.oldestResendable(), tc.typ); len(got) != 1 || len(c.control) != 0 {
+					c.mu.Unlock()
+					t.Fatalf("setup: %v in flight, %d bytes still queued, want one frame in flight", got, len(c.control))
+				}
+				p, ok := c.takeProbeLocked(spaceApplication, room)
+				if ok == giveUp || len(framesOfType(t, p, tc.typ)) != 0 {
+					c.mu.Unlock()
+					t.Fatalf("setup: the probe took %v (%v), want the stale frame dropped or the probe given up", p, ok)
+				}
+				var inFlight int
+				for i := range sp.sent.packets {
+					inFlight += len(framesOfType(t, sp.sent.packets[i].payload, tc.typ))
+				}
+				if want := boolBit(giveUp, 1); uint64(inFlight) != want || sp.retrans.len() != 0 {
+					c.mu.Unlock()
+					t.Fatalf("setup: %d frames in flight and %d payloads to go again, want %d and none", inFlight, sp.retrans.len(), want)
+				}
+				c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
+				c.mu.Unlock()
+
+				if err := tc.exhaust(c, s); err != nil {
+					t.Fatal(err)
+				}
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				got := queuedFrames(t, c, tc.typ)
+				switch {
+				case giveUp && len(got) != 0:
+					t.Errorf("limit %d exhausted for real while its frame still travels whole: %v queued, want none", tc.limit, got)
+				case !giveUp && (len(got) != 1 || got[0].value != tc.limit):
+					t.Errorf("limit %d exhausted for real after the probe dropped the only copy: %v queued, want one at %d", tc.limit, got, tc.limit)
+				}
+			})
+		}
+	}
+}
+
 // A *_BLOCKED frame at a limit the peer has raised since is dropped from a
 // lost packet, and gives back nothing: the flag it would clear belongs to
 // the limit in force, announced since by a frame of its own. Losing the old

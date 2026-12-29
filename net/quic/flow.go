@@ -25,7 +25,7 @@ import (
 type sendQuota struct {
 	max         uint64 // the peer's grant, cumulative
 	sent        uint64 // consumed against it
-	blockedSent bool   // a *_BLOCKED frame was queued at this limit, and no prune dropped it from where it waited to go (unannounceLocked)
+	blockedSent bool   // a *_BLOCKED frame was queued at this limit, and no prune dropped it from the last place it waited to go: the control queue, a lost payload, a payload a probe lifted (unannounceLocked)
 }
 
 // avail is how much may be sent right now.

@@ -1840,24 +1840,18 @@ type resetMark struct {
 // (noteResetLocked, rejectEarlyLocked, and takeQueuedLocked's for a raised
 // limit whose announcement was made: raiseSendLimitLocked,
 // raisePeerMaxStreamsLocked), and a lost packet's payload as it is queued
-// (queueLostLocked) and as it goes again (replayHeadLocked). A probe that
-// lifts the payload of a packet still in flight prunes a copy whose
-// original may yet reach the peer, and gives nothing back
-// (pruneStaleCopyLocked).
+// (queueLostLocked) and as it goes again (replayHeadLocked). A probe
+// (takeProbeLocked) prunes a copy of the payload of a packet in flight, the
+// original still in it, so it gives nothing back until it lifts that
+// payload: the packet then carries nothing a loss would queue again, the
+// copy is the frames' last, and their announcements are given back.
 func (c *Conn) pruneStaleLocked(payload []byte) []byte {
 	return c.pruneLocked(payload, true)
 }
 
-// pruneStaleCopyLocked is pruneStaleLocked for a payload whose original
-// still travels, in a packet in flight (takeProbeLocked): a *_BLOCKED frame
-// dropped from the copy may have reached the peer in that packet, and its
-// announcement stands. Callers hold mu.
-func (c *Conn) pruneStaleCopyLocked(payload []byte) []byte {
-	return c.pruneLocked(payload, false)
-}
-
 // pruneLocked is pruneStaleLocked, giving back the announcement of each
-// *_BLOCKED frame it drops when giveBack is set. Callers hold mu.
+// *_BLOCKED frame it drops when giveBack is set: unset, for a payload whose
+// original still travels (takeProbeLocked). Callers hold mu.
 func (c *Conn) pruneLocked(payload []byte, giveBack bool) []byte {
 	var kept []byte
 	n := 0
@@ -2260,7 +2254,9 @@ func (c *Conn) probeFitsLocked(space int) bool {
 // bytes: the queue of declared losses first, then the oldest packet in
 // flight, whose payload is lifted (liftOldestResendable) — the packet
 // stays in flight and in the count (RFC 9002 §7.5: probes are
-// additionally in flight); only its payload travels. What is cut off goes
+// additionally in flight); only its payload travels, pruned of stale
+// frames, whose announcements are given back once the payload is lifted
+// (pruneStaleLocked). What is cut off goes
 // to the head of the queue. False when nothing is left, or when the next
 // payload leaves nothing within room: it is then taken from nowhere. An
 // empty payload with true is one the prune emptied, taken all the same.
@@ -2268,14 +2264,17 @@ func (c *Conn) probeFitsLocked(space int) bool {
 func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 	sp := &c.spaces[space]
 	queued := sp.retrans.len() > 0
-	next := sp.sent.oldestResendable()
+	original := sp.sent.oldestResendable()
+	next := original
 	switch {
 	case queued:
 		next = c.replayHeadLocked(space)
 	case next == nil:
 		return nil, false
 	case space == spaceApplication:
-		next = c.pruneStaleCopyLocked(next)
+		// The original still travels until the lift below, which may not
+		// come: the prune gives nothing back yet.
+		next = c.pruneLocked(next, false)
 	}
 	now, rest := c.fitLocked(space, next)
 	if len(now) > room {
@@ -2289,6 +2288,12 @@ func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 		sp.retrans.popFirst()
 	} else {
 		sp.sent.liftOldestResendable()
+		if len(next) != len(original) {
+			// Lifted, the packet in flight carries nothing a loss would
+			// queue again: the copy was the dropped frames' last, and their
+			// announcements are given back.
+			c.pruneStaleLocked(original)
+		}
 	}
 	if len(rest) > 0 {
 		sp.retrans.pushFirst(rest)
