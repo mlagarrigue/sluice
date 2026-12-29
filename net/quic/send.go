@@ -95,12 +95,12 @@ type sendOpts struct {
 	// Handshake packets always carry one (resend). Only a debt is owed
 	// again when the packet is withheld (withholdLocked).
 	ackDue bool
-	// lost is the packet declared lost the payload goes again in the name
-	// of, when it comes off the retransmission queue (retransmitLocked, a
-	// probe): a withheld payload goes back to the queue under it
-	// (withholdLocked), so a late acknowledgement of that packet still
-	// finds it there (handleAck).
-	lost lostPN
+	// lineage is the payload's, when it comes off the retransmission queue
+	// (retransmitLocked, a probe): the packet records it, which a loss
+	// queues the payload again in (declareLost), and a withheld payload
+	// goes back to the queue in it (withholdLocked), so a late
+	// acknowledgement of the packet it resends still finds it (handleAck).
+	lineage *lineage
 	// noRetrans drops the payload from loss recovery: a probe resends bytes
 	// that are already queued elsewhere, and recording them again would
 	// duplicate them on the next loss.
@@ -390,10 +390,10 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 		if queued := c.takeQueuedLocked(room, len(ack)+len(payload)); len(queued) > 0 {
 			retransPart = append(queued, payload...)
 			// The record keeps queued's buffer now, not the caller's. Nor
-			// does the whole go back to the queue in the name of the lost
-			// packet the payload belonged to: a late acknowledgement of that
-			// packet would take the control frames with it.
-			opts.spare, opts.lost = false, 0
+			// does the whole keep the payload's lineage: a late
+			// acknowledgement of a packet that carried the payload would
+			// take the control frames with it, which no such packet carried.
+			opts.spare, opts.lineage = false, nil
 			// Control frames are cheap to lose only if someone resends
 			// them; they carry window and stream grants, so they are
 			// retransmittable and ride the same recovery as the payload.
@@ -1212,8 +1212,8 @@ func (c *Conn) padTargetLocked(padTo int, onPath, budgeted, oldBudgeted bool) in
 // crypto/tls does not re-emit them — so losing them would kill every
 // handshake whose first flight overflows the budget, which a real
 // certificate chain does. The payload goes back to the front of the
-// retransmission queue, in the name of the lost packet it was going again
-// for (sendOpts.lost), and retransmitLocked sends it once the peer's next
+// retransmission queue, in the lineage it came off the queue in
+// (sendOpts.lineage), and retransmitLocked sends it once the peer's next
 // datagram raises amplRecv. An ACK was settled when it was encoded, so its
 // debt is owed again (rearm) for the flush that follows that datagram —
 // when there was a debt: an ACK that rode along only because Initial and
@@ -1232,7 +1232,7 @@ func withholdLocked(sp *space, retransPart []byte, opts sendOpts) {
 		if !opts.own {
 			retransPart = append([]byte(nil), retransPart...)
 		}
-		sp.retrans.pushFirst(opts.lost, retransPart)
+		sp.retrans.pushFirst(opts.lineage, retransPart)
 	}
 }
 
@@ -1375,6 +1375,7 @@ func (c *Conn) sealLocked(dst []byte, p *pendingPacket, pad, lengthWidth int) ([
 		c.pmtu.probes++
 	}
 	if !p.opts.noRetrans && len(p.retransPart) > 0 {
+		record.lineage = p.opts.lineage
 		if p.opts.own {
 			record.payload, record.spare = p.retransPart, p.opts.spare
 		} else {
@@ -1449,7 +1450,7 @@ func (c *Conn) sendCrypto(l tls.QUICEncryptionLevel, data []byte) error {
 		// CRYPTO_BUFFER_EXCEEDED on the first.
 		sp := &c.spaces[space]
 		if sp.retrans.len() > 0 || !c.canSendLocked(len(frame)+64) {
-			sp.retrans.pushLast(0, frame)
+			sp.retrans.pushLast(nil, frame)
 			continue
 		}
 		if err := sentOrRecorded(c.sendPacketLocked(space, frame, sendOpts{})); err != nil {
@@ -1605,7 +1606,7 @@ func (c *Conn) ackAloneNeedsPingLocked(sp *space) bool {
 // leaves a payload before it is queued, as it does at the queue's head
 // (replayHeadLocked): a pass that the window stops at the head would
 // otherwise let stale payloads pile up behind it. Each payload is queued in
-// the name of its packet, which a late acknowledgement reads (handleAck).
+// its lineage, which a late acknowledgement marks (handleAck).
 func (c *Conn) queueLostLocked(sp *space, out ackOutcome) {
 	c.lostPackets += out.lostCount
 	app := sp == &c.spaces[spaceApplication]
@@ -1616,7 +1617,7 @@ func (c *Conn) queueLostLocked(sp *space, out ackOutcome) {
 				continue
 			}
 		}
-		sp.retrans.pushLast(l.lost, payload)
+		sp.retrans.pushLast(l.lineage, payload)
 		c.bytesRetransmitted += uint64(len(payload))
 	}
 }
@@ -1664,7 +1665,6 @@ func (c *Conn) retransmitLocked() {
 		}
 		for sp.retrans.len() > 0 {
 			payload, rest := c.fitLocked(space, c.replayHeadLocked(space))
-			lost := sp.retrans.first().lost
 			if len(payload) == 0 {
 				sp.retrans.popFirst() // nothing of it is owed any more
 				continue
@@ -1676,13 +1676,14 @@ func (c *Conn) retransmitLocked() {
 				c.armPaceLocked(time.Now().Add(d))
 				return
 			}
+			l := sp.retrans.first().lineage
 			if rest != nil {
-				sp.retrans.setFirst(rest)
+				l = sp.retrans.cutFirst(rest)
 			} else {
 				sp.retrans.popFirst()
 			}
 			left := sp.retrans.len()
-			if err := c.sendPacketLocked(space, payload, sendOpts{own: true, lost: lost}); err != nil {
+			if err := c.sendPacketLocked(space, payload, sendOpts{own: true, lineage: l}); err != nil {
 				return
 			}
 			if sp.retrans.len() > left {
@@ -2204,15 +2205,15 @@ func (c *Conn) sendProbeLocked(space int) {
 		}
 	}
 	for i, p := range payloads[:n] {
-		if err := c.sendPacketLocked(space, p.payload, sendOpts{own: true, lost: p.lost}); errors.Is(err, errRecordFull) {
+		if err := c.sendPacketLocked(space, p.payload, sendOpts{own: true, lineage: p.lineage}); errors.Is(err, errRecordFull) {
 			// Refused before it was recorded (the record at its bound):
 			// what this packet and the ones behind it carry goes back to
-			// the queue's head rather than nowhere, each in the name of
-			// the lost packet it was taken for. A lone payload's second
+			// the queue's head rather than nowhere, each in the lineage
+			// it was taken in. A lone payload's second
 			// copy refused leaves nothing to put back: the first is in the
 			// record.
 			for j := len(taken) - 1; j >= i; j-- {
-				sp.retrans.pushFirst(taken[j].lost, taken[j].payload)
+				sp.retrans.pushFirst(taken[j].lineage, taken[j].payload)
 			}
 			return
 		}
@@ -2295,22 +2296,20 @@ func (c *Conn) probeFitsLocked(space int) bool {
 // additionally in flight); only its payload travels, pruned of stale
 // frames, whose announcements are given back once the payload is lifted
 // (pruneStaleLocked). What is cut off goes
-// to the head of the queue. A payload taken from the queue comes with the
-// lost packet it waits in the name of, and so does its rest; one lifted
-// from a packet in flight names none. False when nothing is left, or when
-// the next payload leaves nothing within room: it is then taken from
-// nowhere. An empty payload with true is one the prune emptied, taken all
-// the same. Callers hold mu.
+// to the head of the queue. A payload taken whole from the queue comes
+// with its lineage; one cut, with the lineage of the part taken, the rest
+// keeping its own (cutFirst); one lifted from a packet in flight, with
+// none. False when nothing is left, or when the next payload leaves
+// nothing within room: it is then taken from nowhere. An empty payload
+// with true is one the prune emptied, taken all the same. Callers hold mu.
 func (c *Conn) takeProbeLocked(space, room int) (queuedPayload, bool) {
 	sp := &c.spaces[space]
 	queued := sp.retrans.len() > 0
 	original := sp.sent.oldestResendable()
 	next := original
-	var lost lostPN
 	switch {
 	case queued:
 		next = c.replayHeadLocked(space)
-		lost = sp.retrans.first().lost
 	case next == nil:
 		return queuedPayload{}, false
 	case space == spaceApplication:
@@ -2326,9 +2325,14 @@ func (c *Conn) takeProbeLocked(space, room int) (queuedPayload, bool) {
 		}
 		rest = append(cut[:len(cut):len(cut)], rest...)
 	}
-	if queued {
+	var l *lineage
+	switch {
+	case queued && len(rest) > 0:
+		l = sp.retrans.cutFirst(rest)
+	case queued:
+		l = sp.retrans.first().lineage
 		sp.retrans.popFirst()
-	} else {
+	default:
 		sp.sent.liftOldestResendable()
 		if len(next) != len(original) {
 			// Lifted, the packet in flight carries nothing a loss would
@@ -2336,11 +2340,11 @@ func (c *Conn) takeProbeLocked(space, room int) (queuedPayload, bool) {
 			// copy are given back (pruneStaleLocked says what that means).
 			c.pruneStaleLocked(original)
 		}
+		if len(rest) > 0 {
+			sp.retrans.pushFirst(nil, rest)
+		}
 	}
-	if len(rest) > 0 {
-		sp.retrans.pushFirst(lost, rest)
-	}
-	return queuedPayload{payload: now, lost: lost}, true
+	return queuedPayload{payload: now, lineage: l}, true
 }
 
 // sendProbesLocked answers one expiry of the probe timeout in the spaces
@@ -2374,7 +2378,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 	type probe struct {
 		space   int
 		payload []byte
-		lost    lostPN // the lost packet a payload from the queue waits in the name of
+		lineage *lineage // a payload's from the queue (takeProbeLocked)
 		ping    bool
 	}
 	var plan []probe
@@ -2437,7 +2441,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 				continue
 			}
 			place(space, over(space)+len(p.payload))
-			plan = append(plan, probe{space: space, payload: p.payload, lost: p.lost})
+			plan = append(plan, probe{space: space, payload: p.payload, lineage: p.lineage})
 			n++
 		}
 		// Nothing to resend but an answer owed: a ping, as sendProbeLocked.
@@ -2467,7 +2471,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 			if len(refused) > i && refused[i] {
 				continue
 			}
-			err := c.sendPacketLocked(p.space, p.payload, sendOpts{own: !p.ping, lost: p.lost})
+			err := c.sendPacketLocked(p.space, p.payload, sendOpts{own: !p.ping, lineage: p.lineage})
 			if round == 0 && !p.ping && errors.Is(err, errRecordFull) {
 				if refused == nil {
 					refused = make([]bool, len(plan))
@@ -2478,7 +2482,7 @@ func (c *Conn) sendProbesLocked(spaces []int) {
 	}
 	for i := len(plan) - 1; i >= 0; i-- {
 		if len(refused) > i && refused[i] {
-			c.spaces[plan[i].space].retrans.pushFirst(plan[i].lost, plan[i].payload)
+			c.spaces[plan[i].space].retrans.pushFirst(plan[i].lineage, plan[i].payload)
 		}
 	}
 	c.gather = gather

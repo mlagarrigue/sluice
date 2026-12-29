@@ -305,7 +305,7 @@ func TestWithheldNoRetransPacketKeepsQueuedFrames(t *testing.T) {
 	}
 	if !strings.Contains(queued.String(), string(grant)) || !strings.Contains(queued.String(), string(ctl)) {
 		t.Errorf("the withheld packet's grant and control frames are queued nowhere (grants %x, control %x, retrans %x)",
-			c.grants, c.control, c.spaces[spaceApplication].retrans.all())
+			c.grants, c.control, payloadsOf(c.spaces[spaceApplication].retrans.all()))
 	}
 }
 
@@ -412,7 +412,7 @@ func TestProbeSendsTheRetransmissionQueueFirst(t *testing.T) {
 	c.sendProbeLocked(spaceInitial)
 
 	if sp.retrans.len() != 1 || !bytes.Equal(sp.retrans.first().payload, third) {
-		t.Fatalf("retrans = %x, want only the third payload left", sp.retrans.all())
+		t.Fatalf("retrans = %x, want only the third payload left", payloadsOf(sp.retrans.all()))
 	}
 	if sp.nextPN != 2 {
 		t.Fatalf("nextPN = %d, want two probes sent", sp.nextPN)

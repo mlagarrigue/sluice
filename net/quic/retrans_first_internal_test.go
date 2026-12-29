@@ -18,7 +18,7 @@ func TestAWriteSendsTheLostDataBeforeItsOwn(t *testing.T) {
 	c.mu.Lock()
 	sp := &c.spaces[spaceApplication]
 	s.sendQ.max, c.connSend.max = 1<<20, 1<<20 // the peer's credit, as if granted
-	sp.retrans.pushLast(0, lostPayload)        // a declared loss, waiting to go again
+	sp.retrans.pushLast(nil, lostPayload)      // a declared loss, waiting to go again
 	from := len(sp.sent.packets)
 	c.mu.Unlock()
 

@@ -261,7 +261,7 @@ func TestALostBlockedFrameGoesAgainAtASpentLimitNoWriterWaitsAt(t *testing.T) {
 				frame = appendStreamFrame(nil, frameStreamDataBlocked, s.id, q.max)
 			}
 			sp := &c.spaces[spaceApplication]
-			sp.retrans.pushLast(0, frame)
+			sp.retrans.pushLast(nil, frame)
 			from := len(sp.sent.packets)
 			c.retransmitLocked()
 			sent := 0

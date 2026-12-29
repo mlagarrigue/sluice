@@ -170,7 +170,7 @@ func TestALostConnectionIDFrameGoesBackOnTheResendQueue(t *testing.T) {
 			c.queueLostLocked(sp, ackOutcome{lostCount: 1, lost: []queuedPayload{{payload: tc.payload}}})
 			queued := sp.retrans.all()
 			if len(queued) != 1 || !bytes.Equal(queued[0].payload, tc.payload) {
-				t.Errorf("a lost packet carrying %s: resend queue %x, want exactly its payload %x", tc.name, queued, tc.payload)
+				t.Errorf("a lost packet carrying %s: resend queue %x, want exactly its payload %x", tc.name, payloadsOf(queued), tc.payload)
 			}
 		})
 	}

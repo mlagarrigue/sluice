@@ -62,7 +62,7 @@ import (
 // that conclusion exists: the flight record remembers the last lostMemory
 // packets it declared lost (sentTracker.lost), and an acknowledgement that
 // arrives for one of them later is recognised (lateAcked) — it takes off the
-// retransmission queue what still waits in the packet's name. The other
+// retransmission queue what still waits in the packet's lineage. The other
 // half does not: nothing records which losses made up an episode, so
 // nothing can say
 // that all of them were acknowledged after all; an episode of more than

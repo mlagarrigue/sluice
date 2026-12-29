@@ -56,7 +56,7 @@ func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
 			}
 			// The packet that carried it is lost and queued to go again.
 			sp := &c.spaces[spaceApplication]
-			sp.retrans.pushLast(0, c.control)
+			sp.retrans.pushLast(nil, c.control)
 			c.control = nil
 
 			tc.spend(c, s, true)
@@ -112,7 +112,7 @@ func TestABlockedFramePrunedFromAPayloadTheWindowHoldsIsAnnouncedOnce(t *testing
 			// The packet that carried the frame, beside stream data, is lost
 			// and queued to go again.
 			sp := &c.spaces[spaceApplication]
-			sp.retrans.pushLast(0, append(streamFrame(nil, s.id, 0, "data", false), c.control...))
+			sp.retrans.pushLast(nil, append(streamFrame(nil, s.id, 0, "data", false), c.control...))
 			c.control = nil
 
 			tc.spend(c, s, true)
@@ -663,7 +663,7 @@ func twoBlockedCopies(t *testing.T, twin bool) *Conn {
 		c.control = appendFrame(nil, frameMaxData, c.connRecv.max)
 		c.control = append(c.control, db...)
 		if twin {
-			sp.retrans.pushLast(0, append([]byte(nil), db...))
+			sp.retrans.pushLast(nil, append([]byte(nil), db...))
 		}
 		c.reno().inFlight = c.reno().cwnd // window shut
 
@@ -674,7 +674,7 @@ func twoBlockedCopies(t *testing.T, twin bool) *Conn {
 		if twin {
 			p, ok := c.takeProbeLocked(spaceApplication, 1200)
 			if !ok || len(framesOfType(t, p.payload, frameDataBlocked)) != 0 {
-				t.Fatalf("setup: the probe took %x (%v), want the stale copy dropped", p, ok)
+				t.Fatalf("setup: the probe took %x (%v), want the stale copy dropped", p.payload, ok)
 			}
 			if c.connSend.blockedSent {
 				t.Fatal("setup: the probe's prune did not give the announcement back")

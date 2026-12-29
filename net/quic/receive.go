@@ -1108,7 +1108,7 @@ func (c *Conn) handleRetry(h longHeader) {
 	for _, space := range []int{spaceInitial, spaceApplication} {
 		sp := &c.spaces[space]
 		payloads, inFlight := sp.sent.takeAll()
-		sp.retrans.pushLast(0, payloads...)
+		sp.retrans.pushLast(nil, payloads...)
 		c.cc.onLifted(inFlight)
 	}
 	// RFC 9002 §6.3: a Retry resets congestion control and loss recovery
@@ -1989,21 +1989,20 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 	if err != nil {
 		return &transportError{code: transportFrameEncoding, err: err}
 	}
-	if len(out.lateAcked) > 0 {
-		// Packets declared lost that arrived after all: what the queue still
-		// holds in their name leaves it (RFC 9000 §13.3), told apart by the
-		// packet number each queued payload carries — whatever the payload
+	if out.lateAcked {
+		// Packets declared lost that arrived after all, their lineages
+		// marked: what the queue holds in one of them, or in a part cut
+		// from one, leaves it (RFC 9000 §13.3) — whatever the payload
 		// became since it was queued: pruned of stale frames, cut to a
-		// smaller datagram, given back by a send that was refused. A part
-		// that already went again in a new packet belongs to that packet,
-		// whose own acknowledgement or loss decides its fate. One walk of
-		// the queue, a binary search per payload in at most lostMemory
-		// numbers; and each remembered loss is taken once, so a peer buys
-		// a walk only with a packet this end declared lost.
-		sp.retrans.remove(func(q queuedPayload) bool {
-			_, late := slices.BinarySearch(out.lateAcked, q.lost)
-			return late
-		})
+		// smaller datagram, given back by a send that was refused, resent
+		// and lost again. A part cut off a payload of a packet that is
+		// not the one acknowledged stays: that packet never carried the
+		// other part. A resend still in flight is not queued when it is
+		// lost (declareLost). One walk of the queue, each payload's chain
+		// of cuts read up to its first lineage; and each remembered loss
+		// is taken once, so a peer buys a walk only with a packet this end
+		// declared lost.
+		sp.retrans.remove(func(q queuedPayload) bool { return q.lineage.delivered() })
 	}
 	if out.largestWasNew && out.largestEliciting {
 		var ackDelay time.Duration

@@ -74,20 +74,19 @@ func TestALateAcknowledgementTakesThePayloadOffTheResendQueue(t *testing.T) {
 	}
 }
 
-// A late acknowledgement takes off the queue only what waits in the name of
-// the packet it acknowledges (RFC 9000 §13.3): a payload queued for no lost
-// packet — a CRYPTO frame the window held back, a Retry's restart — stays,
-// even when the packet acknowledged is number 0, whose name is the first
-// after "none".
+// A late acknowledgement takes off the queue only what waits in the lineage
+// of the packet it acknowledges (RFC 9000 §13.3): a payload queued for no
+// lost packet — a CRYPTO frame the window held back, a Retry's restart —
+// has none, and stays.
 func TestALateAcknowledgementLeavesWhatNoLostPacketQueued(t *testing.T) {
 	l := newLateAckScene(t)
 	l.write(1)
 	l.loseZero()
-	l.locked(func() { l.sp.retrans.pushLast(0, []byte{framePing}) })
+	l.locked(func() { l.sp.retrans.pushLast(nil, []byte{framePing}) })
 	l.ack(0)
 	var left []queuedPayload
 	l.locked(func() { left = append(left, l.sp.retrans.all()...) })
-	if len(left) != 1 || left[0].lost != 0 {
+	if len(left) != 1 || left[0].lineage != nil {
 		t.Errorf("after the late acknowledgement of packet 0: queue %v, want the payload queued for no lost packet alone", left)
 	}
 }
@@ -115,15 +114,15 @@ func benchLateAcked(b *testing.B, lost int) {
 	data := ackRangesOneApart(ranges)
 	var s sentTracker
 	for k := lost; k > 0; k-- {
-		s.rememberLost(largest - uint64(2*k-1))
+		s.rememberLost(largest-uint64(2*k-1), new(lineage))
 	}
 	var out ackOutcome
 	b.ReportAllocs()
 	for b.Loop() {
 		s.lateAcked(&out, largest, data)
 	}
-	if len(s.lost) != lost || len(out.lateAcked) != 0 {
-		b.Fatalf("%d remembered, %d taken; want %d and none", len(s.lost), len(out.lateAcked), lost)
+	if len(s.lost) != lost || out.lateAcked {
+		b.Fatalf("%d remembered, some taken %v; want %d and none", len(s.lost), out.lateAcked, lost)
 	}
 }
 
@@ -143,23 +142,30 @@ func encodeAckRanges(ranges [][2]uint64) (largest uint64, data []byte) {
 }
 
 // lateAcked takes exactly the remembered losses some range covers, whatever
-// the order losses were declared in and however many were forgotten, hands
-// them over ascending — handleAck searches them — and leaves the rest
-// ascending: checked against a direct scan.
+// the order losses were declared in and however many were forgotten, marks
+// the lineage of each and no other, says so when it took one, and leaves
+// the rest ascending: checked against a direct scan.
 func TestLateAckedTakesWhatTheRangesCover(t *testing.T) {
 	rng := rand.New(rand.NewPCG(19, 13)) //nolint:gosec // G404: a seeded table, reproducible on purpose
+	pns := func(es []lostEntry) (out []uint64) {
+		for _, e := range es {
+			out = append(out, e.pn)
+		}
+		return out
+	}
 	for round := range 2000 {
 		var s sentTracker
-		var all []uint64
+		var all []lostEntry
 		for range rng.IntN(2 * lostMemory) {
 			pn := rng.Uint64N(400)
-			if slices.Contains(all, pn) {
+			if slices.ContainsFunc(all, func(e lostEntry) bool { return e.pn == pn }) {
 				continue
 			}
-			all = append(all, pn)
-			s.rememberLost(pn)
+			e := lostEntry{pn: pn, lineage: new(lineage)}
+			all = append(all, e)
+			s.rememberLost(e.pn, e.lineage)
 		}
-		if !slices.IsSorted(s.lost) {
+		if !slices.IsSorted(pns(s.lost)) {
 			t.Fatalf("round %d: remembered losses out of order", round)
 		}
 		var ranges [][2]uint64
@@ -172,23 +178,26 @@ func TestLateAckedTakesWhatTheRangesCover(t *testing.T) {
 			hi = lo - 2 - rng.Uint64N(12)
 		}
 		var want, kept []uint64
-		for _, l := range s.lost {
-			covered := slices.ContainsFunc(ranges, func(r [2]uint64) bool { return r[0] <= l && l <= r[1] })
+		for _, e := range s.lost {
+			covered := slices.ContainsFunc(ranges, func(r [2]uint64) bool { return r[0] <= e.pn && e.pn <= r[1] })
 			if covered {
-				want = append(want, l)
+				want = append(want, e.pn)
 			} else {
-				kept = append(kept, l)
+				kept = append(kept, e.pn)
 			}
 		}
 		largest, data := encodeAckRanges(ranges)
 		var out ackOutcome
 		s.lateAcked(&out, largest, data)
 		var got []uint64
-		for _, p := range out.lateAcked {
-			got = append(got, uint64(p)-1)
+		for _, e := range all {
+			if e.lineage.acked {
+				got = append(got, e.pn)
+			}
 		}
-		if !slices.Equal(got, want) || !slices.Equal(s.lost, kept) {
-			t.Fatalf("round %d: took %v, want %v; kept %v, want %v", round, got, want, s.lost, kept)
+		slices.Sort(got)
+		if !slices.Equal(got, want) || !slices.Equal(pns(s.lost), kept) || out.lateAcked != (len(want) > 0) {
+			t.Fatalf("round %d: marked %v, want %v; kept %v, want %v; reported %v", round, got, want, pns(s.lost), kept, out.lateAcked)
 		}
 	}
 }

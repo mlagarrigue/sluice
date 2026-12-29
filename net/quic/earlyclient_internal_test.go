@@ -408,8 +408,8 @@ func TestGatheredZeroRTTPacketGoesAgainUnderTheRetryDestination(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.mu.Lock()
-			c.spaces[spaceInitial].retrans.pushLast(0, []byte{0x01}) // the ClientHello's place: an Initial to send again
-			c.gatherLocked(true)                                     // processDatagram's, around receive
+			c.spaces[spaceInitial].retrans.pushLast(nil, []byte{0x01}) // the ClientHello's place: an Initial to send again
+			c.gatherLocked(true)                                       // processDatagram's, around receive
 			c.mu.Unlock()
 			c.handleRetry(h)
 			c.mu.Lock()

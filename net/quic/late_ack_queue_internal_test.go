@@ -1,6 +1,8 @@
 package quic
 
 import (
+	"bytes"
+	"slices"
 	"testing"
 	"time"
 )
@@ -314,4 +316,171 @@ func TestALateAcknowledgementTakesAPayloadARefusedProbeGaveBack(t *testing.T) {
 			l.lateAckZero()
 		})
 	}
+}
+
+// The tests below follow a payload past its first loss: resent, then lost
+// again, or still in flight when the late acknowledgement comes, or cut in
+// two parts that travel apart. A late acknowledgement takes off the queue
+// what the acknowledged packet carried, in whatever packet it went again,
+// and nothing it did not carry.
+
+// loseZeroAlone declares packet 0 lost by acknowledging packets 1 to 3, and
+// checks its payload is the only one queued.
+func (l *lateAckScene) loseZeroAlone() {
+	l.t.Helper()
+	l.ack(1, 2, 3)
+	if n := l.queued(); n != 1 {
+		l.t.Fatalf("setup: %d payloads queued after packets 1 to 3 were acknowledged, want packet 0's", n)
+	}
+}
+
+// outrun sends three one-byte packets and has the peer acknowledge them:
+// what was sent before them and is not acknowledged is declared lost by the
+// packet threshold. It returns how many packets that declared lost.
+func (l *lateAckScene) outrun() (lost uint64) {
+	l.t.Helper()
+	var before, next uint64
+	l.locked(func() { before, next = l.c.lostPackets, l.sp.nextPN })
+	for i := range 3 {
+		if _, err := l.s.Write([]byte{byte('x' + i)}); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	l.ack(next, next+1, next+2)
+	l.locked(func() { lost = l.c.lostPackets - before })
+	return lost
+}
+
+// resendAndLose resends the one payload queued, then declares that packet
+// lost, its payload queued again.
+func (l *lateAckScene) resendAndLose() {
+	l.t.Helper()
+	if sent := l.retransmit(); sent != 1 {
+		l.t.Fatalf("setup: the pass resent %d packets, want the payload queued", sent)
+	}
+	if lost, queued := l.outrun(), l.queued(); lost != 1 || queued != 1 {
+		l.t.Fatalf("setup: %d packets lost and %d payloads queued after the resend was outrun, want 1 and 1", lost, queued)
+	}
+}
+
+// Given packet 0 declared lost, its payload resent whole and that packet
+// declared lost in turn — once (packet 4), or twice (packets 4 and 8) — the
+// payload queued again each time; when packet 0 is acknowledged after all;
+// then nothing of it is queued or resent: every packet of the chain carried
+// packet 0's frames, which the peer now has.
+func TestALateAcknowledgementTakesAPayloadLostAgain(t *testing.T) {
+	for _, again := range []int{0, 1, 2} {
+		t.Run(map[int]string{0: "control", 1: "once", 2: "twice"}[again], func(t *testing.T) {
+			l := newLateAckScene(t)
+			l.write(1)
+			l.loseZeroAlone()
+			for range again {
+				l.resendAndLose()
+			}
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0 declared lost and its payload resent whole as packet 4;
+// when packet 0 is acknowledged after all while packet 4 is in flight, and
+// packet 4 is declared lost afterwards; then packet 4's payload is not
+// queued: what it carried arrived with packet 0.
+func TestALateAcknowledgementKeepsALaterLossOfTheResendOffTheQueue(t *testing.T) {
+	l := newLateAckScene(t)
+	l.write(1)
+	l.loseZeroAlone()
+	if sent := l.retransmit(); sent != 1 {
+		t.Fatalf("setup: the pass resent %d packets, want packet 0's payload", sent)
+	}
+	l.ack(0)
+	if lost := l.outrun(); lost != 1 {
+		t.Fatalf("setup: %d packets declared lost after the resend was outrun, want the resend", lost)
+	}
+	if queued, resent := l.queued(), l.retransmit(); queued != 0 || resent != 0 {
+		t.Errorf("after the resend of packet 0, acknowledged late, was lost: %d payloads queued, %d packets resent, want none of either (§13.3)", queued, resent)
+	}
+}
+
+// Given packet 0 filled for a datagram size the path no longer carries, its
+// payload cut by a retransmission pass into a first part, sent as packet 4,
+// and the rest, sent as packet 5, both declared lost and queued again: when
+// packet 4 is acknowledged after all, the first part leaves the queue and
+// the rest stays — packet 4 never carried it, and dropping it would lose
+// data; when packet 0 is, both leave.
+func TestALateAcknowledgementOfACutTakesOnlyWhatThePacketCarried(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the original", true: "the first part"}[first], func(t *testing.T) {
+			l := newLateAckScene(t)
+			var chunk int
+			l.locked(func() {
+				l.c.setMaxDatagramLocked(1452)
+				chunk = l.c.maxStreamChunk()
+			})
+			l.write(chunk)
+			l.locked(func() { l.c.setMaxDatagramLocked(1200) }) // what resetPMTULocked does
+			l.loseZeroAlone()
+			limit := l.tracked() + 2
+			l.open = func() bool { return len(l.sp.sent.packets) < limit }
+			if sent, queued := l.retransmit(), l.queued(); sent != 2 || queued != 0 {
+				t.Fatalf("setup: the pass sent %d packets and left %d payloads, want both parts sent", sent, queued)
+			}
+			var rest []byte
+			var pns [2]uint64
+			l.locked(func() {
+				sent := l.sp.sent.packets[len(l.sp.sent.packets)-2:]
+				pns = [2]uint64{sent[0].pn, sent[1].pn}
+				rest = slices.Clone(sent[1].payload)
+			})
+			if pns != [2]uint64{4, 5} {
+				t.Fatalf("setup: the parts went as packets %v, want 4 and 5", pns)
+			}
+			l.open = func() bool { return true }
+			if lost, queued := l.outrun(), l.queued(); lost != 2 || queued != 2 {
+				t.Fatalf("setup: %d packets lost and %d payloads queued after the parts were outrun, want 2 and 2", lost, queued)
+			}
+			if first {
+				l.ack(4)
+				var left []queuedPayload
+				l.locked(func() { left = slices.Clone(l.sp.retrans.all()) })
+				if len(left) != 1 || !bytes.Equal(left[0].payload, rest) {
+					t.Fatalf("after the late acknowledgement of packet 4: %d payloads queued, want the rest alone, which packet 4 did not carry", len(left))
+				}
+			}
+			l.lateAckZero()
+		})
+	}
+}
+
+// Given packet 0's payload cut to a smaller datagram by a probe of several
+// spaces (sendProbesLocked), both parts taken, both packets refused by the
+// sent record at its bound and the parts put back at the head; when packet 0
+// is acknowledged after all; then neither is queued or resent.
+func TestALateAcknowledgementTakesWhatARefusedProbeOfSeveralSpacesGaveBack(t *testing.T) {
+	l := newLateAckScene(t)
+	var chunk int
+	l.locked(func() {
+		l.c.setMaxDatagramLocked(1452)
+		chunk = l.c.maxStreamChunk()
+	})
+	l.write(chunk)
+	l.locked(func() { l.c.setMaxDatagramLocked(1200) })
+	l.loseZeroAlone()
+	var tracked int
+	l.locked(func() {
+		// The record at its bound: one packet in it, with nothing a probe
+		// could lift.
+		l.sp.sent.record(sentPacket{pn: l.sp.nextPN, ackEliciting: true})
+		l.sp.nextPN++
+		l.sp.sent.limit = 1
+		tracked = len(l.sp.sent.packets)
+		// The Handshake space has no keys: the application space probes
+		// alone, through the path of several spaces.
+		l.c.sendProbesLocked([]int{spaceHandshake, spaceApplication})
+		l.sp.sent.limit, l.c.recordFull = 0, false
+	})
+	if queued, now := l.queued(), l.tracked(); queued != 2 || now != tracked {
+		t.Fatalf("setup: the refused probe left %d payloads queued and %d packets tracked, want 2 and %d", queued, now, tracked)
+	}
+	l.lateAckZero()
 }

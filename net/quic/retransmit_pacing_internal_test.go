@@ -26,7 +26,7 @@ func queueLostPayloads(t *testing.T, c *Conn) (sp *space, initial int) {
 	payload := make([]byte, 1100)
 	payload[0] = framePing // PING then PADDING: a payload one packet carries
 	for range 30 {
-		sp.retrans.pushLast(0, append([]byte(nil), payload...))
+		sp.retrans.pushLast(nil, append([]byte(nil), payload...))
 	}
 	return sp, initial
 }
