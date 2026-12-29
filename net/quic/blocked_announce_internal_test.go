@@ -510,10 +510,10 @@ func TestABlockedFrameTheTickQueuedCountsAsTheAnnouncement(t *testing.T) {
 // the *_BLOCKED frame in the control queue. The first leaves on its write
 // deadline and its packet, which did not go, gives the credit back
 // (Stream.write). refundedLimit returns that state, the first writer gone:
-// the limit under test at 10 with its credit back, announced when announce
-// is set, the other limit ample. The limit read is the connection's for
-// DATA_BLOCKED and the stream's for STREAM_DATA_BLOCKED.
-func refundedLimit(t *testing.T, typ byte, announce bool) (c *Conn, q *sendQuota) {
+// the limit under test at 10 with its credit back and announced, the other
+// limit ample. The limit read is the connection's for DATA_BLOCKED and the
+// stream's for STREAM_DATA_BLOCKED.
+func refundedLimit(t *testing.T, typ byte) (c *Conn, q *sendQuota) {
 	t.Helper()
 	c, s1, s2 := parkedConn(t)
 	c.mu.Lock()
@@ -546,11 +546,9 @@ func refundedLimit(t *testing.T, typ byte, announce bool) (c *Conn, q *sendQuota
 			t.Fatal("the writer did not take the last credit")
 		}
 	}
-	if announce {
-		c.mu.Lock()
-		c.sendBlockedFramesLocked(announcer)
-		c.mu.Unlock()
-	}
+	c.mu.Lock()
+	c.sendBlockedFramesLocked(announcer)
+	c.mu.Unlock()
 	leaveOnDeadline(t, s1, done)
 
 	c.mu.Lock()
@@ -558,8 +556,8 @@ func refundedLimit(t *testing.T, typ byte, announce bool) (c *Conn, q *sendQuota
 	if q.sent != 0 || q.max != 10 {
 		t.Fatalf("setup: credit spent %d of %d after the packet did not go, want 0 of 10", q.sent, q.max)
 	}
-	if got := queuedFrames(t, c, typ); uint64(len(got)) != boolBit(announce, 1) {
-		t.Fatalf("setup: %d %#x frames queued, announce=%v", len(got), typ, announce)
+	if got := queuedFrames(t, c, typ); len(got) != 1 {
+		t.Fatalf("setup: %d %#x frames queued, want one", len(got), typ)
 	}
 	return c, q
 }
@@ -572,7 +570,7 @@ func refundedLimit(t *testing.T, typ byte, announce bool) (c *Conn, q *sendQuota
 func TestABlockedFrameDoesNotLeaveOnceARefundGaveTheCreditBack(t *testing.T) {
 	for _, typ := range []byte{frameDataBlocked, frameStreamDataBlocked} {
 		t.Run(fmt.Sprintf("%#x", typ), func(t *testing.T) {
-			c, q := refundedLimit(t, typ, true)
+			c, q := refundedLimit(t, typ)
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			if got := leavingFrames(t, c, typ); len(got) != 0 {
@@ -591,7 +589,7 @@ func TestABlockedFrameDoesNotLeaveOnceARefundGaveTheCreditBack(t *testing.T) {
 func TestABlockedFrameLeavesWhenTheRefundedCreditIsSpentAgain(t *testing.T) {
 	for _, typ := range []byte{frameDataBlocked, frameStreamDataBlocked} {
 		t.Run(fmt.Sprintf("%#x", typ), func(t *testing.T) {
-			c, q := refundedLimit(t, typ, true)
+			c, q := refundedLimit(t, typ)
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			q.sent = q.max
@@ -648,46 +646,50 @@ func TestAnyRefundOrGrantMarksAQueueThatHoldsAFrameAndNoOther(t *testing.T) {
 // marked the queue, a probe that took the lost copy away and gave the
 // announcement back, the credit spent again at the same limit, and the first
 // cut the window let go, which pruned and kept the copy the credit still
-// blocked. The window is open and mu is held; the caller unlocks.
+// blocked. The window is open; the connection comes back unlocked, so that a
+// failed setup check ends the test with its message and no lock held.
 func twoBlockedCopies(t *testing.T, twin bool) *Conn {
 	t.Helper()
 	c, _ := newMigratableServer(t, "twocopies")
-	c.mu.Lock()
-	c.idleTimeout = 0
-	c.amplActive = false
-	sp := &c.spaces[spaceApplication]
-	c.connSend = sendQuota{max: 1000, sent: 1000, blockedSent: true}
-	db := appendFrame(nil, frameDataBlocked, 1000)
-	// A frame the prune keeps ahead of the copy, larger than the room of
-	// the first cut, so that cut takes nothing after the prune.
-	c.control = appendFrame(nil, frameMaxData, c.connRecv.max)
-	c.control = append(c.control, db...)
-	if twin {
-		sp.retrans.pushLast(append([]byte(nil), db...))
-	}
-	c.reno().inFlight = c.reno().cwnd // window shut
+	func() { // the deferred unlock runs when a setup check fails the test
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.idleTimeout = 0
+		c.amplActive = false
+		sp := &c.spaces[spaceApplication]
+		c.connSend = sendQuota{max: 1000, sent: 1000, blockedSent: true}
+		db := appendFrame(nil, frameDataBlocked, 1000)
+		// A frame the prune keeps ahead of the copy, larger than the room of
+		// the first cut, so that cut takes nothing after the prune.
+		c.control = appendFrame(nil, frameMaxData, c.connRecv.max)
+		c.control = append(c.control, db...)
+		if twin {
+			sp.retrans.pushLast(append([]byte(nil), db...))
+		}
+		c.reno().inFlight = c.reno().cwnd // window shut
 
-	c.refundSendLocked(&c.connSend, 10)
-	if !c.controlStale {
-		t.Fatal("setup: the refund did not mark the queue")
-	}
-	if twin {
-		p, ok := c.takeProbeLocked(spaceApplication, 1200)
-		if !ok || len(framesOfType(t, p, frameDataBlocked)) != 0 {
-			t.Fatalf("setup: the probe took %x (%v), want the stale copy dropped", p, ok)
+		c.refundSendLocked(&c.connSend, 10)
+		if !c.controlStale {
+			t.Fatal("setup: the refund did not mark the queue")
 		}
-		if c.connSend.blockedSent {
-			t.Fatal("setup: the probe's prune did not give the announcement back")
+		if twin {
+			p, ok := c.takeProbeLocked(spaceApplication, 1200)
+			if !ok || len(framesOfType(t, p, frameDataBlocked)) != 0 {
+				t.Fatalf("setup: the probe took %x (%v), want the stale copy dropped", p, ok)
+			}
+			if c.connSend.blockedSent {
+				t.Fatal("setup: the probe's prune did not give the announcement back")
+			}
 		}
-	}
-	c.connSend.sent = 1000 // credit spent again before the window opens
-	c.reno().inFlight = 0
-	if out := c.takeQueuedLocked(1, 0); len(out) != 0 {
-		t.Fatalf("setup: the first cut took %x, want nothing", out)
-	}
-	if c.controlStale || len(queuedFrames(t, c, frameDataBlocked)) != 1 {
-		t.Fatalf("setup: after the prune controlStale=%v, %d DATA_BLOCKED queued", c.controlStale, len(queuedFrames(t, c, frameDataBlocked)))
-	}
+		c.connSend.sent = 1000 // credit spent again before the window opens
+		c.reno().inFlight = 0
+		if out := c.takeQueuedLocked(1, 0); len(out) != 0 {
+			t.Fatalf("setup: the first cut took %x, want nothing", out)
+		}
+		if c.controlStale || len(queuedFrames(t, c, frameDataBlocked)) != 1 {
+			t.Fatalf("setup: after the prune controlStale=%v, %d DATA_BLOCKED queued", c.controlStale, len(queuedFrames(t, c, frameDataBlocked)))
+		}
+	}()
 	return c
 }
 
@@ -705,6 +707,7 @@ func TestABlockedFrameDoesNotLeaveOnARefundAfterItsTwinWasPruned(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			c := twoBlockedCopies(t, twin)
+			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.refundSendLocked(&c.connSend, 10) // second packet that did not go
 			got := framesOfType(t, c.takeQueuedLocked(1<<16, 0), frameDataBlocked)
@@ -727,6 +730,7 @@ func TestABlockedFrameDoesNotLeaveOnAGrantAfterItsTwinWasPruned(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			c := twoBlockedCopies(t, twin)
+			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.reno().inFlight = c.reno().cwnd // window shut again
 			if !c.raiseSendLimitLocked(&c.connSend, 2000) {
