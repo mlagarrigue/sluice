@@ -64,6 +64,13 @@ import (
 // linked to whatever else — two users, two tenants, one origin reached
 // through two proxies — gets a cache of its own.
 //
+// crypto/tls authenticates the server, against tlsCfg.RootCAs and
+// tlsCfg.ServerName, as RFC 9001 §4.4 requires of a client. A tlsCfg with
+// InsecureSkipVerify set lifts that, here as in any TLS client: Dial then
+// completes the handshake with whoever answers, and authenticating the
+// server is the caller's, in VerifyPeerCertificate or VerifyConnection.
+// This package neither refuses the setting nor verifies in its place.
+//
 // crypto/tls refuses RSA keys under 1024 bits and no more. RFC 9846
 // Appendix C.2 asks applications to hold certification paths to at least
 // 2048-bit RSA or 224-bit ECDSA: a tlsCfg that wants that enforces it in
@@ -75,6 +82,13 @@ import (
 // with SHA-1 (RFC 9846 §4.5.1.2, §4.3.3), as [NewListener] refuses a
 // server's; what
 // GetClientCertificate returns is the caller's to hold to the same rules.
+// The chain is sent in the order tlsCfg gives it, and its first entry must
+// be the certificate of PrivateKey (RFC 9846 §4.5.1): [tls.X509KeyPair]
+// refuses a pair that does not match, a [tls.Certificate] built by hand is
+// not checked here, and one out of order is refused by every server that
+// asks for it, which checks the handshake signature against the key of the
+// first entry — possibly after Dial has returned, on a connection the
+// server then closes with decrypt_error (0x0133).
 //
 // The handshake runs under ctx. It ends when ctx is cancelled — promptly,
 // with an error that wraps both [ErrQUIC] and the context's cause — or at

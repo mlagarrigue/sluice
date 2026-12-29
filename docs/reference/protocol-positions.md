@@ -640,12 +640,31 @@ the handshake the Config that callback returns, raising only a
 This end's own certificate chain is checked before a packet leaves, in
 `Dial`, `DialEarly` and `NewListener`: a leaf with a Key Usage that lacks
 digitalSignature, or a member signed with SHA-1, is refused (§4.5.1.2,
-§4.3.3). Two cases stay with the caller, as the godoc of `Dial` and
+§4.3.3). Three cases stay with the caller, as the godoc of `Dial` and
 `NewListener` says: a chain that `GetCertificate`, `GetConfigForClient` or
 `GetClientCertificate` returns during the handshake, which the package
-never sees; and, with several chains configured, the choice of one signed
+never sees; with several chains configured, the choice of one signed
 with an algorithm the peer's `signature_algorithms_cert` lists, which
-`crypto/tls` does not compare (§4.5.1.2).
+`crypto/tls` does not compare (§4.5.1.2); and the order of a chain built
+by hand, whose first entry must be the certificate of the private key
+(§4.5.1). `tls.X509KeyPair` checks that when it builds the chain and
+nothing checks it afterwards: a chain out of order fails every handshake,
+the peer checking the handshake signature against the key of the first
+entry.
+
+**A client authenticates the server unless its `tls.Config` says not
+to** (RFC 9001 §4.4). The text has a client authenticate the server,
+without exception. Here `crypto/tls` verifies the server's chain and name
+by default, and `Dial` and `DialEarly` hand it the caller's `tls.Config`
+as it is: with `InsecureSkipVerify` — the `crypto/tls` setting that turns
+certificate verification off, meant for tests — the handshake completes
+with whoever answers. Authenticating the server is then the caller's, in
+`VerifyPeerCertificate` or `VerifyConnection`. Why: the setting is the
+host's explicit configuration, and a refusal would be lifted by a callback
+that checks nothing, guaranteeing nothing more. What the peer sees:
+nothing; the client is the one that gives up knowing whom it talks to. To
+revisit if an integrator leaves the setting on in production unawares.
+Code: `Dial` (`dial.go`).
 
 The TLS 1.3 compatibility mode is neither asked for by this
 client nor policed by this server: `crypto/tls` sends no
