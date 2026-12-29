@@ -844,10 +844,11 @@ func (s *sentTracker) collectTimeLosses(now time.Time, rtt *rttEstimator, est *d
 
 // declareLost books one packet the ACK path or the loss timer declared lost.
 // A DPLPMTUD probe is reported apart (probeLost and its bytes), never as a
-// congestion event. Any other payload is queued for retransmission whatever
-// path sent it; but only a packet sent on the current path releases flight
-// bytes and dates the loss — the newest loss gates the congestion event
-// (RFC 9002 B.8) — because a previous path's loss says nothing about this
+// congestion event. A payload whose lineage is already delivered (acknowledged
+// late under another number) is neither queued nor kept. Any other payload is
+// queued for retransmission whatever path sent it; but only a packet sent on
+// the current path releases flight bytes and dates the loss — the newest loss
+// gates the congestion event (RFC 9002 B.8) — because a previous path's loss says nothing about this
 // one (RFC 9000 §9.4, pathStartPN). It reports whether the loss counts for
 // persistent congestion: ack-eliciting (§7.6.2) and on this path.
 //

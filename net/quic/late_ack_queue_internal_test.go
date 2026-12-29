@@ -578,3 +578,38 @@ func TestTheResendTableEmptiesWithTheRecord(t *testing.T) {
 		t.Errorf("after takeAll: %d entries left, want none", n)
 	}
 }
+
+// Given packet 0 declared lost and resent with a MAX_DATA that rode along, the
+// resend then declared lost in turn: when packet 0 is acknowledged after all,
+// the MAX_DATA stays queued. The resend carries control frames packet 0 never
+// carried, so packet 0's acknowledgement does not cover them, and a lost
+// control frame must be sent again (RFC 9000 §13.3).
+func TestALateAcknowledgementKeepsControlFramesARideAlongAdded(t *testing.T) {
+	l := newLateAckScene(t)
+	l.write(1)
+	l.loseZeroAlone()
+	l.locked(func() {
+		l.c.connRecv.max = 100
+		l.c.grants = appendFrame(nil, frameMaxData, 100) // rides the resend
+	})
+	if sent := l.retransmit(); sent != 1 {
+		t.Fatalf("setup: the pass resent %d packets, want 1", sent)
+	}
+	var rode bool
+	l.locked(func() {
+		p := l.sp.sent.packets[len(l.sp.sent.packets)-1]
+		rode = len(l.c.grants) == 0 && p.payload[0] == frameMaxData
+	})
+	if !rode {
+		t.Fatal("setup: the MAX_DATA did not ride the resend")
+	}
+	if lost, queued := l.outrun(), l.queued(); lost != 1 || queued != 1 {
+		t.Fatalf("setup: %d lost, %d queued after the resend was outrun, want 1 and 1", lost, queued)
+	}
+	l.ack(0)
+	var left []queuedPayload
+	l.locked(func() { left = append(left, l.sp.retrans.all()...) })
+	if len(left) != 1 || left[0].payload[0] != frameMaxData {
+		t.Fatalf("after the late acknowledgement of packet 0: %d payloads queued, want the resend's, which carries a MAX_DATA packet 0 never carried", len(left))
+	}
+}
