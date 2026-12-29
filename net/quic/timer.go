@@ -52,15 +52,26 @@ func (c *Conn) timerLoop() {
 // probe timeouts: a floor that doubled with them would stay ahead of every
 // next probe, and a dead path would not close while they double. What that
 // leaves, once the floor is what holds the connection and nothing is
-// acknowledged, is at most one probe timeout in the application space: the
-// first fires a PTO after the last ack-eliciting packet (ptoDeadlineLocked,
-// space.lastElicit), the second two PTOs later, no earlier than the floored
-// deadline, and actOnDeadlines looks at the idle deadline first. The idle
-// clock runs from another packet, the first ack-eliciting one sent since the
-// last receive (elicitingSinceRecv), and the floored deadline is three PTOs
-// after it. So the first probe leaves only when the last ack-eliciting packet
-// went out less than two PTOs after that first one; when it went out two or
-// more, the connection closes before any probe.
+// acknowledged, is one or two probe timeouts in the application space, by
+// where the idle clock started. The first fires a PTO after the last
+// ack-eliciting packet (ptoDeadlineLocked, space.lastElicit), and
+// actOnDeadlines looks at the idle deadline first.
+//
+// Case A, an ack-eliciting packet has gone out since the last receive
+// (elicitingSinceRecv): the idle clock runs from the first of them, and the
+// floored deadline is three PTOs after it. The second probe fires two PTOs
+// after the first, three after the last packet, never before that deadline:
+// at most one probe, and only when the last packet went out less than two
+// PTOs after the first; when it went out two or more, the connection closes
+// before any probe.
+//
+// Case B, none has gone out since the last receive: a packet arrived after
+// the last ack-eliciting one without acknowledging it (the ACK of an older packet),
+// and the path then fell silent. The first probe is itself the first
+// ack-eliciting send since that receive and restarts the idle clock, so the
+// floored deadline is three PTOs after the probe. The second fires two PTOs
+// after the first, a PTO before that deadline: two probes leave. The third
+// would fall four PTOs after the second, past it.
 //
 // The floor has no cap. The peer chooses most of a PTO — its max_ack_delay,
 // legal up to 2^14-1 ms (§18.2), and the smoothed RTT its delayed

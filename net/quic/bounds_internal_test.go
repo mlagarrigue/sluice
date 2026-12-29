@@ -368,6 +368,85 @@ func TestTheIdleFloorStillDefersTheTimeout(t *testing.T) {
 	}
 }
 
+// Once the floor holds the connection and nothing is acknowledged, how many
+// probe timeouts fire before the idle close depends on where the idle clock
+// started. With no receive since the first ack-eliciting packet, the clock
+// runs from that one and the floored deadline is three PTOs after it: the
+// first probe, a PTO after the last packet, leaves; the second, three PTOs
+// after the last packet, does not. A receive that acknowledges nothing, after
+// the packet and before the probe, rearms the clock: the first probe is then
+// the first ack-eliciting send since the receive and restarts it, so the
+// second, two PTOs after the first, still falls before the floored deadline,
+// and the third does not.
+func TestTheIdleFloorLetsOneOrTwoProbesOutByWhereTheClockStarted(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		silentRecv   bool // a packet that acknowledges nothing arrives after the send
+		wantTimeouts uint64
+	}{
+		{"no receive since the send", false, 1},
+		{"a receive that acknowledges nothing", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := assembleConn(&fuzzSink{addr: "floor:self"}, fakeFuzzAddr("floor:peer"),
+					[]byte("dcid0000"), []byte("scid0000"), false, DefaultConfig())
+				defer func() { _ = c.Close() }()
+				installAppSealer(t, c)
+				c.mu.Lock()
+				c.handshakeConfirmed = true
+				c.rtt.sampled = true
+				c.rtt.latest, c.rtt.min, c.rtt.smoothed = 100*time.Millisecond, 100*time.Millisecond, 100*time.Millisecond
+				c.rtt.variance = 0
+				c.hasPeerParams = true
+				c.peerParams.sawMaxAckDelay = true
+				c.peerParams.maxAckDelay = 0
+				pto := c.rtt.pto(c.peerMaxAckDelayLocked())
+				c.idleTimeout = 10 * time.Millisecond // far under three PTOs: the floor holds
+				c.mu.Unlock()
+				if 3*pto <= c.idleTimeout {
+					t.Fatalf("three PTOs come to %v, not over the idle timeout %v; the case under test is not reached", 3*pto, c.idleTimeout)
+				}
+
+				sendPing(t, c)
+				if tc.silentRecv {
+					time.Sleep(pto / 2)
+					if err := c.processPacket(spaceApplication, false, 0, []byte{framePadding}, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				closed := func() bool {
+					synctest.Wait() // an idle close runs on its own goroutine
+					select {
+					case <-c.closed:
+						return true
+					default:
+						return false
+					}
+				}
+				for passes := 0; passes < 100 && !closed(); passes++ {
+					now := time.Now()
+					next := c.actOnDeadlines(now) // timerLoop's pass
+					if next.IsZero() {
+						break
+					}
+					time.Sleep(next.Sub(now))
+				}
+				c.mu.Lock()
+				fired := c.ptoFired
+				c.mu.Unlock()
+				if !closed() {
+					t.Fatalf("the connection was not closed for inactivity after %v probe timeouts", fired)
+				}
+				if fired != tc.wantTimeouts {
+					t.Errorf("%d probe timeouts before the idle close, want %d", fired, tc.wantTimeouts)
+				}
+			})
+		})
+	}
+}
+
 // The floored deadline is also what the loops wait for. While the floor
 // holds a connection past its raw idle deadline, actOnDeadlines returns the
 // floored deadline as the next one pending — never the raw one, which is in
