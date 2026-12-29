@@ -12,7 +12,7 @@ import (
 // A Config GetConfigForClient returns with SessionTicketsDisabled is
 // respected for the connections it serves: crypto/tls reads the flag from the
 // Config the connection runs on, QUICConn.SendSessionTicket does nothing under
-// it, and no ticket reaches the client, to resume with or to send 0-RTT in.
+// it, and no ticket reaches the client.
 // The control, a returned Config that allows tickets, shows one arriving.
 func TestAConfigForClientDisablingTicketsSendsNone(t *testing.T) {
 	for _, tc := range []struct {
@@ -40,15 +40,21 @@ func TestAConfigForClientDisablingTicketsSendsNone(t *testing.T) {
 
 			cache := newTicketCache()
 			dialCached(t, pc.LocalAddr(), cache)
+			// The server writes the ticket, beside HANDSHAKE_DONE, as soon as
+			// its handshake completes, so before the echo that ends dialCached:
+			// a ticket on its way is stored by now on a loopback that neither
+			// loses nor reorders. The control waits for it as a fact, not for
+			// a duration.
+			if tc.disabled {
+				if n := len(cache.stored); n != 0 {
+					t.Errorf("%d session ticket(s) reached the client of a Config that disables them", n)
+				}
+				return
+			}
 			select {
 			case <-cache.stored:
-				if tc.disabled {
-					t.Error("a session ticket reached the client of a Config that disables them")
-				}
-			case <-time.After(time.Second):
-				if !tc.disabled {
-					t.Error("no session ticket reached the client")
-				}
+			case <-time.After(10 * time.Second):
+				t.Error("no session ticket reached the client")
 			}
 		})
 	}
