@@ -47,16 +47,17 @@ func (q *sendQuota) grant(limit uint64) bool {
 	return true
 }
 
-// markControlStaleLocked is the one rule for the control queue's stale
-// frames (staleLocked): whatever can make a queued frame stale marks a queue
-// that holds anything, and an empty queue not at all. The mark
+// markControlStaleLocked is the rule for a change that may make a frame of
+// the control queue stale (staleLocked) and does not prune the queue itself,
+// as a reset and a refused 0-RTT do (noteResetLocked, rejectEarlyLocked): it
+// marks a queue that holds anything, and an empty queue not at all. The mark
 // (controlStale) asks for a prune, which takeQueuedLocked runs once before
-// its next cut that can leave. The flag cannot say whether a frame waits
-// there — a second copy of one, pruned from another queue, may have given
-// its announcement back — and the prune walks the queue, which the callers
-// do not do themselves: b grants to b streams blocked behind a shut window
-// would each parse the whole queue under mu, as BenchmarkGrantsToBlockedStreams
-// measures. Callers hold mu.
+// its next cut that can leave. A limit's blockedSent cannot say whether a
+// frame waits there — a second copy of one, pruned from another queue, may
+// have given its announcement back — and the prune walks the queue, which
+// the callers do not do themselves: b grants to b streams blocked behind a
+// shut window would each parse the whole queue under mu, as
+// BenchmarkGrantsToBlockedStreams measures. Callers hold mu.
 func (c *Conn) markControlStaleLocked() {
 	if len(c.control) != 0 {
 		c.controlStale = true

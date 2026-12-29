@@ -341,8 +341,9 @@ type Conn struct {
 	connRecv recvQuota
 	control  []byte // small control frames waiting to ride the next packet
 	// controlStale says something happened, while control held a frame,
-	// that may have made a queued frame stale (staleLocked): whatever can
-	// do that marks a queue that holds anything (markControlStaleLocked).
+	// that may have made a queued frame stale (staleLocked) and did not
+	// prune the queue itself, as a reset and a refused 0-RTT do: such a
+	// change marks a queue that holds anything (markControlStaleLocked).
 	// takeQueuedLocked prunes the queue before the next cut that can leave,
 	// once, rather than every such change walking it.
 	controlStale bool
