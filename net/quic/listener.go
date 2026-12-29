@@ -594,18 +594,36 @@ type Listener struct {
 
 // Validate reports what [NewListener] would refuse in c alone — a negative
 // bound or one out of range, a [AdvancedListenerConfig.PreferredSocket] that
-// == cannot compare or that is a typed nil — and nil when it would accept it.
-// A configuration read at deployment, from the environment or a file, is
-// checked with it before any socket is opened; NewListener runs the same
-// checks. What depends on the rest of NewListener's arguments — a preferred
-// address that the PreferredSocket's bound address does not reach, session
-// tickets the tls.Config disables — stays for NewListener.
+// == cannot compare, that is a typed nil, that is not a UDP socket or whose
+// bound address, with PreferredIPv4 and PreferredIPv6, names nothing a client
+// can send to — and nil when it would accept it. It reads the address the
+// PreferredSocket is bound to, and opens and writes nothing. A configuration
+// read at deployment, from the environment or a file, is checked with it
+// before any socket is opened; NewListener runs the same checks. What depends
+// on NewListener's other arguments stays for it: a PreferredSocket that is
+// the listener's own socket, session tickets the tls.Config disables, and
+// the credit EarlyData needs of the [Config].
 func (c ListenerConfig) Validate() error {
 	if err := c.checkSockets(); err != nil {
 		return err
 	}
-	_, err := c.resolve()
+	c, err := c.resolve()
+	if err != nil {
+		return err
+	}
+	_, _, err = c.announcements()
 	return err
+}
+
+// announcements is what the resolved c announces for its
+// PreferredSocket, none when it has none, or why it cannot: the one place
+// Validate and NewListener ask. It calls the socket's LocalAddr and nothing
+// else, after checkSockets has refused a typed nil.
+func (c ListenerConfig) announcements() (v4, v6 *net.UDPAddr, err error) {
+	if c.Advanced.PreferredSocket == nil {
+		return nil, nil, nil
+	}
+	return preferredAnnouncements(c.Advanced.PreferredSocket.LocalAddr(), c.Advanced.PreferredIPv4, c.Advanced.PreferredIPv6)
 }
 
 // checkSockets refuses the PreferredSocket the package cannot hold: one that
@@ -799,16 +817,12 @@ func NewListener(pc net.PacketConn, tlsCfg *tls.Config, quicCfg Config, listener
 	if err := requireSocket("pc", pc); err != nil {
 		return nil, err
 	}
-	var preferredV4, preferredV6 *net.UDPAddr
-	if listenerCfg.Advanced.PreferredSocket != nil {
-		if listenerCfg.Advanced.PreferredSocket == pc {
-			return nil, fmt.Errorf("%w: PreferredSocket is the listener's main socket; it must be a second one, bound to the address to announce", ErrQUIC)
-		}
-		var err error
-		preferredV4, preferredV6, err = preferredAnnouncements(listenerCfg.Advanced.PreferredSocket.LocalAddr(), listenerCfg.Advanced.PreferredIPv4, listenerCfg.Advanced.PreferredIPv6)
-		if err != nil {
-			return nil, err
-		}
+	if listenerCfg.Advanced.PreferredSocket != nil && listenerCfg.Advanced.PreferredSocket == pc {
+		return nil, fmt.Errorf("%w: PreferredSocket is the listener's main socket; it must be a second one, bound to the address to announce", ErrQUIC)
+	}
+	preferredV4, preferredV6, err := listenerCfg.announcements()
+	if err != nil {
+		return nil, err
 	}
 	tokenPRF, err := newTokenPRF()
 	if err != nil {
