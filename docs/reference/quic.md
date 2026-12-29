@@ -203,10 +203,13 @@ A section number with no RFC named is RFC 9000's.
   timeout; a `Listener` answers unroutable short-header datagrams with a
   reset whose token derives from a per-listener key, which is what lets it
   be honoured with no connection state left.
-- **The failure model of §5.2 and §12.2**: nothing an unauthenticated
-  sender can put in a datagram ends a connection, except forgeries past
-  the AEAD's integrity limit (AEAD_LIMIT_REACHED, RFC 9001 §6.6). Garbage,
-  forgeries and strays are counted (`Conn.Stats`, and the listener's own
+- **The failure model of §5.2 and §12.2**: once the handshake is complete,
+  nothing an unauthenticated sender can put in a datagram ends a
+  connection, except a stateless reset carrying a token the peer issued
+  (§10.3) and forgeries past the AEAD's integrity limit
+  (AEAD_LIMIT_REACHED, RFC 9001 §6.6). Before that, an observer of the
+  path can make the attempt fail, as §21.2 expects. Garbage, forgeries and
+  strays are counted (`Conn.Stats`, and the listener's own
   `Listener.DiscardedPackets` in front) and dropped.
 - **A peer that does not acknowledge**: every ack-eliciting packet stays in
   memory until its ACK, and that record has a written bound, 32,768
