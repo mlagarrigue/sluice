@@ -207,28 +207,27 @@ func TestABlockedFrameAProbeDropsIsAnnouncedAgain(t *testing.T) {
 				if err := tc.announce(c, s); err != nil {
 					t.Fatal(err)
 				}
-				c.mu.Lock()
-				c.flushDatagramLocked()
-				sp := &c.spaces[spaceApplication]
-				if got := framesOfType(t, sp.sent.oldestResendable(), tc.typ); len(got) != 1 || len(c.control) != 0 {
-					c.mu.Unlock()
-					t.Fatalf("setup: %v in flight, %d bytes still queued, want one frame in flight", got, len(c.control))
-				}
-				p, ok := c.takeProbeLocked(spaceApplication, room)
-				if ok == giveUp || len(framesOfType(t, p, tc.typ)) != 0 {
-					c.mu.Unlock()
-					t.Fatalf("setup: the probe took %v (%v), want the stale frame dropped or the probe given up", p, ok)
-				}
-				var inFlight int
-				for i := range sp.sent.packets {
-					inFlight += len(framesOfType(t, sp.sent.packets[i].payload, tc.typ))
-				}
-				if want := boolBit(giveUp, 1); uint64(inFlight) != want || sp.retrans.len() != 0 {
-					c.mu.Unlock()
-					t.Fatalf("setup: %d frames in flight and %d payloads to go again, want %d and none", inFlight, sp.retrans.len(), want)
-				}
-				c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
-				c.mu.Unlock()
+				func() { // mu is released on every path, a failed check included
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					c.flushDatagramLocked()
+					sp := &c.spaces[spaceApplication]
+					if got := framesOfType(t, sp.sent.oldestResendable(), tc.typ); len(got) != 1 || len(c.control) != 0 {
+						t.Fatalf("setup: %v in flight, %d bytes still queued, want one frame in flight", got, len(c.control))
+					}
+					p, ok := c.takeProbeLocked(spaceApplication, room)
+					if ok == giveUp || len(framesOfType(t, p, tc.typ)) != 0 {
+						t.Fatalf("setup: the probe took %v (%v), want the stale frame dropped or the probe given up", p, ok)
+					}
+					var inFlight int
+					for i := range sp.sent.packets {
+						inFlight += len(framesOfType(t, sp.sent.packets[i].payload, tc.typ))
+					}
+					if want := boolBit(giveUp, 1); uint64(inFlight) != want || sp.retrans.len() != 0 {
+						t.Fatalf("setup: %d frames in flight and %d payloads to go again, want %d and none", inFlight, sp.retrans.len(), want)
+					}
+					c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
+				}()
 
 				if err := tc.exhaust(c, s); err != nil {
 					t.Fatal(err)

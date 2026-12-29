@@ -217,60 +217,69 @@ func TestAStreamsBlockedOfAnOutOfOrderRefusalLeavesAndIsReplayed(t *testing.T) {
 	if err := s.Reset(0); err != nil { // noteResetLocked prunes the control queue
 		t.Fatalf("Reset = %v", err)
 	}
-	refuse(13) // a second refusal at the same limit
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if got := limits(queuedFrames(t, c, frameStreamsBlocked)); len(got) != 1 || got[0] != 2 {
-		t.Fatalf("after a prune of the queue and a second refusal, STREAMS_BLOCKED limits queued: %v, want [2]", got)
+	// locked runs f with mu held and released on every path, a failed check
+	// included: a check that fails the test while mu is held would block the
+	// cleanup that closes the connection.
+	locked := func(f func()) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		f()
 	}
-
-	// The window opens after a prune: the frame leaves.
-	c.reno().inFlight = 0
-	c.controlStale = true
-	sent := c.takeQueuedLocked(1<<16, 0)
-	if got := limits(framesOfType(t, sent, frameStreamsBlocked)); len(got) != 1 || got[0] != 2 {
-		t.Fatalf("STREAMS_BLOCKED limits leaving after a prune: %v, want [2]", got)
-	}
-
-	// Its packet is lost: it goes again, and stays owed behind a shut window.
-	c.reno().inFlight = c.reno().cwnd
 	sp := &c.spaces[spaceApplication]
-	c.queueLostLocked(sp, ackOutcome{lost: [][]byte{sent}, lostCount: 1})
-	c.retransmitLocked()
-	var again []Frame
-	for _, p := range sp.retrans.all() {
-		again = append(again, framesOfType(t, p, frameStreamsBlocked)...)
-	}
-	if got := limits(again); len(got) != 1 || got[0] != 2 {
-		t.Fatalf("STREAMS_BLOCKED limits waiting to go again: %v, want [2]", got)
-	}
-	c.mu.Unlock()
-	refuse(13) // the flag still stands: no second frame
-	c.mu.Lock()
-	if got := queuedFrames(t, c, frameStreamsBlocked); len(got) != 0 {
-		t.Fatalf("a refusal at the limit queued %v beside the frame waiting to go again", got)
-	}
+	refuse(13) // a second refusal at the same limit
+	var sent []byte
+	locked(func() {
+		if got := limits(queuedFrames(t, c, frameStreamsBlocked)); len(got) != 1 || got[0] != 2 {
+			t.Fatalf("after a prune of the queue and a second refusal, STREAMS_BLOCKED limits queued: %v, want [2]", got)
+		}
 
-	// The peer raises the limit: a frame still queued or lost does not go,
-	// and the next refusal names the new limit.
-	c.control = appendFrame(c.control, frameStreamsBlocked, 2)
-	c.mu.Unlock()
+		// The window opens after a prune: the frame leaves.
+		c.reno().inFlight = 0
+		c.controlStale = true
+		sent = c.takeQueuedLocked(1<<16, 0)
+		if got := limits(framesOfType(t, sent, frameStreamsBlocked)); len(got) != 1 || got[0] != 2 {
+			t.Fatalf("STREAMS_BLOCKED limits leaving after a prune: %v, want [2]", got)
+		}
+
+		// Its packet is lost: it goes again, and stays owed behind a shut window.
+		c.reno().inFlight = c.reno().cwnd
+		c.queueLostLocked(sp, ackOutcome{lost: [][]byte{sent}, lostCount: 1})
+		c.retransmitLocked()
+		var again []Frame
+		for _, p := range sp.retrans.all() {
+			again = append(again, framesOfType(t, p, frameStreamsBlocked)...)
+		}
+		if got := limits(again); len(got) != 1 || got[0] != 2 {
+			t.Fatalf("STREAMS_BLOCKED limits waiting to go again: %v, want [2]", got)
+		}
+	})
+	refuse(13) // the flag still stands: no second frame
+	locked(func() {
+		if got := queuedFrames(t, c, frameStreamsBlocked); len(got) != 0 {
+			t.Fatalf("a refusal at the limit queued %v beside the frame waiting to go again", got)
+		}
+
+		// The peer raises the limit: a frame still queued or lost does not go,
+		// and the next refusal names the new limit.
+		c.control = appendFrame(c.control, frameStreamsBlocked, 2)
+	})
 	if err := c.frames(spaceApplication, varint.Append([]byte{frameMaxStreams}, 3), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	c.mu.Lock()
-	c.retransmitLocked()
-	if n := sp.retrans.len(); n != 0 {
-		t.Errorf("%d payloads wait to go again after the peer raised the limit, want none", n)
-	}
-	if got := leavingFrames(t, c, frameStreamsBlocked); len(got) != 0 {
-		t.Errorf("STREAMS_BLOCKED limits leaving after the peer raised the limit: %v, want none", limits(got))
-	}
-	c.reno().inFlight = c.reno().cwnd
-	c.mu.Unlock()
+	locked(func() {
+		c.retransmitLocked()
+		if n := sp.retrans.len(); n != 0 {
+			t.Errorf("%d payloads wait to go again after the peer raised the limit, want none", n)
+		}
+		if got := leavingFrames(t, c, frameStreamsBlocked); len(got) != 0 {
+			t.Errorf("STREAMS_BLOCKED limits leaving after the peer raised the limit: %v, want none", limits(got))
+		}
+		c.reno().inFlight = c.reno().cwnd
+	})
 	refuse(17) // count 5 past the limit of 3
-	c.mu.Lock()
-	if got := limits(leavingFrames(t, c, frameStreamsBlocked)); len(got) != 1 || got[0] != 3 {
-		t.Errorf("STREAMS_BLOCKED limits leaving after a new refusal: %v, want [3]", got)
-	}
+	locked(func() {
+		if got := limits(leavingFrames(t, c, frameStreamsBlocked)); len(got) != 1 || got[0] != 3 {
+			t.Errorf("STREAMS_BLOCKED limits leaving after a new refusal: %v, want [3]", got)
+		}
+	})
 }
