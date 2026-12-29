@@ -1720,7 +1720,7 @@ func (c *Conn) handleLimitGrant(f Frame) {
 	switch f.Type {
 	case frameMaxData:
 		spent := c.connSend.avail() == 0
-		if c.connSend.grant(f.value) {
+		if c.raiseSendLimitLocked(&c.connSend, f.value) {
 			c.rxProgress = true
 			if spent {
 				// One writer parked on the connection's credit; it wakes
@@ -1758,7 +1758,7 @@ func (c *Conn) handleMaxStreamData(f Frame, space int) error {
 	}
 	c.mu.Lock()
 	spent := s.sendQ.avail() == 0
-	if s.sendQ.grant(f.value) {
+	if c.raiseSendLimitLocked(&s.sendQ, f.value) {
 		c.rxProgress = true
 		if spent {
 			s.wakeCreditLocked() // its writer alone: see handleLimitGrant

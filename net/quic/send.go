@@ -1801,8 +1801,10 @@ type resetMark struct {
 // A *_BLOCKED frame dropped here may never have reached the peer, so the
 // announcement it made is given back (unannounceLocked). Every place a
 // stale frame disappears runs through here: the control queue's prunes
-// (noteResetLocked, rejectEarlyLocked), and a lost packet's payload as it
-// is queued (queueLostLocked) and as it goes again (fitLocked).
+// (noteResetLocked, rejectEarlyLocked, a raised limit whose announcement
+// was made: raiseSendLimitLocked, raisePeerMaxStreamsLocked), and a lost
+// packet's payload as it is queued (queueLostLocked) and as it goes again
+// (fitLocked).
 func (c *Conn) pruneStaleLocked(payload []byte) []byte {
 	var kept []byte
 	n := 0

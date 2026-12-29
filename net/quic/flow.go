@@ -47,6 +47,27 @@ func (q *sendQuota) grant(limit uint64) bool {
 	return true
 }
 
+// raiseSendLimitLocked is grant for a limit the peer raises — the
+// connection's credit or one stream's — on a MAX_DATA, a MAX_STREAM_DATA or
+// its transport parameters. A limit whose announcement was made may still
+// have its *_BLOCKED frame in the control queue, which the congestion window
+// holds back; it would leave after the grant, at a limit no longer blocking,
+// and these frames "always include the limit that is causing blocking at the
+// time that they are transmitted" (RFC 9000 §13.3). The queue is pruned of
+// it (pruneStaleLocked) then, and only then: a limit never announced has
+// queued nothing, and the grants of a flowing transfer pay nothing more.
+// Callers hold mu.
+func (c *Conn) raiseSendLimitLocked(q *sendQuota, limit uint64) bool {
+	announced := q.blockedSent
+	if !q.grant(limit) {
+		return false
+	}
+	if announced {
+		c.control = c.pruneStaleLocked(c.control)
+	}
+	return true
+}
+
 // recvQuota is one level's view of what this endpoint has granted.
 type recvQuota struct {
 	max      uint64 // announced to the peer, cumulative

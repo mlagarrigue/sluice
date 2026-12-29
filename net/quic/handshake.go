@@ -788,7 +788,7 @@ func (c *Conn) earlyWriteStillLocked() bool {
 func (c *Conn) applyPeerLimitsLocked(p TransportParameters) {
 	// Raised, never lowered, like the credit: a MAX_STREAMS read while the
 	// limits were held has already moved the counts past the initial ones.
-	c.connSend.grant(p.InitialMaxData)
+	c.raiseSendLimitLocked(&c.connSend, p.InitialMaxData)
 	c.raisePeerMaxStreamsLocked(false, p.InitialMaxStreamsBidi)
 	c.raisePeerMaxStreamsLocked(true, p.InitialMaxStreamsUni)
 	// Streams opened before the grants arrived: the 0-RTT ones, which wrote
@@ -798,7 +798,7 @@ func (c *Conn) applyPeerLimitsLocked(p TransportParameters) {
 	// flow control limits for streams than the remembered values that a
 	// client applies when sending 0-RTT" — so it waits with them.
 	for _, s := range c.streams {
-		s.sendQ.grant(initialStreamSendLimit(p, s.id, c.isClient))
+		c.raiseSendLimitLocked(&s.sendQ, initialStreamSendLimit(p, s.id, c.isClient))
 	}
 	// Whoever raises the limits wakes what the old ones stopped: a writer
 	// parked on the remembered credit has room now. Held back, the raise no

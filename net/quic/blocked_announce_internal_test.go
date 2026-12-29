@@ -2,7 +2,9 @@ package quic
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 )
 
 // A *_BLOCKED frame's announcement flag says the peer was told of a limit.
@@ -102,6 +104,75 @@ func TestABlockedFrameDroppedFromALostPacketIsAnnouncedAgain(t *testing.T) {
 			c.sendBlockedFramesLocked(s)
 			if got := queuedFrames(t, c, tc.typ); len(got) != 1 || got[0].value != 1000 {
 				t.Errorf("credit spent again at limit 1000 after the lost frame was dropped: %v queued, want one at 1000", got)
+			}
+		})
+	}
+}
+
+// A *_BLOCKED frame the congestion window holds in the control queue waits
+// there while the peer raises the limit it names. Left queued, it would
+// leave after the grant with the old limit, which no longer blocks: these
+// frames "always include the limit that is causing blocking at the time
+// that they are transmitted" (RFC 9000 §13.3). The grant takes it out.
+func TestAGrantDropsTheBlockedFrameQueuedAtTheOldLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// block leaves the limit under test spent and its frame queued, as a
+		// writer out of credit or a refused open does; it runs without mu.
+		block func(c *Conn, s *Stream) error
+		grant []byte
+	}{
+		{"MAX_DATA", frameDataBlocked, func(c *Conn, s *Stream) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend, s.sendQ = sendQuota{}, sendQuota{max: 1 << 20}
+			c.sendBlockedFramesLocked(s)
+			return nil
+		}, appendFrame(nil, frameMaxData, 1<<20)},
+		{"MAX_STREAM_DATA", frameStreamDataBlocked, func(c *Conn, s *Stream) error {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.connSend, s.sendQ = sendQuota{max: 1 << 20}, sendQuota{}
+			c.sendBlockedFramesLocked(s)
+			return nil
+		}, appendFrame(nil, frameMaxStreamData, 1, 1<<20)},
+		{"MAX_STREAMS", frameStreamsBlocked, func(c *Conn, _ *Stream) error {
+			if _, err := c.OpenStreamsTo(5); !errors.Is(err, ErrStreamLimit) {
+				return fmt.Errorf("OpenStreamsTo(5) = %w, want ErrStreamLimit", err)
+			}
+			return nil
+		}, appendFrame(nil, frameMaxStreams, 2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newMigratableServer(t, "grantdropsblocked")
+			c.mu.Lock()
+			c.peerMaxStreamsBidi = 1
+			c.mu.Unlock()
+			s, err := c.OpenStreamsTo(1) // the server's one bidirectional stream: the limit is spent
+			if err != nil {
+				t.Fatalf("OpenStreamsTo(1) = %v", err)
+			}
+			c.mu.Lock()
+			c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
+			c.mu.Unlock()
+			if err := tc.block(c, s); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			if got := queuedFrames(t, c, tc.typ); len(got) != 1 {
+				c.mu.Unlock()
+				t.Fatalf("setup: %v queued, want one frame at the spent limit", got)
+			}
+			c.mu.Unlock()
+
+			if err := c.frames(spaceApplication, tc.grant, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if got := queuedFrames(t, c, tc.typ); len(got) != 0 {
+				t.Errorf("after the %s that raised the limit, %v still queued at the old one", tc.name, got)
 			}
 		})
 	}
