@@ -252,6 +252,12 @@ type Conn struct {
 	// blockedResend is when the §4.1 periodic *_BLOCKED re-announcement
 	// next fires, zero while no writer is parked at a flow-control limit.
 	blockedResend time.Time
+	// connParked counts the writers parked for the connection's credit
+	// (Conn.parkOnCreditLocked), under mu: what tells the §4.1 tick that
+	// someone still waits at that limit. A stream's own count is
+	// Stream.sendParked.
+	connParked int
+
 	// hdrScratch and pktScratch are writePacketLocked's per-packet buffers,
 	// reusable because mu serialises every writer and both are consumed
 	// before the function returns (the header into the sealed packet, the

@@ -373,8 +373,12 @@ func TestBlockedFramesAtTheirEdges(t *testing.T) {
 	}
 
 	c.control = nil
-	s.sendQ = sendQuota{max: 0, blockedSent: true}
+	s.sendQ = sendQuota{}
 	c.streams[0] = s
+	c.mu.Unlock()
+	parkWriter(t, c, s) // a writer waits at the stream's limit: it announces it
+	c.mu.Lock()
+	c.control = nil
 	c.resendBlockedFramesLocked(time.Now())
 	c.mu.Unlock()
 	if !bytes.Contains(c.control, appendFrame(nil, frameStreamDataBlocked, 0, 0)) {

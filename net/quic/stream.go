@@ -98,6 +98,9 @@ type Stream struct {
 	credit                 *sync.Cond
 	creditPrev, creditNext *Stream
 	creditQueued           bool
+	// sendParked counts the writers parked for this stream's own credit,
+	// under conn.mu (Conn.parkOnCreditLocked).
+	sendParked int
 
 	// earlyRefusal is the flag of the 0-RTT offer the stream was opened
 	// under (Conn.earlyRefusal), nil for a stream opened outside one: once
@@ -547,12 +550,7 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 			// is entitled to know it is the bottleneck (§4.1) — then wait
 			// for MAX_DATA / MAX_STREAM_DATA to arrive on the read loop.
 			c.sendBlockedFramesLocked(s)
-			wait := func(dl time.Time) error { return c.waitForStreamCreditLocked(s, dl) }
-			if s.sendQ.avail() > 0 {
-				// The connection's credit alone is spent.
-				wait = func(dl time.Time) error { return c.waitForConnCreditLocked(s, dl) }
-			}
-			if err := wait(s.writeDeadline); err != nil {
+			if err := c.parkOnCreditLocked(s); err != nil {
 				return written, err
 			}
 			continue

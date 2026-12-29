@@ -18,7 +18,10 @@ func blockedConn(tb testing.TB, b int) *Conn {
 	for i := range b {
 		id := StreamID(4 * i)
 		s := newStream(c, id)
+		// A writer parked at the limit, as parkOnCreditLocked leaves the
+		// books: 4096 goroutines would only be there to be counted.
 		s.sendQ = sendQuota{max: 0, blockedSent: true}
+		s.sendParked = 1
 		c.streams[id] = s
 		c.control = appendStreamFrame(c.control, frameStreamDataBlocked, id, 0)
 	}

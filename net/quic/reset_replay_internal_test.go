@@ -186,6 +186,7 @@ func TestResetStreamResendsNoBlockedFrame(t *testing.T) {
 	}
 	c.mu.Lock()
 	s.sendQ.max, s.sendQ.sent, s.sendQ.blockedSent = 10, 10, true
+	s.sendParked = 1 // a writer still counted at the limit: only the reset or the close silences the tick
 	c.mu.Unlock()
 	if err := s.Reset(7); err != nil {
 		t.Fatal(err)
@@ -250,6 +251,7 @@ func TestNoStreamDataBlockedIsResentForAClosedSendingPart(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s.sendQ.max, s.sendQ.sent, s.sendQ.blockedSent = 10, 10, true
+	s.sendParked = 1 // a writer still counted at the limit: only the reset or the close silences the tick
 	s.sendClosed = true
 	if _, ok := c.streams[0]; !ok {
 		t.Fatal("the stream is not in the table; the case under test is not reached")

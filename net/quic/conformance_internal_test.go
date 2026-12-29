@@ -797,13 +797,25 @@ func TestBlockedFramesResendPeriodicallyWhileParked(t *testing.T) {
 	c := newConn(pcA, pcB.LocalAddr(), []byte("dcid0000"), []byte("scid0000"), false, DefaultConfig())
 	defer c.Close()
 
-	now := time.Now()
+	// A writer parks at the connection's spent credit, as Write does, and
+	// announces the limit; its stream has room.
 	c.mu.Lock()
-	// Connection-level credit spent, with the immediate announcement already
-	// out — exactly the state a parked writer leaves behind.
+	c.peerMaxStreamsBidi = 1
+	c.mu.Unlock()
+	s, err := c.OpenStreamsTo(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
 	c.connSend.max = 1000
 	c.connSend.sent = 1000
-	c.connSend.blockedSent = true
+	s.sendQ.max = 1 << 20
+	c.mu.Unlock()
+	parkWriter(t, c, s)
+
+	now := time.Now()
+	c.mu.Lock()
+	c.control = nil       // the announcement the writer made has been dealt with
 	c.blockedResend = now // matured
 	c.resendBlockedFramesLocked(now)
 	queued := len(c.control) // no app sealer: the frame stays queued
@@ -846,11 +858,17 @@ func TestBlockedResendQueuesOneFramePerLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One writer parked with both limits spent: it announces both.
+	c.mu.Lock()
+	c.connSend.max, c.connSend.sent = 1000, 1000
+	s.sendQ.max, s.sendQ.sent = 10, 10
+	c.mu.Unlock()
+	parkWriter(t, c, s)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.connSend.max, c.connSend.sent, c.connSend.blockedSent = 1000, 1000, true
-	s.sendQ.max, s.sendQ.sent, s.sendQ.blockedSent = 10, 10, true
-	c.reno().inFlight = c.reno().cwnd // the window is shut: nothing but grants leaves
+	c.control = nil
+	c.spaces[spaceApplication].sent = sentTracker{} // what it announced was acknowledged
+	c.reno().inFlight = c.reno().cwnd               // the window is shut: nothing but grants leaves
 	now := time.Now()
 	c.resendBlockedFramesLocked(now)
 	one := len(c.control)
