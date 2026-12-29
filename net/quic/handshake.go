@@ -746,9 +746,12 @@ func (c *Conn) handleTLSEvent(e tls.QUICEvent) (done bool, err error) {
 		// maps to the §4.8 crypto range.
 		return false, fmt.Errorf("quic: TLS: %w", e.Err)
 	default:
-		// An event this package does not act on — session events it
-		// never enables, or a kind a newer crypto/tls added — is not
-		// fatal, but it is not silent either: UnhandledTLSEvents.
+		// An event this package does not act on — a kind a newer
+		// crypto/tls added, or one this end never provokes, such as the
+		// request for transport parameters it sets before Start — is not
+		// fatal, but it is not silent either: UnhandledTLSEvents. The two
+		// session events are not of these: both ends enable them
+		// (EnableSessionEvents) and both are handled above.
 		c.unhandledTLSEvents.Add(1)
 		return false, nil
 	}

@@ -99,8 +99,10 @@ func Dial(ctx context.Context, pc net.PacketConn, addr net.Addr, tlsCfg *tls.Con
 // one a datagram came through from the one in use — and == panics on two
 // values of one dynamic type that holds a slice, a map or a function, at
 // any depth: a struct passed by value, typically. name says which argument
-// it is. A nil socket passes, typed or not: requireSocket refuses it where
-// one is mandatory, and refuseTypedNilSocket where one is optional.
+// it is. A nil interface passes, and so does a typed nil pointer or channel,
+// which compares: requireSocket refuses them where a socket is mandatory,
+// and refuseTypedNilSocket where one is optional. A typed nil map, slice or
+// function does not compare, and is refused here.
 func checkSocket(name string, pc net.PacketConn) error {
 	if pc != nil && !reflect.ValueOf(pc).Comparable() {
 		return fmt.Errorf("%w: %s is a %T, which == cannot compare; pass a comparable net.PacketConn (a pointer, typically)", ErrQUIC, name, pc)

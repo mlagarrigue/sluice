@@ -1780,9 +1780,11 @@ func (c *Conn) Rebind(pc net.PacketConn) error {
 	c.pathProbe.fatal = c.pathProbe.pending
 	if preferred {
 		// The move interrupted the probe of the server's preferred
-		// address: RFC 9000 §9.6.3 has a client that must migrate before it
-		// has moved to the preferred address validate both the original and
-		// the preferred server address from its new address concurrently.
+		// address: RFC 9000 §9.6.3 says a client that migrates before it
+		// has moved to the preferred address SHOULD validate both the
+		// original and the preferred server address from its new address
+		// concurrently. It is a SHOULD, held only when an identifier never
+		// used is left for the second validation.
 		c.probePreferredCandidateLocked()
 	}
 	c.kickTimer()
