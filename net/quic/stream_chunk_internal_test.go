@@ -67,8 +67,16 @@ func TestNoStreamDatagramWithAckAndControlExceedsMaxDatagram(t *testing.T) {
 			}
 			limit := c.maxDatagram
 			now := time.Now()
-			for pn := uint64(0); pn < 40; pn += 2 { // gaps: a long ACK frame
-				c.spaces[spaceApplication].ack.record(pn, now)
+			// A client's 0-RTT packet has nothing to acknowledge in this space,
+			// and an ACK may not ride in one (RFC 9000 §12.4, §12.5).
+			if !early {
+				ack := &c.spaces[spaceApplication].ack
+				for pn := uint64(0); pn < 40; pn += 2 { // gaps: a long ACK frame
+					ack.record(pn, now)
+				}
+				// record owes nothing by itself: the debt is made due, or
+				// the ACK is never encoded and the test measures nothing.
+				ack.immediate = true
 			}
 			for range 8 {
 				c.control = appendFrame(c.control, frameMaxData, 1<<30)
@@ -89,6 +97,12 @@ func TestNoStreamDatagramWithAckAndControlExceedsMaxDatagram(t *testing.T) {
 				if len(x.data) > limit {
 					t.Errorf("datagram of %d bytes, maxDatagram %d", len(x.data), limit)
 				}
+			}
+			// Encoded and settled: the ACK left, in the datagram or ahead of it.
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if !early && c.spaces[spaceApplication].ack.immediate {
+				t.Error("the acknowledgement owed was never sent")
 			}
 		})
 	}
