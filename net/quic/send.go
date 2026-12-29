@@ -2644,7 +2644,7 @@ func (c *Conn) waitOnLocked(cond *sync.Cond, deadline time.Time) error {
 //     so does the prune that drops the frame at the limit in force,
 //     unannounceLocked);
 //   - resendBlockedFramesLocked, the timer, is the keepalive and reads the
-//     writers, never blockedSent.
+//     writers, never blockedSent, which it sets on the frame it queues.
 //
 // A writer that parks at a spent limit nobody waits at, and whose
 // announcement blockedSent says was made already, makes the tick due at
@@ -2732,6 +2732,10 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // would only restart the idle timer of an end with nothing left to say. The
 // tick does not read blockedSent: a grant takes it back while the writers
 // behind the one it served stay parked, and they are blocked all the same.
+// It sets it on each frame it queues, which announces the limit as the
+// writer's would: the grant that raises the limit then drops that frame
+// from the queue if the window still holds it (raiseSendLimitLocked), and
+// a writer out of credit at the same limit queues no second one.
 //
 // The tick is armed for as long as a writer is counted at a limit, credit or
 // not: a MAX_DATA wakes one writer, and the one it woke may leave the limit
@@ -2756,7 +2760,7 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 	// for B streams parked at their limit, which BenchmarkResendBlocked
 	// measures at 16, 256 and 4096 streams.
 	var held map[blockedKey]bool
-	queue := func(typ byte, id StreamID, limit uint64) {
+	queue := func(typ byte, id StreamID, q *sendQuota) {
 		blocked = true
 		if inFlight {
 			return
@@ -2764,18 +2768,19 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 		if held == nil {
 			held = c.heldBlockedLocked()
 		}
-		if k := (blockedKey{typ, id, limit}); !held[k] {
+		if k := (blockedKey{typ, id, q.max}); !held[k] {
 			held[k] = true
+			q.blockedSent = true
 			if typ == frameDataBlocked {
-				c.control = appendFrame(c.control, frameDataBlocked, limit)
+				c.control = appendFrame(c.control, frameDataBlocked, q.max)
 			} else {
-				c.control = appendStreamFrame(c.control, frameStreamDataBlocked, id, limit)
+				c.control = appendStreamFrame(c.control, frameStreamDataBlocked, id, q.max)
 			}
 		}
 	}
 	counted := c.connParked > 0
 	if c.connSend.avail() == 0 && c.connParked > 0 {
-		queue(frameDataBlocked, 0, c.connSend.max)
+		queue(frameDataBlocked, 0, &c.connSend)
 	}
 	for _, s := range c.streams {
 		// Not for a stream whose sending part is closed — reset since, or
@@ -2785,7 +2790,7 @@ func (c *Conn) resendBlockedFramesLocked(now time.Time) {
 		if s.sendParked > 0 && !s.sendClosed {
 			counted = true
 			if s.sendQ.avail() == 0 {
-				queue(frameStreamDataBlocked, s.id, s.sendQ.max)
+				queue(frameStreamDataBlocked, s.id, &s.sendQ)
 			}
 		}
 	}

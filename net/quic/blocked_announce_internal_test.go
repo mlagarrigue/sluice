@@ -177,3 +177,77 @@ func TestAGrantDropsTheBlockedFrameQueuedAtTheOldLimit(t *testing.T) {
 		})
 	}
 }
+
+// The tick queues a *_BLOCKED frame at the limit in force for a writer still
+// counted there, while no writer has announced that limit since the grant
+// that set it: the writer the grant woke spent the credit and left, the one
+// behind it never ran. The frame the tick queued is an announcement like
+// any other. A shut congestion window holds it in the control queue, and
+// the next grant takes it out (RFC 9000 §13.3); a writer that runs out of
+// credit at the same limit does not queue a second one.
+func TestABlockedFrameTheTickQueuedCountsAsTheAnnouncement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  byte
+		// count leaves the limit under test spent at 1000, unannounced, with
+		// one writer counted at it; the other limit stays ample. It returns
+		// what takes the count back.
+		count func(c *Conn, s *Stream) (uncount func())
+		grant []byte
+	}{
+		{"DATA_BLOCKED", frameDataBlocked, func(c *Conn, s *Stream) func() {
+			c.connSend, s.sendQ = sendQuota{max: 1000, sent: 1000}, sendQuota{max: 1 << 20}
+			c.connParked++
+			return func() { c.connParked-- }
+		}, appendFrame(nil, frameMaxData, 2000)},
+		{"STREAM_DATA_BLOCKED", frameStreamDataBlocked, func(c *Conn, s *Stream) func() {
+			c.connSend, s.sendQ = sendQuota{max: 1 << 20}, sendQuota{max: 1000, sent: 1000}
+			s.sendParked++
+			return func() { s.sendParked-- }
+		}, appendFrame(nil, frameMaxStreamData, 3, 2000)},
+	} {
+		// tick counts one writer at the limit and plays the tick, which
+		// queues one frame at 1000 behind the shut window.
+		tick := func(t *testing.T) (*Conn, *Stream) {
+			t.Helper()
+			c, s, _ := parkedConn(t)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			uncount := tc.count(c, s)
+			t.Cleanup(func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				uncount()
+			})
+			for i := range c.spaces {
+				c.spaces[i].sent = sentTracker{}
+			}
+			c.reno().inFlight = c.reno().cwnd // the window is shut: what is queued stays to be read
+			c.resendBlockedFramesLocked(time.Now())
+			if got := queuedFrames(t, c, tc.typ); len(got) != 1 || got[0].value != 1000 {
+				t.Fatalf("setup: the tick queued %v, want one frame at limit 1000", got)
+			}
+			return c, s
+		}
+		t.Run(tc.name+"/grant", func(t *testing.T) {
+			c, _ := tick(t)
+			if err := c.frames(spaceApplication, tc.grant, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if got := queuedFrames(t, c, tc.typ); len(got) != 0 {
+				t.Errorf("after the grant that raised the limit to 2000, %v still queued at 1000", got)
+			}
+		})
+		t.Run(tc.name+"/writer", func(t *testing.T) {
+			c, s := tick(t)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.sendBlockedFramesLocked(s)
+			if got := queuedFrames(t, c, tc.typ); len(got) != 1 {
+				t.Errorf("a writer out of credit at the limit the tick announced queued another: %v queued, want one", got)
+			}
+		})
+	}
+}
