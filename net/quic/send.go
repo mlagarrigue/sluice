@@ -1846,17 +1846,14 @@ type resetMark struct {
 // payload: the packet then carries nothing a loss would queue again, and
 // the announcements of the frames dropped from the copy are given back.
 //
-// That flag only spares a frame; it does not promise that none is left. A
-// probe that went out in two copies (sendProbeLocked, sendProbesLocked)
-// leaves a second packet in flight carrying the same frames, and a frame
-// dropped from one copy, or from the payload of the first packet lost, may
-// still reach the peer by the other. The price is an announcement made twice
-// at one limit, once credit has come back and the sender is blocked again.
-// RFC 9000 §4.1 has a sender blocked on stream or connection data send
-// STREAM_DATA_BLOCKED or DATA_BLOCKED "periodically" while nothing
-// ack-eliciting is in flight, so a repeat stays within the text; for
-// STREAMS_BLOCKED, §4.6 says only that the signal "is considered useful for
-// debugging".
+// Giving an announcement back (unannounceLocked) has the limit announced
+// again at its next exhaustion or refusal. It does not mean the dropped
+// frame never reached the peer: the packet a probe lifted the payload of, a
+// packet declared lost, the second copy of a probe sent twice
+// (sendProbeLocked, sendProbesLocked) may each still deliver it, and the
+// peer is then told twice of one limit. A repeat tells it nothing false:
+// the frame that goes again carries the limit in force when it is
+// transmitted (§13.3, above).
 func (c *Conn) pruneStaleLocked(payload []byte) []byte {
 	return c.pruneLocked(payload, true)
 }
@@ -2303,7 +2300,7 @@ func (c *Conn) takeProbeLocked(space, room int) ([]byte, bool) {
 		if len(next) != len(original) {
 			// Lifted, the packet in flight carries nothing a loss would
 			// queue again: the announcements of the frames dropped from the
-			// copy are given back (pruneStaleLocked says what that spares).
+			// copy are given back (pruneStaleLocked says what that means).
 			c.pruneStaleLocked(original)
 		}
 	}
