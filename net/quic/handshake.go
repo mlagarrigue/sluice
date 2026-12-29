@@ -482,10 +482,10 @@ func (c *Conn) releaseEarly() error {
 	c.earlyReleased = true
 	held := c.deferredEarly
 	c.deferredEarly = nil
-	peer, rxECN := c.peer, c.rxECN
+	rxECN := c.rxECN
 	c.mu.Unlock()
 	close(c.earlyAccepted)
-	err := c.replayHeld(held, peer)
+	err := c.replayHeld(held)
 	c.mu.Lock()
 	if err == nil {
 		c.rxECN = rxECN
@@ -494,13 +494,23 @@ func (c *Conn) releaseEarly() error {
 	return err
 }
 
-// replayHeld reads again the packets that waited for keys, each stamped with
-// when it actually arrived and with the ECN mark of its own datagram. It
-// stops at the first packet that closed the connection, as receiveAt stops
-// within a datagram: what waits behind a CONNECTION_CLOSE would open streams
-// and deliver bytes on a connection that is over. Called without the lock,
-// opening a packet takes it.
-func (c *Conn) replayHeld(held []deferredPacket, peer net.Addr) error {
+// replayHeld reads again the packets that waited for keys, each as the
+// datagram it came in: stamped with when it actually arrived, the address it
+// came from, the socket it arrived on and the ECN mark of its own datagram,
+// not those of the datagram that brought the keys, which are put back when
+// the replay ends. It stops at the first packet that closed the connection,
+// as receiveAt stops within a datagram: what waits behind a CONNECTION_CLOSE
+// would open streams and deliver bytes on a connection that is over. Called
+// without the lock, opening a packet takes it.
+func (c *Conn) replayHeld(held []deferredPacket) error {
+	c.mu.Lock()
+	from, via := c.rxFrom, c.rxVia
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.rxFrom, c.rxVia = from, via
+		c.mu.Unlock()
+	}()
 	for _, pkt := range held {
 		select {
 		case <-c.closed:
@@ -508,9 +518,9 @@ func (c *Conn) replayHeld(held []deferredPacket, peer net.Addr) error {
 		default:
 		}
 		c.mu.Lock()
-		c.rxECN, c.rxReplay = pkt.ecn, true
+		c.rxECN, c.rxVia, c.rxReplay = pkt.ecn, pkt.via, true
 		c.mu.Unlock()
-		err := c.receiveAt(pkt.raw, peer, pkt.at)
+		err := c.receiveAt(pkt.raw, pkt.from, pkt.at)
 		c.mu.Lock()
 		c.rxReplay = false
 		c.mu.Unlock()
@@ -1058,14 +1068,13 @@ func (c *Conn) install(l tls.QUICEncryptionLevel, suiteID uint16, secret []byte,
 	}
 	held := c.deferred[space]
 	c.deferred[space] = nil
-	peer := c.peer
 	rxECN := c.rxECN
 	c.mu.Unlock()
 	// The keys just arrived, so whatever was waiting on them can be read
 	// now — stamped with when each packet actually arrived, not with now,
 	// and with the ECN mark of its own datagram, not the current one's.
 	// Unlocked first: opening a packet takes the lock again.
-	err = c.replayHeld(held, peer)
+	err = c.replayHeld(held)
 	c.mu.Lock()
 	if err == nil {
 		c.rxECN = rxECN

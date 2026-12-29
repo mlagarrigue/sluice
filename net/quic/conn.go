@@ -824,6 +824,11 @@ type deferredPacket struct {
 	raw []byte
 	at  time.Time
 	ecn uint8 // its datagram's ECN codepoint, counted when it is finally processed
+	// from and via are where its datagram came from and the socket it
+	// arrived on (nil: pc), set again when the packet is read: the path of the
+	// datagram that brings the keys is not its path.
+	from net.Addr
+	via  net.PacketConn
 }
 
 // keyUpdateState is what a sender must know to rotate 1-RTT keys and to

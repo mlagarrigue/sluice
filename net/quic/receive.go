@@ -599,9 +599,11 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 			// nothing until the connection ended.
 			if len(c.deferredEarly) < 16 {
 				c.deferredEarly = append(c.deferredEarly, deferredPacket{
-					raw: append([]byte(nil), pkt.raw...),
-					at:  now,
-					ecn: c.rxECN,
+					raw:  append([]byte(nil), pkt.raw...),
+					at:   now,
+					ecn:  c.rxECN,
+					from: c.rxFrom,
+					via:  c.rxVia,
 				})
 			}
 			c.mu.Unlock()
@@ -624,9 +626,11 @@ func (c *Conn) openPacket(pkt *rxPacket, now time.Time) (rxVerdict, error) {
 		c.mu.Lock()
 		if len(c.deferred[pkt.space]) < 16 {
 			c.deferred[pkt.space] = append(c.deferred[pkt.space], deferredPacket{
-				raw: append([]byte(nil), pkt.raw...),
-				at:  now,
-				ecn: c.rxECN,
+				raw:  append([]byte(nil), pkt.raw...),
+				at:   now,
+				ecn:  c.rxECN,
+				from: c.rxFrom,
+				via:  c.rxVia,
 			})
 		}
 		c.mu.Unlock()
