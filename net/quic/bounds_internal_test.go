@@ -368,24 +368,28 @@ func TestTheIdleFloorStillDefersTheTimeout(t *testing.T) {
 	}
 }
 
-// Once the floor holds the connection and nothing is acknowledged, how many
-// probe timeouts fire before the idle close depends on where the idle clock
-// started. With no receive since the first ack-eliciting packet, the clock
-// runs from that one and the floored deadline is three PTOs after it: the
-// first probe, a PTO after the last packet, leaves; the second, three PTOs
-// after the last packet, does not. A receive that acknowledges nothing, after
-// the packet and before the probe, rearms the clock: the first probe is then
-// the first ack-eliciting send since the receive and restarts it, so the
-// second, two PTOs after the first, still falls before the floored deadline,
-// and the third does not.
-func TestTheIdleFloorLetsOneOrTwoProbesOutByWhereTheClockStarted(t *testing.T) {
+// Once the floor holds the connection and nothing is acknowledged, at most
+// two probe timeouts fire before the idle close, and when it closes depends
+// on where the idle clock started. With no receive since the first
+// ack-eliciting packet, the clock runs from that one and the floored deadline
+// is three PTOs after it: the first probe, a PTO after the last packet,
+// leaves; the second, three PTOs after it, does not, and the connection
+// closes at the deadline. A receive that acknowledges nothing, after the
+// packet and before the probe, moves the clock to the receive and rearms it:
+// the floored deadline is three PTOs after the receive, the first probe is
+// then the first ack-eliciting send since the receive and restarts the clock
+// at itself, so the deadline becomes three PTOs after the probe, the second
+// probe, two PTOs after the first, still falls before it, and the connection
+// closes four PTOs after the packet.
+func TestTheIdleFloorLetsAtMostTwoProbeTimeoutsOut(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		silentRecv   bool // a packet that acknowledges nothing arrives after the send
 		wantTimeouts uint64
+		closeAfter   int // PTOs between the send and the idle close
 	}{
-		{"no receive since the send", false, 1},
-		{"a receive that acknowledges nothing", true, 2},
+		{"no receive since the send", false, 1, 3},
+		{"a receive that acknowledges nothing", true, 2, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -408,11 +412,20 @@ func TestTheIdleFloorLetsOneOrTwoProbesOutByWhereTheClockStarted(t *testing.T) {
 					t.Fatalf("three PTOs come to %v, not over the idle timeout %v; the case under test is not reached", 3*pto, c.idleTimeout)
 				}
 
+				sent := time.Now()
 				sendPing(t, c)
 				if tc.silentRecv {
 					time.Sleep(pto / 2)
-					if err := c.processPacket(spaceApplication, false, 0, []byte{framePadding}, time.Now()); err != nil {
+					recvAt := time.Now()
+					if err := c.processPacket(spaceApplication, false, 0, []byte{framePadding}, recvAt); err != nil {
 						t.Fatal(err)
+					}
+					c.mu.Lock()
+					deadline := c.idleDeadlineLocked()
+					c.mu.Unlock()
+					if want := recvAt.Add(3 * pto); !deadline.Equal(want) {
+						t.Errorf("idle deadline %v after the receive, want three PTOs, %v: the receive did not move the idle clock",
+							deadline.Sub(recvAt), 3*pto)
 					}
 				}
 
@@ -433,6 +446,7 @@ func TestTheIdleFloorLetsOneOrTwoProbesOutByWhereTheClockStarted(t *testing.T) {
 					}
 					time.Sleep(next.Sub(now))
 				}
+				closedAt := time.Now()
 				c.mu.Lock()
 				fired := c.ptoFired
 				c.mu.Unlock()
@@ -441,6 +455,9 @@ func TestTheIdleFloorLetsOneOrTwoProbesOutByWhereTheClockStarted(t *testing.T) {
 				}
 				if fired != tc.wantTimeouts {
 					t.Errorf("%d probe timeouts before the idle close, want %d", fired, tc.wantTimeouts)
+				}
+				if got, want := closedAt.Sub(sent), time.Duration(tc.closeAfter)*pto; got != want {
+					t.Errorf("idle close %v after the send, want %d PTOs, %v", got, tc.closeAfter, want)
 				}
 			})
 		})
