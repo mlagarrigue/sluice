@@ -89,3 +89,20 @@ RFC 4013), imported by `database/postgres` alone. All are pinned in
 `go.sum`, scanned by `govulncheck` in CI and tracked by Dependabot. CI fails
 if a module outside the recorded list appears in the graph, so the supply
 chain to audit is that list and the standard library.
+
+## The EU Cyber Resilience Act
+
+The Cyber Resilience Act (Regulation (EU) 2024/2847, the "CRA") sets security
+requirements for software sold or supplied in the European Union in the course
+of a commercial activity. Sluice is free software, published by an individual,
+with no price, no paid support and no service: it is supplied outside any
+commercial activity, so the CRA does not treat it as a product placed on the
+market, and its publisher is neither its manufacturer nor its steward
+(Article 3, recital 18).
+
+A manufacturer that builds sluice into a product it places on the market
+answers for that component under the CRA. What this page describes helps it
+do so: a private reporting channel, an acknowledgement within a week, fixes
+shipped as patch releases, a written support period, `govulncheck` in CI and
+a dependency graph held to a decided list. Should sluice ever be supplied in
+the course of a commercial activity, this section changes first.
