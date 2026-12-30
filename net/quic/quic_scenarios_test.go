@@ -115,22 +115,44 @@ func TestPeerExceedingUniStreamLimitIsRefused(t *testing.T) {
 // advertised limit is STREAM_LIMIT_ERROR (§4.6), one for a unidirectional
 // stream this end opened — which the peer cannot be blocked on — is
 // STREAM_STATE_ERROR (§19.13). It used to be inert with DATA_BLOCKED.
+//
+// The direction is the rule itself only on a stream that exists: one this end
+// never opened is refused as such, whichever way the frame points. So the
+// send-only stream is tried opened too, and the peer's own unidirectional
+// stream, where the frame belongs, is admitted.
 func TestStreamDataBlockedIsCheckedLikeAStreamFrame(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		id   uint64
-		code uint64
+		open bool   // stream id is this end's, opened before the frame
+		code uint64 // of the refusal; 0, the frame is admitted
 	}{
-		{"past the bidirectional stream limit", DefaultConfig().InitialMaxStreamsBidi * 4, transportStreamLimit},
-		{"on a send-only stream of this end's", 3, transportStreamState}, // server-initiated unidirectional
+		{"past the bidirectional stream limit", DefaultConfig().InitialMaxStreamsBidi * 4, false, transportStreamLimit},
+		{"on a send-only stream this end never opened", 3, false, transportStreamState}, // server-initiated unidirectional
+		{"on a send-only stream this end opened", 3, true, transportStreamState},
+		{"on the peer's unidirectional stream", 2, false, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newConn(&fuzzSink{addr: "scenario:self"}, fakeFuzzAddr("scenario:peer"),
 				[]byte{1, 2, 3, 4}, []byte{5, 6, 7, 8}, false, DefaultConfig())
 			defer c.Close()
 			c.OnStreamFrames(CreditOnDelivery, func([]Frame) error { return nil })
+			if tt.open {
+				c.mu.Lock()
+				c.peerMaxStreamsUni = 1
+				c.mu.Unlock()
+				if _, err := c.OpenStreamsTo(StreamID(tt.id)); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			err := c.frames(spaceApplication, appendFrame(nil, frameStreamDataBlocked, tt.id, 0), time.Now())
+			if tt.code == 0 {
+				if err != nil {
+					t.Fatalf("STREAM_DATA_BLOCKED for stream %d gave %v, want it admitted", tt.id, err)
+				}
+				return
+			}
 			var te *transportError
 			if !errors.As(err, &te) {
 				t.Fatalf("STREAM_DATA_BLOCKED for stream %d gave %v (%T), want a *transportError", tt.id, err, err)

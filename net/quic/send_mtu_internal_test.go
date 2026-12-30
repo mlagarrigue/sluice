@@ -436,11 +436,13 @@ func TestResetDuringAwaitSealSendsNoStreamFrame(t *testing.T) {
 // with the Retry; one of 1034 is taken, and every Initial, the ClientHello
 // resent under the new keys and a second one sent after it, fits the
 // datagram and carries CRYPTO bytes.
+// An empty token is discarded the same way: "A client MUST discard a Retry
+// packet with a zero-length Retry Token field" (§17.2.5.2).
 func TestARetryTokenTheInitialCannotCarryIsDiscarded(t *testing.T) {
 	for _, tc := range []struct {
 		tokenLen int
 		taken    bool
-	}{{1100, false}, {1300, false}, {1035, false}, {1034, true}, {900, true}, {566, true}, {500, true}} {
+	}{{0, false}, {1100, false}, {1300, false}, {1035, false}, {1034, true}, {900, true}, {566, true}, {500, true}} {
 		tap := newTap(&fuzzSink{addr: "retrytok:self"})
 		dcid, scid := []byte{1, 2, 3, 4, 5, 6, 7, 8}, []byte{9, 10, 11, 12, 13, 14, 15, 16}
 		peer := fakeFuzzAddr("retrytok:peer")

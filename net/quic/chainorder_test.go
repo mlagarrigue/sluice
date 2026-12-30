@@ -118,6 +118,9 @@ func dialChain(t *testing.T, serverCfg, clientCfg *tls.Config) (client *quic.Con
 // the CA before the leaf is not checked when it is configured, and fails
 // every full handshake: a peer that lets the chain pass reads the CA's key
 // against a signature made with the leaf's. The same two certificates, leaf first, succeed.
+//
+// A resumed handshake sends no chain (§2.2) and is not affected: a ticket
+// taken from a server with the leaf first resumes at one with the CA first.
 func TestAChainWhoseFirstEntryIsNotTheLeafFailsEveryFullHandshake(t *testing.T) {
 	caDER, leafDER, leafKey := chainOrderCerts(t)
 	chain := func(der ...[]byte) tls.Certificate {
@@ -153,8 +156,7 @@ func TestAChainWhoseFirstEntryIsNotTheLeafFailsEveryFullHandshake(t *testing.T) 
 	})
 
 	t.Run("client chain under mutual authentication", func(t *testing.T) {
-		server := serverCfg(chain(leafDER, caDER))
-		server.Certificates = serverTLS(t).Certificates
+		server := serverCfg(serverTLS(t).Certificates[0])
 		server.ClientAuth = tls.RequireAnyClientCert
 		client := func(c tls.Certificate) *tls.Config {
 			cfg := clientTLS()
@@ -183,6 +185,35 @@ func TestAChainWhoseFirstEntryIsNotTheLeafFailsEveryFullHandshake(t *testing.T) 
 		// Observed: "quic: the peer closed the connection: transport code 0x133".
 		if ce, ok := errors.AsType[*quic.ConnectionError](err); !ok || ce.Application || ce.Code != 0x0133 {
 			t.Errorf("client chain starting with the CA ended with %v, want the server's close with transport code 0x0133 (decrypt_error)", err)
+		}
+	})
+
+	t.Run("a resumed handshake is not affected", func(t *testing.T) {
+		// Two listeners that open each other's tickets, one per order.
+		listen := func(der ...[]byte) net.Addr {
+			cfg := serverCfg(chain(der...))
+			cfg.SetSessionTicketKeys([][32]byte{{1}})
+			pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := quic.NewListener(pc, cfg, quic.DefaultConfig(), quic.ListenerConfig{SessionTickets: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+			echoListener(t, l)
+			return l.Addr()
+		}
+		cache := newTicketCache()
+		dialCached(t, listen(leafDER, caDER), cache)
+		select {
+		case <-cache.stored:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no session ticket reached the client")
+		}
+		if !dialCached(t, listen(caDER, leafDER), cache).ConnectionState().DidResume {
+			t.Error("the server with the CA first ran a full handshake, want the ticket resumed")
 		}
 	})
 }

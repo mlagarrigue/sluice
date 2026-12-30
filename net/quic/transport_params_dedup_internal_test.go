@@ -2,6 +2,7 @@ package quic
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -92,5 +93,22 @@ func TestParsedParametersDoNotHoldTheBlock(t *testing.T) {
 		if !bytes.Equal(tc.got, tc.want) {
 			t.Errorf("%s reads %x once the block is overwritten, want %x: it shares the block's array", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+// RFC 9000 §18.2: a stateless_reset_token "is a sequence of 16 bytes". Any
+// other length is refused with TRANSPORT_PARAMETER_ERROR (§7.4), an empty one
+// included.
+func TestAStatelessResetTokenIsSixteenBytes(t *testing.T) {
+	for _, n := range []int{0, 15, 17, 32} {
+		_, err := parseParameters(appendParam(nil, paramStatelessResetToken, make([]byte, n)))
+		var te *transportError
+		if !errors.As(err, &te) || te.code != transportParameterError {
+			t.Errorf("a token of %d bytes gave %v, want TRANSPORT_PARAMETER_ERROR", n, err)
+		}
+	}
+	p, err := parseParameters(appendParam(nil, paramStatelessResetToken, make([]byte, 16)))
+	if err != nil || len(p.statelessResetToken) != 16 {
+		t.Errorf("a token of 16 bytes gave %d bytes and %v, want it kept", len(p.statelessResetToken), err)
 	}
 }
