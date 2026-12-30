@@ -219,7 +219,11 @@ scripts/mutation.sh --out /tmp/mutation net/quic/ack.go # a file
 - **An AI assistant is allowed, never required.** The maintainer uses one;
   that choice is yours. The change stays yours: you have read it, you can
   explain it in review, and it passes the same checks. It names no tool,
-  neither in the code nor in the commit.
+  neither in the code nor in the commit. An assistant is a tool, never an
+  author: no right in sluice or in a contribution passes to it or to its
+  provider. Submit only what you may license under Apache 2.0 (section 5):
+  check that your tool's terms assign its output to you, as the main
+  providers' terms do.
 - **Never on the default branch.** A work branch is named after the work,
   not the tool.
 
