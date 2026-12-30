@@ -105,9 +105,9 @@ func TestStreamFrameBufferReturnsOnAcknowledgementAlone(t *testing.T) {
 	s.record(sentPacket{pn: 2, ackEliciting: true, payload: acked, spare: true})
 	s.record(sentPacket{pn: 3, ackEliciting: true, payload: []byte("collected")})
 
-	payload, ok := s.liftOldestResendable()
-	if !ok || string(payload) != "lifted" {
-		t.Fatalf("lifted %q, %v", payload, ok)
+	probed, ok := s.liftOldestResendable()
+	if !ok || string(probed.payload) != "lifted" {
+		t.Fatalf("lifted %q, %v", probed.payload, ok)
 	}
 	if s.packets[0].spare {
 		t.Error("the record kept the mark of a payload a probe lifted")

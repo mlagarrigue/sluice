@@ -1989,8 +1989,9 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 	if err != nil {
 		return &transportError{code: transportFrameEncoding, err: err}
 	}
-	if out.lateAcked {
-		// Packets declared lost that arrived after all, their lineages
+	if out.delivered {
+		// Packets declared lost that arrived after all, or one of several
+		// given the same payload that arrived in time, their lineages
 		// marked: what the queue holds in one of them, or in a part cut
 		// from one, leaves it (RFC 9000 §13.3) — whatever the payload
 		// became since it was queued: pruned of stale frames, cut to a
@@ -1998,10 +1999,10 @@ func (c *Conn) handleAck(space int, f Frame, now time.Time) error {
 		// and lost again. A part cut off a payload of a packet that is
 		// not the one acknowledged stays: that packet never carried the
 		// other part. A resend still in flight is not queued when it is
-		// lost (declareLost). One walk of the queue, each payload's chain
+		// lost (queueLost). One walk of the queue, each payload's chain
 		// of cuts read up to its first lineage; and each remembered loss
-		// is taken once, so a peer buys a walk only with a packet this end
-		// declared lost.
+		// is taken once, and each lineage marked once, so a peer buys a
+		// walk only with a packet this end declared lost or probed.
 		sp.retrans.remove(func(q queuedPayload) bool { return q.lineage.delivered() })
 	}
 	if out.largestWasNew && out.largestEliciting {

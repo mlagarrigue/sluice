@@ -121,8 +121,8 @@ func benchLateAcked(b *testing.B, lost int) {
 	for b.Loop() {
 		s.lateAcked(&out, largest, data)
 	}
-	if len(s.lost) != lost || out.lateAcked {
-		b.Fatalf("%d remembered, some taken %v; want %d and none", len(s.lost), out.lateAcked, lost)
+	if len(s.lost) != lost || out.delivered {
+		b.Fatalf("%d remembered, some taken %v; want %d and none", len(s.lost), out.delivered, lost)
 	}
 }
 
@@ -196,8 +196,8 @@ func TestLateAckedTakesWhatTheRangesCover(t *testing.T) {
 			}
 		}
 		slices.Sort(got)
-		if !slices.Equal(got, want) || !slices.Equal(pns(s.lost), kept) || out.lateAcked != (len(want) > 0) {
-			t.Fatalf("round %d: marked %v, want %v; kept %v, want %v; reported %v", round, got, want, pns(s.lost), kept, out.lateAcked)
+		if !slices.Equal(got, want) || !slices.Equal(pns(s.lost), kept) || out.delivered != (len(want) > 0) {
+			t.Fatalf("round %d: marked %v, want %v; kept %v, want %v; reported %v", round, got, want, pns(s.lost), kept, out.delivered)
 		}
 	}
 }

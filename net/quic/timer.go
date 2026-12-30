@@ -140,6 +140,7 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 	if !c.paceDeadline.IsZero() && !now.Before(c.paceDeadline) {
 		c.paceDeadline = time.Time{}
 		c.retransmitLocked()
+		c.flushControlLocked() // no packet that goes again carries it, and no packet received follows
 		c.wakeWindowLocked()
 	}
 
@@ -192,6 +193,7 @@ func (c *Conn) actOnDeadlines(now time.Time) time.Time {
 					c.cc.onLost(out.lossEvent(now))
 				}
 				c.retransmitLocked()
+				c.flushControlLocked() // as after the pace deadline
 				// The losses left the flight, and drain waits on cond for
 				// it to empty: a lost packet with nothing to resend (a
 				// probe, a PATH_CHALLENGE, a stale payload) queues and

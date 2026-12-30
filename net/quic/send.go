@@ -98,9 +98,10 @@ type sendOpts struct {
 	// lineage is the payload's, when it comes off the retransmission queue
 	// (retransmitLocked, a probe): the sent record keeps it beside the
 	// packet (sentTracker.recordResend), which a loss
-	// queues the payload again in (declareLost), and a withheld payload
-	// goes back to the queue in it (withholdLocked), so a late
-	// acknowledgement of the packet it resends still finds it (handleAck).
+	// queues the payload again in (queueLost), and a withheld payload
+	// goes back to the queue in it (withholdLocked), so the
+	// acknowledgement of another packet that carried it still finds it
+	// (handleAck).
 	lineage *lineage
 	// noRetrans drops the payload from loss recovery: a probe resends bytes
 	// that are already queued elsewhere, and recording them again would
@@ -303,12 +304,13 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 	// grant and control queues (application space) — as much of them as
 	// fits beside the payload under maxDatagram, cut on a frame boundary;
 	// the rest waits for the next packet, or for flushControlLocked, which
-	// sends packet after packet until the queues are empty. Grants ride any
-	// packet — their cwnd exemption is theirs, not the carrier's — while
-	// the control queue rides only when the window has room for the extra
-	// bytes: a cwnd-exempt carrier (a grant flush, a probe) must not
-	// smuggle past the window what flushControlLocked just deferred for
-	// lacking it.
+	// sends packet after packet until the queues are empty. Neither queue
+	// rides a payload that goes again, resent or probed (see below). Any
+	// other packet takes the grants — their cwnd exemption is theirs, not
+	// the carrier's — while the control queue rides only when the window has
+	// room for the extra bytes: a cwnd-exempt carrier (a grant flush, a
+	// PING) must not smuggle past the window what flushControlLocked just
+	// deferred for lacking it.
 	//
 	// A noRetrans packet carries neither: nothing records it for recovery,
 	// so frames riding it would be gone for good if it were lost — or
@@ -380,7 +382,11 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 		}
 	}
 	retransPart := payload
-	if space == spaceApplication && !opts.noRetrans && (len(c.grants) > 0 || len(c.control) > 0) {
+	// The queues do not ride a payload that goes again: a packet has one
+	// lineage, and an acknowledgement of another packet that carried the
+	// payload says nothing of frames that only this one would. They leave in
+	// the next packet (flushControlLocked).
+	if space == spaceApplication && !opts.noRetrans && opts.lineage == nil && (len(c.grants) > 0 || len(c.control) > 0) {
 		room := c.maxDatagram
 		if len(payload) > 0 {
 			// Nor past what the anti-amplification limit leaves: the queues
@@ -390,11 +396,7 @@ func (c *Conn) sendPacketLocked(space int, payload []byte, opts sendOpts) error 
 		room -= c.packetOverhead(space) + len(ack) + len(payload)
 		if queued := c.takeQueuedLocked(room, len(ack)+len(payload)); len(queued) > 0 {
 			retransPart = append(queued, payload...)
-			// The record keeps queued's buffer now, not the caller's. Nor
-			// does the whole keep the payload's lineage: a late
-			// acknowledgement of a packet that carried the payload would
-			// take the control frames with it, which no such packet carried.
-			opts.spare, opts.lineage = false, nil
+			opts.spare = false // the record keeps queued's buffer now, not the caller's
 			// Control frames are cheap to lose only if someone resends
 			// them; they carry window and stream grants, so they are
 			// retransmittable and ride the same recovery as the payload.
@@ -2303,10 +2305,12 @@ func (c *Conn) probeFitsLocked(space int) bool {
 // (pruneStaleLocked). What is cut off goes
 // to the head of the queue. A payload taken whole from the queue comes
 // with its lineage; one cut, with the lineage of the part taken, the rest
-// keeping its own (cutFirst); one lifted from a packet in flight, with
-// none. False when nothing is left, or when the next payload leaves
-// nothing within room: it is then taken from nowhere. An empty payload
-// with true is one the prune emptied, taken all the same. Callers hold mu.
+// keeping its own (cutFirst); one lifted from a packet in flight, with the
+// lineage that packet keeps, or a part's of it when it is cut. One queued for no
+// lost packet gets a lineage here, since a probe may send it twice. False
+// when nothing is left, or when the next payload leaves nothing within room:
+// it is then taken from nowhere. An empty payload with true is one the prune
+// emptied, taken all the same. Callers hold mu.
 func (c *Conn) takeProbeLocked(space, room int) (queuedPayload, bool) {
 	sp := &c.spaces[space]
 	queued := sp.retrans.len() > 0
@@ -2338,7 +2342,8 @@ func (c *Conn) takeProbeLocked(space, room int) (queuedPayload, bool) {
 		l = sp.retrans.first().lineage
 		sp.retrans.popFirst()
 	default:
-		sp.sent.liftOldestResendable()
+		lifted, _ := sp.sent.liftOldestResendable()
+		l = lifted.lineage
 		if len(next) != len(original) {
 			// Lifted, the packet in flight carries nothing a loss would
 			// queue again: the announcements of the frames dropped from the
@@ -2346,8 +2351,13 @@ func (c *Conn) takeProbeLocked(space, room int) (queuedPayload, bool) {
 			c.pruneStaleLocked(original)
 		}
 		if len(rest) > 0 {
-			sp.retrans.pushFirst(nil, rest)
+			var kept *lineage
+			l, kept = l.cut()
+			sp.retrans.pushFirst(kept, rest)
 		}
+	}
+	if l == nil {
+		l = new(lineage)
 	}
 	return queuedPayload{payload: now, lineage: l}, true
 }

@@ -247,13 +247,14 @@ type sentTracker struct {
 	// gone again, and a late acknowledgement has nothing to spare.
 	lost []lostEntry
 	// resends holds, ascending by number, the lineage of each recorded
-	// packet whose payload came off the retransmission queue
-	// (sendOpts.lineage): a loss of that packet queues the payload again in
-	// it, so a late acknowledgement of any packet that carried the same
-	// information still finds it (declareLost). Kept apart from the record
-	// so that a packet carrying no resent payload, every packet of a
-	// connection without loss, pays nothing for it (recordResend says how
-	// the table is pruned and bounded).
+	// packet whose payload came off the retransmission queue or from a
+	// probe (sendOpts.lineage), or was lifted by one
+	// (liftOldestResendable): a loss of that packet queues the payload again
+	// in it, so the acknowledgement of any packet that carried the same
+	// information, in time or late, still finds it (queueLost, ackResends).
+	// Kept apart from the record so that a packet carrying no resent
+	// payload, every packet of a connection without loss, pays nothing for
+	// it (recordResend says how the table is pruned and bounded).
 	resends []resendEntry
 	// largestAcked persists across ACK frames (RFC 9002 A.10): loss
 	// thresholds compare against everything the peer has ever acknowledged,
@@ -443,7 +444,7 @@ type ackOutcome struct {
 	lostPackets     int
 	crossing        lostPacket
 	lost            []queuedPayload // payloads to queue for retransmission, each in its lineage
-	lateAcked       bool            // the frame acknowledged a packet after its loss, its lineage marked (sentTracker.lost)
+	delivered       bool            // the frame marked a lineage the retransmission queue may hold a payload of (lateAcked, ackResends)
 	sawAckEliciting bool            // any newly acked packet was ack-eliciting
 	// newlyAckedECT0 counts the newly acked packets that left marked ECT(0),
 	// whichever path sent them: the peer's counts are cumulative over paths, and
@@ -542,8 +543,8 @@ func (s *sentTracker) markAcked(largest uint64, rangeData []byte) (ackOutcome, e
 	if optimistic {
 		return out, errOptimisticAck
 	}
-	if len(s.lost) > 0 {
-		s.lateAcked(&out, largest, rangeData)
+	if len(s.lost)+len(s.resends) > 0 {
+		s.markLineages(&out, largest, rangeData)
 	}
 
 	// The largest ever acknowledged persists (A.10). It is
@@ -845,7 +846,7 @@ func (s *sentTracker) collectTimeLosses(now time.Time, rtt *rttEstimator, est *d
 // declareLost books one packet the ACK path or the loss timer declared lost.
 // A DPLPMTUD probe is reported apart (probeLost and its bytes), never as a
 // congestion event. A payload whose lineage is already delivered (acknowledged
-// late under another number) is neither queued nor kept. Any other payload is
+// under another number) is neither queued nor kept. Any other payload is
 // queued for retransmission whatever path sent it; but only a packet sent on
 // the current path releases flight bytes and dates the loss — the newest loss
 // gates the congestion event (RFC 9002 B.8) — because a previous path's loss says nothing about this
@@ -871,20 +872,8 @@ func (s *sentTracker) declareLost(out *ackOutcome, p *sentPacket, est *deliveryE
 		return false
 	}
 	out.lostCount++
-	if len(p.payload) > 0 {
-		// The lineage the payload came off the queue in (s.resends), or a
-		// new one: the payload's first loss. One that a late
-		// acknowledgement marked already — this packet was a resend still
-		// in flight when the packet it resent arrived after all — is
-		// delivered, and its payload is not queued again (§13.3).
-		l := s.resendLineage(p.pn)
-		if l == nil {
-			l = new(lineage)
-		}
-		if !l.delivered() {
-			out.lost = append(out.lost, queuedPayload{payload: p.payload, lineage: l})
-			s.rememberLost(p.pn, l)
-		}
+	if len(p.payload) > 0 || len(s.resends) > 0 {
+		s.queueLost(out, p)
 	}
 	if !onPath {
 		return false
@@ -907,14 +896,39 @@ func (s *sentTracker) declareLost(out *ackOutcome, p *sentPacket, est *deliveryE
 	return p.ackEliciting
 }
 
+// queueLost hands packet p's payload, p just declared lost, to the
+// retransmission queue in the lineage p was recorded in (s.resends), or in a
+// new one: the payload's first loss. A lineage marked already — another packet
+// given the same payload was acknowledged — is delivered, and its payload is not
+// queued again (RFC 9000 §13.3). A packet whose payload a probe lifted has
+// nothing to queue, but it is remembered: acknowledged after all, it tells that
+// what the probe resends arrived.
+func (s *sentTracker) queueLost(out *ackOutcome, p *sentPacket) {
+	l := s.resendLineage(p.pn)
+	if l == nil {
+		if len(p.payload) == 0 {
+			return
+		}
+		l = new(lineage)
+	}
+	if l.delivered() {
+		return
+	}
+	if len(p.payload) > 0 {
+		out.lost = append(out.lost, queuedPayload{payload: p.payload, lineage: l})
+	}
+	s.rememberLost(p.pn, l)
+}
+
 // lostMemory bounds sentTracker.lost. lateAcked marks what it takes in one
 // 64-bit word, hence the bound on the bound.
 const lostMemory = 64
 
 var _ [64 - lostMemory]struct{} // lateAcked's word holds a bit per entry
 
-// lostEntry is a packet declared lost whose payload was queued again, and
-// the payload's lineage, which a late acknowledgement of the packet marks.
+// lostEntry is a packet declared lost whose payload was queued again, or
+// lifted by a probe before (liftOldestResendable), and the payload's lineage,
+// which a late acknowledgement of the packet marks.
 type lostEntry struct {
 	pn      uint64
 	lineage *lineage
@@ -942,16 +956,17 @@ func (s *sentTracker) rememberLost(pn uint64, l *lineage) {
 	s.lost[i] = lostEntry{pn: pn, lineage: l}
 }
 
-// resendEntry is a recorded packet whose payload came off the
-// retransmission queue, and the lineage it came off in.
+// resendEntry is a recorded packet given a payload other packets carry or may
+// carry, and the payload's lineage.
 type resendEntry struct {
 	pn      uint64
 	lineage *lineage
 }
 
-// recordResend notes that packet pn, just recorded, carries a payload of
-// lineage l off the retransmission queue. Numbers only grow, so the entry
-// goes at the end of s.resends.
+// recordResend notes that recorded packet pn carries, or carried until a
+// probe lifted it, a payload of lineage l. s.resends stays ascending: a packet
+// just recorded goes at its end, one a probe lifts from, older, at its place
+// among the others.
 //
 // An entry is dead once its packet has left the record — acknowledged,
 // declared lost, or the record emptied (takeAll, which drops the table
@@ -965,7 +980,7 @@ type resendEntry struct {
 // but only the record's bound decides how many of them can be alive at
 // once. The sweep costs a binary search per entry and leaves at least half
 // the table free, so each entry pays for a few searches; nothing else on
-// the acknowledgement path visits the table.
+// the acknowledgement path sweeps the table.
 func (s *sentTracker) recordResend(pn uint64, l *lineage) {
 	if len(s.resends) == cap(s.resends) {
 		s.sweepResends()
@@ -973,7 +988,12 @@ func (s *sentTracker) recordResend(pn uint64, l *lineage) {
 			s.resends = slices.Grow(s.resends, len(s.resends))
 		}
 	}
-	s.resends = append(s.resends, resendEntry{pn: pn, lineage: l})
+	l.carriers++
+	i := len(s.resends)
+	for i > 0 && s.resends[i-1].pn > pn {
+		i--
+	}
+	s.resends = slices.Insert(s.resends, i, resendEntry{pn: pn, lineage: l})
 }
 
 // sweepResends drops the entries whose packet has left the record. Both
@@ -992,8 +1012,8 @@ func (s *sentTracker) sweepResends() {
 	s.resends = kept
 }
 
-// resendLineage is the lineage of recorded packet pn's payload when it came
-// off the retransmission queue, nil otherwise. A dead entry never answers
+// resendLineage is the lineage recordResend noted for recorded packet pn, nil
+// when it noted none. A dead entry never answers
 // for another packet: numbers are not reused.
 func (s *sentTracker) resendLineage(pn uint64) *lineage {
 	if len(s.resends) == 0 {
@@ -1006,9 +1026,21 @@ func (s *sentTracker) resendLineage(pn uint64) *lineage {
 	return s.resends[j].lineage
 }
 
+// markLineages marks the lineage of every packet the frame acknowledges that
+// has one, declared lost before or not. One test in markAcked guards both
+// walks: a connection without loss pays for nothing else.
+func (s *sentTracker) markLineages(out *ackOutcome, largest uint64, rangeData []byte) {
+	if len(s.lost) > 0 {
+		s.lateAcked(out, largest, rangeData)
+	}
+	if len(s.resends) > 0 {
+		s.ackResends(out, largest, rangeData)
+	}
+}
+
 // lateAcked takes the entries of s.lost that the frame's ranges cover —
 // packets declared lost that arrived after all — marks their lineages acked
-// and sets out.lateAcked. Called only when s.lost holds something, which no
+// and sets out.delivered. Called only when s.lost holds something, which no
 // connection without loss does.
 //
 // The ranges come strictly descending and s.lost is ascending, so one merge
@@ -1038,7 +1070,36 @@ func (s *sentTracker) lateAcked(out *ackOutcome, largest uint64, rangeData []byt
 	}
 	clear(s.lost[len(kept):])
 	s.lost = kept
-	out.lateAcked = true
+	out.delivered = true
+}
+
+// ackResends marks the lineage of each recorded packet the frame's ranges
+// cover, when it has one: every other packet given the same payload — the one
+// a probe lifted it from, the probe's second copy — then resends nothing when
+// it is lost (queueLost), and what the queue holds of it leaves (handleAck).
+// Only a lineage given to several packets asks for that walk of the queue: the
+// peer buys one with a packet a probe or a second loss resent, never with
+// each resend it acknowledges.
+//
+// It walks the ranges a second time, beside markAcked, whose loop stays as it
+// is for a connection without loss. A table whose packets have all left the
+// record is emptied here, so that one past its losses pays no more either.
+func (s *sentTracker) ackResends(out *ackOutcome, largest uint64, rangeData []byte) {
+	newest := s.resends[len(s.resends)-1].pn
+	if len(s.packets) == 0 || s.packets[0].pn > newest {
+		clear(s.resends)
+		s.resends = s.resends[:0]
+		return
+	}
+	i := s.below(len(s.packets)-1, newest)
+	_ = decodeAckRanges(largest, rangeData, func(lo, hi uint64) {
+		for i = s.below(i, hi); i >= 0 && s.packets[i].pn >= lo; i-- {
+			if l := s.resendLineage(s.packets[i].pn); l != nil && !l.acked {
+				l.acked = true
+				out.delivered = out.delivered || l.carriers > 1
+			}
+		}
+	})
 }
 
 // oldestEliciting is what the probe timeout is armed on.
@@ -1070,24 +1131,49 @@ func (s *sentTracker) oldestEliciting() (sentPacket, bool) {
 // client, holding half a ServerHello, would wait out the handshake. Nor is
 // the packet removed from the record: that would keep the flight the same
 // size when §7.5 says it must grow.
-func (s *sentTracker) liftOldestResendable() ([]byte, bool) {
-	for i := range s.packets {
-		if p := &s.packets[i]; p.ackEliciting && len(p.payload) > 0 {
-			payload := p.payload
-			p.payload, p.spare = nil, false // the buffer goes with the payload
-			return payload, true
-		}
+//
+// The payload comes with its lineage, which the packet keeps too: whichever of
+// it and the probe's copies is acknowledged first, the others resend nothing
+// (RFC 9000 §13.3).
+func (s *sentTracker) liftOldestResendable() (queuedPayload, bool) {
+	p := s.oldestToResend()
+	if p == nil {
+		return queuedPayload{}, false
 	}
-	return nil, false
+	l := s.resendLineage(p.pn)
+	if l == nil {
+		l = new(lineage)
+		s.recordResend(p.pn, l)
+	}
+	l.carriers++ // the probe's copy, whole or in the parts of a cut
+	lifted := queuedPayload{payload: p.payload, lineage: l}
+	p.payload, p.spare = nil, false // the buffer goes with the payload
+	return lifted, true
+}
+
+// oldestToResend is the oldest packet whose payload a probe can resend, nil
+// when there is none. A payload whose lineage is delivered is not one: it is
+// dropped from its packet on the way, since nothing will ask for it again.
+func (s *sentTracker) oldestToResend() *sentPacket {
+	for i := range s.packets {
+		p := &s.packets[i]
+		if !p.ackEliciting || len(p.payload) == 0 {
+			continue
+		}
+		if s.resendLineage(p.pn).delivered() {
+			p.payload, p.spare = nil, false
+			continue
+		}
+		return p
+	}
+	return nil
 }
 
 // oldestResendable is the payload liftOldestResendable would lift next,
 // left in place: a probe sizes it before it takes it (takeProbeLocked).
 func (s *sentTracker) oldestResendable() []byte {
-	for i := range s.packets {
-		if p := &s.packets[i]; p.ackEliciting && len(p.payload) > 0 {
-			return p.payload
-		}
+	if p := s.oldestToResend(); p != nil {
+		return p.payload
 	}
 	return nil
 }

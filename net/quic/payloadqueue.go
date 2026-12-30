@@ -2,23 +2,28 @@ package quic
 
 import "slices"
 
-// lineage is what a payload declared lost shares with every form it takes
-// until it is delivered: the copy queued again, that copy pruned of stale
-// frames, sent again and lost again. Every packet that carried one of these
-// forms carried the same information, so a late acknowledgement of any of
-// them (RFC 9000 §13.3) marks the lineage acked, and what still waits in it
-// leaves the queue (handleAck) or no longer enters it (declareLost).
+// lineage is what a payload declared lost, or lifted by a probe, shares with
+// every form it takes until it is delivered: the copy queued again, that copy
+// pruned of stale frames, sent again, twice by a probe, and lost again. Every
+// packet that carried one of these forms carried the same information, so the
+// acknowledgement of any of them, in time or late (RFC 9000 §13.3), marks the
+// lineage acked, and what still waits in it leaves the queue (handleAck) or no
+// longer enters it (queueLost).
 //
 // A cut gives each part its own lineage, whose parent is the whole's
 // (cut): a packet that carried one part only marks that part, and a packet
 // that carried the whole marks the parent, which covers both. Nil is no
 // lineage: a payload queued for another reason than a loss — a Retry's
-// restart, a CRYPTO frame the window held back — or one that took control
-// frames on its way out (sendPacketLocked), which its lost packet never
-// carried.
+// restart, a CRYPTO frame the window held back. A packet has one lineage at
+// most: control frames do not ride a payload that has one (sendPacketLocked).
 type lineage struct {
 	parent *lineage
 	acked  bool
+	// carriers counts the packets the payload was given to, whole or in
+	// parts (sentTracker.recordResend, liftOldestResendable). With one, its
+	// acknowledgement in time leaves nothing of the payload elsewhere; with
+	// more, the queue may hold what another one lost (ackResends).
+	carriers int32
 }
 
 // delivered reports whether l, or a whole it was cut from, was marked acked.
