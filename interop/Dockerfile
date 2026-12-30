@@ -14,8 +14,22 @@ COPY interop/go.mod interop/go.sum ./interop/
 RUN cd interop && go mod download
 COPY . .
 RUN cd interop && CGO_ENABLED=0 go build -trimpath -o /endpoint ./cmd/endpoint
+# The image redistributes the binary, so it carries the license of every
+# module linked into it, read from the binary itself: sluice's own, the Go
+# distribution's, and each dependency's from the module cache. A dependency
+# without a license file fails the build.
+RUN set -eu; \
+    mkdir -p /licenses/github.com/mlagarrigue/sluice /licenses/go; \
+    cp LICENSE /licenses/github.com/mlagarrigue/sluice/; \
+    cp "$(go env GOROOT)/LICENSE" /licenses/go/; \
+    go version -m /endpoint | awk '$1 == "dep" && $2 != "github.com/mlagarrigue/sluice" { print $2 "@" $3 }' | \
+    while read -r m; do \
+      mkdir -p "/licenses/${m%@*}"; \
+      cp "$(go env GOMODCACHE)/$m"/LICENSE* "/licenses/${m%@*}/"; \
+    done
 
 FROM martenseemann/quic-network-simulator-endpoint:latest@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a
 COPY --from=build /endpoint /endpoint
+COPY --from=build /licenses /licenses
 COPY --chmod=755 interop/run_endpoint.sh /run_endpoint.sh
 ENTRYPOINT ["/run_endpoint.sh"]
