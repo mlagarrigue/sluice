@@ -28,7 +28,7 @@ RUN set -eu; \
       cp "$(go env GOMODCACHE)/$m"/LICENSE* "/licenses/${m%@*}/"; \
     done
 
-FROM martenseemann/quic-network-simulator-endpoint:latest@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a
+FROM martenseemann/quic-network-simulator-endpoint:latest@sha256:78d81987a522d543e0781f89c46954a6427588f891b52456f744391ac2b9909b
 COPY --from=build /endpoint /endpoint
 COPY --from=build /licenses /licenses
 COPY --chmod=755 interop/run_endpoint.sh /run_endpoint.sh
