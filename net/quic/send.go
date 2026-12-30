@@ -2884,7 +2884,8 @@ func (c *Conn) blockedResendInterval() time.Duration {
 // A tick queues a frame only when the text asks for one: "when it has no
 // ack-eliciting packets in flight" — one in flight is already what keeps the
 // idle timers from expiring — and only if the same frame does not still
-// wait in the control queue, which a shut congestion window holds back:
+// wait to leave, in the control queue or, its packet lost, in the
+// retransmission queue, which a shut congestion window both holds back:
 // a keepalive is one frame per limit, not one per tick. Without the second
 // condition, a peer announcing a one-millisecond max_idle_timeout (a tick
 // every 10 ms) while the window stays shut would grow the queue by six bytes
@@ -2963,21 +2964,28 @@ type blockedKey struct {
 	limit uint64
 }
 
-// heldBlockedLocked is the set of *_BLOCKED frames waiting in the control
-// queue, read in one walk. Callers hold mu.
+// heldBlockedLocked is the set of *_BLOCKED frames waiting to leave, in the
+// control queue or, after a loss, in the retransmission queue, read in one
+// walk of each. Callers hold mu.
 func (c *Conn) heldBlockedLocked() map[blockedKey]bool {
 	// A size hint, not a bound: the queue holds other frames too, and few of
 	// any kind are under three bytes.
 	held := make(map[blockedKey]bool, len(c.control)/3)
-	for q := c.control; len(q) > 0; {
-		f, rest, err := parseFrame(q)
-		if err != nil {
-			break
+	read := func(q []byte) {
+		for len(q) > 0 {
+			f, rest, err := parseFrame(q)
+			if err != nil {
+				return
+			}
+			if f.Type == frameDataBlocked || f.Type == frameStreamDataBlocked {
+				held[blockedKey{f.Type, f.StreamID, f.value}] = true
+			}
+			q = rest
 		}
-		if f.Type == frameDataBlocked || f.Type == frameStreamDataBlocked {
-			held[blockedKey{f.Type, f.StreamID, f.value}] = true
-		}
-		q = rest
+	}
+	read(c.control)
+	for _, p := range c.spaces[spaceApplication].retrans.all() {
+		read(p.payload)
 	}
 	return held
 }
