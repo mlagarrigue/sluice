@@ -327,6 +327,10 @@ apparatus that would produce one is in `comparison/`.
   the first phase not finished, and skips a finished one only when its
   `Verify`, the check you give it, passes; a phase cut in its middle starts
   again from its beginning ([long jobs](docs/guide/long-jobs.md)).
+- **Developed with AI coding assistants.** The maintainer directs and
+  reviews every change, and each one passes the same tests, CI and
+  benchmark gate as code written by hand. This statement is voluntary: no
+  rule requires it, and no contributor has to use such tools.
 
 The detail: [limits](docs/guide/limits.md).
 

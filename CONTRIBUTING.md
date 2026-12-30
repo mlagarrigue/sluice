@@ -216,6 +216,10 @@ scripts/mutation.sh --out /tmp/mutation net/quic/ack.go # a file
 - **One commit per reason to exist**, but never a commit that fails CI:
   deleting a dead function the linter found belongs *with* the lint fix,
   otherwise the commit alone leaves the linter red and breaks bisection.
+- **An AI assistant is allowed, never required.** The maintainer uses one;
+  that choice is yours. The change stays yours: you have read it, you can
+  explain it in review, and it passes the same checks. It names no tool,
+  neither in the code nor in the commit.
 - **Never on the default branch.** A work branch is named after the work,
   not the tool.
 
