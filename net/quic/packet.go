@@ -188,8 +188,7 @@ func appendVersionNegotiation(dst, dcid, scid []byte, versions ...uint32) []byte
 	// §17.2.1: the seven bits under the header form are "set to an
 	// arbitrary value by the server", with the SHOULD of keeping 0x40 on so
 	// the packet still looks like QUIC to a demultiplexer (RFC 7983). Drawn
-	// rather than fixed, so a client cannot come to depend on them — the
-	// same greasing §17.2's own Fixed Bit asks of future versions — and
+	// rather than fixed, so a client cannot come to depend on them, and
 	// crypto/rand because the package already imports it; a byte per
 	// Version Negotiation is no cost worth a second generator.
 	var unused [1]byte

@@ -761,11 +761,12 @@ func (c ListenerConfig) resolve() (ListenerConfig, error) {
 // tlsCfg's callbacks run on each connection's receive goroutine, and a slow
 // one stalls that connection alone ("The TLS callbacks are the caller's",
 // docs/reference/quic.md). tlsCfg.Certificates is refused when a leaf carries a Key Usage
-// without digitalSignature or a chain member is signed with SHA-1 (RFC 9846
-// §4.5.1.2, §4.3.3): a conformant client would refuse the chain
-// mid-handshake, where the cause is lost. A chain is sent in the order
-// given, and its first entry must be the certificate of PrivateKey (RFC
-// 9846 §4.5.1): [tls.X509KeyPair] refuses a pair that does not match, a
+// without digitalSignature or a chain member, a self-issued anchor above the
+// leaf excepted, is signed with SHA-1 (RFC 9846 §4.5.1.2, §4.3.3): a
+// conformant client would refuse the chain mid-handshake, where the cause
+// is lost. A chain is sent in the order given, and its first entry must be
+// the certificate of PrivateKey (RFC 9846 §4.5.1): [tls.X509KeyPair]
+// refuses a pair that does not match, a
 // [tls.Certificate] built by hand is not checked here, and one whose first
 // entry is another certificate fails every full handshake: the client
 // refuses the chain or, accepting it, checks the handshake signature

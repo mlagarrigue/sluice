@@ -19,7 +19,8 @@ import (
 // packets of A.2 and A.3, transcribed from the RFC text by script rather
 // than by hand (a vector reproduced wrongly is worse than one not used,
 // because it fails the code that is right) and replayed in both
-// directions. The derivation is where every label lives, and the seal/open path
+// directions, the ChaCha20-Poly1305 packet of A.5, and the usage limits of
+// §6.6. The derivation is where every label lives, and the seal/open path
 // above it is [crypto/cipher] driven by these keys, covered by the round-trip
 // tests.
 

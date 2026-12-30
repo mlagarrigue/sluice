@@ -68,8 +68,9 @@ import (
 // tlsCfg.ServerName, as RFC 9001 §4.4 requires of a client. A tlsCfg with
 // InsecureSkipVerify set lifts that, here as in any TLS client: Dial then
 // completes the handshake with whoever answers, and authenticating the
-// server is the caller's, in VerifyPeerCertificate or VerifyConnection.
-// This package neither refuses the setting nor verifies in its place.
+// server is the caller's, in VerifyConnection: crypto/tls does not call
+// VerifyPeerCertificate on a resumed handshake, which a ClientSessionCache
+// allows. This package neither refuses the setting nor verifies in its place.
 //
 // crypto/tls refuses RSA keys under 1024 bits and no more. RFC 9846
 // Appendix C.2 asks applications to hold certification paths to at least
@@ -78,9 +79,9 @@ import (
 // (an *rsa.PublicKey's N.BitLen()); this package adds no bound of its own.
 //
 // A client certificate in tlsCfg.Certificates is refused here when its leaf
-// carries a Key Usage without digitalSignature or a chain member is signed
-// with SHA-1 (RFC 9846 §4.5.1.2, §4.3.3), as [NewListener] refuses a
-// server's; what
+// carries a Key Usage without digitalSignature or a chain member, a
+// self-issued anchor above the leaf excepted, is signed with SHA-1 (RFC 9846
+// §4.5.1.2, §4.3.3), as [NewListener] refuses a server's; what
 // GetClientCertificate returns is the caller's to hold to the same rules.
 // The chain is sent in the order tlsCfg gives it, and its first entry must
 // be the certificate of PrivateKey (RFC 9846 §4.5.1): [tls.X509KeyPair]
@@ -278,8 +279,9 @@ const DefaultHandshakeTimeout = 10 * time.Second
 // Not-ECT and the client sends unmarked from then on.
 //
 // cfg.Certificates is refused here when a leaf carries a Key Usage without
-// digitalSignature or a chain member is signed with SHA-1 (RFC 9846
-// §4.5.1.2, §4.3.3), as [NewListener] refuses it; what GetCertificate or
+// digitalSignature or a chain member, a self-issued anchor above the leaf
+// excepted, is signed with SHA-1 (RFC 9846 §4.5.1.2, §4.3.3), as
+// [NewListener] refuses it; what GetCertificate or
 // GetConfigForClient return is the caller's to hold to the same rules, as
 // is matching the chain to the client's signature_algorithms_cert, which
 // crypto/tls does not do.

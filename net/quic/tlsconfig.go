@@ -90,7 +90,7 @@ func clientTLSConfig(cfg *tls.Config) *tls.Config {
 }
 
 // singleUseSessionCache hands each session out once: RFC 9001 §4.5 and RFC
-// 8446 Appendix C.4 have a client not reuse a ticket, since a ticket seen
+// 9846 Appendix C.4 have a client not reuse a ticket, since a ticket seen
 // twice on the path ties the two connections together for any observer.
 // crypto/tls's own LRU cache keeps an entry across any number of Gets, so
 // the entry is removed as it is taken — Put with a nil session is the

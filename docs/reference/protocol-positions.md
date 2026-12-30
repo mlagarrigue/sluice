@@ -640,7 +640,8 @@ the handshake the Config that callback returns, raising only a
 This end's own certificate chain is checked before a packet leaves, in
 `Dial`, `DialEarly` and `NewListener`: a leaf with a Key Usage that lacks
 digitalSignature, or a member signed with SHA-1, is refused (§4.5.1.2,
-§4.3.3). Three cases stay with the caller, as the godoc of `Dial` and
+§4.3.3); a self-issued anchor above the leaf is excepted, whose signature
+no client verifies. Three cases stay with the caller, as the godoc of `Dial` and
 `NewListener` says: a chain that `GetCertificate`, `GetConfigForClient` or
 `GetClientCertificate` returns during the handshake, which the package
 never sees; with several chains configured, the choice of one signed
@@ -660,11 +661,14 @@ by default, and `Dial` and `DialEarly` hand it the caller's `tls.Config`
 as it is: with `InsecureSkipVerify` — the `crypto/tls` setting that turns
 certificate verification off, meant for tests — the handshake completes
 with whoever answers. Authenticating the server is then the caller's, in
-`VerifyPeerCertificate` or `VerifyConnection`. Why: the setting is the
-host's explicit configuration, and a refusal would be lifted by a callback
-that checks nothing, guaranteeing nothing more. What the peer sees:
-nothing; the client is the one that gives up knowing whom it talks to. To
-revisit if an integrator leaves the setting on in production unawares.
+`VerifyConnection`, which `crypto/tls` calls on every handshake. It does
+not call `VerifyPeerCertificate` on a resumed one (a second connection
+that reuses the session of a first, which a `ClientSessionCache` allows).
+Why: the setting is the host's explicit configuration, and a refusal would
+be lifted by a callback that checks nothing, guaranteeing nothing more.
+What the peer sees: nothing; the client is the one that gives up knowing
+whom it talks to. To revisit if an integrator leaves the setting on in
+production unawares.
 Code: `Dial` (`dial.go`).
 
 The TLS 1.3 compatibility mode is neither asked for by this
