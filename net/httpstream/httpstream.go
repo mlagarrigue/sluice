@@ -494,9 +494,11 @@ type Config struct {
 	// 9112 §8 says it is "usually due to a canceled request". That last line
 	// is one per connection and within any client's reach, and its text may quote,
 	// escaped, bytes the peer sent: a client that opens connections only to
-	// break them sets its rate. A Logger that must hold a
-	// budget rate-limits what it receives. Nil means [slog.Default]. It
-	// serves every protocol.
+	// break them sets its rate. That line also carries the peer's network
+	// address, the "peer" attribute, which can identify a person: what the
+	// Logger keeps of it, and for how long, is the operator's choice. A
+	// Logger that must hold a budget rate-limits what it receives. Nil
+	// means [slog.Default]. It serves every protocol.
 	Logger *slog.Logger
 
 	// EarlyData says which requests may be acted on although they could be
