@@ -461,6 +461,47 @@ func TestReadOnARetiredStreamsTombstoneReturns(t *testing.T) {
 	}
 }
 
+// Stream.WasReset reports a reset, and the stream Conn.OpenStreamsTo returns for an
+// identifier that has retired was not reset by being retired: read to its
+// FIN, stream 2 comes back refusing writes, and nothing more.
+func TestARetiredStreamsTombstoneWasNotReset(t *testing.T) {
+	c, peer, pc, dcid := drainingConn(t, "tombstone")
+	for _, id := range []StreamID{0, 2} {
+		if err := c.receive(shortPacket(t, peer, 0, dcid, uint64(id), streamFrame(nil, id, 0, "hello", true)), c.peer); err != nil {
+			t.Fatal(err)
+		}
+		s, err := c.AcceptStream(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := io.ReadAll(s); err != nil || string(b) != "hello" {
+			t.Fatalf("stream %d read %q, %v", id, b, err)
+		}
+		if id&0x02 == 0 {
+			if err := s.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		again, err := c.OpenStreamsTo(id)
+		if err != nil || again == s {
+			t.Fatalf("setup: OpenStreamsTo(%d) = %p, %v after stream %p retired, want another", id, again, err, s)
+		}
+		if code, reset := again.WasReset(); reset {
+			t.Errorf("stream %d ended with a FIN and was never reset; WasReset() = %#x, true on what OpenStreamsTo returns for it", id, code)
+		}
+		before := len(pc.recorded())
+		if _, err := again.Write([]byte("late")); !errors.Is(err, ErrQUIC) {
+			t.Errorf("Write on the tombstone of stream %d = %v, want a refusal", id, err)
+		}
+		if err := errors.Join(again.Reset(1), again.StopSending(1)); err != nil {
+			t.Errorf("Reset and StopSending on the tombstone of stream %d = %v, want nil", id, err)
+		}
+		if n := len(pc.recorded()) - before; n != 0 {
+			t.Errorf("%d datagrams left for stream %d once it had retired, want none", n, id)
+		}
+	}
+}
+
 // RFC 9000 §3.3: a sender "MUST NOT send" a STREAM_DATA_BLOCKED frame from
 // "Data Recvd", and §13.3 sends one only "while the endpoint is blocked on
 // the corresponding limit". A STREAM_DATA_BLOCKED waits in the control queue

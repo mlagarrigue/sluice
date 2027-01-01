@@ -897,6 +897,10 @@ func (s *Stream) onStopSendingLocked(code uint64) (stopped bool) {
 // handed to the callback too, and WasReset reports it, unless StopSending
 // was called. Once both directions are done the FIN's hand-off retires the
 // stream: it has left the connection, and a later reset is ignored.
+//
+// What [Conn.OpenStreamsTo] returns for a stream that has left the connection
+// reports no reset, however that stream ended: the connection keeps nothing
+// of a closed stream. The [*Stream] held since before it closed still says.
 func (s *Stream) WasReset() (uint64, bool) {
 	s.mu.Lock()
 	readReset, readCode := s.readReset, s.readCode
@@ -1233,8 +1237,10 @@ func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 	}
 	if count <= opened {
 		s := newStream(c, id)
-		s.writeReset = true
-		s.sendClosed = true
+		// Its sending side is over, with nothing left to abandon: writes are
+		// refused and a Reset sends nothing. How it ended is not kept, so
+		// neither side says it was reset.
+		s.sendClosed, s.dataRecvd = true, true
 		s.recvDone = true
 		// Its end handed to the reader and taken already: a Read answers
 		// io.EOF at once, rather than wait for an end nothing would signal,

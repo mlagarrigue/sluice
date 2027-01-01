@@ -301,9 +301,11 @@ func h3Credit(c *quic.Conn, cfg Config, a *h3Assembler) quic.CreditPolicy {
 // settingsFailed closes the connection whose SETTINGS could not be written,
 // like the refusals of refuseH3Conn, and says why. The one failure a live
 // connection produces here is the client's STOP_SENDING on the control
-// stream landing between Stream(3) and the write: the §6.2.1 error
-// h3Serving.onFrames names, which, unanswered, would leave the connection
-// open with nobody serving it.
+// stream: the §6.2.1 error h3Serving.onFrames names, which, unanswered,
+// would leave the connection open with nobody serving it. Landing between
+// Stream(3) and the write, it is read off the stream, with its code; landing
+// before, on a stream 3 the caller had opened, it left the connection a
+// closed stream, which refuses the write and no longer says why.
 //
 // A client that withheld the credit until the write timeout passed is
 // closed the same way, with H3_INTERNAL_ERROR: a connection whose control
@@ -316,17 +318,20 @@ func settingsFailed(c *quic.Conn, control *quic.Stream, err error) error {
 		_ = c.CloseWithError(h3ClosedCriticalStream)
 		return controlStopped(code)
 	}
-	_ = c.CloseWithError(h3InternalError)
 	if errors.Is(err, net.ErrClosed) {
+		_ = c.CloseWithError(h3InternalError)
 		// Closed before the write could end: Err is the cause, the peer's or
 		// the transport's, and nil for a close of this end's own, which the
 		// forced stop alone makes here.
 		return h3CloseErr(c.Err())
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
+		_ = c.CloseWithError(h3InternalError)
 		return fmt.Errorf("httpstream: the client's credit on the control stream took no SETTINGS within the write timeout: %w", err)
 	}
-	return err
+	_ = c.CloseWithError(h3ClosedCriticalStream)
+	return h3ConnectionError{Code: h3ClosedCriticalStream, Err: fmt.Errorf(
+		"%w: the control stream closed before SETTINGS left: %w", ErrH3Protocol, err)}
 }
 
 // armH3Drain arms the drain a cancelled server runs, and returns what
