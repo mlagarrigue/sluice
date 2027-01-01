@@ -191,17 +191,25 @@ func TestAStreamPickedAheadSendsNothingBeforeThePeerOpensIt(t *testing.T) {
 // "the error of a call on a closed connection matches net.ErrClosed"
 // (ErrQUIC), and waiting for the peer to open the stream is no remedy.
 func TestAStreamPickedAheadSaysTheConnectionClosed(t *testing.T) {
-	for _, tc := range streamSends {
-		t.Run(tc.name, func(t *testing.T) {
-			c, _, _, _ := drainingConn(t, "ahead-closed")
-			s, err := c.OpenStreamsTo(4)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = c.Close()
-			if err := tc.call(s); !errors.Is(err, net.ErrClosed) || !errors.Is(err, ErrQUIC) {
-				t.Errorf("on a closed connection: %v, want an error that matches net.ErrClosed and ErrQUIC", err)
-			}
-		})
+	for _, end := range []struct {
+		name string
+		end  func(*Conn)
+	}{
+		{"by this end", func(c *Conn) { _ = c.Close() }},
+		{"by the peer", func(c *Conn) { c.handlePeerClose(Frame{Type: frameConnectionClose}) }},
+	} {
+		for _, tc := range streamSends {
+			t.Run(tc.name+", closed "+end.name, func(t *testing.T) {
+				c, _, _, _ := drainingConn(t, "ahead-closed")
+				s, err := c.OpenStreamsTo(4)
+				if err != nil {
+					t.Fatal(err)
+				}
+				end.end(c)
+				if err := tc.call(s); !errors.Is(err, net.ErrClosed) || !errors.Is(err, ErrQUIC) {
+					t.Errorf("on a closed connection: %v, want an error that matches net.ErrClosed and ErrQUIC", err)
+				}
+			})
+		}
 	}
 }
