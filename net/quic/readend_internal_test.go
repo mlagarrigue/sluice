@@ -492,6 +492,9 @@ func TestParkedReadSeesTheEndWhenTheLastDeltaFollowsStopSending(t *testing.T) {
 	c, _ := newBenchConn(t)
 	defer c.Close()
 	s := newStream(c, 0)
+	c.mu.Lock()
+	c.seenPeerBidi = 1 // the peer opened it
+	c.mu.Unlock()
 
 	pending := readAsync(s, make([]byte, 16))
 	time.Sleep(50 * time.Millisecond) // let the Read park

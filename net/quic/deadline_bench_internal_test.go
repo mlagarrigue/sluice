@@ -16,6 +16,7 @@ func deadlineConn(tb testing.TB, n int) (*Conn, []*Stream) {
 	tb.Cleanup(func() { _ = c.Close() })
 	ss := make([]*Stream, n)
 	c.mu.Lock()
+	c.seenPeerBidi = uint64(n) // the peer opened them all
 	for i := range n {
 		id := StreamID(4 * i)
 		ss[i] = newStream(c, id)

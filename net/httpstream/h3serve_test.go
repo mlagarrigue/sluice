@@ -133,11 +133,14 @@ func TestH3StopSendingBeforeSettingsClosesTheConnection(t *testing.T) {
 			serverUp <- err
 			return
 		}
-		// Opened before ServeH3Conn runs, so the client's STOP_SENDING finds
-		// the stream — a STOP_SENDING for a stream this end never opened
-		// would be a transport error instead (RFC 9000 §19.5).
+		// Opened before ServeH3Conn runs, with one byte on it: a client may stop
+		// only a stream it has seen open (RFC 9000 §19.5).
 		control, err := conn.OpenStreamsTo(3)
 		if err != nil {
+			serverUp <- err
+			return
+		}
+		if _, err := control.Write([]byte{0}); err != nil {
 			serverUp <- err
 			return
 		}
@@ -165,10 +168,16 @@ func TestH3StopSendingBeforeSettingsClosesTheConnection(t *testing.T) {
 	if err := <-serverUp; err != nil {
 		t.Fatalf("the server: %v", err)
 	}
-	if err := h3StreamOf(t, conn, 3).StopSending(h3NoError); err != nil {
-		t.Fatalf("STOP_SENDING on the server's control stream: %v", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	control, err := conn.AcceptStream(ctx)
+	if err == nil {
+		err = control.StopSending(h3NoError)
 	}
 	close(stopped)
+	if err != nil {
+		t.Fatalf("STOP_SENDING on the server's control stream: %v", err)
+	}
 
 	select {
 	case <-conn.Done():

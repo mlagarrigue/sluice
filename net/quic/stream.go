@@ -515,6 +515,19 @@ func (s *Stream) sendableLocked() error {
 	return nil
 }
 
+// pickedAheadErrLocked refuses what would send a frame of the stream's own —
+// STREAM, RESET_STREAM, STOP_SENDING — while the peer, whose stream it is, has
+// not opened it (Conn.pickedAheadLocked): the peer "MUST terminate the
+// connection with error STREAM_STATE_ERROR" on a frame for a stream it has not
+// created (RFC 9000 §19.8, §19.5). Asked once per call, not per packet: a
+// stream once opened stays so. Callers hold conn.mu.
+func (s *Stream) pickedAheadErrLocked() error {
+	if !s.conn.pickedAheadLocked(s.id) {
+		return nil
+	}
+	return fmt.Errorf("%w: stream %d is the peer's to open, and it has not: nothing may be sent on it yet", ErrQUIC, s.id)
+}
+
 // writeLocked is write's loop, run under mu with batching on.
 func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 	written := 0
@@ -525,6 +538,9 @@ func (s *Stream) writeLocked(p []byte, fin bool) (int, error) {
 	// says comes first, as Read reads it: refused, reset or closed, the
 	// stream takes no write whatever the deadline.
 	if err := s.sendableLocked(); err != nil {
+		return 0, err
+	}
+	if err := s.pickedAheadErrLocked(); err != nil {
 		return 0, err
 	}
 	if dl := s.writeDeadline; !dl.IsZero() && !time.Now().Before(dl) {
@@ -683,6 +699,9 @@ func (s *Stream) Reset(code uint64) error {
 	if s.refused() {
 		return ErrEarlyDataRejected
 	}
+	if err := s.pickedAheadErrLocked(); err != nil {
+		return err
+	}
 	if s.writeReset {
 		return nil // already abandoned; saying so twice tells the peer nothing
 	}
@@ -742,6 +761,9 @@ func (s *Stream) StopSending(code uint64) error {
 	defer c.mu.Unlock()
 	if s.refused() { // under mu, as in Reset
 		return ErrEarlyDataRejected
+	}
+	if err := s.pickedAheadErrLocked(); err != nil {
+		return err
 	}
 	// Stopping is how an application says it will not read the rest: the
 	// peer's RESET_STREAM, when it comes, ends the receive side with
@@ -1215,6 +1237,13 @@ var ErrStreamLimit = errors.New("quic: stream identifier past the stream limit")
 // end's own limit sends nothing. Within the grant, a local identifier used
 // out of order opens every lower-numbered stream of its kind (RFC 9000
 // §2.1).
+//
+// A stream of the peer's picked before the peer opens it is the one
+// [Conn.AcceptStream] hands out later, and a Read on it waits for the peer.
+// Until the peer opens it, [Stream.Write], [Stream.WriteFinal],
+// [Stream.CloseWrite], [Stream.Reset] and [Stream.StopSending] return an
+// error and send nothing: the peer ends the connection on a frame for a
+// stream it has not opened (RFC 9000 §19.8).
 func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

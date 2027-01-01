@@ -172,14 +172,12 @@ func openedStream(t *testing.T, server, client *quic.Conn) *quic.Stream {
 	if _, err := s.Write([]byte{0}); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if _, err := server.OpenStreamsTo(s.ID()); err == nil {
-			return s
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server never saw stream %d", s.ID())
-		}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if got, err := server.AcceptStream(ctx); err != nil || got.ID() != s.ID() {
+		t.Fatalf("the server never saw stream %d: %v", s.ID(), err)
 	}
+	return s
 }
 
 // A streamed response without trailers, written to its end, is a whole

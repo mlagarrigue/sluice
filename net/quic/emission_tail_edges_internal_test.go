@@ -374,7 +374,7 @@ func TestBlockedFramesAtTheirEdges(t *testing.T) {
 
 	c.control = nil
 	s.sendQ = sendQuota{}
-	c.streams[0] = s
+	c.streams[0], c.seenPeerBidi = s, 1 // the peer opened it
 	c.mu.Unlock()
 	parkWriter(t, c, s) // a writer waits at the stream's limit: it announces it
 	c.mu.Lock()
