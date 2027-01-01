@@ -311,8 +311,8 @@ ecosystems:
   - the **anti-wraparound autovacuum** (the forced freeze that PostgreSQL
     launches when the age of a table's transaction identifiers exceeds
     `autovacuum_freeze_max_age`, 200 M by default). Every write consumes an
-    XID: ~28 mixed configurations at level 1 × ~3.9 h at ~1,000 writes/s
-    make ~400 M, the threshold will be crossed. It touches **all** the
+    XID: ~32 mixed configurations at level 1 × ~3.9 h at ~1,000 writes/s
+    make ~450 M, the threshold will be crossed. It touches **all** the
     tables, reads included, and `autovacuum_enabled = off` does not prevent
     it. On a large table never frozen, throttled by
     `autovacuum_vacuum_cost_delay`, it can span several repetitions.
@@ -488,7 +488,7 @@ said.
 | | | **Gin** | the most used (48%, JetBrains 2025). On top of `net/http`, the expected gap is small, but a Go reader will ask for it | `pgx` | none (the mechanism is already measured on `net/http`) | 2 |
 | **Node** | Node 24 LTS | **Express 5** | still leading in usage (State of JS 2025); 572 M downloads/month, against 62 M for NestJS and 58 M for Fastify | `pg` (node-postgres): 235 M/month, it is also the base of Drizzle | DataLoader (57 M/month) | 1 |
 | | | **Fastify** | the performance-oriented Node framework, the choice of the initial scoping | `pg` | none (already measured on Express) | 2 |
-| **Rust** | today's stable, frozen | **axum** | 127 M downloads over 90 days, against 11 M for actix-web and 2 M for Rocket: the de facto standard | `sqlx`: 43 M, against 19 M for `tokio-postgres` and 8 M for Diesel (ORM) | `async-graphql`'s DataLoader | 1 (without), "with" to decide (§2.6) |
+| **Rust** | today's stable, frozen | **axum** | 127 M downloads over 90 days, against 11 M for actix-web and 2 M for Rocket: the de facto standard | `sqlx`: 43 M, against 19 M for `tokio-postgres` and 8 M for Diesel (ORM) | `async-graphql`'s DataLoader | 1 (without and with, §2.6) |
 | **Python** | 3.14 (standard build, with GIL) | **FastAPI** | the most used since 2025: 38%, against 35% for Django and 34% for Flask (JetBrains); 382 M/month | standard: SQLModel (on SQLAlchemy, 330 M/month) + psycopg; optimised: `asyncpg` (107 M/month) | `aiodataloader`, in optimised only | 2 |
 | **Java** | Java 25 LTS | **Spring Boot 4.1.2** (Spring MVC, Tomcat 11, Jackson 3; delivered in `e7aa2df`, validated on 2026-11-13) | Spring/Spring Boot leading the 2025 cloud-native surveys (44%, against 35% for Jakarta EE and 16% for Quarkus) | `JdbcTemplate` + HikariCP (§2.6) | `java-dataloader` + scheduled registry | 2 |
 | **.NET** | .NET 10 LTS | **ASP.NET Core, Minimal APIs** | the form that Microsoft recommends for new projects | **Dapper** on Npgsql: .NET's "hand-written SQL" route (Dapper 779 M cumulative; EF Core 2.5 billion, but it is an ORM) | GreenDonut; Npgsql multiplexing as a variant of the optimised one (§2.1) | 2 |
@@ -532,7 +532,7 @@ and published; those cited here are the targeted state, not a decision.
 | | Rust | Java | Python |
 |---|---|---|---|
 | **The question** | **the ceiling**: the compiled language, with no GC, on the fastest asynchronous runtime. Separates what comes from the language from what comes from the mechanism: if Rust without batching beats Sluice without, and Sluice with beats Rust without, the gap is the batching, not the language | **the enterprise default**: one thread per request, JIT, the HikariCP pool. What the majority of teams actually deploy | **the most widespread API ecosystem**: interpreter, GIL (the lock that prevents two Python threads from executing code at the same time: a process uses only one core), parallelism by process. A much lower capacity is expected; what is informative is **elsewhere**: lines of code, concepts, and the standard → optimised gap, probably the largest of all |
-| **Level** | 1 (without); "with" at 2, see below | 2 | 2 |
+| **Level** | 1, without and with, see below | 2 | 2 |
 | **HTTP** | `axum` on `hyper`, multi-thread Tokio runtime | Spring Boot, Spring MVC (`spring-boot-starter-web`), embedded Tomcat | FastAPI |
 | **Server** | `axum::serve` in clear; `axum-server` + `rustls` for TLS (the `tls-rustls` example of the axum repository) | Tomcat, 200 threads (default) | standard: `fastapi run` (uvicorn); optimised: Granian |
 | **Database access** | `sqlx` (`PgPool`), hand-written SQL | `JdbcTemplate` + HikariCP, the Spring guide "Accessing Relational Data using JDBC" | standard: **SQLModel + psycopg, synchronous endpoints** (`def`, run in a thread pool), the pattern of FastAPI's official *full-stack template*; optimised: `asyncpg` with hand-written SQL |
@@ -576,14 +576,14 @@ and published; those cited here are the targeted state, not a decision.
   optimisations. A bench in `debug` profile is the classic mistake, the
   pipeline refuses a binary built without `--release`.
 
-**Rust "with": at level 2, not 1.** It is the comparison that the reader
-will ask for ("Rust with batching would crush you"), and it must exist.
-Placing it at level 1 costs: 8 variants instead of 7, 112 configurations
-instead of 100 (~+12% of time), a Holm family of 56 instead of 46, which
-still concludes at 20 rounds (18/20 gives p = 0.0004 < 0.05/56 = 0.0009).
-Placing it at level 2 keeps the first publication as costed.
-**Recommendation: level 1** if the budget allows it: without it, the first
-publication leaves open the most obvious question. Open decision (below).
+**Rust "with": at level 1, a variant of its own** (decided on 2027-01-01).
+It is the comparison that the reader will ask for ("Rust with batching
+would crush you"). Rust is therefore measured without and with, like Go and
+Node: the version without batching stays as it is, the other is a program
+of its own (`src/bin/dataloader.rs`). What it costs at level 1: 8 variants
+instead of 7, 12 more configurations (~+10% of time), a Holm family of 56
+instead of 46, which still concludes at 20 rounds (18/20 gives p = 0.0004 <
+0.05/56 = 0.0009).
 
 ## 3. The load
 
@@ -1058,7 +1058,7 @@ points above:
 - **No replay** of a broken step: the ramp stops at the first failure
   (§7.6).
 - **Holm family settled**: verdicts on two primary metrics only (capacity,
-  p99 TTLB at the designated point), family = scenario × protocol, n ≈ 46;
+  p99 TTLB at the designated point), family = scenario × protocol, n ≈ 56;
   everything else with no verdict (§7.4).
 - **Validation**: cheap check on 100% of the answers (returned key =
   requested key), full on 1%; a wrong answer fails the step (§4).
@@ -1128,16 +1128,16 @@ Whether `oha` separates TTFB and TTLB therefore no longer changes anything.
   enough: a generator bias is identical on both sides and cancels out;
 - it also passes the A/A tests and the "trivial server" test per scenario
   (§4, §7.5).
+- **Rust with batching** (2027-01-01): at level 1, a variant of its own,
+  measured next to Rust without (§2.6).
 
 Still open:
 
-- **Cost**: level 1 between **~27 days (nominal) and ~46 days (worst
-  case)** of continuous measurement on one set of VMs, ~11 to ~17 days on
+- **Cost**: level 1 between **~30 days (nominal) and ~51 days (worst
+  case)** of continuous measurement on one set of VMs, ~12 to ~19 days on
   three sets (§7.6); **plus the internal study** (§8), ~19 days nominal,
   which precedes it. A trade-off to make between sets of VMs in parallel and
   the scope of level 1, on the worst case.
-- **Rust with batching: level 1 or 2** (§2.6). Recommended: level 1, +12%
-  of time, Holm still concludes.
 - **Python standard = official template (synchronous SQLModel)** rather
   than `asyncpg` as the initial scoping proposed (§2.6). It is the rule of
   §2.4 applied; `asyncpg` becomes the optimised version.
@@ -1214,7 +1214,7 @@ Completed on 2026-10-06:
 - **The three protocols** (§2.3): HTTP/3 at level 1 for Sluice
   (`httpstream` + `quic`) and Go (`quic-go`), in optimised; .NET at level
   2; own HTTP/3 Holm family (n = 8). HTTP/3 cross-check with `h2load`
-  (independent client). Level 1: 114 configurations.
+  (independent client). Level 1: 126 configurations.
 - **Compression** (§2.3 bis): gzip at level 1 on the list 1,000, at the
   fixed points, with no verdict; brotli, zstd, deflate at level 2; bytes
   and CPU per request, TTLB on a throttled link; generator test per
@@ -1253,15 +1253,15 @@ with the protocol of §7. This is out of reach. We therefore measure by
 
 | Level | Content | Role |
 |---|---|---|
-| **1: core** | Sluice, Go (`net/http` + `pgx`, without and with DataLoader), Node (Express 5 + `pg`, without and with DataLoader), Rust (axum + `sqlx`), scope in §2.5 · standard **and** optimised versions · with/without batching (dynamic cases only) · small static, single read, list 1,000, mixed · HTTP/1.1 and HTTP/2 · **HTTP/3** for Sluice and Go/`quic-go`, in optimised (§2.3) · **gzip compression** on the list 1,000, at the fixed points, with no verdict (§2.3 bis) · TLS yes · capacity at 0 ms client, latency at 20 ms client · web↔db 1 ms · identical pool · containerisation (doc + optimised images) | the first publication |
-| **2: extended** | + Python, Java, .NET (stacks in §2.5, §2.6) · + HTTP/3 for .NET (Kestrel) · + brotli, zstd, deflate among those that offer them · + Gin, Fastify (without batching) · + Rust with DataLoader (unless it moves to level 1, §2.6) · + TLS no · + default pool · + full loopback · + 10% of new connections · + plateau and spike profiles | complete the camps and the conditions |
+| **1: core** | Sluice, Go (`net/http` + `pgx`, without and with DataLoader), Node (Express 5 + `pg`, without and with DataLoader), Rust (axum + `sqlx`, without and with DataLoader), scope in §2.5 · standard **and** optimised versions · with/without batching (dynamic cases only) · small static, single read, list 1,000, mixed · HTTP/1.1 and HTTP/2 · **HTTP/3** for Sluice and Go/`quic-go`, in optimised (§2.3) · **gzip compression** on the list 1,000, at the fixed points, with no verdict (§2.3 bis) · TLS yes · capacity at 0 ms client, latency at 20 ms client · web↔db 1 ms · identical pool · containerisation (doc + optimised images) | the first publication |
+| **2: extended** | + Python, Java, .NET (stacks in §2.5, §2.6) · + HTTP/3 for .NET (Kestrel) · + brotli, zstd, deflate among those that offer them · + Gin, Fastify (without batching) · + TLS no · + default pool · + full loopback · + 10% of new connections · + plateau and spike profiles | complete the camps and the conditions |
 | **3: complete** | + HTTP/3 for Python (Hypercorn) · + 80 ms · + files 10 KB-100 MB · + list 100,000 · + write only · + connections profile · + Playwright sample | the edge cases |
 
-**Level 1 count**: 7 variants (Sluice, Go and Node without/with, Rust) ×
-2 code versions on the 3 dynamic cases = 42, plus 4 variants × 2 on the
-small static = 8, × 2 protocols = 100 configurations, **+ 14 in HTTP/3**
+**Level 1 count**: 8 variants (Sluice, Go, Node and Rust without/with) ×
+2 code versions on the 3 dynamic cases = 48, plus 4 variants × 2 on the
+small static = 8, × 2 protocols = 112 configurations, **+ 14 in HTTP/3**
 (Sluice and Go/`quic-go`, optimised version only, without and with on
-the 3 dynamic cases + the static: 2 × (6 + 1)) = **114 configurations**,
+the 3 dynamic cases + the static: 2 × (6 + 1)) = **126 configurations**,
 plus 8 compression configurations at the fixed points only (§2.3 bis).
 Everything (levels 1, 2 and 3) is built and validated locally before the first
 Azure hour. The move to Azure VMs replays level 1 first.
@@ -1320,8 +1320,8 @@ machine's own ramp-up (CPU frequency, kernel caches); this is already what
   discards ties, and with the common capacity grid (§7.6) two contenders
   within one step produce many of them; this is intended: they tighten the
   interval of the gap around 0 steps and lead to "equivalent to within one
-  step" (§7.4). With n ≈ 46 (§7.4), log₂(1,840) ≈ 10.8: even 10/10
-  (p = 0.002) would not pass 0.05/46 = 0.0011, no difference could be
+  step" (§7.4). With n ≈ 56 (§7.4), log₂(2,240) ≈ 11.1: even 10/10
+  (p = 0.002) would not pass 0.05/56 = 0.0009, no difference could be
   asserted. At 20 rounds, 18/20 gives p = 0.0004 and passes; 17/20
   (p = 0.0026) does not pass the first threshold. If the family grows, the
   minimum is recomputed with the formula, it is not kept.
@@ -1404,39 +1404,37 @@ under a noise of 5% per round only wins about 66% of the rounds; it used
 to come out "indistinguishable", which the reader reads as "same
 performance". It will now come out "inconclusive", which is true.
 
-**Comparisons declared in advance, like-for-like only.** Seven variants × 2
-code versions give 14 configurations and 91 pairs per scenario; across all
+**Comparisons declared in advance, like-for-like only.** Eight variants × 2
+code versions give 16 configurations and 120 pairs per scenario; across all
 the scenarios and load points, hundreds of tests at 5% would produce dozens
 of chance "faster". Only the following comparisons receive a verdict,
 fixed before the campaign, and always at equal code version:
 
 - Sluice without batching against each other variant without (Go, Node,
-  Rust); Sluice with against each other variant with (Go, Node), for the
+  Rust); Sluice with against each other variant with (Go, Node, Rust), for the
   standard version, then for the optimised one;
 - without against with batching, for each contender that has one, in each
   version;
 - standard against optimised, for each variant.
 
-That is, for a dynamic scenario, (3 + 2 + 3) × 2 + 7 = **23 comparisons**
+That is, for a dynamic scenario, (3 + 3 + 4) × 2 + 8 = **28 comparisons**
 per metric.
 
 **Level 2: a new family** (§3.2), same rules, on the variants it adds alone
-(Python, Java, .NET, Gin, Fastify, and Rust with if it has not moved to
-level 1):
+(Python, Java, .NET, Gin, Fastify):
 
 - Sluice without against Python, Java, .NET, Gin, Fastify without: 5 × 2
   versions = 10;
-- Sluice with against Java, .NET, Rust with: 3 × 2 = 6, plus Python with
-  in optimised only (§2.6): 7;
-- without against with: Java, .NET, Rust × 2 versions, Python in optimised:
-  7;
+- Sluice with against Java, .NET with: 2 × 2 = 4, plus Python with in
+  optimised only (§2.6): 5;
+- without against with: Java, .NET × 2 versions, Python in optimised: 5;
 - standard against optimised: Python without, Java without and with, .NET
-  without and with, Rust with, Gin, Fastify: 8 (Python with has no
+  without and with, Gin, Fastify: 7 (Python with has no
   standard).
 
-That is **32 comparisons** per metric, n = 64 over the two primary metrics:
-m ≥ log₂(40 × 64) ≈ 11.3 non-tied rounds, 20 rounds are still enough (18/20:
-p = 0.0004 < 0.05/64 ≈ 0.00078).
+That is **27 comparisons** per metric, n = 54 over the two primary metrics:
+m ≥ log₂(40 × 54) ≈ 11.1 non-tied rounds, 20 rounds are still enough (18/20:
+p = 0.0004 < 0.05/54 ≈ 0.00093).
 
 **HTTP/3 at level 1: its own family per scenario**, optimised version only
 (the only one to speak it): Sluice without against Go/`quic-go` without,
@@ -1461,7 +1459,7 @@ memory, it replaces the p99 as the primary metric.
 
 The **family** = scenario × protocol **within a publication** (§3.2), over
 the two primary metrics:
-n = 2 × 23 = **46** for a dynamic scenario, 2 × 10 = 20 for the static (3
+n = 2 × 28 = **56** for a dynamic scenario, 2 × 10 = 20 for the static (3
 Sluice comparisons × 2 versions + 4 standard/optimised).
 A family per load point let false positives through *between* families;
 reducing what receives a verdict settles the problem without pushing up
@@ -1580,7 +1578,7 @@ revise when §1.4 has measured the time to steady state):
 - points: 14 × (1 min of warm-up + 90 s) + 7 × (1 min + 4 × 90 s) ≈ 35 + 49
   ≈ 85 min (against ~150 min with 21 rounds at all the points);
 
-that is **~3.9 h**; × 114 configurations ≈ 445 h. To which are added:
+that is **~3.9 h**; × 126 configurations ≈ 491 h. To which are added:
 
 - the **compression**: 8 configurations at the fixed points only (~1.4 h
   each) ≈ 11 h;
@@ -1594,17 +1592,17 @@ that is **~3.9 h**; × 114 configurations ≈ 445 h. To which are added:
 
 | Case | Computation | One set of VMs | Three sets |
 |---|---|---|---|
-| **Nominal** | (445 + 11 + 45) × 1.3 | **~650 h, ~27 days** | ~11 days (the A/As are redone on each set) |
-| **Worst case** | the adaptive stop pushes every scenario × primary metric to 40 rounds: capacity 40/21 × 150 ≈ 285 min, points 33 rounds at the designated point alone + 7 full ≈ 130 min, that is ~7 h per configuration; (114 × 7 + 11 + 45) × 1.3 | **~1,110 h, ~46 days** | ~17 days |
+| **Nominal** | (491 + 11 + 45) × 1.3 | **~710 h, ~30 days** | ~12 days (the A/As are redone on each set) |
+| **Worst case** | the adaptive stop pushes every scenario × primary metric to 40 rounds: capacity 40/21 × 150 ≈ 285 min, points 33 rounds at the designated point alone + 7 full ≈ 130 min, that is ~7 h per configuration; (126 × 7 + 11 + 45) × 1.3 | **~1,220 h, ~51 days** | ~19 days |
 
 The worst case is not theoretical: a single unstable contender (JIT, GC)
 restarts **all** of its scenario (§7.2). The budget is decided on the worst
 case, or level 1 is reduced before starting. Each additional minute of
-warm-up costs 42 min per configuration, ~70 h over level 1: .NET's JIT
+warm-up costs 42 min per configuration, ~90 h over level 1: .NET's JIT
 (level 2) will weigh. This is the price of a statistic that can conclude
 (§7.2): at 10 rounds the cost was half, but no verdict would have passed
 Holm. Levers: more powerful VMs do not shorten the step durations; several
-sets of three identical VMs in parallel do (~11 to ~17 days on three
+sets of three identical VMs in parallel do (~12 to ~19 days on three
 sets), provided that a given scenario stays whole on one set (paired
 rounds are not compared from one machine to another), and never two
 configurations at the same time on the same machine; finally, 3 fixed
@@ -1795,4 +1793,4 @@ on one set of VMs:
 The study goes **before** the comparison, since it fixes the optimised
 version of Sluice. It also serves as a dress rehearsal of the whole
 chain (h1/h2/h3 generator, `ifb`, validation under compression) on a single
-contender, before running fourteen.
+contender, before running sixteen.
