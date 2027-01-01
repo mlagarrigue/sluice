@@ -1,6 +1,7 @@
 package quic
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -333,6 +334,45 @@ func TestAClosingConnectionToldOfThePeersCloseFallsSilent(t *testing.T) {
 	c.answerClosing(datagram, c.peer) // the second, due for an answer
 	if n := len(pc.recorded()) - closed - 1; n != 0 {
 		t.Errorf("%d datagrams answered once the peer's close was read, want none", n)
+	}
+}
+
+// RFC 9000 §10.3.1: a datagram that ends in a stateless reset token of the
+// peer's puts the connection in the draining state, from the closing state as
+// from the open one: a peer that lost its state answers this end's
+// CONNECTION_CLOSE that way, and reads no repeat of it. From another address
+// the token says nothing, and the closing state goes on.
+func TestAClosingConnectionToldOfAStatelessResetFallsSilent(t *testing.T) {
+	c, _, pc, _ := drainingConn(t, "closereset")
+	token := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	c.mu.Lock()
+	c.closing.hold = true
+	c.peerCIDs = []peerCID{{cid: c.dcid, token: token, used: true}}
+	c.mu.Unlock()
+	draining := func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.draining
+	}
+	_ = c.Close()
+	closed := len(pc.recorded())
+	if !c.answerClosing(make([]byte, 100), c.peer) || len(pc.recorded()) != closed+1 {
+		t.Fatalf("control: %d datagrams answer the first that reaches the closing state, want one", len(pc.recorded())-closed)
+	}
+	reset := append(bytes.Repeat([]byte{0x41}, 84), token[:]...)
+	c.answerClosing(reset, fakeFuzzAddr("closereset:elsewhere"))
+	if draining() {
+		t.Error("a token received from an address that is not the peer's put the connection in the draining state")
+	}
+	// The second from the peer, due for an answer.
+	if !c.answerClosing(reset, c.peer) {
+		t.Error("the closing state left a stateless reset to the read loop")
+	}
+	if n := len(pc.recorded()) - closed - 1; n != 0 || !draining() {
+		t.Errorf("a stateless reset read while closing: %d datagrams answered, draining %v; want none and true", n, draining())
+	}
+	if err := c.Err(); err != nil {
+		t.Errorf("Err() = %v after this end's own close, want nil", err)
 	}
 }
 

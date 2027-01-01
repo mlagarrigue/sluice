@@ -888,12 +888,12 @@ func (c *Conn) expectedDCID(dcid []byte, space int) bool {
 	return ok
 }
 
-// isStatelessResetFrom is isStatelessReset for a datagram that reached the
-// listener rather than this connection: §10.3.1 compares the tail against
-// "all stateless reset tokens associated with the remote address on which
-// the datagram was received", so a connection whose peer is somewhere else
-// is not compared at all. The listener's unroutable path is the only caller,
-// and it asks only the connections its index files under that address.
+// isStatelessResetFrom is isStatelessReset for a datagram no packet of which
+// was opened: one the listener could not route, or one that reached a closing
+// connection (answerClosing). §10.3.1 compares the tail against "all stateless
+// reset tokens associated with the remote address on which the datagram was
+// received", so a connection whose peer is somewhere else is not compared at
+// all.
 func (c *Conn) isStatelessResetFrom(datagram []byte, from net.Addr) bool {
 	c.mu.Lock()
 	elsewhere := !sameAddr(from, c.peer)

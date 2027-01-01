@@ -829,10 +829,18 @@ func (c *Conn) Wait(ctx context.Context) error {
 // within the byte budget described on closingState, send the kept close
 // again. The return says whether the datagram was the closing state's to
 // handle; false means the connection is open and the datagram goes to its
-// read loop as usual. Nothing in the datagram is parsed or opened.
+// read loop as usual. Nothing in the datagram is parsed or opened: the one
+// thing read is its tail, against the peer's stateless reset tokens, since a
+// peer that lost its state may answer the close with a reset, which ends the
+// replies (RFC 9000 §10.3.1: "MUST enter the draining period and not send any
+// further packets on this connection").
 func (c *Conn) answerClosing(datagram []byte, from net.Addr) bool {
 	if !c.closing.active.Load() {
 		return false
+	}
+	if c.isStatelessResetFrom(datagram, from) {
+		_ = c.handleStatelessReset()
+		return true
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
