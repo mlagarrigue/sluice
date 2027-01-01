@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -137,21 +138,24 @@ func TestATryOpenWithoutCreditSendsStreamsBlocked(t *testing.T) {
 	}
 }
 
+// streamSends are the calls that send a frame of the stream's own.
+var streamSends = []struct {
+	name string
+	call func(*Stream) error
+}{
+	{"Write", func(s *Stream) error { _, err := s.Write([]byte("early")); return err }},
+	{"CloseWrite", (*Stream).CloseWrite},
+	{"Reset", func(s *Stream) error { return s.Reset(7) }},
+	{"StopSending", func(s *Stream) error { return s.StopSending(7) }},
+}
+
 // RFC 9000 §19.8: a peer "MUST terminate the connection" on a STREAM frame
 // for a stream it has not created, and §19.5 says the same of STOP_SENDING.
 // A stream picked by identifier before the peer opens it therefore sends
 // nothing of its own: each call that would is refused and leaves the stream
 // as it was, and the stream works once the peer's first frame has come.
 func TestAStreamPickedAheadSendsNothingBeforeThePeerOpensIt(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		call func(*Stream) error
-	}{
-		{"Write", func(s *Stream) error { _, err := s.Write([]byte("early")); return err }},
-		{"CloseWrite", (*Stream).CloseWrite},
-		{"Reset", func(s *Stream) error { return s.Reset(7) }},
-		{"StopSending", func(s *Stream) error { return s.StopSending(7) }},
-	} {
+	for _, tc := range streamSends {
 		t.Run(tc.name, func(t *testing.T) {
 			c, peer, pc, dcid := drainingConn(t, "ahead")
 			c.mu.Lock()
@@ -178,6 +182,25 @@ func TestAStreamPickedAheadSendsNothingBeforeThePeerOpensIt(t *testing.T) {
 			}
 			if n := len(pc.recorded()) - before; n != 1 {
 				t.Errorf("%d datagrams left once the peer has opened the stream, want one", n)
+			}
+		})
+	}
+}
+
+// On a closed connection the same calls say so, as on any other stream:
+// "the error of a call on a closed connection matches net.ErrClosed"
+// (ErrQUIC), and waiting for the peer to open the stream is no remedy.
+func TestAStreamPickedAheadSaysTheConnectionClosed(t *testing.T) {
+	for _, tc := range streamSends {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _, _, _ := drainingConn(t, "ahead-closed")
+			s, err := c.OpenStreamsTo(4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = c.Close()
+			if err := tc.call(s); !errors.Is(err, net.ErrClosed) || !errors.Is(err, ErrQUIC) {
+				t.Errorf("on a closed connection: %v, want an error that matches net.ErrClosed and ErrQUIC", err)
 			}
 		})
 	}

@@ -519,11 +519,16 @@ func (s *Stream) sendableLocked() error {
 // STREAM, RESET_STREAM, STOP_SENDING — while the peer, whose stream it is, has
 // not opened it (Conn.pickedAheadLocked): the peer "MUST terminate the
 // connection with error STREAM_STATE_ERROR" on a frame for a stream it has not
-// created (RFC 9000 §19.8, §19.5). Asked once per call, not per packet: a
-// stream once opened stays so. Callers hold conn.mu.
+// created (RFC 9000 §19.8, §19.5). A connection that is ending says that
+// instead, as it does to every send (sendPacketLocked): no peer will open the
+// stream. Asked once per call, not per packet: a stream once opened stays so.
+// Callers hold conn.mu.
 func (s *Stream) pickedAheadErrLocked() error {
 	if !s.conn.pickedAheadLocked(s.id) {
 		return nil
+	}
+	if s.conn.draining || s.conn.closeSent {
+		return errClosed
 	}
 	return fmt.Errorf("%w: stream %d is the peer's to open, and it has not: nothing may be sent on it yet", ErrQUIC, s.id)
 }
