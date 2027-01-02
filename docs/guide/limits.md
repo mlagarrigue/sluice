@@ -397,6 +397,18 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   that also holds poorly secured UDP services. That is the network's to
   provide, not the library's. In plain words: have your network drop
   spoofed source addresses before they reach the server.
+- **A QUIC cancellation that arrives after everything was sent does not
+  stop the resends** — on purpose. A peer that no longer wants a stream
+  sends STOP_SENDING; once data still in flight is lost, RFC 9000 §3.5 says
+  an endpoint SHOULD answer with RESET_STREAM rather than send that data
+  again. Sluice does so while it holds the stream. Once the response has
+  been sent to its end and the request read, the stream is forgotten: the
+  cancellation is ignored, and what the network loses is sent again. The
+  cost is bandwidth, at most what was in flight; the peer receives nothing
+  wrong. Answering would take a record per closed stream, or a scan of the
+  packets in flight at each cancellation, which a hostile peer could repeat
+  at will; to revisit if a real peer shows these resends. In plain words:
+  cancelling a download that has already left in full saves nothing.
 
 ## Experimental packages
 

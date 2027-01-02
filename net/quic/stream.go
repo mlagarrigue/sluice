@@ -1326,6 +1326,14 @@ func (c *Conn) OpenStreamsTo(id StreamID) (*Stream, error) {
 // For peer-initiated streams the slot is granted back with MAX_STREAMS,
 // which is what stops a long-lived connection dying of stream arithmetic.
 //
+// The send side is done once its FIN is sent, not acknowledged. A
+// STOP_SENDING that arrives after that is tolerated like any other late
+// frame: no RESET_STREAM answers it, and lost data of the stream is still
+// sent again, where RFC 9000 §3.5 says an endpoint SHOULD send RESET_STREAM
+// instead. That is chosen: answering needs the stream's final size, hence a
+// record per closed stream or a scan of the packets in flight that a peer
+// could ask for at will, to save at most what was in flight.
+//
 // A stream the peer opened retires later than that: once it has left the
 // accept queue and the application has taken its end (endTaken) — RFC 9000
 // §3.2's "Data Read", not "Data Recvd". Retiring on the FIN alone would grant
