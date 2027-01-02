@@ -60,6 +60,17 @@ The figures are a laptop's ([measurements](#measurements-what-is-missing)).
   the code builds with no guarantee, and QUIC datagrams stay at 1200 bytes
   for want of a "Don't Fragment" option. The table:
   [Platforms, in detail](../reference/protocol-positions.md#platforms-in-detail).
+- **macOS 12 to 14: a socket serving both IPv4 and IPv6 may fragment
+  towards an IPv4 peer.** A UDP socket opened on network `"udp"` with no
+  IPv4 address (`":0"`) serves both families. On these versions the
+  kernel accepts the "Don't Fragment" option but does not apply it to what
+  such a socket sends to an IPv4 peer: a datagram too large is cut into
+  pieces instead of being refused, and QUIC's search for a larger datagram
+  can settle on a size the path does not carry whole. macOS 15 fixes the
+  kernel. Until then, open one `"udp4"` and one `"udp6"` socket with a
+  listener on each, or set `quic.Config.MaxDatagramSize` to 1200, which
+  turns the search off. Read in the kernel's sources, not measured: CI has
+  no macOS that old.
 
 ## The core
 

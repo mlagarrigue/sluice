@@ -36,6 +36,13 @@
 //     Fragmentation Needed writes it — does not refuse the 1200-byte
 //     datagram, so no option like PROBE is needed: CI installs a host
 //     route of MTU 600 and sends through it (pmtu_cache_darwin_test.go).
+//     On macOS 12 to 14, a dual-stack socket (network "udp" on an
+//     unspecified address) accepts IPV6_DONTFRAG but sends to an IPv4 peer
+//     without DF, and [Configure] still returns nil: the kernel offers
+//     nothing to set there. Separate "udp4" and "udp6" sockets do carry it;
+//     otherwise, the [quic] package does not search the path with its
+//     Config.MaxDatagramSize at 1200. Read in the XNU sources, where
+//     macOS 15 fixes it; not run here.
 //   - Windows: IP_DONTFRAGMENT / IPV6_DONTFRAG. Winsock refuses, with
 //     WSAEMSGSIZE at send time, a datagram larger than the outgoing
 //     interface MTU. No flow-label control exists. SIO_UDP_CONNRESET is
@@ -96,9 +103,11 @@ const ReceiveBuffer = 7 << 20
 // address, as [net.ListenPacket] would, applies [Configure] to it and asks
 // for a receive buffer of [ReceiveBuffer]. A socket that cannot be
 // configured is closed and the error returned: a caller asking for a QUIC
-// socket gets one or nothing, never a silently fragmentable one. [Configure]
-// leaves the buffers alone — a socket the caller opened keeps the ones it
-// was given — so a caller that opens its own calls SetReadBuffer itself.
+// socket gets one or nothing, never a silently fragmentable one — but for
+// network "udp" on macOS 12 to 14, towards IPv4 peers (see the package
+// documentation). [Configure] leaves the buffers alone — a socket the
+// caller opened keeps the ones it was given — so a caller that opens its
+// own calls SetReadBuffer itself.
 func Listen(network, address string) (*net.UDPConn, error) {
 	pc, err := net.ListenPacket(network, address)
 	if err != nil {

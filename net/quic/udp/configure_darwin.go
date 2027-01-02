@@ -15,7 +15,10 @@ const (
 //
 // On an AF_INET6 socket the IPv4 option is attempted for mapped peers but
 // not required: XNU may answer EINVAL for an IPv4 option on an IPv6
-// socket, and the IPv6 option is the one that must take.
+// socket, and the IPv6 option is the one that must take. From macOS 15
+// (xnu-11215) the IPv6 option covers mapped peers too; on macOS 12 to 14
+// nothing does, and EINVAL does not tell the two apart, so the limit is
+// documented (package documentation) rather than reported.
 func configure(fd uintptr, v6 bool) error {
 	if v6 {
 		if err := syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IPV6, ipv6DontFrag, 1); err != nil {

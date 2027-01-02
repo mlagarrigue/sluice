@@ -163,7 +163,11 @@ The ceiling is `quic.Config.MaxDatagramSize` (zero:
 migration. It needs a socket that refuses to fragment (the "Don't
 Fragment" option, which the package sets on a `*net.UDPConn` on Linux,
 macOS and Windows): on a platform without the option, datagrams stay at
-1200 bytes, since a probe the network may fragment proves nothing.
+1200 bytes, since a probe the network may fragment proves nothing. One
+exception: on macOS 12 to 14 a dual-stack socket accepts the option
+without applying it towards an IPv4 peer, and the search runs all the same
+([limits](../guide/limits.md#the-project-as-a-whole) gives the two ways
+around it).
 
 A path that shrinks under a connection (a "black hole",
 RFC 8899 §4.3) shows as three probe timeouts in a row, or three
