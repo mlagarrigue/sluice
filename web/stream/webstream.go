@@ -20,7 +20,7 @@
 // do not pay.
 //
 // It lives outside the core by the library's own test: nothing in the core
-// stops compiling if this package is removed. It is on the supported path,
+// stops compiling if this package is removed. It is a supported package,
 // held to a first real consumer (docs/guide/httpstream.md).
 //
 // # The element is the exchange

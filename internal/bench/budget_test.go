@@ -7,7 +7,7 @@ import (
 	"github.com/mlagarrigue/sluice"
 )
 
-// budgetNsPerStage is the ceiling recorded in docs/benchmarks.md: ~1.5 ns
+// budgetNsPerStage is the budget recorded in docs/benchmarks.md: ~1.5 ns
 // per stage per element for a batched pipeline.
 //
 // The assertion below allows twice that. The point is not to reproduce the
@@ -20,7 +20,7 @@ const (
 	tolerance        = 2.0
 )
 
-// TestStageBudget keeps the documented ceiling honest. Convention says every
+// TestStageBudget keeps the documented limit honest. Convention says every
 // core operator is measured against it; without an assertion the figure lives
 // only in a Markdown file, and a regression ships unnoticed.
 func TestStageBudget(t *testing.T) {
@@ -89,15 +89,15 @@ func TestStageBudget(t *testing.T) {
 	}
 
 	perStage := float64(best.Nanoseconds()) / float64(window) / float64(stages)
-	ceiling := budgetNsPerStage * tolerance
+	limit := budgetNsPerStage * tolerance
 
-	t.Logf("%.3f ns per stage per element, fastest of %d rounds (budget %.1f, ceiling %.1f)",
-		perStage, rounds, budgetNsPerStage, ceiling)
+	t.Logf("%.3f ns per stage per element, fastest of %d rounds (budget %.1f, limit %.1f)",
+		perStage, rounds, budgetNsPerStage, limit)
 
-	if perStage > ceiling {
-		t.Errorf("pipeline costs %.3f ns per stage per element, over the %.1f ceiling: "+
+	if perStage > limit {
+		t.Errorf("pipeline costs %.3f ns per stage per element, over the %.1f limit: "+
 			"re-run internal/bench and check docs/benchmarks.md before raising it",
-			perStage, ceiling)
+			perStage, limit)
 	}
 
 	// Building the pipeline allocates a handful of escaping closures — a fixed

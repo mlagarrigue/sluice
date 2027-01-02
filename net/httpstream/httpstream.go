@@ -506,7 +506,7 @@ type Config struct {
 	// whose handshake has not completed yet ([quic.ListenerConfig.EarlyData]
 	// accepts it), and on any protocol a request carrying Early-Data, which
 	// an intermediary adds to a request it received in early data itself
-	// (RFC 8470 §5.1). Nil allows none, which is RFC 8470 §2's rule when
+	// (RFC 8470 §5.1). Nil allows none, which is RFC 8470 §3's rule when
 	// the resource has said nothing. ADR 0019 has the design.
 	//
 	// A 0-RTT request it does not allow waits for the handshake to complete
@@ -518,7 +518,7 @@ type Config struct {
 	// through.
 	//
 	// The method alone does not decide — a resource may have side effects
-	// on GET (§2) — so the predicate sees the whole request. It is called
+	// on GET (§3) — so the predicate sees the whole request. It is called
 	// on the connection's goroutine, concurrently across connections, and
 	// must not keep r.
 	EarlyData func(r *Request) bool

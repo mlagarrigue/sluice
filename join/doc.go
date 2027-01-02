@@ -4,8 +4,8 @@
 // ZipLongest pairs two streams by position.
 //
 // Each of them retains elements between batches, which is why they live here
-// and not in the core: the core's operators hold nothing beyond the batch in
-// flight. What the elements borrow is not copied: a type that views its batch's
+// and not in the core: the core's operators hold nothing that grows with the
+// stream. What the elements borrow is not copied: a type that views its batch's
 // storage, as a row of the postgres package does, is decoded first
 // ([sluice.Convert]). The cost of each is stated in its documentation, and the bound that
 // keeps it finite — BuildLimit, or the input's ordering — is a required

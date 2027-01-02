@@ -64,8 +64,8 @@ places is.
   to partition, to balance, or to broadcast.
 - **Core** — the root package, `sluice`: `Stream`, `Batch`, and the
   functions that build, transform and consume a stream; it retains nothing
-  beyond one batch between two batches, and everything else (joins,
-  connectors, HTTP) is built on top of it without it knowing.
+  that grows with the stream, and everything else (joins, connectors, HTTP)
+  is built on top of it without it knowing.
 - **Periphery** — the packages that speak to an external system, grouped
   by that system as the standard library's are (`database/postgres`,
   `net/httpstream`, `web`); the core knows none of them.
